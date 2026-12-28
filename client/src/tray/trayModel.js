@@ -1499,8 +1499,91 @@ function disposeStudioScene(sc) {
 }
 
 export const TRAY_DEFAULT_RY = -0.16;
+export const TRAY_SOFT_TURN_RAD = (20 * Math.PI) / 180;
+export const TRAY_MAX_TURN_RAD = (28 * Math.PI) / 180;
+export const TRAY_CANVAS_BLEED_X = 0.05;
+export const TRAY_CANVAS_BLEED_Y = 0.30;
 export const TRAY_SHADOW_PLANE_W = 8.4;
 export const TRAY_SHADOW_PLANE_D = 6.0;
+
+/**
+ * C1-smooth soft springy resistance past ±20°, asymptotically capped at ±28°.
+ * @param {number} rawDeltaRad
+ */
+export function applyTrayTurnResistance(rawDeltaRad) {
+  if (!Number.isFinite(rawDeltaRad) || rawDeltaRad === 0) return 0;
+  const abs = Math.abs(rawDeltaRad);
+  if (abs <= TRAY_SOFT_TURN_RAD) return rawDeltaRad;
+  const H = TRAY_MAX_TURN_RAD - TRAY_SOFT_TURN_RAD;
+  const excess = abs - TRAY_SOFT_TURN_RAD;
+  return Math.sign(rawDeltaRad) * (TRAY_SOFT_TURN_RAD + (H * excess) / (H + excess));
+}
+
+/**
+ * Incremental turn step around `TRAY_DEFAULT_RY` using the exact analytical
+ * inverse/forward pair of `applyTrayTurnResistance`.
+ * @param {number} currentRy
+ * @param {number} rawStepRad
+ */
+export function stepTrayTurn(currentRy, rawStepRad) {
+  const S = TRAY_SOFT_TURN_RAD;
+  const M = TRAY_MAX_TURN_RAD;
+  const H = M - S;
+  const safeCurrent = Number.isFinite(currentRy) ? currentRy : TRAY_DEFAULT_RY;
+  const delta = Math.max(-M, Math.min(M, safeCurrent - TRAY_DEFAULT_RY));
+  if (!Number.isFinite(rawStepRad) || rawStepRad === 0) {
+    return TRAY_DEFAULT_RY + delta;
+  }
+
+  const movingAway = delta === 0 || Math.sign(rawStepRad) === Math.sign(delta);
+  let nextDelta;
+  if (movingAway) {
+    const absDelta = Math.abs(delta);
+    const stepAbs = Math.abs(rawStepRad);
+    const sign = Math.sign(rawStepRad);
+    if (absDelta >= S) {
+      const prevExcess = (H * (absDelta - S)) / Math.max(1e-6, M - absDelta);
+      const nextExcess = prevExcess + stepAbs;
+      nextDelta = sign * (S + (H * nextExcess) / (H + nextExcess));
+    } else {
+      const cand = absDelta + stepAbs;
+      if (cand <= S) {
+        nextDelta = sign * cand;
+      } else {
+        const excess = cand - S;
+        nextDelta = sign * (S + (H * excess) / (H + excess));
+      }
+    }
+  } else {
+    // Moving back toward rest: 1:1 linear so reversing direction never feels sticky
+    const cand = delta + rawStepRad;
+    const crossedBeyondSoft = Math.sign(cand) === -Math.sign(delta) && Math.abs(cand) > S;
+    nextDelta = crossedBeyondSoft ? applyTrayTurnResistance(cand) : cand;
+  }
+
+  nextDelta = Math.max(-M, Math.min(M, nextDelta));
+  return TRAY_DEFAULT_RY + nextDelta;
+}
+
+/**
+ * Computes the oversized visual canvas dimensions centered around a tray layout box.
+ * @param {number} [boxWidth]
+ * @param {number} [boxHeight]
+ */
+export function computeTrayCanvasDimensions(boxWidth = 342, boxHeight = 234) {
+  const bw = Math.max(1, Number.isFinite(boxWidth) ? boxWidth : 342);
+  const bh = Math.max(1, Number.isFinite(boxHeight) ? boxHeight : 234);
+  const bleedX = bw * TRAY_CANVAS_BLEED_X;
+  const bleedY = bh * TRAY_CANVAS_BLEED_Y;
+  return {
+    boxWidth: bw,
+    boxHeight: bh,
+    bleedX,
+    bleedY,
+    canvasWidth: bw * (1 + 2 * TRAY_CANVAS_BLEED_X),
+    canvasHeight: bh * (1 + 2 * TRAY_CANVAS_BLEED_Y)
+  };
+}
 
 /**
  * Pure camera framing helper for the steel mess tray.
@@ -1508,17 +1591,33 @@ export const TRAY_SHADOW_PLANE_D = 6.0;
  * matches the approved storyboard silhouette in docs/storyboard/tray/t-dinner.webp
  * (~1.36:1 rim aspect ratio) while keeping the full tray and its soft grey shadow
  * unclipped inside 342x234 and 306x229 boxes.
+ * When `canvasWidth`/`canvasHeight` differ from the layout box `(width, height)`,
+ * `fov` and `aspect` expand to match the centered oversized canvas while keeping
+ * every resting 3D point at the exact same layout-box pixel coordinate.
  * @param {number} width
  * @param {number} height
- * @param {{ hasGlass?: boolean }} [opts]
+ * @param {{ hasGlass?: boolean, canvasWidth?: number, canvasHeight?: number }} [opts]
  */
-export function computeTrayCameraParams(width = 342, height = 234, { hasGlass = false } = {}) {
-  const aspect = Math.max(0.1, width / Math.max(1, height));
-  const fov = 33;
+export function computeTrayCameraParams(
+  width = 342,
+  height = 234,
+  { hasGlass = false, canvasWidth, canvasHeight } = {}
+) {
+  const safeH = Math.max(1, height);
+  const baseAspect = Math.max(0.1, width / safeH);
+  const baseFov = 33;
   const yScale = 1.1;
 
   // Keep horizontal width + shadow margins comfortable across 342x234, 306x229, and taller 342x300
-  const baseScale = aspect < 1.45 ? Math.max(0.97, 1.42 / aspect) : 0.97;
+  const baseScale = baseAspect < 1.45 ? Math.max(0.97, 1.42 / baseAspect) : 0.97;
+
+  const cW = Number.isFinite(canvasWidth) && canvasWidth > 0 ? canvasWidth : width;
+  const cH = Number.isFinite(canvasHeight) && canvasHeight > 0 ? canvasHeight : height;
+  const aspect = Math.max(0.1, cW / Math.max(1, cH));
+  const fov =
+    cH === height
+      ? baseFov
+      : (2 * Math.atan(Math.tan((baseFov * Math.PI) / 360) * (cH / safeH)) * 180) / Math.PI;
 
   if (hasGlass) {
     return {
@@ -1694,7 +1793,12 @@ function applyCameraParams(camera, params) {
   }
 }
 
-export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
+export function createTrayStage(canvas, width, height, { dpr = 2, boxWidth, boxHeight } = {}) {
+  let currentBoxW = Number.isFinite(boxWidth) && boxWidth > 0 ? boxWidth : width;
+  let currentBoxH = Number.isFinite(boxHeight) && boxHeight > 0 ? boxHeight : height;
+  let currentCanvasW = width;
+  let currentCanvasH = height;
+
   const renderer = new WebGLRenderer({
     canvas,
     antialias: true,
@@ -1702,7 +1806,7 @@ export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
     powerPreference: "default"
   });
   renderer.setPixelRatio(Math.min(2, dpr));
-  renderer.setSize(width, height, false);
+  renderer.setSize(Math.max(1, Math.round(currentCanvasW)), Math.max(1, Math.round(currentCanvasH)), false);
   renderer.toneMapping = NeutralToneMapping;
   renderer.toneMappingExposure = 0.92;
   renderer.shadowMap.enabled = true;
@@ -1779,17 +1883,21 @@ export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
 
   let currentHasGlass = false;
   updateShadows(0, TRAY_DEFAULT_RY, false);
-  const initCam = computeTrayCameraParams(width, height, { hasGlass: false });
+  const initCam = computeTrayCameraParams(currentBoxW, currentBoxH, {
+    hasGlass: false,
+    canvasWidth: currentCanvasW,
+    canvasHeight: currentCanvasH
+  });
   const camera = new PerspectiveCamera(initCam.fov, initCam.aspect, 0.1, 100);
   applyCameraParams(camera, initCam);
 
   const updateCameraForGlass = (hasGlass) => {
     currentHasGlass = Boolean(hasGlass);
-    const params = computeTrayCameraParams(
-      Math.max(1, camera.aspect * 100),
-      100,
-      { hasGlass: currentHasGlass }
-    );
+    const params = computeTrayCameraParams(currentBoxW, currentBoxH, {
+      hasGlass: currentHasGlass,
+      canvasWidth: currentCanvasW,
+      canvasHeight: currentCanvasH
+    });
     applyCameraParams(camera, params);
   };
 
@@ -1797,10 +1905,18 @@ export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
     renderer.render(scene, camera);
   };
 
-  const resize = (w, h, nextDpr) => {
+  const resize = (w, h, nextDpr, { boxWidth: nextBoxW, boxHeight: nextBoxH } = {}) => {
+    currentCanvasW = w;
+    currentCanvasH = h;
+    currentBoxW = Number.isFinite(nextBoxW) && nextBoxW > 0 ? nextBoxW : w;
+    currentBoxH = Number.isFinite(nextBoxH) && nextBoxH > 0 ? nextBoxH : h;
     renderer.setPixelRatio(Math.min(2, nextDpr));
-    renderer.setSize(w, h, false);
-    const params = computeTrayCameraParams(w, h, { hasGlass: currentHasGlass });
+    renderer.setSize(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)), false);
+    const params = computeTrayCameraParams(currentBoxW, currentBoxH, {
+      hasGlass: currentHasGlass,
+      canvasWidth: currentCanvasW,
+      canvasHeight: currentCanvasH
+    });
     applyCameraParams(camera, params);
   };
 

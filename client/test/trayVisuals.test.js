@@ -656,3 +656,301 @@ test("D9: counted foods render real counts 1-5 and dry snacks sit in BIG area at
     globalThis.document = prevDoc;
   }
 });
+
+test("turn limit keeps drag 1:1 within ±20deg with soft monotonic resistance capped under ±28deg", async () => {
+  const {
+    TRAY_DEFAULT_RY,
+    TRAY_MAX_TURN_RAD,
+    TRAY_SOFT_TURN_RAD,
+    applyTrayTurnResistance,
+    stepTrayTurn
+  } = await import("../src/tray/trayModel.js");
+
+  assert.ok(Math.abs((TRAY_SOFT_TURN_RAD * 180) / Math.PI - 20) < 1e-9);
+  assert.ok(Math.abs((TRAY_MAX_TURN_RAD * 180) / Math.PI - 28) < 1e-9);
+
+  // Exact 1:1 linear response inside ±20 deg
+  for (const frac of [-1, -0.5, -0.1, 0, 0.1, 0.5, 1]) {
+    const raw = frac * TRAY_SOFT_TURN_RAD;
+    assert.equal(applyTrayTurnResistance(raw), raw);
+  }
+
+  // Strictly monotonic & strictly bounded under ±28 deg even for huge drags
+  let prevPos = applyTrayTurnResistance(TRAY_SOFT_TURN_RAD);
+  for (const extra of [0.05, 0.15, 0.3, 0.6, 1.5, 5, 10]) {
+    const pos = applyTrayTurnResistance(TRAY_SOFT_TURN_RAD + extra);
+    const neg = applyTrayTurnResistance(-(TRAY_SOFT_TURN_RAD + extra));
+    assert.ok(pos > prevPos, `expected monotonic increase at +${extra}`);
+    assert.ok(pos < TRAY_MAX_TURN_RAD, `expected pos < max (${pos} vs ${TRAY_MAX_TURN_RAD})`);
+    assert.equal(neg, -pos, "expected odd symmetry");
+    prevPos = pos;
+  }
+
+  // Resistance is softer than 1:1 past 20 deg
+  const beyond = applyTrayTurnResistance(TRAY_SOFT_TURN_RAD + 0.1);
+  assert.ok(beyond - TRAY_SOFT_TURN_RAD < 0.1, "expected soft resistance past 20deg");
+
+  // Repeated large drags remain strictly bounded inside [rest - 28deg, rest + 28deg]
+  let ryPos = TRAY_DEFAULT_RY;
+  let ryNeg = TRAY_DEFAULT_RY;
+  for (let i = 0; i < 200; i += 1) {
+    ryPos = stepTrayTurn(ryPos, 0.05);
+    ryNeg = stepTrayTurn(ryNeg, -0.05);
+    assert.ok(ryPos <= TRAY_DEFAULT_RY + TRAY_MAX_TURN_RAD && ryPos >= TRAY_DEFAULT_RY);
+    assert.ok(ryNeg >= TRAY_DEFAULT_RY - TRAY_MAX_TURN_RAD && ryNeg <= TRAY_DEFAULT_RY);
+  }
+
+  // Path-independence: 10 steps of 0.05 equals 1 step of 0.50
+  let stepped = TRAY_DEFAULT_RY;
+  for (let i = 0; i < 10; i += 1) {
+    stepped = stepTrayTurn(stepped, 0.05);
+  }
+  const single = stepTrayTurn(TRAY_DEFAULT_RY, 0.5);
+  assert.ok(
+    Math.abs(stepped - single) < 1e-12,
+    `expected path-independent turn step: stepped=${stepped}, single=${single}`
+  );
+
+  // Reversing direction near the limit moves 1:1 immediately
+  const nearMax = stepTrayTurn(TRAY_DEFAULT_RY, 0.8);
+  const backStep = 0.05;
+  const reversed = stepTrayTurn(nearMax, -backStep);
+  assert.ok(
+    Math.abs(nearMax - reversed - backStep) < 1e-12,
+    `expected immediate 1:1 reverse response near limit: diff=${nearMax - reversed}`
+  );
+});
+
+test("oversized canvas keeps resting tray pixel-identical and prevents clipping at extreme angles across all app sizes (390, 360, 320 px)", async () => {
+  const { PerspectiveCamera, Vector3 } = await import("three");
+  const {
+    TRAY_DEFAULT_RY,
+    TRAY_MAX_TURN_RAD,
+    TRAY_SHADOW_PLANE_D,
+    TRAY_SHADOW_PLANE_W,
+    computeTrayCameraParams,
+    computeTrayCanvasDimensions,
+    computeTrayShadowTransforms
+  } = await import("../src/tray/trayModel.js");
+
+  const makeCam = (boxW, boxH, hasGlass, canvasW, canvasH) => {
+    const camParams = computeTrayCameraParams(boxW, boxH, {
+      hasGlass,
+      canvasWidth: canvasW,
+      canvasHeight: canvasH
+    });
+    const cam = new PerspectiveCamera(camParams.fov, camParams.aspect, 0.1, 100);
+    cam.position.set(...camParams.position);
+    cam.lookAt(...camParams.target);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+    if (camParams.yScale && camParams.yScale !== 1) {
+      cam.projectionMatrix.elements[5] *= camParams.yScale;
+      cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+    }
+    return cam;
+  };
+
+  const rotateXYZ = (x, y, z, rx, ry) => {
+    const cosY = Math.cos(ry);
+    const sinY = Math.sin(ry);
+    const cosX = Math.cos(rx);
+    const sinX = Math.sin(rx);
+    const x1 = x * cosY + z * sinY;
+    const z1 = -x * sinY + z * cosY;
+    const y2 = y * cosX - z1 * sinX;
+    const z2 = y * sinX + z1 * cosX;
+    return new Vector3(x1, y2, z2);
+  };
+
+  const sampleRoundedRect = (halfW, halfD, cr, y, transformFn) => {
+    const pts = [];
+    const corners = [
+      [halfW - cr, halfD - cr, 0, Math.PI / 2],
+      [-halfW + cr, halfD - cr, Math.PI / 2, Math.PI],
+      [-halfW + cr, -halfD + cr, Math.PI, Math.PI * 1.5],
+      [halfW - cr, -halfD + cr, Math.PI * 1.5, Math.PI * 2]
+    ];
+    for (const [cx, cz, a0, a1] of corners) {
+      for (let i = 0; i <= 8; i += 1) {
+        const a = a0 + (a1 - a0) * (i / 8);
+        pts.push(transformFn(cx + Math.cos(a) * cr, y, cz + Math.sin(a) * cr));
+      }
+    }
+    return pts;
+  };
+
+  const sampleCircle = (cx, cz, rxScale, rzScale, y, n = 24) => {
+    const pts = [];
+    for (let i = 0; i < n; i += 1) {
+      const a = (i / n) * Math.PI * 2;
+      pts.push(new Vector3(cx + Math.cos(a) * rxScale, y, cz + Math.sin(a) * rzScale));
+    }
+    return pts;
+  };
+
+  const collectPoints = (hasGlass, rx, ry) => {
+    const rimTop = sampleRoundedRect(3.41, 2.31, 0.65, 0.2, (x, y, z) => rotateXYZ(x, y, z, rx, ry));
+    const rimBase = sampleRoundedRect(3.41, 2.31, 0.65, -0.46, (x, y, z) => rotateXYZ(x, y, z, rx, ry));
+
+    const tr = computeTrayShadowTransforms({ rx, ry, hasGlass });
+    const sh = tr.tray;
+    const shHalfW = ((TRAY_SHADOW_PLANE_W * (232 / 256)) / 2) * sh.scaleX;
+    const shHalfD = ((TRAY_SHADOW_PLANE_D * (168 / 192)) / 2) * sh.scaleZ;
+    const trayShadowPts = sampleRoundedRect(shHalfW, shHalfD, 0.85, sh.y, (x, y, z) => {
+      const r = rotateXYZ(x, 0, z, 0, sh.rotY);
+      return new Vector3(r.x + sh.x, y, r.z + sh.z);
+    });
+
+    const pts = [...rimTop, ...rimBase, ...trayShadowPts];
+    if (hasGlass && tr.glass) {
+      const [gx, gz] = GLASS_POS;
+      for (const y of [-0.5, 0.9]) {
+        for (let i = 0; i < 16; i += 1) {
+          const a = (i / 16) * Math.PI * 2;
+          pts.push(rotateXYZ(gx + Math.cos(a) * 0.56, y, gz + Math.sin(a) * 0.56, rx, ry));
+        }
+      }
+      const gShR = (2.05 / 2) * (58 / 64);
+      pts.push(...sampleCircle(tr.glass.x, tr.glass.z, gShR * tr.glass.scaleX, gShR * tr.glass.scaleZ, tr.glass.y, 16));
+    }
+    return pts;
+  };
+
+  const projectPoints = (pts, cam, w, h) =>
+    pts.map((v) => {
+      const p = v.clone().project(cam);
+      return { x: (p.x * 0.5 + 0.5) * w, y: (-p.y * 0.5 + 0.5) * h };
+    });
+
+  const sizes = [
+    // Home 390px
+    { name: "Home 390 default", w: 342, h: 234, scrollBleedTop: 28, padX: 24 },
+    { name: "Home 390 swap", w: 342, h: 226, scrollBleedTop: 28, padX: 24 },
+    { name: "Home 390 add", w: 342, h: 246, scrollBleedTop: 28, padX: 24 },
+    { name: "Home 390 add-long/allergy/oldmenu", w: 342, h: 214, scrollBleedTop: 28, padX: 24 },
+    { name: "Home 390 adjust/offline", w: 342, h: 230, scrollBleedTop: 28, padX: 24 },
+    { name: "Home 390 done", w: 342, h: 238, scrollBleedTop: 28, padX: 24 },
+    // Home 360px tall
+    { name: "Home 360 tall default", w: 312, h: 234, scrollBleedTop: 28, padX: 24 },
+    { name: "Home 360 tall add", w: 312, h: 246, scrollBleedTop: 28, padX: 24 },
+    { name: "Home 360 tall allergy", w: 312, h: 214, scrollBleedTop: 28, padX: 24 },
+    // Home 360x740 short
+    { name: "Home 360x740 default", w: 274, h: 180, scrollBleedTop: 22, padX: 20 },
+    { name: "Home 360x740 add", w: 280, h: 186, scrollBleedTop: 22, padX: 20 },
+    { name: "Home 360x740 allergy", w: 234, h: 154, scrollBleedTop: 22, padX: 20 },
+    { name: "Home 360x740 done", w: 296, h: 198, scrollBleedTop: 22, padX: 20 },
+    // Home 320px
+    { name: "Home 320 default", w: 204, h: 136, scrollBleedTop: 18, padX: 16 },
+    { name: "Home 320 add", w: 214, h: 142, scrollBleedTop: 18, padX: 16 },
+    { name: "Home 320 allergy", w: 174, h: 116, scrollBleedTop: 18, padX: 16 },
+    // TrayScreen (allowVerticalDrag)
+    { name: "TrayScreen 390", w: 342, h: 300, allowVertical: true },
+    { name: "TrayScreen 360 tall", w: 312, h: 300, allowVertical: true },
+    { name: "TrayScreen 360 short", w: 312, h: 240, allowVertical: true },
+    { name: "TrayScreen 320 tall", w: 288, h: 300, allowVertical: true },
+    { name: "TrayScreen 320 short", w: 288, h: 190, allowVertical: true },
+    // Onboarding
+    { name: "Welcome 390", w: 342, h: 256 },
+    { name: "Welcome 360", w: 312, h: 256 },
+    { name: "Welcome short", w: 270, h: 202 },
+    { name: "Welcome 320", w: 224, h: 168 },
+    { name: "MenuAsk 390", w: 330, h: 247 },
+    { name: "MenuAsk short", w: 258, h: 194 },
+    { name: "MenuAsk 320", w: 212, h: 159 },
+    // AgentFlow
+    { name: "Agent 390", w: 318, h: 238, scrollBleedTop: 20, padX: 16 },
+    { name: "Agent 360", w: 312, h: 238, scrollBleedTop: 20, padX: 16 },
+    { name: "Agent short", w: 260, h: 184, scrollBleedTop: 20, padX: 16 },
+    { name: "Agent 320", w: 220, h: 148, scrollBleedTop: 20, padX: 16 },
+    // ReportScreen / defaults
+    { name: "Report 390", w: 306, h: 229 },
+    { name: "Report 320", w: 288, h: 229 },
+    { name: "Token 360", w: 235, h: 176 },
+    { name: "Token 320", w: 181, h: 136 }
+  ];
+
+  const failures = [];
+  for (const s of sizes) {
+    const dims = computeTrayCanvasDimensions(s.w, s.h);
+    for (const hasGlass of [false, true]) {
+      const baseCam = makeCam(s.w, s.h, hasGlass, s.w, s.h);
+      const bledCam = makeCam(s.w, s.h, hasGlass, dims.canvasWidth, dims.canvasHeight);
+
+      // 1. Resting picture must stay pixel-identical in layout-box coordinates
+      const restPts = collectPoints(hasGlass, 0, TRAY_DEFAULT_RY);
+      const basePx = projectPoints(restPts, baseCam, s.w, s.h);
+      const bledPx = projectPoints(restPts, bledCam, dims.canvasWidth, dims.canvasHeight);
+      for (let i = 0; i < basePx.length; i += 1) {
+        const dx = Math.abs(bledPx[i].x - dims.bleedX - basePx[i].x);
+        const dy = Math.abs(bledPx[i].y - dims.bleedY - basePx[i].y);
+        assert.ok(
+          dx < 1e-6 && dy < 1e-6,
+          `${s.name} glass=${hasGlass} resting pt ${i} shifted by (${dx}, ${dy})`
+        );
+      }
+
+      // 2. Every corner of tray, shadow, and glass must stay strictly inside the oversized canvas at extreme angles
+      const angles = [
+        [0, TRAY_DEFAULT_RY - TRAY_MAX_TURN_RAD],
+        [0, TRAY_DEFAULT_RY + TRAY_MAX_TURN_RAD],
+        [0, 0],
+        [0, TRAY_DEFAULT_RY]
+      ];
+      if (s.allowVertical) {
+        for (const rx of [-0.45, 0.35]) {
+          angles.push(
+            [rx, TRAY_DEFAULT_RY],
+            [rx, TRAY_DEFAULT_RY - TRAY_MAX_TURN_RAD],
+            [rx, TRAY_DEFAULT_RY + TRAY_MAX_TURN_RAD]
+          );
+        }
+      }
+
+      for (const [rx, ry] of angles) {
+        const pts = collectPoints(hasGlass, rx, ry);
+        const px = projectPoints(pts, bledCam, dims.canvasWidth, dims.canvasHeight);
+        const minX = Math.min(...px.map((p) => p.x));
+        const maxX = Math.max(...px.map((p) => p.x));
+        const minY = Math.min(...px.map((p) => p.y));
+        const maxY = Math.max(...px.map((p) => p.y));
+
+        if (minX < 1 || maxX > dims.canvasWidth - 1 || minY < 1 || maxY > dims.canvasHeight - 1) {
+          failures.push(
+            `${s.name} glass=${hasGlass} rx=${rx.toFixed(2)} ry=${ry.toFixed(3)}: canvas=${dims.canvasWidth.toFixed(1)}x${dims.canvasHeight.toFixed(1)} bounds=[${minX.toFixed(1)},${maxX.toFixed(1)}] x [${minY.toFixed(1)},${maxY.toFixed(1)}]`
+          );
+        }
+
+        if (s.scrollBleedTop !== undefined && rx === 0) {
+          const boxMinY = minY - dims.bleedY;
+          const boxMinX = minX - dims.bleedX;
+          const boxMaxX = maxX - dims.bleedX;
+          if (boxMinY < -s.scrollBleedTop + 1 || boxMinX < -s.padX || boxMaxX > s.w + s.padX) {
+            failures.push(
+              `${s.name} glass=${hasGlass} ry=${ry.toFixed(3)} scrollport clip: boxMinY=${boxMinY.toFixed(1)} (limit ${-s.scrollBleedTop + 1}), boxX=[${boxMinX.toFixed(1)},${boxMaxX.toFixed(1)}] (limit [${-s.padX},${s.w + s.padX}])`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  assert.deepEqual(failures, [], `Tray clipping detected:\n${failures.join("\n")}`);
+});
+
+test("tray CSS keeps oversized canvas pointer-transparent and preserves vertical scroll and header taps", () => {
+  const trayCss = fs.readFileSync(path.resolve(__dirname, "../src/tray/tray.css"), "utf8");
+  const homeCss = fs.readFileSync(path.resolve(__dirname, "../src/home/home.css"), "utf8");
+  const agentCss = fs.readFileSync(path.resolve(__dirname, "../src/agent/agent.css"), "utf8");
+
+  assert.match(trayCss, /\.pc-tray-canvas\s*\{[^}]*pointer-events:\s*none;/s);
+  assert.match(trayCss, /\.pc-tray-canvas\s*\{[^}]*left:\s*-5%;[^}]*top:\s*-30%;[^}]*width:\s*110%;[^}]*height:\s*160%;/s);
+  assert.match(trayCss, /\.pc-tray-box--home\s*\{[^}]*touch-action:\s*pan-y;/s);
+  assert.match(trayCss, /\.pc-tray-box--full\s*\{[^}]*touch-action:\s*none;/s);
+
+  assert.match(homeCss, /\.pc-home-header\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*2;/s);
+  assert.match(homeCss, /\.pc-home-scroll\s*\{[^}]*margin:\s*calc\(-1\s*\*\s*var\(--pc-home-scroll-bleed-top\)\)\s*calc\(-1\s*\*\s*var\(--pc-home-pad-x\)\)\s*0;/s);
+  assert.match(homeCss, /\.pc-home-scroll\s*\{[^}]*padding:\s*var\(--pc-home-scroll-bleed-top\)\s*var\(--pc-home-pad-x\)\s*0;/s);
+
+  assert.match(agentCss, /\.pc-agent-quote-bar\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*2;/s);
+});

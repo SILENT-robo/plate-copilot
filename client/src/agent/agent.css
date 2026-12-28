@@ -1,6 +1,8 @@
 /* Agent full screens — exact storyboard fidelity (Ask, Listening, Logged, Advice, Change, Delete, Which, Private, CantDo) */
 
 .pc-agent-quote-bar {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -42,10 +44,8 @@
   gap: 20px;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  margin-left: -10px;
-  margin-right: -4px;
-  padding-left: 10px;
-  padding-right: 4px;
+  margin: -20px calc(-1 * var(--pc-pad-x, 24px)) 0;
+  padding: 20px var(--pc-pad-x, 24px) 0;
 }
 
 .pc-agent-body--tight {

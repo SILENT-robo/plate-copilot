@@ -1,12 +1,14 @@
 import { buildTrayLayout } from "./dishMapper.js";
 import {
+  TRAY_DEFAULT_RY,
   buildTraySceneGroup,
+  computeTrayCanvasDimensions,
   countGroupTriangles,
   createResourcePool,
-  createTrayStage
+  createTrayStage,
+  stepTrayTurn
 } from "./trayModel.js";
 
-const DEFAULT_RY = -0.16;
 const DEFAULT_RX = 0;
 const DROP_HEIGHT = 2.1;
 const LIFT_HEIGHT = 2.4;
@@ -56,18 +58,34 @@ export function mountTrayController(
     animationTrigger = "load",
     interactive = true,
     allowVerticalDrag = false,
+    hitTarget = null,
     onReady,
     onFallback,
     onTap
   } = {}
 ) {
-  const rect = canvas.getBoundingClientRect();
-  const width = Math.max(1, Math.round(rect.width || canvas.clientWidth || 342));
-  const height = Math.max(1, Math.round(rect.height || canvas.clientHeight || 256));
+  const boxEl = hitTarget || canvas.parentElement || canvas;
+
+  const measureSizes = () => {
+    const boxRect = boxEl.getBoundingClientRect();
+    const boxW = Math.max(1, boxRect.width || boxEl.clientWidth || 342);
+    const boxH = Math.max(1, boxRect.height || boxEl.clientHeight || 234);
+    const canvasRect = canvas.getBoundingClientRect();
+    const expected = computeTrayCanvasDimensions(boxW, boxH);
+    const canvasW = canvasRect.width > 0 ? canvasRect.width : expected.canvasWidth;
+    const canvasH = canvasRect.height > 0 ? canvasRect.height : expected.canvasHeight;
+    return { boxW, boxH, canvasW, canvasH };
+  };
+
+  const initSizes = measureSizes();
   const dpr = Math.min(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
 
   const pool = createResourcePool();
-  const stage = createTrayStage(canvas, width, height, { dpr });
+  const stage = createTrayStage(canvas, initSizes.canvasW, initSizes.canvasH, {
+    dpr,
+    boxWidth: initSizes.boxW,
+    boxHeight: initSizes.boxH
+  });
 
   let dead = false;
   let rafId = 0;
@@ -81,7 +99,7 @@ export function mountTrayController(
   let firstFrameDone = false;
 
   // Rotation & spring state
-  let ry = DEFAULT_RY;
+  let ry = TRAY_DEFAULT_RY;
   let rx = DEFAULT_RX;
 
   // Drag / tap detection state
@@ -231,12 +249,12 @@ export function mountTrayController(
     }
 
     // Spring-back when not actively dragging
-    if (!isDragging && (Math.abs(ry - DEFAULT_RY) > 0.002 || Math.abs(rx - DEFAULT_RX) > 0.002)) {
+    if (!isDragging && (Math.abs(ry - TRAY_DEFAULT_RY) > 0.002 || Math.abs(rx - DEFAULT_RX) > 0.002)) {
       if (calm) {
-        ry = DEFAULT_RY;
+        ry = TRAY_DEFAULT_RY;
         rx = DEFAULT_RX;
       } else {
-        ry += (DEFAULT_RY - ry) * 0.11;
+        ry += (TRAY_DEFAULT_RY - ry) * 0.11;
         rx += (DEFAULT_RX - rx) * 0.11;
         keepRunning = true;
       }
@@ -385,7 +403,7 @@ export function mountTrayController(
     dragMode = allowVerticalDrag ? "rotate" : null;
     isDragging = allowVerticalDrag;
     if (allowVerticalDrag) {
-      canvas.setPointerCapture?.(e.pointerId);
+      boxEl.setPointerCapture?.(e.pointerId);
     }
   };
 
@@ -406,14 +424,14 @@ export function mountTrayController(
       }
       dragMode = "rotate";
       isDragging = true;
-      canvas.setPointerCapture?.(e.pointerId);
+      boxEl.setPointerCapture?.(e.pointerId);
     }
 
     if (dragMode === "scroll") return;
 
     // Prevent horizontal meal-swipe parent from fighting the tray turn
     e.stopPropagation();
-    ry += dx * 0.008;
+    ry = stepTrayTurn(ry, dx * 0.008);
     if (allowVerticalDrag) {
       rx = Math.max(-0.45, Math.min(0.35, rx + dy * 0.005));
     }
@@ -437,31 +455,41 @@ export function mountTrayController(
     }
   };
 
+  const onPointerCancel = (e) => {
+    if (e.pointerId !== pointerId) return;
+    pointerId = null;
+    dragMode = null;
+    isDragging = false;
+    scheduleFrame();
+  };
+
   const onContextLost = (e) => {
     e.preventDefault();
     if (!dead) onFallback?.("context_lost");
   };
 
-  canvas.addEventListener("pointerdown", onPointerDown);
-  canvas.addEventListener("pointermove", onPointerMove);
-  canvas.addEventListener("pointerup", onPointerUp);
-  canvas.addEventListener("pointercancel", onPointerUp);
+  boxEl.addEventListener("pointerdown", onPointerDown);
+  boxEl.addEventListener("pointermove", onPointerMove);
+  boxEl.addEventListener("pointerup", onPointerUp);
+  boxEl.addEventListener("pointercancel", onPointerCancel);
   canvas.addEventListener("webglcontextlost", onContextLost, false);
 
   const resize = () => {
     if (dead) return;
-    const nextRect = canvas.getBoundingClientRect();
-    const w = Math.max(1, Math.round(nextRect.width || canvas.clientWidth || 342));
-    const h = Math.max(1, Math.round(nextRect.height || canvas.clientHeight || 256));
+    const nextSizes = measureSizes();
     const nextDpr = Math.min(2, window.devicePixelRatio || 1);
-    stage.resize(w, h, nextDpr);
+    stage.resize(nextSizes.canvasW, nextSizes.canvasH, nextDpr, {
+      boxWidth: nextSizes.boxW,
+      boxHeight: nextSizes.boxH
+    });
     scheduleFrame();
   };
 
   let ro = null;
   if (typeof ResizeObserver !== "undefined") {
     ro = new ResizeObserver(resize);
-    ro.observe(canvas);
+    ro.observe(boxEl);
+    if (canvas !== boxEl) ro.observe(canvas);
   }
 
   // Initial meal load
@@ -481,10 +509,10 @@ export function mountTrayController(
       if (rafId) cancelAnimationFrame(rafId);
       rafId = 0;
       ro?.disconnect();
-      canvas.removeEventListener("pointerdown", onPointerDown);
-      canvas.removeEventListener("pointermove", onPointerMove);
-      canvas.removeEventListener("pointerup", onPointerUp);
-      canvas.removeEventListener("pointercancel", onPointerUp);
+      boxEl.removeEventListener("pointerdown", onPointerDown);
+      boxEl.removeEventListener("pointermove", onPointerMove);
+      boxEl.removeEventListener("pointerup", onPointerUp);
+      boxEl.removeEventListener("pointercancel", onPointerCancel);
       canvas.removeEventListener("webglcontextlost", onContextLost, false);
       if (currentGroup) {
         stage.scene.remove(currentGroup);

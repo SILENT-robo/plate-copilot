@@ -8,6 +8,22 @@
   -webkit-user-select: none;
 }
 
+.pc-tray-box--interactive {
+  cursor: grab;
+}
+
+.pc-tray-box--interactive:active {
+  cursor: grabbing;
+}
+
+.pc-tray-box--home {
+  touch-action: pan-y;
+}
+
+.pc-tray-box--full {
+  touch-action: none;
+}
+
 .pc-tray-fallback {
   position: absolute;
   inset: 0;
@@ -27,27 +43,14 @@
 
 .pc-tray-canvas {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  left: -5%;
+  top: -30%;
+  width: 110%;
+  height: 160%;
   display: block;
   outline: none;
-}
-
-.pc-tray-canvas--interactive {
-  cursor: grab;
-}
-
-.pc-tray-canvas--interactive:active {
-  cursor: grabbing;
-}
-
-.pc-tray-canvas--home {
-  touch-action: pan-y;
-}
-
-.pc-tray-canvas--full {
-  touch-action: none;
+  pointer-events: none;
+  z-index: 1;
 }
 
 .pc-tray-screen-stage {

@@ -42,6 +42,7 @@ export function TrayView({
   className = "",
   style
 }) {
+  const boxRef = useRef(null);
   const canvasRef = useRef(null);
   const controllerRef = useRef(null);
   const latestPropsRef = useRef({ items, suggestedDish, animationTrigger, onTapTray });
@@ -75,6 +76,7 @@ export function TrayView({
             animationTrigger: p.animationTrigger,
             interactive,
             allowVerticalDrag,
+            hitTarget: boxRef.current,
             onReady: () => {
               if (!cancelled) setReady(true);
             },
@@ -122,7 +124,7 @@ export function TrayView({
     ctrl.update(items, suggestedDish, trigger);
   }, [itemsKey, items, suggestedDish, animationTrigger]);
 
-  const touchClass = allowVerticalDrag ? "pc-tray-canvas--full" : "pc-tray-canvas--home";
+  const touchClass = allowVerticalDrag ? "pc-tray-box--full" : "pc-tray-box--home";
   const boxStyle = {
     width,
     height,
@@ -132,7 +134,8 @@ export function TrayView({
 
   return (
     <div
-      className={`pc-tray-box ${className}`.trim()}
+      ref={boxRef}
+      className={`pc-tray-box ${touchClass} ${interactive ? "pc-tray-box--interactive" : ""} ${className}`.trim()}
       style={boxStyle}
       role="img"
       aria-label={ariaLabel}
@@ -148,7 +151,7 @@ export function TrayView({
       {!useStillOnly && (
         <canvas
           ref={canvasRef}
-          className={`pc-tray-canvas ${touchClass} ${interactive ? "pc-tray-canvas--interactive" : ""}`.trim()}
+          className="pc-tray-canvas"
           aria-hidden="true"
         />
       )}
