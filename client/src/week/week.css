@@ -83,7 +83,13 @@
 .pc-progress-body {
   gap: 24px;
   overflow-x: hidden;
+  padding-bottom: 16px;
+}
+
+.pc-progress-report-action {
+  padding-top: 6px;
   padding-bottom: 8px;
+  flex: none;
 }
 
 .pc-progress-empty-heading {
@@ -375,9 +381,18 @@ button.pc-day-slot:active {
 .pc-report-visual {
   flex: 1 1 0;
   min-height: 140px;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.pc-report-visual canvas,
+.pc-report-visual svg {
+  max-width: 100%;
+  height: auto;
 }
 
 .pc-report-stats {

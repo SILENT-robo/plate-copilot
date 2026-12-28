@@ -101,6 +101,9 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .pc-menu-meal-head {
@@ -109,19 +112,23 @@
   justify-content: space-between;
   gap: 8px;
   min-height: 28px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .pc-menu-meal-label {
   font-size: 15px;
   font-weight: 500;
   color: var(--muted);
+  min-width: 0;
 }
 
 .pc-menu-add-btn {
   min-height: 44px;
   min-width: 44px;
-  padding: 0 4px;
-  margin: -10px -4px -10px 0;
+  padding: 0 0 0 8px;
+  margin: -10px 0;
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -132,6 +139,8 @@
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
+  flex: none;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -145,6 +154,9 @@
   align-items: baseline;
   column-gap: 0;
   row-gap: 0;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   font-size: 20px;
   line-height: 1.38;
   font-weight: 600;
@@ -158,11 +170,17 @@
   padding: 8px 0;
   margin: -8px 0;
   min-height: 44px;
+  max-width: 100%;
+  min-width: 0;
   font: inherit;
   color: inherit;
   text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   cursor: pointer;
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: baseline;
 }
 
@@ -470,4 +488,27 @@
   text-underline-offset: 4px;
   cursor: pointer;
   align-self: flex-start;
+}
+
+@media (max-width: 350px) {
+  .pc-menu-days {
+    gap: 2px;
+  }
+
+  .pc-menu-day-btn {
+    font-size: 13px;
+  }
+
+  .pc-type-grid {
+    gap: 4px;
+  }
+
+  .pc-type-btn {
+    font-size: 13px;
+    padding: 0 4px;
+  }
+
+  .pc-menu-dishes {
+    font-size: 18px;
+  }
 }

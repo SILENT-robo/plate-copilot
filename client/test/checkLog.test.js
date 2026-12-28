@@ -579,6 +579,7 @@ test("Round 5: no-food, wrong-file Choose another, meal header with day, dish re
 test("Round 6: CheckLogScreen brand follow-up, packet photo, never-blocking Log, trust source, Ate outside, remote=0 typeahead", async () => {
   const logic = await import("../src/photo/checkLogLogic.js");
   const checkSrc = fs.readFileSync(path.join(clientRoot, "src/photo/CheckLogScreen.jsx"), "utf8");
+  const questionSrc = fs.readFileSync(path.join(clientRoot, "src/photo/ItemQuestionLine.jsx"), "utf8");
   const cssSrc = fs.readFileSync(path.join(clientRoot, "src/photo/photo.css"), "utf8");
 
   // Optional Round 6 props present
@@ -593,8 +594,11 @@ test("Round 6: CheckLogScreen brand follow-up, packet photo, never-blocking Log,
     assert.ok(checkSrc.includes(prop), `CheckLogScreen missing prop: ${prop}`);
   }
 
-  // Inline "Which ones?" + actions + packet photo + typeahead remote=0 + trust source + Ate outside
-  assert.match(checkSrc, /Which ones\?/);
+  // Unified ItemQuestionLine component handles all 3 kinds ("Which ones?", "Not sure. Is it", "How was it made?")
+  assert.match(checkSrc, /<ItemQuestionLine/);
+  assert.match(questionSrc, /which_brand/);
+  assert.match(questionSrc, /which_dish/);
+  assert.match(questionSrc, /how_made/);
   assert.match(checkSrc, /searchProductsTypeahead/);
   assert.doesNotMatch(checkSrc, /searchProductsRemote/);
   assert.match(checkSrc, /detectBarcodeInImageFile/);
@@ -604,21 +608,21 @@ test("Round 6: CheckLogScreen brand follow-up, packet photo, never-blocking Log,
   assert.match(checkSrc, /capture="environment"/);
   assert.match(checkSrc, /needsConfirm/);
 
-  // Primary Log button is NEVER disabled by unanswered "Which ones?"
+  // Primary Log button is NEVER disabled by unanswered questions
   assert.match(
     checkSrc,
     /const primaryDisabled = mode === "draft" && sanitizeCheckLogItems\(draftItems\)\.length === 0;/
   );
-  assert.doesNotMatch(checkSrc, /disabled=\{[^}]*askBrand/);
+  assert.doesNotMatch(checkSrc, /disabled=\{[^}]*openQuestions/);
 
   // Packaged items arriving from commandRoute with allergensKnown: false or productId/source show allergen note without requiring manual brandResolved
   assert.match(checkSrc, /item\.allergensKnown === false/);
   assert.match(checkSrc, /Boolean\(item\.productId\)/);
   assert.match(checkSrc, /"open-food-facts", "from-packet", "gemini-estimate"/);
 
-  // pendingBrandAllergen confirm dialog renders outside askBrand block so packet photos on non-ask rows never hide it
+  // pendingBrandAllergen confirm dialog renders outside ItemQuestionLine block so packet photos on non-ask rows never hide it
   const askCloseIdx = checkSrc.indexOf("{pendingBrandAllergen && pendingBrandAllergen.index === idx ?");
-  const askOpenIdx = checkSrc.indexOf("{askBrand && brandOptions ?");
+  const askOpenIdx = checkSrc.indexOf("{activeQuestion ?");
   assert.ok(askOpenIdx > 0 && askCloseIdx > askOpenIdx);
   const between = checkSrc.slice(askOpenIdx, askCloseIdx);
   assert.match(between, /\)\s*:\s*null\}\s*$/);

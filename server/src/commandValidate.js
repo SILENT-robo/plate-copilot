@@ -237,10 +237,12 @@ export function verifyAnswerNumbersAgainstToolResults(answerText, toolResults = 
     }
     if (typeof res.targetKcal === 'number' && typeof res.eatenKcal === 'number') {
       addNumberVariants(allowed, res.targetKcal - res.eatenKcal);
+      addNumberVariants(allowed, Math.round(res.targetKcal) - Math.round(res.eatenKcal));
       if (res.targetKcal > 0) addNumberVariants(allowed, (res.eatenKcal / res.targetKcal) * 100);
     }
     if (typeof res.targetProtein === 'number' && typeof res.eatenProtein === 'number') {
       addNumberVariants(allowed, res.targetProtein - res.eatenProtein);
+      addNumberVariants(allowed, Math.round(res.targetProtein) - Math.round(res.eatenProtein));
       if (res.targetProtein > 0) addNumberVariants(allowed, (res.eatenProtein / res.targetProtein) * 100);
     }
     if (typeof res.ml === 'number' && typeof res.goalMl === 'number') {

@@ -112,6 +112,14 @@ export function normalizeAnalyzedItem(rawItem, id) {
             : 30
     : null;
 
+  const followUp = {};
+  for (const k of ["twoCallsDisagree", "menuDisagrees", "notSure", "dishQuestionResolved", "prepResolved", "prepUnspecified", "prepUnresolved", "fromPhoto"]) {
+    if (typeof rawItem[k] === "boolean") followUp[k] = rawItem[k];
+  }
+  for (const k of ["appearance", "otherCallName", "menuCandidate", "prepGroup", "prepChoiceId"]) {
+    if (typeof rawItem[k] === "string" && rawItem[k].trim()) followUp[k] = rawItem[k].trim();
+  }
+
   return {
     id: id || rawItem.id,
     item: normalizedName,
@@ -149,6 +157,7 @@ export function normalizeAnalyzedItem(rawItem, id) {
     ...(typeof rawItem.brandResolved === "boolean" ? { brandResolved: rawItem.brandResolved } : {}),
     ...(Array.isArray(rawItem.brandCandidates) ? { brandCandidates: rawItem.brandCandidates } : {}),
     ...(Array.isArray(rawItem.alternatives) && rawItem.alternatives.length > 0 ? { alternatives: rawItem.alternatives.slice(0, 3) } : {}),
+    ...followUp,
     ...(rawItem.shapeRecipe && typeof rawItem.shapeRecipe === "object" ? { shapeRecipe: rawItem.shapeRecipe } : {})
   };
 }
@@ -392,6 +401,21 @@ export function calculateMealTotals(items) {
     fat: Math.round(fat),
     uncountedCount
   };
+}
+
+/**
+ * Shared remaining-amount calculation: target minus the SHOWN (rounded) amount eaten.
+ * Guarantees Home, Bar, Progress, Check screen, and Report card always show the exact same number.
+ * @param {number} target
+ * @param {number} eaten
+ * @param {{ clampZero?: boolean }} [opts]
+ * @returns {number}
+ */
+export function computeRemainingTarget(target, eaten, { clampZero = true } = {}) {
+  const safeTarget = Number.isFinite(Number(target)) ? Math.round(Number(target)) : 0;
+  const safeEaten = Number.isFinite(Number(eaten)) ? Math.round(Number(eaten)) : 0;
+  const diff = safeTarget - safeEaten;
+  return clampZero ? Math.max(0, diff) : diff;
 }
 
 /**

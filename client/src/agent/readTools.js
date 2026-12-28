@@ -6,7 +6,7 @@ import {
 } from "../lib/allergens.js";
 import { getLogicalDayKey, getWeekdayName, MEAL_TYPES, parseDayKey, shiftDayKey } from "../lib/dayBoundary.js";
 import { formatDishName } from "../lib/dishFormat.js";
-import { calculateMealTotals } from "../lib/nutrition.js";
+import { calculateMealTotals, computeRemainingTarget } from "../lib/nutrition.js";
 import { computeDishNutrition, formatPortionAmount, lookupDishPortion, round1 } from "../lib/portions.js";
 import { formatWaterTotal, getWaterForDay, getWaterGoalForDay, WATER_GLASS_ML } from "../lib/water.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
@@ -546,15 +546,16 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
     const targetProtein = hasTargets && Number.isFinite(targets.protein) ? Math.round(targets.protein) : 0;
 
     // Strictly target/eaten/remaining — NEVER weight, height, age, sex, or BMI
+    // Uses shared computeRemainingTarget (target minus rounded eaten) so Home, Bar, Progress, Check, Report agree!
     return {
       dayKey,
       hasTargets,
       targetKcal,
       targetProtein,
       eatenKcal: totals.kcal,
-      eatenProtein: totals.protein,
-      leftKcal: hasTargets ? Math.max(0, targetKcal - totals.kcal) : 0,
-      leftProtein: hasTargets ? Math.max(0, Math.round(targetProtein - totals.protein)) : 0
+      eatenProtein: Math.round(totals.protein),
+      leftKcal: hasTargets ? computeRemainingTarget(targetKcal, totals.kcal) : 0,
+      leftProtein: hasTargets ? computeRemainingTarget(targetProtein, totals.protein) : 0
     };
   },
 

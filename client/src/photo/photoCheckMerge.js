@@ -254,10 +254,14 @@ export function mergeCarefulResultIntoDraft({
       continue;
     }
 
-    const updated = normalizeItem(matchedCareful, current.id);
+    const updatedBase = normalizeItem(matchedCareful, current.id);
+    const callsDisagree = !areNamesEquivalent(current.item, updatedBase.item);
+    const updated = callsDisagree
+      ? { ...updatedBase, twoCallsDisagree: true, otherCallName: current.item }
+      : updatedBase;
     nextItems.push(updated);
     if (
-      !areNamesEquivalent(current.item, updated.item) ||
+      callsDisagree ||
       current.grams !== updated.grams ||
       current.count !== updated.count ||
       current.confidence !== updated.confidence
@@ -485,12 +489,12 @@ export function resolveParallelPhotoResult({
 
 export function normalizeRawPhotoItemWith(raw, normalizeAnalyzedItem, id) {
   const norm = normalizeAnalyzedItem(raw, id);
-  const extra = {};
+  const extra = { fromPhoto: true };
   if (raw?.labelPos) extra.labelPos = raw.labelPos;
   if (Array.isArray(raw?.labelPositions)) extra.labelPositions = raw.labelPositions;
   if (Array.isArray(raw?.box_2d)) extra.box_2d = raw.box_2d;
   if (Array.isArray(raw?.boxes_2d)) extra.boxes_2d = raw.boxes_2d;
-  return Object.keys(extra).length > 0 ? { ...norm, ...extra } : norm;
+  return { ...norm, ...extra };
 }
 
 export function makePendingPostLogCheck(pf, newMeal, tracker) {

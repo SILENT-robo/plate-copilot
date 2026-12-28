@@ -13,7 +13,7 @@ import {
   formatDishName,
   formatNumberUnit
 } from "../lib/dishFormat.js";
-import { formatNumber } from "../lib/nutrition.js";
+import { computeRemainingTarget, formatNumber } from "../lib/nutrition.js";
 import {
   computeDishNutrition,
   CUP_GRAMS,
@@ -591,7 +591,7 @@ export function buildMealSentence({
 
   if (isLogged) {
     if (targetProtein > 0) {
-      const remaining = Math.max(0, targetProtein - loggedProtein);
+      const remaining = computeRemainingTarget(targetProtein, loggedProtein);
       if (remaining === 0) {
         return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein here. ${formatNumber(loggedProtein)} of ${formatNumberUnit(formatNumber(targetProtein), "g")} today.`;
       }
@@ -601,8 +601,8 @@ export function buildMealSentence({
   }
 
   if (targetProtein > 0) {
-    const remainingBefore = Math.max(0, targetProtein - loggedProtein);
-    const remainingAfter = Math.max(0, remainingBefore - mealProtein);
+    const remainingBefore = computeRemainingTarget(targetProtein, loggedProtein);
+    const remainingAfter = computeRemainingTarget(remainingBefore, mealProtein);
     if (remainingBefore === 0) {
       return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein here. ${formatNumber(loggedProtein)} of ${formatNumberUnit(formatNumber(targetProtein), "g")} today.`;
     }
@@ -634,7 +634,7 @@ export function buildDoneSummary({ dayTotals = { kcal: 0, protein: 0 }, targets 
     if (protein >= targetProtein) {
       return `${formatNumberUnit(formatNumber(protein), "g")} protein, over your ${formatNumber(targetProtein)}. ${formatNumberUnit(formatNumber(kcal), "kcal")} logged.`;
     }
-    const left = Math.max(0, targetProtein - protein);
+    const left = computeRemainingTarget(targetProtein, protein);
     return `${formatNumberUnit(formatNumber(protein), "g")} protein of ${formatNumber(targetProtein)}. ${formatNumberUnit(formatNumber(left), "g")} left for today.`;
   }
 

@@ -238,7 +238,7 @@ export function hasAmbiguousPackagedItems(action) {
     : Array.isArray(action.nutrition?.items)
       ? action.nutrition.items
       : [];
-  return items.some((it) => it && it.needsBrandChoice === true);
+  return items.some((it) => it && (it.needsBrandChoice === true || it.prepUnspecified === true));
 }
 
 export function getAmbiguousPackagedItems(actionOrOutcome) {
@@ -626,7 +626,7 @@ export function resolveAgentOutcomeScreen(outcome) {
     };
   }
 
-  // Ambiguous packaged foods routed to CheckLogScreen (inline "Which ones?", never blocking Log)
+  // Ambiguous packaged foods or unspecified prep items routed to CheckLogScreen (inline question, never blocking Log)
   const draftCheckDone = doneActions.find(
     (d) =>
       d?.result?.showCheckDraft === true ||

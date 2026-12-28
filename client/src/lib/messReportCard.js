@@ -7,7 +7,7 @@ import {
   parseDayKey,
   shiftDayKey
 } from "./dayBoundary.js";
-import { calculateMealTotals } from "./nutrition.js";
+import { calculateMealTotals, computeRemainingTarget } from "./nutrition.js";
 
 const SHORT_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LONG_WEEKDAYS = [
@@ -214,6 +214,7 @@ export function computeMessReportCard({
       shortDay,
       protein: totals.protein,
       kcal: totals.kcal,
+      proteinLeftG: proteinTargetG !== null ? computeRemainingTarget(proteinTargetG, totals.protein) : 0,
       mealCount: dayMeals.length,
       hasLogs,
       hitTarget

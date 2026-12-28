@@ -258,6 +258,21 @@ export function calculateItemNutrition(
   if (Array.isArray(portionItem.alternatives) && portionItem.alternatives.length > 0) {
     result.alternatives = portionItem.alternatives.slice(0, 3);
   }
+  if (typeof portionItem.appearance === 'string' && portionItem.appearance.trim()) {
+    result.appearance = portionItem.appearance.trim();
+  }
+  if (portionItem.twoCallsDisagree === true) {
+    result.twoCallsDisagree = true;
+  }
+  if (typeof portionItem.otherCallName === 'string' && portionItem.otherCallName.trim()) {
+    result.otherCallName = portionItem.otherCallName.trim();
+  }
+  if (portionItem.menuDisagrees === true) {
+    result.menuDisagrees = true;
+  }
+  if (typeof portionItem.menuCandidate === 'string' && portionItem.menuCandidate.trim()) {
+    result.menuCandidate = portionItem.menuCandidate.trim();
+  }
   return result;
 }
 
@@ -505,6 +520,21 @@ function mergeCalculatedItems(existing, next, dishCatalog) {
   }
   if (mergedAlts.length > 0) {
     merged.alternatives = mergedAlts;
+  }
+  if (existing.appearance || next.appearance) {
+    merged.appearance = next.appearance || existing.appearance;
+  }
+  if (existing.twoCallsDisagree || next.twoCallsDisagree) {
+    merged.twoCallsDisagree = true;
+  }
+  if (existing.otherCallName || next.otherCallName) {
+    merged.otherCallName = next.otherCallName || existing.otherCallName;
+  }
+  if (existing.menuDisagrees || next.menuDisagrees) {
+    merged.menuDisagrees = true;
+  }
+  if (existing.menuCandidate || next.menuCandidate) {
+    merged.menuCandidate = next.menuCandidate || existing.menuCandidate;
   }
 
   return merged;

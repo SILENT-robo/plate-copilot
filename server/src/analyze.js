@@ -3,8 +3,8 @@
  * with a single high-amount sanity re-ask (> 2x max_per_meal or > 1,600 kcal).
  */
 
-import { findDishSpec } from '../../data/dishesTable.js';
-import { isCondimentDishName, matchDish } from '../../data/dishMatch.js';
+import { cleanDishName, findDishSpec } from '../../data/dishesTable.js';
+import { isCondimentDishName, matchDish, normalizeDishPhoneticKey } from '../../data/dishMatch.js';
 import { calculateMealNutrition, dedupeFindItems } from './calculate.js';
 import { resolvePhotoItemNames } from './photoNameMatch.js';
 import {
@@ -175,6 +175,68 @@ export function findHighAmountIssues(calculated, dishCatalog) {
     mealTooHigh,
     recheckNotice: reasons.length > 0 ? `Previous estimate seemed unusually high: ${reasons.join('; ')}.` : '',
   };
+}
+
+function computeSimpleBoxIoU(boxA, boxB) {
+  if (!Array.isArray(boxA) || boxA.length !== 4 || !Array.isArray(boxB) || boxB.length !== 4) {
+    return 0;
+  }
+  const [ay1, ax1, ay2, ax2] = boxA;
+  const [by1, bx1, by2, bx2] = boxB;
+  const interY = Math.max(0, Math.min(ay2, by2) - Math.max(ay1, by1));
+  const interX = Math.max(0, Math.min(ax2, bx2) - Math.max(ax1, bx1));
+  const interArea = interX * interY;
+  if (interArea <= 0) return 0;
+  const areaA = (ay2 - ay1) * (ax2 - ax1);
+  const areaB = (by2 - by1) * (bx2 - bx1);
+  const unionArea = areaA + areaB - interArea;
+  return unionArea > 0 ? interArea / unionArea : 0;
+}
+
+function areNamesSameDish(a, b) {
+  const ca = cleanDishName(a);
+  const cb = cleanDishName(b);
+  if (!ca || !cb) return false;
+  if (ca === cb) return true;
+  const pa = normalizeDishPhoneticKey(a);
+  const pb = normalizeDishPhoneticKey(b);
+  return Boolean(pa && pb && pa === pb);
+}
+
+function mergeDisagreementsFromFast(carefulItems, fastItems) {
+  if (!Array.isArray(carefulItems) || !Array.isArray(fastItems) || fastItems.length === 0) {
+    return carefulItems;
+  }
+  return carefulItems.map((cItem) => {
+    let bestMatch = null;
+    let bestIoU = 0;
+    for (const fItem of fastItems) {
+      const iou = computeSimpleBoxIoU(cItem?.box_2d, fItem?.box_2d);
+      if (iou >= 0.25 && iou > bestIoU) {
+        bestIoU = iou;
+        bestMatch = fItem;
+      }
+    }
+    if (!bestMatch || areNamesSameDish(cItem.item, bestMatch.item)) {
+      return cItem;
+    }
+    const seen = new Set([cleanDishName(cItem.item)]);
+    const nextAlts = [];
+    for (const raw of [...(cItem.alternatives || []), bestMatch.item, ...(bestMatch.alternatives || [])]) {
+      if (typeof raw !== 'string' || !raw.trim()) continue;
+      const key = cleanDishName(raw);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      nextAlts.push(raw.trim());
+      if (nextAlts.length >= 3) break;
+    }
+    return {
+      ...cItem,
+      twoCallsDisagree: true,
+      otherCallName: bestMatch.item,
+      ...(nextAlts.length > 0 ? { alternatives: nextAlts } : {}),
+    };
+  });
 }
 
 function normalizePhotoOutputItems(items, dishCatalog) {
@@ -516,6 +578,12 @@ export async function analyzeTrayPhoto({
   try {
     const resCareful = await carefulPromise;
     if (resCareful) {
+      if (fastResult && Array.isArray(fastResult.items) && fastResult.items.length > 0) {
+        return {
+          ...resCareful,
+          items: mergeDisagreementsFromFast(resCareful.items, fastResult.items),
+        };
+      }
       return resCareful;
     }
     if (signal?.aborted) {

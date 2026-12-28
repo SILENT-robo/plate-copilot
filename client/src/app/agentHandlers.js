@@ -57,6 +57,7 @@ import {
   WEIGHT_MIN_KG
 } from "../../../data/limits.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
+import { applyAutoRememberedPrepToItems, tagTranscriptPrepSpecificity } from "../lib/dishFollowUp.js";
 
 const MEAL_PLURALS = Object.freeze({
   breakfast: "breakfasts",
@@ -425,9 +426,16 @@ export function createAgentHandlers({
         };
       }
       const normalized = normalizeUnquantifiedMealItems(rawItems, action.transcript || "");
-      const items = normalized
+      const baseItems = normalized
         .filter((it) => it && typeof it === "object" && String(it.item || it.dish || it.name || "").trim())
         .map((it) => normalizeAnalyzedItem(it, generateUuidV4()));
+      const tagged = tagTranscriptPrepSpecificity(baseItems, action.transcript || "");
+      const latestForMem = getLatest();
+      const items = applyAutoRememberedPrepToItems(
+        tagged,
+        latestForMem.dishMemory,
+        latestForMem.preferences?.allergies || []
+      ).items;
       if (items.length === 0) {
         return {
           ok: false,
@@ -436,12 +444,10 @@ export function createAgentHandlers({
           reason: "No valid food items were found to log."
         };
       }
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
-      const mealType =
-        action.args?.mealType ||
-        inferMealTypeFromClockAndText(action.transcript || "", new Date()) ||
-        activeMealType ||
-        getDefaultMealType(new Date());
+      const dayKey = action.args?.day
+        ? resolveTargetDayKey(action.args.day, todayKey, tomorrowKey)
+        : undefined;
+      const mealType = action.args?.mealType || (hasExplicitMealType(action.transcript || "") ? inferMealTypeFromClockAndText(action.transcript || "", new Date()) : undefined);
       if (typeof onOpenMealDraft === "function") {
         onOpenMealDraft({
           mealType,
@@ -454,8 +460,8 @@ export function createAgentHandlers({
           showLogged: false,
           openedDraft: true,
           dismiss: true,
-          mealType,
-          dayKey,
+          mealType: mealType || activeMealType || getDefaultMealType(new Date()),
+          dayKey: dayKey || todayKey,
           items
         };
       }
@@ -478,9 +484,16 @@ export function createAgentHandlers({
         };
       }
       const normalized = normalizeUnquantifiedMealItems(rawItems, action.transcript || "");
-      const items = normalized
+      const baseItems = normalized
         .filter((it) => it && typeof it === "object" && String(it.item || it.dish || it.name || "").trim())
         .map((it) => normalizeAnalyzedItem(it, generateUuidV4()));
+      const tagged = tagTranscriptPrepSpecificity(baseItems, action.transcript || "");
+      const latestForMem = getLatest();
+      const items = applyAutoRememberedPrepToItems(
+        tagged,
+        latestForMem.dishMemory,
+        latestForMem.preferences?.allergies || []
+      ).items;
       if (items.length === 0) {
         return {
           ok: false,
@@ -489,16 +502,14 @@ export function createAgentHandlers({
           reason: "No valid food items were found to log."
         };
       }
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
-      const mealType =
-        action.args?.mealType ||
-        inferMealTypeFromClockAndText(action.transcript || "", new Date()) ||
-        activeMealType ||
-        getDefaultMealType(new Date());
+      const explicitDayKey = action.args?.day
+        ? resolveTargetDayKey(action.args.day, todayKey, tomorrowKey)
+        : undefined;
+      const explicitMealType = action.args?.mealType || (hasExplicitMealType(action.transcript || "") ? inferMealTypeFromClockAndText(action.transcript || "", new Date()) : undefined);
       if (typeof onOpenMealDraft === "function") {
         onOpenMealDraft({
-          mealType,
-          dayKey,
+          mealType: explicitMealType,
+          dayKey: explicitDayKey,
           source: action.source || "text",
           items
         });
@@ -507,10 +518,16 @@ export function createAgentHandlers({
           openedDraft: true,
           dismiss: true,
           showLogged: false,
-          mealType,
+          mealType: explicitMealType || activeMealType || getDefaultMealType(new Date()),
           items
         };
       }
+      const dayKey = explicitDayKey || todayKey;
+      const mealType =
+        explicitMealType ||
+        inferMealTypeFromClockAndText(action.transcript || "", new Date()) ||
+        activeMealType ||
+        getDefaultMealType(new Date());
       const newMeal = {
         id: generateUuidV4(),
         mealType,

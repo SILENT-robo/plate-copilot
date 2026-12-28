@@ -607,13 +607,24 @@ export function HomeView({
       ) : (
         <header className="pc-home-header">
           <div className="pc-home-topbar">
-            <button
-              type="button"
-              className="pc-home-date-btn"
-              onClick={onOpenWeek}
-            >
-              {dateLabel}
-            </button>
+            <div className="pc-home-topbar-left">
+              <button
+                type="button"
+                className="pc-home-date-btn"
+                onClick={onOpenWeek}
+              >
+                {dateLabel}
+              </button>
+              {tomorrowKey && typeof onSelectDayKey === "function" ? (
+                <button
+                  type="button"
+                  className="pc-home-day-toggle-btn"
+                  onClick={isTomorrow ? handleBackToToday : handleSeeTomorrow}
+                >
+                  {isTomorrow ? "Today" : "Tomorrow"}
+                </button>
+              ) : null}
+            </div>
             <div className="pc-home-topbar-right">
               <button
                 type="button"

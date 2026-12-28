@@ -27,8 +27,10 @@ export function PhotoFlow({
   rememberedProducts = [],
   recentOutsideFoods = [],
   productCandidatesByItem = null,
+  dishMemory = null,
   onRememberProduct,
   onRecordOutsideFood,
+  onRecordDishMemory,
   onResolveProduct,
   onPacketPhoto,
   isFavouriteSaved = false,
@@ -41,6 +43,7 @@ export function PhotoFlow({
   isOffline = false,
   onSelectFile,
   onChooseAnother,
+  onTypeInstead,
   onChangeMealType,
   onCancel,
   onBack,
@@ -78,6 +81,7 @@ export function PhotoFlow({
         todayKey={todayKey}
         onChangeMealType={onChangeMealType}
         onSelectFile={onSelectFile}
+        onTypeInstead={onTypeInstead}
         onChooseAnother={onChooseAnother}
         isWrongFile={isWrongFile}
         onCancel={onCancel}
@@ -156,8 +160,10 @@ export function PhotoFlow({
         rememberedProducts={rememberedProducts}
         recentOutsideFoods={recentOutsideFoods}
         productCandidatesByItem={productCandidatesByItem}
+        dishMemory={dishMemory}
         onRememberProduct={onRememberProduct}
         onRecordOutsideFood={onRecordOutsideFood}
+        onRecordDishMemory={onRecordDishMemory}
         onResolveProduct={onResolveProduct}
         onPacketPhoto={onPacketPhoto}
         isFavouriteSaved={isFavouriteSaved}

@@ -310,6 +310,7 @@ export function AppRouter({
             onBack={popOne}
             onNavigate={(page) => navigateAgentPage(page)}
             onOpenMenu={() => pushPage("menu")}
+            onOpenCanteen={() => pushPage("canteen")}
             onOpenYou={() => pushPage("you")}
             onOpenAllergies={() => pushPage("allergies")}
             onOpenFavourites={() => pushPage("favourites")}
@@ -322,6 +323,7 @@ export function AppRouter({
             isCommandBusy={isCommandBusy}
             commandBusyLabel={commandBusyLabel}
             menu={appState.menu}
+            canteen={appState.canteen}
             targetsResult={targetsResult?.valid ? targetsResult : null}
             allergies={safePreferences.allergies}
             dislikes={safePreferences.dislikes}

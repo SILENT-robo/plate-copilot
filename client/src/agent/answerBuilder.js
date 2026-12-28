@@ -2,7 +2,7 @@ import { getDishAllergenInfo, matchesUserDislike } from "../lib/allergens.js";
 import { getLogicalDayKey, getMealLabel } from "../lib/dayBoundary.js";
 import { isDishAllowedForDiet } from "../lib/dietFilter.js";
 import { formatDishName, formatItemDisplayName, formatNumberUnit } from "../lib/dishFormat.js";
-import { calculateMealTotals, formatNumber } from "../lib/nutrition.js";
+import { calculateMealTotals, computeRemainingTarget, formatNumber } from "../lib/nutrition.js";
 import { formatNaturalPortion, round1 } from "../lib/portions.js";
 import { formatWaterTotal, getWaterForDay } from "../lib/water.js";
 import { computeWeeklySummary } from "../lib/weeklySummary.js";
@@ -246,8 +246,8 @@ export function buildCodeAnswer(action, appContext = {}) {
       };
     }
 
-    const leftKcal = Math.max(0, Math.round(targets.kcal - eatenTotals.kcal));
-    const leftProtein = Math.max(0, Math.round((targets.protein || 0) - eatenTotals.protein));
+    const leftKcal = computeRemainingTarget(targets.kcal, eatenTotals.kcal);
+    const leftProtein = computeRemainingTarget(targets.protein || 0, eatenTotals.protein);
     const sections = [];
 
     const upcomingSlot = ["breakfast", "lunch", "snacks", "dinner"].find(

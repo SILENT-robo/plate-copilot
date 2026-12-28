@@ -15,6 +15,15 @@ import {
 import { detectLocalSafetyRefusal, resolveCantDoTemplate } from "../agent/cantDoTemplates.js";
 import { interceptPrivateCommand } from "../agent/privacyGuard.js";
 import { computeBmiStatus, MIN_DAILY_KCAL } from "../lib/targets.js";
+import {
+  applyHowMadeChoice,
+  applyWhichDishChoice,
+  matchReplyToOpenQuestion,
+  recordPhotoNameCorrection,
+  recordPrepAnswer,
+  selectOpenQuestionsForMeal
+} from "../lib/dishFollowUp.js";
+import { applyProductToItem } from "../lib/brandFollowUp.js";
 import { detectMealType, dishMatchesNeedle, formatCleanPortion } from "../lib/commandRouter.js";
 import { getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
 import { formatDishName } from "../lib/dishFormat.js";
@@ -515,6 +524,68 @@ export async function submitAgentCommand({
     return { action: "show", flow, sentToServer: false };
   }
 
+  // Point 5: If an active draft has an open question and the bar input directly answers it
+  // (e.g. "with ghee", "it's rajma"), answer it immediately in code without calling the model!
+  const latestDraft = stateRef?.current?.mealDraft || appState?.mealDraft || null;
+  if (latestDraft && latestDraft.dayKey === todayKey && Array.isArray(latestDraft.items) && latestDraft.items.length > 0) {
+    const latestState = stateRef?.current || appState || {};
+    const draftMenuDay = findMenuDayForDate(latestState.menu, latestDraft.dayKey);
+    const draftMenuDishes = draftMenuDay
+      ? MEAL_TYPES.flatMap((slot) =>
+          (draftMenuDay.meals?.[slot] || []).map((entry) =>
+            typeof entry === "string" ? entry : entry?.dish || ""
+          )
+        ).filter(Boolean)
+      : [];
+    const openQs = selectOpenQuestionsForMeal(latestDraft.items, {
+      source: latestDraft.source || "photo",
+      menuDishes: draftMenuDishes,
+      dishMemory: latestState.dishMemory,
+      allergies: latestState.preferences?.allergies || [],
+      rememberedProducts: latestState.rememberedProducts || []
+    });
+    const matchedReply = matchReplyToOpenQuestion(clean, openQs);
+    if (matchedReply) {
+      const targetItem = latestDraft.items[matchedReply.itemIndex];
+      let nextItem = targetItem;
+      let nextMemory = latestState.dishMemory || { prep: {}, photoNames: {} };
+      let statusLabel = "";
+      if (matchedReply.questionKind === "how_made" && matchedReply.choice) {
+        nextItem = applyHowMadeChoice(targetItem, matchedReply.choice, matchedReply.groupId);
+        nextMemory = recordPrepAnswer(nextMemory, matchedReply.groupId, matchedReply.choice.id, matchedReply.choice.label);
+        statusLabel = `${nextItem.item}`;
+      } else if (matchedReply.questionKind === "which_dish" && matchedReply.choice) {
+        nextItem = applyWhichDishChoice(targetItem, matchedReply.choice);
+        nextMemory = recordPhotoNameCorrection(nextMemory, targetItem.item || targetItem.dish || "", nextItem.item);
+        statusLabel = `${nextItem.item}`;
+      } else if (matchedReply.questionKind === "which_brand" && matchedReply.choice) {
+        nextItem = applyProductToItem(targetItem, matchedReply.choice);
+        statusLabel = `${nextItem.item}`;
+      }
+      const nextItems = latestDraft.items.map((it, idx) => (idx === matchedReply.itemIndex ? nextItem : it));
+      if (typeof handlers?.open_draft_check === "function") {
+        await handlers.open_draft_check({
+          type: "log_meal",
+          args: { mealType: latestDraft.mealType, day: latestDraft.dayKey, items: nextItems },
+          nutrition: { items: nextItems }
+        });
+      }
+      onSetAgentFlow?.(null);
+      onDismiss?.();
+      return {
+        action: "answered_open_question",
+        sentToServer: false,
+        answeredQuestion: {
+          ...matchedReply,
+          nextItem,
+          nextItems,
+          memoryUpdate: nextMemory,
+          statusLabel
+        }
+      };
+    }
+  }
+
   const loopRes = await runAgentLoop({
     text: clean,
     hints,
@@ -708,6 +779,11 @@ export async function applyDraftCommand({
   draftMealType = "dinner",
   draftItems = [],
   draftDayKey = "",
+  draftSource = "photo",
+  menuDishes = [],
+  dishMemory = null,
+  allergies = [],
+  rememberedProducts = [],
   appState = {},
   context = null,
   memory = null,
@@ -720,6 +796,48 @@ export async function applyDraftCommand({
   const clean = String(text || "").trim();
   if (!clean) {
     return { ok: false, nextMealType: draftMealType, nextItems: draftItems, statusMessage: "" };
+  }
+
+  // Point 5: Answer active open follow-up question directly in code (e.g. "with ghee", "it's rajma", "fried")
+  const openQuestions = selectOpenQuestionsForMeal(draftItems, {
+    source: draftSource,
+    menuDishes,
+    dishMemory: dishMemory || appState?.dishMemory,
+    allergies: allergies.length > 0 ? allergies : appState?.preferences?.allergies || [],
+    rememberedProducts: rememberedProducts.length > 0 ? rememberedProducts : appState?.rememberedProducts || []
+  });
+  const matchedReply = matchReplyToOpenQuestion(clean, openQuestions);
+  if (matchedReply) {
+    const targetItem = draftItems[matchedReply.itemIndex];
+    if (targetItem) {
+      let nextItem = targetItem;
+      let memoryUpdate = dishMemory || appState?.dishMemory || { prep: {}, photoNames: {} };
+      let msg = "";
+      if (matchedReply.questionKind === "how_made" && matchedReply.choice) {
+        nextItem = applyHowMadeChoice(targetItem, matchedReply.choice, matchedReply.groupId);
+        memoryUpdate = recordPrepAnswer(memoryUpdate, matchedReply.groupId, matchedReply.choice.id, matchedReply.choice.label);
+        msg = `Updated to ${nextItem.item}.`;
+      } else if (matchedReply.questionKind === "which_dish" && matchedReply.choice) {
+        nextItem = applyWhichDishChoice(targetItem, matchedReply.choice);
+        memoryUpdate = recordPhotoNameCorrection(memoryUpdate, targetItem.item || targetItem.dish || "", nextItem.item);
+        msg = `Updated to ${nextItem.item}.`;
+      } else if (matchedReply.questionKind === "which_brand" && matchedReply.choice) {
+        nextItem = applyProductToItem(targetItem, matchedReply.choice);
+        msg = `Updated to ${nextItem.item}.`;
+      }
+      const nextItems = draftItems.map((it, idx) => (idx === matchedReply.itemIndex ? nextItem : it));
+      return {
+        ok: true,
+        nextMealType: draftMealType,
+        nextItems,
+        statusMessage: msg,
+        answeredQuestion: {
+          ...matchedReply,
+          nextItem,
+          memoryUpdate
+        }
+      };
+    }
   }
 
   const lower = clean.toLowerCase();

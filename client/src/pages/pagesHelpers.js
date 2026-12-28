@@ -65,6 +65,15 @@ export function formatMenuRowValue(menu) {
 }
 
 /**
+ * Format "Canteen prices" row value for MoreScreen (e.g. "4 items" or "Not added").
+ */
+export function formatCanteenRowValue(canteen) {
+  const items = Array.isArray(canteen?.items) ? canteen.items : [];
+  if (items.length === 0) return "Not added";
+  return `${items.length} ${items.length === 1 ? "item" : "items"}`;
+}
+
+/**
  * Format "You and your targets" row value for MoreScreen (e.g. "2,680\u00A0kcal" or "Not set").
  */
 export function formatTargetsRowValue(targetsOrResult) {

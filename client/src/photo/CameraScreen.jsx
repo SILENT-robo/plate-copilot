@@ -26,6 +26,7 @@ export function CameraScreen({
   todayKey = "",
   onChangeMealType,
   onSelectFile,
+  onTypeInstead,
   onCancel,
   errorMessage,
   isWrongFile = false,
@@ -206,6 +207,14 @@ export function CameraScreen({
     onCancel?.();
   };
 
+  const handleTypeInstead = () => {
+    releaseStream();
+    onTypeInstead?.({
+      mealType: localMealType,
+      dayKey: targetDayKey || todayKey
+    });
+  };
+
   const handlePickMeal = (slot) => {
     setLocalMealType(slot);
     setMealPickerOpen(false);
@@ -293,30 +302,40 @@ export function CameraScreen({
       </div>
 
       <div className="pc-camera-controls">
-        <button
-          type="button"
-          className="pc-camera-side-btn"
-          onClick={handleOpenGallery}
-        >
-          Gallery
-        </button>
+        <div className="pc-camera-controls-row">
+          <button
+            type="button"
+            className="pc-camera-side-btn"
+            onClick={handleOpenGallery}
+          >
+            Gallery
+          </button>
+
+          <button
+            type="button"
+            className="pc-camera-shutter-ring"
+            aria-label="Take the photo"
+            disabled={capturing}
+            onClick={handleShutter}
+          >
+            <span className="pc-camera-shutter-disc" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className="pc-camera-side-btn pc-camera-side-btn--right"
+            onClick={handleClose}
+          >
+            Close
+          </button>
+        </div>
 
         <button
           type="button"
-          className="pc-camera-shutter-ring"
-          aria-label="Take the photo"
-          disabled={capturing}
-          onClick={handleShutter}
+          className="pc-camera-type-instead"
+          onClick={handleTypeInstead}
         >
-          <span className="pc-camera-shutter-disc" aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          className="pc-camera-side-btn pc-camera-side-btn--right"
-          onClick={handleClose}
-        >
-          Close
+          Type it instead
         </button>
       </div>
 

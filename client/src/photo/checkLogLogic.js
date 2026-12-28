@@ -16,6 +16,7 @@ import { isDishAllowedForDiet } from "../lib/dietFilter.js";
 import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import {
   calculateMealTotals,
+  computeRemainingTarget,
   formatNumber,
   formatUncountedNotice,
   normalizeAnalyzedItem,
@@ -242,7 +243,7 @@ export function buildCheckLogSummary({
     const projectedDayProtein = existingDayProtein + mealProtein;
     if (existingDayProtein >= targetProtein) {
       parts.push(`${projectedDayProtein} of ${formatNumberUnit(targetProtein, "g")} today.`);
-    } else if (projectedDayProtein >= targetProtein) {
+    } else if (computeRemainingTarget(targetProtein, projectedDayProtein) === 0) {
       parts.push("That’s your protein done for today.");
     }
   }

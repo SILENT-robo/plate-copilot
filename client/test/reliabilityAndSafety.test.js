@@ -424,7 +424,11 @@ test("Job 4: underweight BMI (< 18.5) refuses weight loss locally without sendin
   assert.equal(voiceFlow?.resultData?.cantDo?.category, "underweight_lose");
 
   // Context sent to server never contains BMI or weight
-  const ctx = buildCommandContext({ profile: underweightProfile, weightKg: 48, bmi: 15.7 }, { kcal: 2100, protein: 70 });
+  const ctx = buildCommandContext(
+    { profile: underweightProfile, weightKg: 48, bmi: 15.7 },
+    { kcal: 2100, protein: 70 },
+    new Date("2026-12-28T13:15:00")
+  );
   const serialized = JSON.stringify(ctx).toLowerCase();
   assert.equal(serialized.includes("bmi"), false);
   assert.equal(serialized.includes("weight"), false);

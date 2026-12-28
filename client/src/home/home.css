@@ -94,8 +94,18 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   min-height: 44px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pc-home-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .pc-home-topbar-right {
@@ -106,7 +116,8 @@
   min-width: 0;
 }
 
-.pc-home-progress-btn {
+.pc-home-progress-btn,
+.pc-home-day-toggle-btn {
   appearance: none;
   border: 0;
   background: transparent;
@@ -125,6 +136,16 @@
   flex: none;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
+}
+
+.pc-home-day-toggle-btn {
+  color: var(--muted, #5A655F);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.pc-home-day-toggle-btn:active {
+  color: var(--ink, #17201C);
 }
 
 .pc-home-progress-short {
@@ -771,16 +792,30 @@
   }
 
   .pc-home-date-btn {
-    font-size: 15px;
+    font-size: 14px;
+  }
+
+  .pc-home-day-toggle-btn {
+    font-size: 13px;
+    padding: 0;
   }
 
   .pc-home-progress-btn {
-    font-size: 14px;
+    font-size: 13px;
+    padding: 0;
+  }
+
+  .pc-home-topbar-left {
+    gap: 5px;
+  }
+
+  .pc-home-topbar-right {
+    gap: 2px;
   }
 }
 
-/* Narrow width label swap so header never wraps or overlaps at 320px */
-@media (max-width: 350px) {
+/* Narrow width label swap so Date + Tomorrow + Progress + menu fit on one line without wrapping */
+@media (max-width: 415px) {
   .pc-home-progress-full {
     display: none;
   }

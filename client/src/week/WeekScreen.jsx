@@ -342,14 +342,16 @@ export function WeekScreen({
             </div>
           </div>
         </section>
+        <div className="pc-progress-report-action">
+          <ButtonRow>
+            <Button variant="primary" onClick={onOpenReport}>
+              Report card
+            </Button>
+          </ButtonRow>
+        </div>
       </div>
 
       <footer className="pc-footer pc-progress-footer">
-        <ButtonRow>
-          <Button variant="primary" onClick={onOpenReport}>
-            Report card
-          </Button>
-        </ButtonRow>
         {commandBar}
         {!commandBar && <Disclaimer />}
       </footer>

@@ -380,6 +380,27 @@ function sanitizeRecentOutsideFoods(list) {
   return clean;
 }
 
+function sanitizeDishMemory(dm) {
+  const out = { prep: {}, photoNames: {} };
+  if (!isPlainObject(dm)) return out;
+  const copy = (src, dest, keyField, limit, hasLabel) => {
+    if (!isPlainObject(src)) return;
+    for (const [k, v] of Object.entries(src).slice(0, limit)) {
+      const val = isPlainObject(v) && typeof v[keyField] === "string" ? v[keyField].trim().slice(0, limit) : "";
+      if (!val || containsForbiddenUri(val)) continue;
+      dest[k.slice(0, limit)] = {
+        [keyField]: val,
+        ...(hasLabel ? { label: typeof v.label === "string" ? v.label.trim().slice(0, 60) : "" } : {}),
+        count: Number.isFinite(v.count) && v.count >= 1 ? Math.min(20, Math.round(v.count)) : 1,
+        lastUsedAt: Number.isFinite(v.lastUsedAt) ? v.lastUsedAt : Date.now()
+      };
+    }
+  };
+  copy(dm.prep, out.prep, "choiceId", 40, true);
+  copy(dm.photoNames, out.photoNames, "chosenName", 80, false);
+  return out;
+}
+
 export function createDefaultState(deviceId) {
   return {
     version: STORAGE_VERSION,
@@ -396,6 +417,7 @@ export function createDefaultState(deviceId) {
     favourites: [],
     rememberedProducts: [],
     recentOutsideFoods: [],
+    dishMemory: { prep: {}, photoNames: {} },
     mealDraft: null,
     meals: []
   };
@@ -419,6 +441,7 @@ export function sanitizeStateForStorage(state) {
     favourites: sanitizeFavourites(safe.favourites),
     rememberedProducts: sanitizeRememberedProducts(safe.rememberedProducts),
     recentOutsideFoods: sanitizeRecentOutsideFoods(safe.recentOutsideFoods),
+    dishMemory: sanitizeDishMemory(safe.dishMemory),
     mealDraft: sanitizeMealDraft(safe.mealDraft),
     meals
   };

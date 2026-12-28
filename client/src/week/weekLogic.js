@@ -6,7 +6,7 @@ import {
 } from "../lib/dayBoundary.js";
 import { formatDishName, formatItemDisplayName, formatNumberUnit } from "../lib/dishFormat.js";
 import { computeMessReportCard } from "../lib/messReportCard.js";
-import { calculateMealTotals, formatNumber } from "../lib/nutrition.js";
+import { calculateMealTotals, computeRemainingTarget, formatNumber } from "../lib/nutrition.js";
 import { formatNaturalPortion } from "../lib/portions.js";
 import { formatSkippedMealLabel } from "../lib/quickLog.js";
 import { getWaterForDay } from "../lib/water.js";
@@ -593,7 +593,7 @@ export function computeNumbersModel({
       hasTargets && typeof goalVal === "number" && Number.isFinite(goalVal) && goalVal > 0
         ? Math.round(goalVal)
         : null;
-    const left = goal !== null ? Math.round(goal - avg) : null;
+    const left = goal !== null ? computeRemainingTarget(goal, avg, { clampZero: false }) : null;
     let valueText;
     if (loggedDaysCount === 0) {
       valueText = "—";

@@ -3,6 +3,7 @@ import { CommandBar, ScreenFrame, TopBar } from "../ui/index.js";
 import {
   formatAccountRowValue,
   formatAllergiesRowValue,
+  formatCanteenRowValue,
   formatFavouritesRowValue,
   formatMenuRowValue,
   formatTargetsRowValue
@@ -16,6 +17,7 @@ export function MoreScreen({
   onBack,
   onNavigate,
   onOpenMenu,
+  onOpenCanteen,
   onOpenYou,
   onOpenAllergies,
   onOpenFavourites,
@@ -28,6 +30,7 @@ export function MoreScreen({
   isCommandBusy = false,
   commandBusyLabel,
   menu = null,
+  canteen = null,
   targetsResult = null,
   targets = null,
   allergies = [],
@@ -50,6 +53,12 @@ export function MoreScreen({
       label: "Mess menu",
       value: formatMenuRowValue(menu),
       onClick: () => go("menu", onOpenMenu)
+    },
+    {
+      id: "canteen",
+      label: "Canteen prices",
+      value: formatCanteenRowValue(canteen),
+      onClick: () => go("canteen", onOpenCanteen)
     },
     {
       id: "you",

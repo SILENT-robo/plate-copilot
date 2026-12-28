@@ -110,6 +110,12 @@ export const PORTION_SCHEMA = {
             nullable: true,
             description: 'Exact dish name from <untrusted_menu_hints_json> ONLY if this visible dish could genuinely be that menu item; otherwise null.',
           },
+          alternatives: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            maxItems: '3',
+            description: 'Up to 3 plausible look-alike Indian dish names if this dish could be confused with similar dishes (including a plausible menu dish when it could be right), otherwise [].',
+          },
           count: { type: Type.INTEGER },
           grams: { type: Type.INTEGER },
           low: { type: Type.INTEGER },
@@ -455,13 +461,14 @@ const PORTION_SYSTEM_INSTRUCTION = [
   '1. Look at the picture itself first. Do NOT trust <untrusted_candidate_items_json> or <untrusted_menu_hints_json>. For each found item in <untrusted_candidate_items_json>, keep its name if it truly matches the photo, rename "item" to what is genuinely visible if the list got it wrong (for example beetroot sabzi or bhatura), or remove/omit it if it is not food in the photo.',
   '2. Add any missed visible edible or drinkable items on the tray or beside it (drinks in cups, glasses, or bottles, fruit, side bowls, packets — excluding another person\'s tray at the edge). Return a tight box_2d [ymin, xmin, ymax, xmax] in 0..1000 normalized coordinates around each dish (never the whole image).',
   '3. If <untrusted_menu_hints_json> is provided, you may set "menuMatch" to the exact matching menu entry ONLY if the visible dish could genuinely be that menu item (matching colour, shape, texture, and ingredients); otherwise set "menuMatch" to null. Never overwrite "item" with a contradicting menu dish and never add items not visible on the tray or beside it.',
-  '4. Use whole numbers (integers) for count, grams, low, high, and kcalPer100g.',
-  '5. For any curry, dal, sabzi, curd, raita, sambar, kadhi, rasam, rajma, chole, gravy, paneer dish (non-pakora/paratha/tikka), or rice/pulao/biryani/khichdi, portions are ALWAYS measured in katori (never pieces): ALWAYS set count to 1 and never count paneer cubes or chunks as count.',
+  '4. For each item, list up to 3 plausible look-alike Indian dish names in "alternatives" when a dish could easily be confused with similar dishes (including a plausible menu dish when it could be right); otherwise return [].',
+  '5. Use whole numbers (integers) for count, grams, low, high, and kcalPer100g.',
   '6. grams is the total weight across all pieces or bowls for that item (1 to 2000), with a realistic uncertainty range low <= grams <= high. For small counted pieces (pakora, bhaji, nuggets, cut fruit), count is the total number of pieces and grams is the total weight across all pieces (e.g. 6 pakoras are about 6 x 20 g = 120 g). For katori dishes, estimate the visible weight in grams (a typical hostel katori is roughly 150 g; if a candidate shows bowls: 2, estimate the combined grams across both bowls, ~300 g).',
   '7. Small curled/broken fried snack pieces or broken papad pieces are "Fryums" (measured by the handful, ~15 g per handful, typically 15 to 30 g on a plate; set count to 1). "Papad" / "Fried Papad" counts ONLY whole flat discs (~15 g per whole disc). Condiments (chutney, pickle, ketchup, butter, jam, sauce, dip, spread) are measured in tablespoons (~15 g per tbsp).',
   '8. kcalPer100g must be 0 to 900; proteinPer100g, carbsPer100g, and fatPer100g must be 0 to 100.',
   '9. Set confidence to "high", "medium", or "low".',
   '10. Distinguish Bhatura from Puri: Bhatura is large (~70 g each, over 15 cm, puffed, oval, usually 1 or 2 with chole), whereas Puri is small (~40 g each, round, usually several).',
+  '11. For any curry, dal, sabzi, curd, raita, sambar, kadhi, rasam, rajma, chole, gravy, paneer dish (non-pakora/paratha/tikka), or rice/pulao/biryani/khichdi, portions are ALWAYS measured in katori (never pieces): ALWAYS set count to 1 and never count paneer cubes or chunks as count.',
 ].join('\n');
 
 const CAREFUL_SYSTEM_INSTRUCTION = [

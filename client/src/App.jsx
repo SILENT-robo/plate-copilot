@@ -8,13 +8,6 @@ import {
   resolveAgentNavigation
 } from "./app/navigation.js";
 import { enforcePlanLimits } from "./home/homeLogic.js";
-import {
-  deleteAccountState,
-  fetchAccountState,
-  fetchMe,
-  logoutAccount,
-  saveAccountState
-} from "./lib/accountClient.js";
 import { normalizeAllergies, normalizeDislikes } from "./lib/allergens.js";
 import { importWithReload, isChunkLoadError, lazyWithReload } from "./lib/chunkReload.js";
 import { formatUserErrorMessage } from "./lib/errorMessages.js";
@@ -34,15 +27,15 @@ import {
 import { prefetchWhenIdle } from "./lib/idlePrefetch.js";
 import {
   calculateMealTotals,
+  computeRemainingTarget,
   normalizeAnalyzedItem
 } from "./lib/nutrition.js";
 import { computeDishNutrition } from "./lib/portions.js";
 import { splitPlanMealAndExtras } from "./lib/planSplit.js";
 import {
   findMenuDayForDate,
-  generateDayPlan,
   getMenuDishNames
-} from "./lib/planClient.js";
+} from "./lib/menuDay.js";
 import {
   buildAteAsPlannedMeal,
   buildMealFromFavourite,
@@ -99,6 +92,17 @@ function loadAgentRuntime() {
     });
   }
   return agentRuntimePromise;
+}
+
+let accountClientPromise = null;
+function loadAccountClient() {
+  if (!accountClientPromise) {
+    accountClientPromise = importWithReload(() => import("./lib/accountClient.js")).catch((err) => {
+      accountClientPromise = null;
+      throw err;
+    });
+  }
+  return accountClientPromise;
 }
 
 function computeEffectiveTodayTargets(latestState) {
@@ -456,6 +460,7 @@ export function App() {
   const runCloudSync = useCallback(async (stateToSync) => {
     setSyncStatus("syncing");
     try {
+      const { saveAccountState } = await loadAccountClient();
       const result = await saveAccountState(stateToSync);
       setLastSyncedAt(result?.updatedAt || Date.now());
       setSyncStatus("synced");
@@ -466,6 +471,7 @@ export function App() {
 
   const hydrateFromCloud = useCallback(async () => {
     try {
+      const { fetchAccountState } = await loadAccountClient();
       const cloud = await fetchAccountState();
       if (cloud?.state && typeof cloud.state === "object") {
         const {
@@ -540,7 +546,8 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    fetchMe()
+    loadAccountClient()
+      .then(({ fetchMe }) => fetchMe())
       .then((res) => {
         if (!active || !res?.user) return;
         setAccountUser(res.user);
@@ -564,7 +571,10 @@ export function App() {
   };
 
   const handleLogout = async () => {
-    try { await logoutAccount(); } catch {}
+    try {
+      const { logoutAccount } = await loadAccountClient();
+      await logoutAccount();
+    } catch {}
     if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
     setAccountUser(null);
     setSyncStatus("idle");
@@ -617,6 +627,7 @@ export function App() {
       setError("");
       let savedPlan = null;
       try {
+        const { generateDayPlan } = await importWithReload(() => import("./lib/planClient.js"));
         const rawPlan = await generateDayPlan({
           dateKey,
           targets: {
@@ -1292,6 +1303,7 @@ export function App() {
     revokePhotoFlowUrl();
     if (options?.deleteBackup && accountUser) {
       try {
+        const { deleteAccountState } = await loadAccountClient();
         await deleteAccountState();
       } catch (err) {
         setStorageNotice(
@@ -1345,7 +1357,7 @@ export function App() {
       if (!activeTargets?.valid || !latest.menu) return null;
       const mealsNow = getMealsForLogicalDay(latest.meals, todayKey);
       const dayMealsForCalc = mealsNow.some((m) => m.id === meal.id) ? mealsNow : [meal, ...mealsNow];
-      const proteinGap = Math.max(0, activeTargets.protein - calculateMealTotals(dayMealsForCalc.flatMap((m) => m.items || [])).protein);
+      const proteinGap = computeRemainingTarget(activeTargets.protein, calculateMealTotals(dayMealsForCalc.flatMap((m) => m.items || [])).protein);
       if (proteinGap < 5) return null;
       const nb = computeNextBestBiteFn({
         meal, dayMeals: dayMealsForCalc, menu: latest.menu,
@@ -1389,7 +1401,7 @@ export function App() {
         }
         const mealsNow = getMealsForLogicalDay(latest.meals, todayKey);
         const allMeals = mealsNow.some((m) => m.id === loggedMeal.id) ? mealsNow : [loggedMeal, ...mealsNow];
-        const proteinGap = Math.max(0, activeTargets.protein - calculateMealTotals(allMeals.flatMap((m) => m.items || [])).protein);
+        const proteinGap = computeRemainingTarget(activeTargets.protein, calculateMealTotals(allMeals.flatMap((m) => m.items || [])).protein);
         const bite = buildNextBiteForMeal(loggedMeal, computeNextBestBite);
         if (bite && proteinGap >= 5) {
           setActiveAddBite({
@@ -1543,9 +1555,11 @@ export function App() {
   );
 
   const handleOpenMealDraft = useCallback(
-    ({ mealType, dayKey, source = "text", items = [] }) => {
-      const resolvedMealType = mealType || activeMealType || getDefaultMealType(new Date());
-      const resolvedDayKey = dayKey || todayKey;
+    ({ mealType, dayKey, returnToDayKey, source = "text", items = [] }) => {
+      const activeFlow = agentFlowRef.current;
+      const resolvedMealType = mealType || activeFlow?.targetMealType || activeMealType || getDefaultMealType(new Date());
+      const resolvedDayKey = dayKey || activeFlow?.targetDayKey || todayKey;
+      const resolvedReturnDay = returnToDayKey || activeFlow?.returnToDayKey || null;
       const draft = {
         id: generateUuidV4(),
         mealType: resolvedMealType,
@@ -1564,6 +1578,8 @@ export function App() {
         source,
         mealType: resolvedMealType,
         dayKey: resolvedDayKey,
+        targetDayKey: resolvedDayKey,
+        returnToDayKey: resolvedReturnDay,
         draftId: draft.id,
         photoUrl: "",
         foundItems: [],
@@ -1997,14 +2013,33 @@ export function App() {
     [getAgentRuntime, buildAgentHandlers, buildAnswerContextForState, todayKey, tomorrowKey, activeMealType, handleGenerateTodayPlan, handleGenerateTomorrowPlan, storeBatchUndo]
   );
 
-  const handleOpenAsk = useCallback((initialText = "") => {
+  const handleRecordDishMemory = useCallback(
+    (nextMemory) => {
+      if (!nextMemory || typeof nextMemory !== "object") return;
+      persistState((prev) => ({
+        ...prev,
+        dishMemory: nextMemory
+      }));
+    },
+    [persistState]
+  );
+
+  const handleOpenAsk = useCallback((initialText = "", extra = {}) => {
     audioRecorderRef.current?.cancel?.();
     setPhotoFlow(null);
     setCommandError("");
     setWorkingSteps([]);
     pushHistoryState("ask");
     loadAgentRuntime().catch(() => {});
-    setAgentFlow({ mode: "ask", initialText: String(initialText || ""), transcript: "", resultData: null });
+    setAgentFlow({
+      mode: "ask",
+      initialText: String(initialText || ""),
+      transcript: "",
+      resultData: null,
+      targetMealType: extra?.mealType || null,
+      targetDayKey: extra?.dayKey || null,
+      returnToDayKey: extra?.returnToDayKey || null
+    });
   }, []);
 
   const handleSubmitAgentText = useCallback(
@@ -2018,17 +2053,20 @@ export function App() {
       setIsCommandBusy(true); setCommandError(""); setWorkingSteps([]);
       try {
         const latest = stateRef.current;
+        const activeFlow = agentFlowRef.current;
+        const effectiveMealSlot = activeFlow?.targetMealType || activeMealType;
+        const effectiveDayKey = activeFlow?.targetDayKey || selectedDayKey;
         const context = rt.buildCommandContextForState({
           latestState: latest,
           todayKey,
-          activeMealType,
+          activeMealType: effectiveMealSlot,
           currentPage,
-          selectedDayKey,
+          selectedDayKey: effectiveDayKey,
           hasDraft: Boolean(getActiveMealDraft(latest, todayKey)),
           draftMealType: getActiveMealDraft(latest, todayKey)?.mealType || ""
         });
-        const hints = getMenuDishNames(latest.menu, todayKey, activeMealType);
-        await rt.submitAgentCommand({
+        const hints = getMenuDishNames(latest.menu, effectiveDayKey || todayKey, effectiveMealSlot);
+        const submitRes = await rt.submitAgentCommand({
           text: clean,
           hints,
           context,
@@ -2046,7 +2084,7 @@ export function App() {
           stateRef,
           todayKey,
           tomorrowKey,
-          activeMealType,
+          activeMealType: effectiveMealSlot,
           handlers: buildAgentHandlers(rt),
           lock: agentLockRef.current,
           buildAnswerContext: buildAnswerContextForState,
@@ -2056,6 +2094,9 @@ export function App() {
           onSetBusy: setIsCommandBusy,
           onSetAgentFlow: setAgentFlow
         });
+        if (submitRes?.answeredQuestion?.memoryUpdate) {
+          handleRecordDishMemory(submitRes.answeredQuestion.memoryUpdate);
+        }
       } catch (err) {
         if (err?.name !== "AbortError") {
           setAgentFlow({ mode: "ask", initialText: clean, transcript: clean, resultData: { error: formatUserErrorMessage(err, "Something went slow. Tapping still works.", { isOffline }) } });
@@ -2198,11 +2239,16 @@ export function App() {
           draftMealType: draftSlot || pf.mealType || activeMealType,
           draftItems: Array.isArray(draftItemsNow) ? draftItemsNow : pf.items || [],
           draftDayKey,
+          draftSource: pf.source || "photo",
+          menuDishes: getMealMenuDishesForSlot(findMenuDayForDate(latest.menu, draftDayKey), draftSlot || pf.mealType || activeMealType),
           appState: latest,
           context,
           memory: conversationMemoryRef.current,
           deviceId: latest.deviceId
         });
+        if (res.answeredQuestion?.memoryUpdate) {
+          handleRecordDishMemory(res.answeredQuestion.memoryUpdate);
+        }
         if (res.discarded) {
           setCheckCommandNotice("");
           handleDiscardMealDraft();
@@ -2355,8 +2401,19 @@ export function App() {
         favourites={safeFavourites}
         rememberedProducts={appState.rememberedProducts || []}
         recentOutsideFoods={appState.recentOutsideFoods || []}
+        dishMemory={appState.dishMemory || { prep: {}, photoNames: {} }}
         onRememberProduct={handleRememberProduct}
         onRecordOutsideFood={handleRecordOutsideFood}
+        onRecordDishMemory={handleRecordDishMemory}
+        onTypeInstead={({ mealType: camMeal, dayKey: camDay }) => {
+          const returnDay = photoFlow.returnToDayKey || null;
+          closePhotoFlow();
+          handleOpenAsk("", {
+            mealType: camMeal || photoFlow.mealType || activeMealType,
+            dayKey: camDay || flowDayKey,
+            returnToDayKey: returnDay
+          });
+        }}
         onResolveProduct={async (params) => {
           const { resolveProduct } = await importWithReload(() => import("./lib/productsClient.js"));
           return resolveProduct({ ...params, deviceId: appState.deviceId });

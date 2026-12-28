@@ -1,7 +1,7 @@
 import { getLogicalDayKey, shiftDayKey } from "../lib/dayBoundary.js";
 import { formatNumberUnit } from "../lib/dishFormat.js";
 import { computeMessReportCard } from "../lib/messReportCard.js";
-import { calculateMealTotals, formatNumber } from "../lib/nutrition.js";
+import { calculateMealTotals, computeRemainingTarget, formatNumber } from "../lib/nutrition.js";
 import {
   DEFAULT_WATER_GOAL_ML,
   getWaterForDay,
@@ -205,6 +205,10 @@ export function buildProgressModel({
 
   const todayWaterMl = getWaterForDay(safeWater, todayKey);
   const todayWaterGoalMl = getWaterGoalForDay(safeWater, todayKey);
+  const todayRemaining = {
+    kcal: kcalTarget !== null ? computeRemainingTarget(kcalTarget, todayTotals.kcal) : 0,
+    protein: proteinTarget !== null ? computeRemainingTarget(proteinTarget, todayTotals.protein) : 0
+  };
 
   // ── This week section ──────────────────────────────────────
   const rawWeekBars = computeWeekBars(
@@ -268,6 +272,7 @@ export function buildProgressModel({
     today: {
       dayKey: todayKey,
       totals: todayTotals,
+      remaining: todayRemaining,
       kcalBar,
       proteinBar,
       slots: todaySlots,

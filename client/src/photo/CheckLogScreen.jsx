@@ -58,6 +58,15 @@ import {
   stepCheckLogItem
 } from "./checkLogLogic.js";
 import {
+  applyAutoRememberedPrepToItems,
+  applyHowMadeChoice,
+  applyWhichDishChoice,
+  recordPhotoNameCorrection,
+  recordPrepAnswer,
+  selectOpenQuestionsForMeal
+} from "../lib/dishFollowUp.js";
+import { ItemQuestionLine } from "./ItemQuestionLine.jsx";
+import {
   PHOTO_OBJECT_POSITION,
   formatMealTypeLabel,
   formatPhotoLabelText,
@@ -107,8 +116,10 @@ export function CheckLogScreen({
   rememberedProducts = [],
   recentOutsideFoods = [],
   productCandidatesByItem = null,
+  dishMemory = null,
   onRememberProduct,
   onRecordOutsideFood,
+  onRecordDishMemory,
   onResolveProduct,
   onPacketPhoto
 }) {
@@ -122,9 +133,13 @@ export function CheckLogScreen({
   const packetTargetIndexRef = useRef(null);
 
   const [draftMealType, setDraftMealType] = useState(mealType || "dinner");
-  const [draftItems, setDraftItems] = useState(() =>
-    Array.isArray(items) ? items.map(normalizePhotoItemForDisplay) : []
-  );
+  const [draftItems, setDraftItems] = useState(() => {
+    const initial = Array.isArray(items) ? items.map(normalizePhotoItemForDisplay) : [];
+    if (mode === "draft") {
+      return applyAutoRememberedPrepToItems(initial, dishMemory, allergies).items;
+    }
+    return initial;
+  });
   const [mealPickerOpen, setMealPickerOpen] = useState(false);
   const [renamingIndex, setRenamingIndex] = useState(null);
   const [renameQuery, setRenameQuery] = useState("");
@@ -171,7 +186,12 @@ export function CheckLogScreen({
       setJustSavedFav(false);
     }
     if (incoming !== lastEmittedItemsRef.current) {
-      setDraftItems(incoming.map(normalizePhotoItemForDisplay));
+      const normalized = incoming.map(normalizePhotoItemForDisplay);
+      setDraftItems(
+        mode === "draft"
+          ? applyAutoRememberedPrepToItems(normalized, dishMemory, allergies).items
+          : normalized
+      );
     }
     lastEmittedItemsRef.current = null;
   }, [items, resetScopeKey]);
@@ -393,11 +413,24 @@ export function CheckLogScreen({
     const current = draftItems[index];
     if (!current) return;
     pushEditHistory();
-    const updated = renameItemToCatalogEntry(current, catalogEntry);
+    const updatedBase = renameItemToCatalogEntry(current, catalogEntry);
+    const updated = {
+      ...updatedBase,
+      notSure: false,
+      dishQuestionResolved: true,
+      twoCallsDisagree: false,
+      menuDisagrees: false,
+      alternatives: []
+    };
     const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
     setDraftItems(nextItems);
     setRenamingIndex(null);
     setRenameQuery("");
+    if (source === "photo" || current.fromPhoto) {
+      onRecordDishMemory?.(
+        recordPhotoNameCorrection(dishMemory, current.item || current.dish || "", updated.item)
+      );
+    }
     emitDraftChange(draftMealType, nextItems, {
       type: "change",
       itemId: current.id || null,
@@ -410,15 +443,61 @@ export function CheckLogScreen({
     const current = draftItems[index];
     if (!current || !trimmed) return;
     pushEditHistory();
-    const updated = renameItemToCatalogEntry(current, { dish: trimmed, spec: findDishSpec(trimmed) });
+    const updatedBase = renameItemToCatalogEntry(current, { dish: trimmed, spec: findDishSpec(trimmed) });
+    const updated = {
+      ...updatedBase,
+      notSure: false,
+      dishQuestionResolved: true,
+      twoCallsDisagree: false,
+      menuDisagrees: false,
+      alternatives: []
+    };
     const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
     setDraftItems(nextItems);
     setRenamingIndex(null);
     setRenameQuery("");
+    if (source === "photo" || current.fromPhoto) {
+      onRecordDishMemory?.(
+        recordPhotoNameCorrection(dishMemory, current.item || current.dish || "", updated.item)
+      );
+    }
     emitDraftChange(draftMealType, nextItems, {
       type: "change",
       itemId: current.id || null,
       renamed: true
+    });
+  };
+
+  const handleChooseDishChoice = (index, choice) => {
+    const current = draftItems[index];
+    if (!current || !choice) return;
+    pushEditHistory();
+    const updated = normalizePhotoItemForDisplay(applyWhichDishChoice(current, choice));
+    const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
+    setDraftItems(nextItems);
+    setRenamingIndex(null);
+    setRenameQuery("");
+    onRecordDishMemory?.(
+      recordPhotoNameCorrection(dishMemory, current.item || current.dish || "", updated.item)
+    );
+    emitDraftChange(draftMealType, nextItems, {
+      type: "change",
+      itemId: current.id || null,
+      renamed: true
+    });
+  };
+
+  const handleChoosePrepChoice = (index, choice, groupId) => {
+    const current = draftItems[index];
+    if (!current || !choice) return;
+    pushEditHistory();
+    const updated = normalizePhotoItemForDisplay(applyHowMadeChoice(current, choice, groupId));
+    const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
+    setDraftItems(nextItems);
+    onRecordDishMemory?.(recordPrepAnswer(dishMemory, groupId, choice.id, choice.label));
+    emitDraftChange(draftMealType, nextItems, {
+      type: "change",
+      itemId: current.id || null
     });
   };
 
@@ -832,8 +911,42 @@ export function CheckLogScreen({
     }
   };
 
+  // Item 36: "+ Add an item" lists THIS meal's dishes first, never breakfast's for lunch/dinner
+  const activeMealDishes = useMemo(() => {
+    const fromMenuDay = getMealMenuDishesForSlot(menuDay, draftMealType, []);
+    if (fromMenuDay.length > 0) return fromMenuDay;
+    if (draftMealType === mealType && Array.isArray(currentMealMenuDishes) && currentMealMenuDishes.length > 0) {
+      return currentMealMenuDishes;
+    }
+    return menuDishes;
+  }, [menuDay, draftMealType, mealType, currentMealMenuDishes, menuDishes]);
+
+  // Calm follow-up selector: max 1 question per line, max 2 open questions per meal (largest kcal impact first)
+  const openQuestions = useMemo(
+    () =>
+      selectOpenQuestionsForMeal(draftItems, {
+        source,
+        menuDishes: activeMealDishes,
+        dishMemory,
+        allergies,
+        rememberedProducts,
+        productCandidatesByItem,
+        askedBrandKeys: askedBrandKeys
+      }),
+    [draftItems, source, activeMealDishes, dishMemory, allergies, rememberedProducts, productCandidatesByItem, askedBrandKeys]
+  );
+
   const handleSubmit = () => {
-    const cleanItems = sanitizeCheckLogItems(draftItems);
+    const rawClean = sanitizeCheckLogItems(draftItems);
+    const cleanItems = rawClean.map((it, i) => {
+      const q = openQuestions.get(i);
+      if (!q) return it;
+      return {
+        ...it,
+        notSure: true,
+        ...(q.kind === "how_made" ? { prepUnresolved: true, prepGroup: q.groupId } : {})
+      };
+    });
     if (mode === "draft" && cleanItems.length === 0) return;
     // Item 17: removing the last dish in edit mode cleanly deletes the meal with Undo
     if (mode === "edit" && cleanItems.length === 0) {
@@ -874,16 +987,6 @@ export function CheckLogScreen({
     Boolean(isFavouriteSaved) ||
     justSavedFav ||
     isFavouriteDuplicate(favourites, { mealType: draftMealType, items: draftItems });
-
-  // Item 36: "+ Add an item" lists THIS meal's dishes first, never breakfast's for lunch/dinner
-  const activeMealDishes = useMemo(() => {
-    const fromMenuDay = getMealMenuDishesForSlot(menuDay, draftMealType, []);
-    if (fromMenuDay.length > 0) return fromMenuDay;
-    if (draftMealType === mealType && Array.isArray(currentMealMenuDishes) && currentMealMenuDishes.length > 0) {
-      return currentMealMenuDishes;
-    }
-    return menuDishes;
-  }, [menuDay, draftMealType, mealType, currentMealMenuDishes, menuDishes]);
 
   const filterPrefs = useMemo(
     () => ({ allergies, dislikes, diet, menuDay }),
@@ -1104,28 +1207,11 @@ export function CheckLogScreen({
           {draftItems.map((item, idx) => {
             const displayName = formatItemDisplayName(item) || "Item";
             const portionText = formatCheckLogPortion(item);
-            const isLow = item.confidence === "low";
+            const isLow = item.confidence === "low" || item.notSure === true;
             const isRenaming = renamingIndex === idx;
             const rowKey = item.id || `${displayName}-${idx}`;
             const trustLabel = formatTrustSourceLabel(item.nutritionSource);
-            const itemCandidates =
-              (productCandidatesByItem &&
-                (productCandidatesByItem[item.id] || productCandidatesByItem[item.item])) ||
-              item.brandCandidates ||
-              [];
-            const askBrand = shouldAskWhichBrand(
-              item,
-              rememberedProducts,
-              itemCandidates,
-              askedBrandKeys
-            );
-            const brandOptions = askBrand
-              ? getBrandChoicesForFood(
-                  item.item || item.dish || item.name || "",
-                  rememberedProducts,
-                  itemCandidates
-                )
-              : null;
+            const activeQuestion = openQuestions.get(idx) || null;
             const packSizeOptions = getPackSizeChoices(item);
             const shouldShowProductAllergen =
               item.brandResolved ||
@@ -1151,7 +1237,7 @@ export function CheckLogScreen({
                   >
                     <span className="pc-check-row-text">
                       <span className="pc-check-row-name">
-                        {displayName}
+                        <span className="pc-check-row-name-tappable">{displayName}</span>
                         {isLow ? (
                           <>
                             {" "}
@@ -1192,78 +1278,26 @@ export function CheckLogScreen({
                   </div>
                 </div>
 
-                {askBrand && brandOptions ? (
-                  <div className="pc-check-which" role="group" aria-label={`Which ones for ${displayName}?`}>
-                    <div className="pc-check-which-line">
-                      <span className="pc-check-which-prompt">Which ones?</span>
-                      {brandOptions.choices.map((prod) => (
-                        <button
-                          key={prod.id || prod.displayName || prod.name}
-                          type="button"
-                          className="pc-check-which-btn"
-                          disabled={isResolvingBrand}
-                          onClick={() => handleChooseBrand(idx, prod)}
-                        >
-                          {prod.displayName || prod.name}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        className="pc-check-which-link"
-                        disabled={isResolvingBrand}
-                        onClick={() => {
-                          setTypingBrandIndex(isTypingBrand ? null : idx);
-                          setTypedBrandText("");
-                        }}
-                      >
-                        {BRAND_ACTION_LABELS.typeBrand}
-                      </button>
-                      <button
-                        type="button"
-                        className="pc-check-which-link"
-                        disabled={isResolvingBrand}
-                        onClick={() => triggerPacketPhotoPicker(idx)}
-                      >
-                        {BRAND_ACTION_LABELS.photoPacket}
-                      </button>
-                      <button
-                        type="button"
-                        className="pc-check-which-link"
-                        disabled={isResolvingBrand}
-                        onClick={() => handleDismissBrandQuestion(idx)}
-                      >
-                        {BRAND_ACTION_LABELS.notSure}
-                      </button>
-                    </div>
-
-                    {isTypingBrand ? (
-                      <div className="pc-check-which-type-row">
-                        <input
-                          type="text"
-                          className="pc-check-search-input"
-                          value={typedBrandText}
-                          onChange={(e) => setTypedBrandText(e.target.value)}
-                          placeholder="Type brand name"
-                          aria-label={`Type brand for ${displayName}`}
-                          autoFocus
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              handleSubmitTypedBrand(idx);
-                            }
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="pc-check-which-submit"
-                          disabled={isResolvingBrand || !typedBrandText.trim()}
-                          onClick={() => handleSubmitTypedBrand(idx)}
-                        >
-                          {isResolvingBrand ? "…" : "Use"}
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
+                {activeQuestion ? (
+                  <ItemQuestionLine
+                    question={activeQuestion}
+                    displayName={displayName}
+                    disabled={isResolvingBrand}
+                    isTypingBrand={isTypingBrand}
+                    typedBrandText={typedBrandText}
+                    onChooseDish={(choice) => handleChooseDishChoice(idx, choice)}
+                    onSomethingElse={() => handleToggleRename(idx)}
+                    onChoosePrep={(choice, groupId) => handleChoosePrepChoice(idx, choice, groupId)}
+                    onChooseBrand={(prod) => handleChooseBrand(idx, prod)}
+                    onToggleTypeBrand={() => {
+                      setTypingBrandIndex(isTypingBrand ? null : idx);
+                      setTypedBrandText("");
+                    }}
+                    onChangeTypedBrand={(val) => setTypedBrandText(val)}
+                    onSubmitTypedBrand={() => handleSubmitTypedBrand(idx)}
+                    onPhotoPacket={() => triggerPacketPhotoPicker(idx)}
+                    onDismissBrand={() => handleDismissBrandQuestion(idx)}
+                  />
                 ) : null}
 
                 {pendingBrandAllergen && pendingBrandAllergen.index === idx ? (

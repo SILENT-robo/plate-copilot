@@ -443,6 +443,64 @@ export function canUseMenuName({ foundName, menuMatch, appearance = '' } = {}) {
   return { allow: true, reason: 'vague_match' };
 }
 
+function mergeAlternativesList(itemName, existingAlts, extras = []) {
+  const seen = new Set();
+  const baseKey = cleanDishName(itemName);
+  if (baseKey) seen.add(baseKey);
+  const out = [];
+  for (const raw of [...(Array.isArray(existingAlts) ? existingAlts : []), ...extras]) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = cleanDishName(trimmed);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+function areDishNamesEquivalent(a, b) {
+  const ca = cleanDishName(a);
+  const cb = cleanDishName(b);
+  if (!ca || !cb) return false;
+  if (ca === cb) return true;
+  const pa = normalizeDishPhoneticKey(a);
+  const pb = normalizeDishPhoneticKey(b);
+  return Boolean(pa && pb && pa === pb);
+}
+
+const COMPATIBLE_MENU_KINDS = new Set(['dry_sabzi', 'gravy', 'sabzi_unspecified', 'dal']);
+
+function findSameKindMenuDisagreement(itemName, appearance, hints = [], alreadyMatchedNames = new Set()) {
+  if (!Array.isArray(hints) || hints.length === 0) return null;
+  const itemKind = classifyDishKind(itemName, appearance);
+  if (!COMPATIBLE_MENU_KINDS.has(itemKind)) return null;
+  for (const h of hints) {
+    if (typeof h !== 'string' || !h.trim()) continue;
+    const trimmed = h.trim();
+    const hKey = cleanDishName(trimmed);
+    if (!hKey || alreadyMatchedNames.has(hKey)) continue;
+    if (areDishNamesEquivalent(itemName, trimmed)) return null;
+    const hKind = classifyDishKind(trimmed);
+    if (!COMPATIBLE_MENU_KINDS.has(hKind)) continue;
+    const itemIngs = extractMainIngredients(itemName);
+    const hIngs = extractMainIngredients(trimmed);
+    let animalMismatch = false;
+    for (const animal of ANIMAL_PROTEIN_INGS) {
+      if (hIngs.has(animal) !== itemIngs.has(animal)) {
+        animalMismatch = true;
+        break;
+      }
+    }
+    if (animalMismatch) continue;
+    if (itemKind === 'dal' && hKind === 'dal') return trimmed;
+    if (itemKind !== 'dal' && hKind !== 'dal') return trimmed;
+  }
+  return null;
+}
+
 function stripMenuMatch(item) {
   if (!item || typeof item !== 'object' || !('menuMatch' in item)) {
     return item;
@@ -574,6 +632,14 @@ export function resolvePhotoItemNames({ findItems = [], portionItems = [], hints
     });
   };
 
+  const matchedHintKeys = new Set();
+  for (const p of portionItems) {
+    const direct = findHintEntry(p?.item);
+    if (direct) matchedHintKeys.add(cleanDishName(direct));
+    const proposed = findHintEntry(p?.menuMatch);
+    if (proposed) matchedHintKeys.add(cleanDishName(proposed));
+  }
+
   const resolvedPortion = portionItems.map((rawPortion, idx) => {
     const cleanPortion = stripMenuMatch(rawPortion);
     const proposedHint = findHintEntry(rawPortion?.menuMatch);
@@ -591,6 +657,15 @@ export function resolvePhotoItemNames({ findItems = [], portionItems = [], hints
     }
 
     if (findIdx === -1) {
+      const alignedFind =
+        portionItems.length === safeFind.length &&
+        safeFind[idx] &&
+        !areDishNamesEquivalent(safeFind[idx].item, cleanPortion.item)
+          ? safeFind[idx].item
+          : null;
+      const disagreeFields = alignedFind
+        ? { twoCallsDisagree: true, otherCallName: alignedFind }
+        : {};
       if (proposedHint) {
         const decision = canUseMenuName({
           foundName: cleanPortion.item,
@@ -598,8 +673,58 @@ export function resolvePhotoItemNames({ findItems = [], portionItems = [], hints
           appearance: cleanPortion.appearance || '',
         });
         if (decision.allow) {
-          return { ...cleanPortion, item: proposedHint };
+          const extras =
+            alignedFind && !areDishNamesEquivalent(alignedFind, proposedHint)
+              ? [alignedFind]
+              : [];
+          const mergedAlts = mergeAlternativesList(proposedHint, cleanPortion.alternatives, extras);
+          return {
+            ...cleanPortion,
+            item: proposedHint,
+            ...disagreeFields,
+            ...(mergedAlts.length > 0 ? { alternatives: mergedAlts } : {}),
+          };
         }
+        const mergedAlts = mergeAlternativesList(
+          cleanPortion.item,
+          cleanPortion.alternatives,
+          alignedFind ? [proposedHint, alignedFind] : [proposedHint]
+        );
+        return {
+          ...cleanPortion,
+          ...disagreeFields,
+          menuDisagrees: true,
+          menuCandidate: proposedHint,
+          ...(mergedAlts.length > 0 ? { alternatives: mergedAlts } : {}),
+        };
+      }
+      const sameKindHint = findSameKindMenuDisagreement(
+        cleanPortion.item,
+        cleanPortion.appearance || '',
+        hints,
+        matchedHintKeys
+      );
+      if (sameKindHint) {
+        const mergedAlts = mergeAlternativesList(
+          cleanPortion.item,
+          cleanPortion.alternatives,
+          alignedFind ? [alignedFind, sameKindHint] : [sameKindHint]
+        );
+        return {
+          ...cleanPortion,
+          ...disagreeFields,
+          menuDisagrees: true,
+          menuCandidate: sameKindHint,
+          ...(mergedAlts.length > 0 ? { alternatives: mergedAlts } : {}),
+        };
+      }
+      if (alignedFind) {
+        const mergedAlts = mergeAlternativesList(cleanPortion.item, cleanPortion.alternatives, [alignedFind]);
+        return {
+          ...cleanPortion,
+          ...disagreeFields,
+          ...(mergedAlts.length > 0 ? { alternatives: mergedAlts } : {}),
+        };
       }
       return cleanPortion;
     }
@@ -607,10 +732,22 @@ export function resolvePhotoItemNames({ findItems = [], portionItems = [], hints
     const foundEntry = safeFind[findIdx];
     const foundName = foundEntry.item;
     const appearance = cleanPortion.appearance || foundEntry.appearance || '';
+    const callsDisagree = !areDishNamesEquivalent(foundName, cleanPortion.item);
     const candidateMenuName = proposedHint || (renamedDirectly ? findHintEntry(cleanPortion.item) : null);
 
     if (!candidateMenuName) {
-      return cleanPortion;
+      const extras = callsDisagree ? [foundName] : [];
+      const sameKindHint = !findHintEntry(cleanPortion.item)
+        ? findSameKindMenuDisagreement(cleanPortion.item, appearance, hints, matchedHintKeys)
+        : null;
+      if (sameKindHint) extras.push(sameKindHint);
+      const mergedAlts = mergeAlternativesList(cleanPortion.item, cleanPortion.alternatives, extras);
+      return {
+        ...cleanPortion,
+        ...(callsDisagree ? { twoCallsDisagree: true, otherCallName: foundName } : {}),
+        ...(sameKindHint ? { menuDisagrees: true, menuCandidate: sameKindHint } : {}),
+        ...(mergedAlts.length > 0 ? { alternatives: mergedAlts } : {}),
+      };
     }
 
     // Allow Hydrogen to legitimately visually rename FIND's wrong guess even if
@@ -621,7 +758,13 @@ export function resolvePhotoItemNames({ findItems = [], portionItems = [], hints
       const renamedColours = extractColourFamilies(cleanPortion.item, cleanPortion.appearance);
       if (foundColours.size > 0 && renamedColours.size > 0 && !coloursAgree(foundColours, renamedColours)) {
         safeFind[findIdx] = { ...foundEntry, item: cleanPortion.item };
-        return cleanPortion;
+        const mergedAlts = mergeAlternativesList(cleanPortion.item, cleanPortion.alternatives, [foundName]);
+        return {
+          ...cleanPortion,
+          twoCallsDisagree: true,
+          otherCallName: foundName,
+          ...(mergedAlts.length > 0 ? { alternatives: mergedAlts } : {}),
+        };
       }
     }
 
@@ -633,11 +776,37 @@ export function resolvePhotoItemNames({ findItems = [], portionItems = [], hints
 
     if (decision.allow) {
       safeFind[findIdx] = { ...foundEntry, item: candidateMenuName };
-      return { ...cleanPortion, item: candidateMenuName };
+      const extras = [];
+      if (callsDisagree && !areDishNamesEquivalent(foundName, candidateMenuName)) {
+        extras.push(foundName);
+      }
+      const mergedAlts = mergeAlternativesList(candidateMenuName, cleanPortion.alternatives, extras);
+      return {
+        ...cleanPortion,
+        item: candidateMenuName,
+        ...(callsDisagree && !areDishNamesEquivalent(foundName, candidateMenuName)
+          ? { twoCallsDisagree: true, otherCallName: foundName }
+          : {}),
+        ...(mergedAlts.length > 0 ? { alternatives: mergedAlts } : {}),
+      };
     }
 
     // Rejected: keep original photo-only name (reverting any direct overwrite by PORTION)
-    return { ...cleanPortion, item: foundName };
+    const extras = [candidateMenuName];
+    if (callsDisagree && !areDishNamesEquivalent(cleanPortion.item, foundName)) {
+      extras.push(cleanPortion.item);
+    }
+    const mergedAlts = mergeAlternativesList(foundName, cleanPortion.alternatives, extras);
+    return {
+      ...cleanPortion,
+      item: foundName,
+      menuDisagrees: true,
+      menuCandidate: candidateMenuName,
+      ...(callsDisagree && !areDishNamesEquivalent(cleanPortion.item, foundName)
+        ? { twoCallsDisagree: true, otherCallName: cleanPortion.item }
+        : {}),
+      ...(mergedAlts.length > 0 ? { alternatives: mergedAlts } : {}),
+    };
   });
 
   return promoteBhaturaWithChole({ findItems: safeFind, portionItems: resolvedPortion });
