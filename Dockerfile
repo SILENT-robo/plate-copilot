@@ -10,6 +10,7 @@ COPY server/package.json server/package.json
 RUN npm ci
 
 COPY scripts ./scripts
+COPY data ./data
 COPY client ./client
 
 RUN npm run build

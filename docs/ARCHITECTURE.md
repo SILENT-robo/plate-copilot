@@ -8,6 +8,7 @@ Plate Copilot is a single-container web application built for Google Cloud Run. 
 +------------------------------------------------------------------------------------+
 | Browser (React + Vite PWA, localStorage v4, self-hosted Schibsted Grotesk + Mukta) |
 |                                                                                    |
+|  app/         navigation.js, agentHandlers.js, AppRouter.jsx (lean App.jsx shell)     |
 |  onboarding/  Welcome -> Under18 OR MenuAsk -> MenuRead -> You (sentence form)     |
 |  home/        Meal tabs, Today/Tomorrow, auto-plan once, I ate this, Undo          |
 |  tray/        Lazy three.js TrayView, TrayScreen, BreadStackView (<= 20 breads)    |
@@ -88,9 +89,9 @@ Plate Copilot is a single-container web application built for Google Cloud Run. 
 
 ## Client Module Layout (`client/src/`)
 
-- **`App.jsx`:** History-aware navigation stack (`pushPage`/`popOne`), onboarding gate, `localStorage` v4 persistence, plan clamping on load, photo/agent orchestration, inline flat storage notice & Undo toast. Zero imports from legacy `tabs/` or `components/`.
+- **`App.jsx` & `app/` (`navigation.js`, `agentHandlers.js`, `AppRouter.jsx`):** Lean root shell delegating history-aware navigation stack (`pushPage`/`popOne`), agent action handlers, and page routing. Handles onboarding gate, `localStorage` v4 persistence, plan clamping on load, photo/agent orchestration, inline flat storage notice & Undo toast. Zero legacy tab/component imports.
 - **`ui/`:** Storyboard `.pc-*` primitives (`ScreenFrame`, `TopBar`, `DishRow`, `Marker`, `Button`, `ButtonRow`, `Sentence`, `CommandBar`, `Disclaimer`) and self-contained icons.
-- **`tray/`:** Dynamically imported `three.js` steel tray (`TrayView`, `TrayScreen`) and bread stack (`BreadStackView`, `renderBreadStackDataUrl`), keeping `three` in its own lazy chunk with `/tray/empty.webp` and 2D canvas fallbacks.
+- **`tray/`:** Dynamically imported `three.js` steel tray (`TrayView`, `TrayScreen`, procedural `CanvasTexture` contact/drop shadows updated every drag frame) and bread stack (`BreadStackView`, `renderBreadStackDataUrl`), keeping `three` in its own lazy chunk with `/tray/empty.webp` and 2D canvas fallbacks.
 - **`home/`:** `HomeView` + `homeLogic` (`enforcePlanLimits`, `buildMealSentence`, `rebalanceMealWithAddedDish`, `pickInitialMealType`), auto-plan once per day key, exact storyboard tray sizing.
 - **`photo/`:** `PhotoFlow`, `CameraScreen`, `ReadingScreen`, `ResultScreen`, `FixScreen` with `katori` enforcement for spoonable dishes and single round shutter fallback when live camera preview is unavailable.
 - **`agent/`:** `AgentFlow`, `privacyGuard.js` (local private-command interceptor + strict non-PII `buildCommandContext`), `actionValidator.js`, `actionExecutor.js`, `answerBuilder.js`, `changePreview.js`, `deletePreview.js`, `cantDoTemplates.js`, `suggestions.js`.

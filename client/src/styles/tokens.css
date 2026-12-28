@@ -123,7 +123,7 @@
     --pc-footer-gap: 6px;
     --pc-tray-w: 235px;
     --pc-tray-h: 176px;
-    --pc-row-min-h: 38px;
+    --pc-row-min-h: 44px;
     --pc-dish-size: 19px;
     --pc-heading-size: 28px;
     --pc-sentence-size: 15px;
@@ -140,7 +140,7 @@
     --pc-footer-gap: 5px;
     --pc-tray-w: 181px;
     --pc-tray-h: 136px;
-    --pc-row-min-h: 35px;
+    --pc-row-min-h: 44px;
     --pc-dish-size: 18px;
     --pc-heading-size: 25px;
     --pc-sentence-size: 14px;

@@ -15,7 +15,7 @@ export function TrayScreen({
   onSelectSet
 }) {
   return (
-    <ScreenFrame gap="18px">
+    <ScreenFrame screenKey="tray" gap="18px">
       <TopBar
         left={
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>

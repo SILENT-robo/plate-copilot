@@ -387,7 +387,11 @@ export function HevyImportScreen({
               <span>Remember on this device only</span>
             </label>
 
-            <Button type="submit" variant="primary" disabled={syncing}>
+            <Button
+              type="submit"
+              variant={apiWorkouts.length > 0 ? "secondary" : "primary"}
+              disabled={syncing}
+            >
               {syncing ? "Syncing…" : "Sync recent workouts"}
             </Button>
 

@@ -117,7 +117,7 @@ export function MessMenuScreen({
 
             {menuStale && (
               <p className="pc-pages-meta">
-                From {menuDateText || "over a week ago"}. Replace it when this week&apos;s menu goes up.
+                From {menuDateText || "over a week ago"}. Replace it when this week’s menu goes up.
               </p>
             )}
 
@@ -351,7 +351,10 @@ export function MessMenuScreen({
         )}
 
         <ButtonRow>
-          <Button variant="primary" onClick={() => onReplaceMenu?.()}>
+          <Button
+            variant={editingDish || addingToMeal || confirmClear ? "secondary" : "primary"}
+            onClick={() => onReplaceMenu?.()}
+          >
             Replace it
           </Button>
           <Button variant="secondary" onClick={() => onOpenCanteen?.()}>

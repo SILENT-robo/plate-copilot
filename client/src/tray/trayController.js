@@ -248,6 +248,9 @@ export function mountTrayController(
       shadowRefreshNeeded = false;
     }
 
+    // Move dynamic procedural floor shadows smoothly with tray tilt & rotation (zero shadow-map redraw)
+    stage.updateShadows(rx, ry, Boolean(currentLayout?.glass));
+
     stage.render();
 
     if (!firstFrameDone) {
@@ -345,6 +348,7 @@ export function mountTrayController(
     currentTrigger = trigger;
     stage.scene.add(nextGroup);
     stage.updateCameraForGlass(Boolean(layout.glass));
+    stage.updateShadows(rx, ry, Boolean(layout.glass));
 
     currentTriangles = countGroupTriangles(nextGroup) + (exitingGroup ? countGroupTriangles(exitingGroup) : 0);
 

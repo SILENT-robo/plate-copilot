@@ -6,6 +6,7 @@ import {
   ScreenFrame,
   TopBar,
 } from "../ui/index.js";
+import { formatNumberUnit } from "../lib/dishFormat.js";
 import { preparePhotoForUpload } from "../lib/imageResize.js";
 import {
   generateMachineDemoVideo,
@@ -535,7 +536,8 @@ export function MachineScreen({
                 {videoStageMessage || "Making your demo video…"}
               </span>
               <span className="pc-gym-progress-sub">
-                {videoElapsedSec} s elapsed. Usually takes 30 to 60 s.
+                {formatNumberUnit(videoElapsedSec, "s")} elapsed. Usually takes
+                30 to {formatNumberUnit(60, "s")}.
               </span>
             </div>
             <button

@@ -160,12 +160,12 @@
   border: 0;
   background: transparent;
   padding: 0;
-  margin: 0;
+  margin: -7px 0;
   font: inherit;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 30px;
+  min-height: 44px;
   font-size: 16px;
   font-weight: 500;
   color: var(--muted, #5A655F);
@@ -444,7 +444,10 @@
   font-weight: 700;
   text-decoration: underline;
   text-underline-offset: 3px;
-  padding: 4px 0;
+  min-height: 44px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
   cursor: pointer;
   flex: none;
 }
@@ -470,21 +473,21 @@
     --pc-home-pad-bottom: 12px;
     --pc-home-gap: 12px;
     --pc-home-body-gap: 8px;
-    --pc-home-tray-w: 280px;
-    --pc-home-tray-h: 186px;
-    --pc-home-row-min-h: 40px;
+    --pc-home-tray-w: 274px;
+    --pc-home-tray-h: 180px;
+    --pc-home-row-min-h: 44px;
   }
 
   .pc-home--add {
     --pc-home-body-gap: 10px;
-    --pc-home-tray-w: 288px;
-    --pc-home-tray-h: 192px;
+    --pc-home-tray-w: 280px;
+    --pc-home-tray-h: 186px;
   }
 
   .pc-home--allergy,
   .pc-home--oldmenu {
-    --pc-home-tray-w: 240px;
-    --pc-home-tray-h: 158px;
+    --pc-home-tray-w: 234px;
+    --pc-home-tray-h: 154px;
   }
 
   .pc-home--done {
@@ -493,7 +496,7 @@
   }
 
   .pc-home-header {
-    gap: 6px;
+    gap: 8px;
   }
 
   .pc-home-dish-name {
@@ -526,30 +529,31 @@
 /* Very short/narrow viewport fit: 320x640 */
 @media (max-height: 660px), (max-width: 340px) {
   .pc-home {
-    --pc-home-pad-top: 12px;
+    --pc-home-pad-top: 10px;
     --pc-home-pad-x: 16px;
-    --pc-home-pad-bottom: 10px;
+    --pc-home-pad-bottom: 8px;
     --pc-home-gap: 8px;
     --pc-home-body-gap: 6px;
-    --pc-home-tray-w: 222px;
-    --pc-home-tray-h: 148px;
-    --pc-home-row-min-h: 36px;
+    --pc-home-tray-w: 204px;
+    --pc-home-tray-h: 136px;
+    --pc-home-row-min-h: 44px;
   }
 
   .pc-home--add {
-    --pc-home-tray-w: 234px;
-    --pc-home-tray-h: 156px;
+    --pc-home-tray-w: 214px;
+    --pc-home-tray-h: 142px;
   }
 
   .pc-home--allergy,
   .pc-home--oldmenu {
-    --pc-home-tray-w: 186px;
-    --pc-home-tray-h: 124px;
+    --pc-home-tray-w: 174px;
+    --pc-home-tray-h: 116px;
   }
 
   .pc-home-tab {
     font-size: 14px;
-    min-height: 26px;
+    min-height: 44px;
+    margin: -9px 0;
   }
 
   .pc-home-dish-name {

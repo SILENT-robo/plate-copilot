@@ -524,7 +524,7 @@ export function AgentFlow({
   /* ── 1. ASK ─────────────────────────────────────────────────────────── */
   if (mode === "ask") {
     return (
-      <ScreenFrame gap={22}>
+      <ScreenFrame gap={22} screenKey={`agent-${mode}`}>
         <TopBar onBack={onClose} backLabel="Back" title="Say it your way" />
         <div className="pc-agent-body">
           <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} />
@@ -572,7 +572,7 @@ export function AgentFlow({
     const head = parts.join(" ");
 
     return (
-      <ScreenFrame gap={22}>
+      <ScreenFrame gap={22} screenKey={`agent-${mode}`}>
         <TopBar onBack={onClose} backLabel="Back" title="Listening" />
         <div className="pc-agent-body">
           <div className="pc-agent-spacer" />
@@ -580,10 +580,10 @@ export function AgentFlow({
             {words ? (
               <>
                 {head ? `${head} ` : ""}
-                <span className="pc-agent-listening-tail">{tail || words}\u2026</span>
+                <span className="pc-agent-listening-tail">{tail || words}…</span>
               </>
             ) : (
-              <span className="pc-agent-listening-tail">Listening\u2026</span>
+              <span className="pc-agent-listening-tail">Listening…</span>
             )}
           </p>
           <div className="pc-agent-spacer" />
@@ -649,7 +649,7 @@ export function AgentFlow({
           : null;
 
     return (
-      <ScreenFrame gap={22}>
+      <ScreenFrame gap={22} screenKey={`agent-${mode}`}>
         <QuoteHeader quote={quote} onClose={onClose} />
         <div className="pc-agent-body pc-agent-body--tight">
           {items.length > 0 ? (
@@ -771,7 +771,7 @@ export function AgentFlow({
     const sections = Array.isArray(answer.sections) ? answer.sections : [];
 
     return (
-      <ScreenFrame gap={22}>
+      <ScreenFrame gap={22} screenKey={`agent-${mode}`}>
         <QuoteHeader quote={quote} onClose={onClose} />
         <div className="pc-agent-body">
           <h1 className="pc-agent-title">{answer.heading || "Here\u2019s what fits today."}</h1>
@@ -857,7 +857,7 @@ export function AgentFlow({
     const confirmTarget = info.resolvedAction || action;
 
     return (
-      <ScreenFrame gap={22}>
+      <ScreenFrame gap={22} screenKey={`agent-${mode}`}>
         <QuoteHeader quote={quote} onClose={onClose} />
         <div className="pc-agent-body">
           {previewItems.length > 0 && info.canConfirm ? (
@@ -887,7 +887,7 @@ export function AgentFlow({
               ) : null}
               {info.newLabel ? (
                 <span className="pc-agent-swap-new">
-                  <Marker>{info.newLabel}</Marker>
+                  {info.showArrow ? info.newLabel : <Marker>{info.newLabel}</Marker>}
                 </span>
               ) : null}
             </div>
@@ -965,7 +965,7 @@ export function AgentFlow({
         : action;
 
     return (
-      <ScreenFrame gap={22}>
+      <ScreenFrame gap={22} screenKey={`agent-${mode}`}>
         <QuoteHeader quote={quote} onClose={onClose} />
         <div className="pc-agent-body">
           <h1 className="pc-agent-title">{info.title}</h1>
@@ -1052,7 +1052,7 @@ export function AgentFlow({
     const options = Array.isArray(clarify.options) ? clarify.options : [];
 
     return (
-      <ScreenFrame gap={22}>
+      <ScreenFrame gap={22} screenKey={`agent-${mode}`}>
         <QuoteHeader quote={quote} onClose={onClose} />
         <div className="pc-agent-body">
           <h1 className="pc-agent-title">{clarify.question || "Which one?"}</h1>
@@ -1114,7 +1114,7 @@ export function AgentFlow({
       : null;
 
     return (
-      <ScreenFrame gap={22}>
+      <ScreenFrame gap={22} screenKey={`agent-${mode}`}>
         <QuoteHeader quote={quote} onClose={onClose} />
         <div className="pc-agent-body">
           <h1 className="pc-agent-title">{info.title}</h1>
@@ -1170,7 +1170,7 @@ export function AgentFlow({
   const backLabel = cantDo.backLabel || "Back";
 
   return (
-    <ScreenFrame gap={22}>
+    <ScreenFrame gap={22} screenKey={`agent-${mode}`}>
       <QuoteHeader quote={quote} onClose={onClose} />
       <div className="pc-agent-body">
         <h1 className="pc-agent-title">{cantDo.heading}</h1>

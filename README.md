@@ -62,7 +62,7 @@ All untrusted text read from photos, PDFs, speech, menus, or requests is fenced 
 
 ## Project Structure
 
-- `client/` — React + Vite mobile-first PWA (`ui/`, `tray/`, `home/`, `photo/`, `agent/`, `onboarding/`, `week/`, `pages/`, `gym/`, `lib/`, `styles/`).
+- `client/` — React + Vite mobile-first PWA (`app/`, `ui/`, `tray/`, `home/`, `photo/`, `agent/`, `onboarding/`, `week/`, `pages/`, `gym/`, `lib/`, `styles/`).
 - `server/` — Node 22 + Express API server (`@google/genai`, `express`, `multer`).
 - `data/dishes.csv` & `data/dishesTable.js` — Single source of truth for 172 cooked-and-served Indian hostel dishes, macros per 100 g, allergens, unit, `grams_per_unit`, and `max_per_meal`.
 - `scripts/` — Windows-safe Node runners (`dev.js`, `build.js`, `test.js`).

@@ -189,7 +189,7 @@ export function CameraScreen({ onSelectFile, onCancel, errorMessage }) {
               Take a photo of your plate
             </h1>
             <p className="pc-camera-fallback-copy">
-              Live camera preview isn&apos;t available here. Tap the shutter below to open your camera, or pick from Gallery.
+              Live camera preview isn’t available here. Tap the shutter below to open your camera, or pick from Gallery.
             </p>
           </div>
         )}

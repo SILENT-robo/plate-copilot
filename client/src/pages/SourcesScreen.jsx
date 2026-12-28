@@ -105,7 +105,7 @@ export function SourcesScreen({ onBack }) {
             <li>Mess menu and canteen price list photos or PDFs you upload.</li>
             <li>Text or voice commands you send from the bar.</li>
             <li>
-              Short meal context only: menu dish names, favourite names, today&apos;s meal totals,
+              Short meal context only: menu dish names, favourite names, today’s meal totals,
               daily calorie/protein target numbers, day, time and active meal slot.
             </li>
             <li>Gym machine photos when you ask for machine help.</li>

@@ -425,3 +425,31 @@ test("BreadStack helpers clamp count to 20, style each bread type, and draw clea
   assert.ok(mockCanvas.width >= 342 && mockCanvas.height >= 242);
   assert.equal(drawBreadStack2D(mockCanvas, { count: 0, breadName: "chapati" }), false);
 });
+
+test("computeTrayShadowTransforms tracks rotation, tilt, and side glass with zero shadow-map redraws", async () => {
+  const { TRAY_DEFAULT_RY, computeTrayShadowTransforms } = await import("../src/tray/trayModel.js");
+
+  const rest = computeTrayShadowTransforms({ rx: 0, ry: TRAY_DEFAULT_RY, hasGlass: false });
+  assert.equal(rest.glass, null);
+  assert.equal(rest.tray.rotY, TRAY_DEFAULT_RY);
+  assert.equal(rest.tray.scaleZ, 1);
+  assert.ok(rest.tray.x > 0 && rest.tray.z < 0, "shadow offsets opposite sun (-4, 8, 3)");
+
+  // Rotating horizontally updates tray shadow rotation and moves glass shadow along arc
+  const rotatedNoGlass = computeTrayShadowTransforms({ rx: 0, ry: 0.45, hasGlass: false });
+  assert.equal(rotatedNoGlass.tray.rotY, 0.45);
+
+  const restGlass = computeTrayShadowTransforms({ rx: 0, ry: TRAY_DEFAULT_RY, hasGlass: true });
+  const rotGlass = computeTrayShadowTransforms({ rx: 0, ry: 0.45, hasGlass: true });
+  assert.ok(restGlass.glass && rotGlass.glass);
+  assert.notEqual(restGlass.glass.x, rotGlass.glass.x);
+  assert.notEqual(restGlass.glass.z, rotGlass.glass.z);
+
+  // Tilting foreshortens Z scale, shifts along Z, and subtly fades shadow opacity
+  const tiltedForward = computeTrayShadowTransforms({ rx: 0.35, ry: TRAY_DEFAULT_RY, hasGlass: true });
+  const tiltedBack = computeTrayShadowTransforms({ rx: -0.35, ry: TRAY_DEFAULT_RY, hasGlass: true });
+  assert.ok(tiltedForward.tray.scaleZ < restGlass.tray.scaleZ);
+  assert.ok(tiltedForward.tray.opacity < restGlass.tray.opacity);
+  assert.notEqual(tiltedForward.tray.z, tiltedBack.tray.z);
+  assert.notEqual(tiltedForward.glass.z, tiltedBack.glass.z);
+});

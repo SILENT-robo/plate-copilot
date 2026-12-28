@@ -727,7 +727,7 @@ export function HomeView({
           ) : showWorkingOutPlan ? (
             <div className="pc-home-empty">
               <p className="pc-home-sentence pc-home-sentence--lg" role="status">
-                {isTomorrow ? "Working out tomorrow's plan" : "Working out today's plan"}
+                {isTomorrow ? "Working out tomorrow’s plan" : "Working out today’s plan"}
               </p>
             </div>
           ) : safePlannedItems.length === 0 ? (
@@ -735,7 +735,7 @@ export function HomeView({
               <p className="pc-home-sentence">
                 {planError ||
                   (isOffline && !effectivePlan
-                    ? "You're offline. Connect to work out a plan, or tap a dish below."
+                    ? "You’re offline. Connect to work out a plan, or tap a dish below."
                     : hasTargets
                       ? `No ${getMealLabel(activeMealType).toLowerCase()} plan yet.`
                       : "Set your daily target to get portion picks.")}

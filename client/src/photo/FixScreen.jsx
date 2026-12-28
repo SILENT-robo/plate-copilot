@@ -128,7 +128,7 @@ export function FixScreen({
     <ScreenFrame>
       <TopBar
         onBack={onBack}
-        title={
+        left={
           <h1 ref={headingRef} tabIndex={-1} className="pc-photo-fix-title">
             {mealLabel}
           </h1>

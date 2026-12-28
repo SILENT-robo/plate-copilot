@@ -27,7 +27,6 @@ import {
   PMREMGenerator,
   RingGeometry,
   Scene,
-  ShadowMaterial,
   Shape,
   SphereGeometry,
   SRGBColorSpace,
@@ -1380,6 +1379,147 @@ export function computeTrayCameraParams(width = 342, height = 234, { hasGlass = 
   };
 }
 
+function drawRoundedRectPath2D(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+/**
+ * Soft procedural rounded-rect contact/drop shadow matching the steel tray silhouette.
+ * Layered fills avoid `ctx.filter` so soft penumbra renders identically across all WebGL browsers.
+ */
+function makeTrayShadowTexture() {
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 192;
+  const ctx = c.getContext("2d");
+  if (ctx) {
+    ctx.clearRect(0, 0, c.width, c.height);
+    const layers = 14;
+    for (let i = 0; i < layers; i += 1) {
+      const t = i / (layers - 1); // 0 = outermost penumbra, 1 = inner core
+      const insetX = 8 + t * 24;
+      const insetY = 8 + t * 20;
+      const alpha = 0.02 + t * t * 0.055;
+      const rx = 28 - t * 6;
+      ctx.fillStyle = `rgba(23, 32, 28, ${alpha.toFixed(4)})`;
+      drawRoundedRectPath2D(
+        ctx,
+        insetX,
+        insetY,
+        c.width - insetX * 2,
+        c.height - insetY * 2,
+        Math.max(8, rx)
+      );
+      ctx.fill();
+    }
+    // Slight soft contact darkening right under the tray body
+    ctx.fillStyle = "rgba(23, 32, 28, 0.22)";
+    drawRoundedRectPath2D(ctx, 34, 30, c.width - 68, c.height - 60, 20);
+    ctx.fill();
+  }
+  const tex = new CanvasTexture(c);
+  tex.colorSpace = SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Soft procedural circular contact/drop shadow for the side stainless steel glass.
+ */
+function makeGlassShadowTexture() {
+  const c = document.createElement("canvas");
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext("2d");
+  if (ctx) {
+    ctx.clearRect(0, 0, 128, 128);
+    const gr = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
+    gr.addColorStop(0, "rgba(23, 32, 28, 0.56)");
+    gr.addColorStop(0.42, "rgba(23, 32, 28, 0.34)");
+    gr.addColorStop(0.75, "rgba(23, 32, 28, 0.11)");
+    gr.addColorStop(1, "rgba(23, 32, 28, 0)");
+    ctx.fillStyle = gr;
+    ctx.fillRect(0, 0, 128, 128);
+  }
+  const tex = new CanvasTexture(c);
+  tex.colorSpace = SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Pure dynamic floor shadow transform helper for the tray and side steel glass.
+ * Matches key light at `(-4, 8, 3)` (horizontal shadow direction `(+0.8, -0.6)`)
+ * and Three.js Euler `"XYZ"` rotation `group.rotation.set(rx, ry, 0)` with zero shadow-map redraws.
+ * @param {{ rx?: number, ry?: number, hasGlass?: boolean }} [params]
+ */
+export function computeTrayShadowTransforms({
+  rx = 0,
+  ry = TRAY_DEFAULT_RY,
+  hasGlass = false
+} = {}) {
+  const safeRx = Number.isFinite(rx) ? Math.max(-0.55, Math.min(0.45, rx)) : 0;
+  const safeRy = Number.isFinite(ry) ? ry : TRAY_DEFAULT_RY;
+  const cosY = Math.cos(safeRy);
+  const sinY = Math.sin(safeRy);
+  const cosX = Math.cos(safeRx);
+  const sinX = Math.sin(safeRx);
+  const absRx = Math.abs(safeRx);
+
+  // Base sun shadow offset opposite sun (-4, 8, 3) -> (+x, -z)
+  const lightShiftX = 0.28;
+  const lightShiftZ = -0.21;
+
+  // Under Euler XYZ, tray base center (0, -0.5, 0) shifts along z by -0.5 * sin(rx),
+  // while tilting compresses its apparent depth along z by cos(rx).
+  const trayBaseShiftZ = -0.5 * sinX;
+  const tiltProjZ = sinX * 0.28;
+  const tiltScaleZ = Math.max(0.74, cosX);
+  const tiltFade = Math.max(0.68, 1 - absRx * 0.42);
+
+  const tray = {
+    x: lightShiftX + tiltProjZ * 0.22,
+    y: -0.502,
+    z: lightShiftZ + trayBaseShiftZ * 0.65 - tiltProjZ * 0.4,
+    rotY: safeRy,
+    scaleX: Number((1 + absRx * 0.025).toFixed(4)),
+    scaleZ: Number(tiltScaleZ.toFixed(4)),
+    opacity: Number((0.46 * tiltFade).toFixed(3))
+  };
+
+  if (!hasGlass) {
+    return { tray, glass: null };
+  }
+
+  // Transform glass base center (GLASS_POS[0], -0.5, GLASS_POS[1]) through Ry then Rx
+  const gxLocal = GLASS_POS[0];
+  const gzLocal = GLASS_POS[1];
+  const x1 = gxLocal * cosY + gzLocal * sinY;
+  const z1 = -gxLocal * sinY + gzLocal * cosY;
+  const y1 = -0.5;
+  const z2 = y1 * sinX + z1 * cosX;
+
+  const glass = {
+    x: Number((x1 + lightShiftX * 1.12).toFixed(4)),
+    y: -0.501,
+    z: Number((z2 + lightShiftZ * 1.12).toFixed(4)),
+    rotY: 0,
+    scaleX: Number((1 + absRx * 0.06).toFixed(4)),
+    scaleZ: Number((1.16 * tiltScaleZ).toFixed(4)),
+    opacity: Number((0.42 * tiltFade).toFixed(3))
+  };
+
+  return { tray, glass };
+}
+
 export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
   const renderer = new WebGLRenderer({
     canvas,
@@ -1416,15 +1556,55 @@ export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
   const hemi = new HemisphereLight(0xffffff, 0xb8a48a, 0.35);
   scene.add(hemi);
 
-  const floorGeo = new PlaneGeometry(30, 30);
-  const floorMat = new ShadowMaterial({ opacity: 0.3 });
-  const floor = new Mesh(floorGeo, floorMat);
-  floor.rotation.x = -Math.PI / 2;
-  floor.position.y = -0.5;
-  floor.receiveShadow = true;
-  scene.add(floor);
+  // Dynamic procedural contact/drop shadows on the table plane (zero shadow-map redraws on drag)
+  const trayShadowGeo = new PlaneGeometry(8.5, 6.2);
+  const trayShadowTex = makeTrayShadowTexture();
+  const trayShadowMat = new MeshBasicMaterial({
+    map: trayShadowTex,
+    transparent: true,
+    opacity: 0.46,
+    depthWrite: false
+  });
+  const trayShadow = new Mesh(trayShadowGeo, trayShadowMat);
+  trayShadow.name = "trayDropShadow";
+  trayShadow.rotation.x = -Math.PI / 2;
+  trayShadow.renderOrder = -2;
+  scene.add(trayShadow);
+
+  const glassShadowGeo = new PlaneGeometry(2.05, 2.05);
+  const glassShadowTex = makeGlassShadowTexture();
+  const glassShadowMat = new MeshBasicMaterial({
+    map: glassShadowTex,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false
+  });
+  const glassShadow = new Mesh(glassShadowGeo, glassShadowMat);
+  glassShadow.name = "glassDropShadow";
+  glassShadow.rotation.x = -Math.PI / 2;
+  glassShadow.renderOrder = -1;
+  glassShadow.visible = false;
+  scene.add(glassShadow);
+
+  const updateShadows = (rx = 0, ry = TRAY_DEFAULT_RY, hasGlass = currentHasGlass) => {
+    const tr = computeTrayShadowTransforms({ rx, ry, hasGlass });
+    trayShadow.position.set(tr.tray.x, tr.tray.y, tr.tray.z);
+    trayShadow.rotation.set(-Math.PI / 2, 0, tr.tray.rotY);
+    trayShadow.scale.set(tr.tray.scaleX, tr.tray.scaleZ, 1);
+    trayShadowMat.opacity = tr.tray.opacity;
+
+    if (tr.glass) {
+      glassShadow.visible = true;
+      glassShadow.position.set(tr.glass.x, tr.glass.y, tr.glass.z);
+      glassShadow.scale.set(tr.glass.scaleX, tr.glass.scaleZ, 1);
+      glassShadowMat.opacity = tr.glass.opacity;
+    } else {
+      glassShadow.visible = false;
+    }
+  };
 
   let currentHasGlass = false;
+  updateShadows(0, TRAY_DEFAULT_RY, false);
   const initCam = computeTrayCameraParams(width, height, { hasGlass: false });
   const camera = new PerspectiveCamera(initCam.fov, initCam.aspect, 0.1, 100);
   camera.position.set(...initCam.position);
@@ -1458,14 +1638,30 @@ export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
   };
 
   const dispose = () => {
-    floorGeo.dispose();
-    floorMat.dispose();
+    trayShadowGeo.dispose();
+    trayShadowMat.dispose();
+    trayShadowTex.dispose();
+    glassShadowGeo.dispose();
+    glassShadowMat.dispose();
+    glassShadowTex.dispose();
     envTarget.dispose();
     if (sun.shadow?.map) sun.shadow.map.dispose();
     renderer.dispose();
   };
 
-  return { renderer, scene, camera, sun, updateCameraForGlass, render, resize, dispose };
+  return {
+    renderer,
+    scene,
+    camera,
+    sun,
+    trayShadow,
+    glassShadow,
+    updateShadows,
+    updateCameraForGlass,
+    render,
+    resize,
+    dispose
+  };
 }
 
 /**
