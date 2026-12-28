@@ -414,8 +414,7 @@ function sanitizeMenuMatch(value) {
  * Validates stage 1 (FIND) model output.
  * Empty `items: []` returns `[]` so stage 2 can be skipped.
  * Non-empty `items` where all entries fail validation throws `UNREADABLE_REPLY`.
- * When `seenAs` is present, code enforces the naming rule: use `menuMatch` ONLY
- * when `looksLikeMenuDish === 'true'` and `menuMatch` is non-empty; otherwise `seenAs`.
+ * FIND never sees the menu and never adopts `menuMatch`.
  * @param {unknown} parsed
  */
 export function validateFindOutput(parsed) {
@@ -433,15 +432,9 @@ export function validateFindOutput(parsed) {
       continue;
     }
     const seenAs = sanitizeName(raw.seenAs);
-    const menuMatch = sanitizeMenuMatch(raw.menuMatch);
-    const looksLikeMenuDish = sanitizeLooksLikeMenuDish(raw.looksLikeMenuDish);
     const appearance = sanitizeName(raw.appearance);
-    const legacyItem = sanitizeName(raw.item);
-    const item = seenAs
-      ? looksLikeMenuDish === 'true' && menuMatch
-        ? menuMatch
-        : seenAs
-      : legacyItem;
+    const directItem = sanitizeName(raw.item);
+    const item = seenAs || directItem;
     const confidence = sanitizeConfidence(raw.confidence);
     if (!item || !confidence) {
       continue;
@@ -454,13 +447,8 @@ export function validateFindOutput(parsed) {
       count: isKatoriDishName(item) ? 1 : raw.count,
       confidence,
     };
-    if (seenAs) {
-      if (appearance) {
-        entry.appearance = appearance;
-      }
-      entry.seenAs = seenAs;
-      entry.menuMatch = menuMatch;
-      entry.looksLikeMenuDish = looksLikeMenuDish;
+    if (appearance) {
+      entry.appearance = appearance;
     }
     const validBox = validateBox2d(raw.box_2d);
     if (validBox) {
@@ -562,7 +550,8 @@ export function validatePortionOutput(parsed) {
       continue;
     }
 
-    valid.push({
+    const menuMatch = sanitizeMenuMatch(raw.menuMatch);
+    const portionEntry = {
       item,
       count: isKatoriDishName(item) ? 1 : raw.count,
       grams: raw.grams,
@@ -573,7 +562,11 @@ export function validatePortionOutput(parsed) {
       carbsPer100g: raw.carbsPer100g,
       fatPer100g: raw.fatPer100g,
       confidence,
-    });
+    };
+    if (menuMatch) {
+      portionEntry.menuMatch = menuMatch;
+    }
+    valid.push(portionEntry);
 
     if (valid.length >= MAX_ITEMS) {
       break;

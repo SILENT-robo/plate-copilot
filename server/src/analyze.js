@@ -6,6 +6,7 @@
 import { findDishSpec } from '../../data/dishesTable.js';
 import { isCondimentDishName, matchDish } from '../../data/dishMatch.js';
 import { calculateMealNutrition, dedupeFindItems } from './calculate.js';
+import { resolvePhotoItemNames } from './photoNameMatch.js';
 import {
   isKatoriDishName,
   normalizePhotoUnit,
@@ -136,7 +137,6 @@ export async function analyzeTrayPhoto({
   const findRawText = await analyzer.findFood({
     imageBase64,
     mimeType,
-    hints,
     signal,
   });
   const findParsed = parseModelJson(findRawText);
@@ -161,13 +161,18 @@ export async function analyzeTrayPhoto({
     imageBase64,
     mimeType,
     findItems,
-    hints: [],
+    hints,
     signal,
   });
   const portionParsed = parseModelJson(portionRawText);
-  const portionItems = validatePortionOutput(portionParsed);
+  const rawPortionItems = validatePortionOutput(portionParsed);
+  const resolved = resolvePhotoItemNames({
+    findItems: rawFindItems,
+    portionItems: rawPortionItems,
+    hints,
+  });
 
-  let calculated = calculateMealNutrition(portionItems, rawFindItems, { dishCatalog });
+  let calculated = calculateMealNutrition(resolved.portionItems, resolved.findItems, { dishCatalog });
 
   // Single sanity re-ask if any item > 2x max_per_meal or meal > 1,600 kcal.
   // Never silently cut or clamp an amount: if still high after the single retry,
@@ -178,13 +183,18 @@ export async function analyzeTrayPhoto({
       imageBase64,
       mimeType,
       findItems,
-      hints: [],
+      hints,
       recheckNotice: initialIssues.recheckNotice,
       signal,
     });
     const retryParsed = parseModelJson(retryRawText);
-    const retryPortionItems = validatePortionOutput(retryParsed);
-    calculated = calculateMealNutrition(retryPortionItems, rawFindItems, { dishCatalog });
+    const retryRawPortionItems = validatePortionOutput(retryParsed);
+    const retryResolved = resolvePhotoItemNames({
+      findItems: rawFindItems,
+      portionItems: retryRawPortionItems,
+      hints,
+    });
+    calculated = calculateMealNutrition(retryResolved.portionItems, retryResolved.findItems, { dishCatalog });
 
     const remainingIssues = findHighAmountIssues(calculated, dishCatalog);
     if (remainingIssues.hasIssues) {

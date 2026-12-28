@@ -197,6 +197,8 @@ function getUnitGrams(unit, spec) {
       return 35;
     case "pieces":
       return 40;
+    case "grams":
+      return 1;
     default:
       return 0;
   }
@@ -212,6 +214,17 @@ function deriveQtyInMergedUnit(item, mergedUnit, unitGrams) {
   const rawUnit = normalizeMergeUnit(item?.unit);
   const countable = isCountableUnit(mergedUnit);
   const compatible = isUnitCompatible(rawUnit, mergedUnit);
+  const rawGrams = Number(item?.grams);
+  if (mergedUnit === "grams") {
+    if (Number.isFinite(rawGrams) && rawGrams > 0) {
+      return round1(rawGrams);
+    }
+    const rawQty = Number(item?.quantity);
+    if (compatible && Number.isFinite(rawQty) && rawQty > 0) {
+      return round1(rawQty);
+    }
+    return 1;
+  }
   const rawQty = Number(item?.quantity);
   if (compatible && Number.isFinite(rawQty) && rawQty > 0) {
     return rawQty;
@@ -220,7 +233,6 @@ function deriveQtyInMergedUnit(item, mergedUnit, unitGrams) {
   if (countable && Number.isFinite(rawCount) && rawCount > 0) {
     return rawCount;
   }
-  const rawGrams = Number(item?.grams);
   if (Number.isFinite(rawGrams) && rawGrams > 0 && unitGrams > 0) {
     return round1(rawGrams / unitGrams);
   }
@@ -260,11 +272,16 @@ export function mergeMealItems(existingItems = [], addedItems = []) {
     const summedGrams = Math.round((Number(existing.grams) || 0) + (Number(incoming.grams) || 0));
     const unitsCompatible =
       isUnitCompatible(existing.unit, mergedUnit) && isUnitCompatible(incoming.unit, mergedUnit);
-    const nextQty = unitsCompatible
-      ? round1(exQty + inQty)
-      : summedGrams > 0 && unitGrams > 0
-        ? round1(summedGrams / unitGrams)
-        : round1(exQty + inQty);
+    const nextQty =
+      mergedUnit === "grams"
+        ? summedGrams > 0
+          ? summedGrams
+          : round1(exQty + inQty)
+        : unitsCompatible
+          ? round1(exQty + inQty)
+          : summedGrams > 0 && unitGrams > 0
+            ? round1(summedGrams / unitGrams)
+            : round1(exQty + inQty);
     const mergedPortionType = unitToPortionType(mergedUnit) || existing.portionType;
     const hasLow = Number.isFinite(Number(existing.low)) && Number.isFinite(Number(incoming.low));
     const hasHigh = Number.isFinite(Number(existing.high)) && Number.isFinite(Number(incoming.high));

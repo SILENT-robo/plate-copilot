@@ -139,6 +139,10 @@ function unitToPortionType(unit) {
       return "tbsp";
     case "handful":
       return "handful";
+    case "grams":
+    case "gram":
+    case "g":
+      return "grams";
     default:
       return null;
   }
@@ -340,6 +344,10 @@ export function classifyPortionType(item) {
 
   if (/\bfryums?\b/i.test(name)) {
     return "handful";
+  }
+
+  if (normalizeUnitString(item.unit) === "grams") {
+    return "grams";
   }
 
   if (Number(item.count) > 1) {
@@ -603,7 +611,11 @@ export function formatStoryPortion(item) {
   }
 
   if (unit === "grams") {
-    return `${Math.max(1, Math.round(qty))} g`;
+    const gramVal =
+      typeof item.grams === "number" && Number.isFinite(item.grams) && item.grams > 0
+        ? item.grams
+        : qty;
+    return `${Math.max(1, Math.round(gramVal))} g`;
   }
 
   const type = classifyPortionType(item);
@@ -622,6 +634,13 @@ export function formatStoryPortion(item) {
   }
   if (type === "tbsp") {
     return `${formatFractionNumber(Math.max(0.5, qty))} tbsp`;
+  }
+  if (type === "grams") {
+    const gramVal =
+      typeof item.grams === "number" && Number.isFinite(item.grams) && item.grams > 0
+        ? item.grams
+        : qty;
+    return `${Math.max(1, Math.round(gramVal))} g`;
   }
   return `${formatFractionNumber(Math.max(0.5, qty))} katori`;
 }

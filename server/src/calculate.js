@@ -253,6 +253,9 @@ export function dedupeFindItems(findItems, dishCatalog = getDefaultDishCatalog()
         count: isKatori ? 1 : found.count,
         confidence: found.confidence,
       };
+      if (typeof found.appearance === 'string' && found.appearance.trim()) {
+        entry.appearance = found.appearance.trim();
+      }
       if (validBox) {
         entry.box_2d = validBox;
       }

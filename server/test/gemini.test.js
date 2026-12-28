@@ -335,8 +335,9 @@ test('caller abort cancels in-flight call immediately without retrying', async (
   assert.equal(observedAbort, true);
 });
 
-test('findFood passes FIND_SCHEMA with appearance/seenAs/menuMatch/looksLikeMenuDish and optional box_2d', async () => {
+test('findFood passes FIND_SCHEMA without menu hints and keeps box_2d optional', async () => {
   let capturedConfig = null;
+  let capturedPrompt = '';
   const analyzer = createGeminiAnalyzer({
     findModel: 'gemini-3.1-flash-lite',
     portionModel: 'gemini-3.1-flash-lite',
@@ -344,6 +345,7 @@ test('findFood passes FIND_SCHEMA with appearance/seenAs/menuMatch/looksLikeMenu
       models: {
         async generateContent(params) {
           capturedConfig = params.config;
+          capturedPrompt = params.contents[0].parts[1].text;
           return { text: '{"items":[]}' };
         },
       },
@@ -360,30 +362,28 @@ test('findFood passes FIND_SCHEMA with appearance/seenAs/menuMatch/looksLikeMenu
   const itemProps = capturedConfig.responseSchema.properties.items.items.properties;
   const required = capturedConfig.responseSchema.properties.items.items.required;
   assert.ok(itemProps.appearance);
-  assert.ok(itemProps.seenAs);
-  assert.ok(itemProps.menuMatch);
-  assert.equal(itemProps.menuMatch.nullable, true);
-  assert.ok(itemProps.looksLikeMenuDish);
-  assert.deepEqual(itemProps.looksLikeMenuDish.enum, ['true', 'false', 'unsure']);
-  assert.deepEqual(required, ['appearance', 'seenAs', 'menuMatch', 'looksLikeMenuDish', 'count', 'confidence']);
+  assert.ok(itemProps.item);
+  assert.equal(itemProps.menuMatch, undefined);
+  assert.equal(itemProps.looksLikeMenuDish, undefined);
+  assert.deepEqual(required, ['appearance', 'item', 'count', 'confidence']);
   assert.ok(itemProps.box_2d);
   assert.equal(required.includes('box_2d'), false);
   assert.equal(capturedConfig.systemInstruction.includes('box_2d'), true);
-  assert.equal(capturedConfig.systemInstruction.includes('seenAs'), true);
-  assert.equal(capturedConfig.systemInstruction.includes('looksLikeMenuDish'), true);
+  assert.equal(capturedConfig.systemInstruction.includes('untrusted_menu_hints_json'), false);
+  assert.equal(capturedPrompt.includes('Lobia dry subzi'), false);
 });
 
-test('analyzeTrayPhoto does not forward raw menu hints into Stage 2 estimatePortions', async () => {
+test('analyzeTrayPhoto keeps hints out of Stage 1 and sends menu hints only to Stage 2 estimatePortions', async () => {
+  const findHintsSeen = [];
   const portionHintsSeen = [];
   const fakeAnalyzer = {
-    async findFood() {
+    async findFood(params) {
+      findHintsSeen.push(params.hints);
       return JSON.stringify({
         items: [
           {
             appearance: 'bright magenta-red diced dry vegetable',
-            seenAs: 'Beetroot sabzi',
-            menuMatch: 'Lobia dry subzi',
-            looksLikeMenuDish: 'false',
+            item: 'Beetroot sabzi',
             count: 1,
             confidence: 'high',
           },
@@ -396,6 +396,7 @@ test('analyzeTrayPhoto does not forward raw menu hints into Stage 2 estimatePort
         items: [
           {
             item: params.findItems[0].item,
+            menuMatch: 'Lobia dry subzi',
             count: 1,
             grams: 120,
             low: 90,
@@ -419,7 +420,8 @@ test('analyzeTrayPhoto does not forward raw menu hints into Stage 2 estimatePort
   });
 
   assert.equal(result.items[0].item, 'Beetroot sabzi');
-  assert.deepEqual(portionHintsSeen, [[]]);
+  assert.deepEqual(findHintsSeen, [undefined]);
+  assert.deepEqual(portionHintsSeen, [['Chapati', 'Lobia dry subzi']]);
 });
 
 test('backup Gemini key config, client initialization, and model mapping', () => {

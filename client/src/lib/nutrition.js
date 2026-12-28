@@ -1,4 +1,9 @@
 import {
+  CUP_GRAMS,
+  GLASS_GRAMS,
+  HANDFUL_GRAMS,
+  KATORI_GRAMS,
+  TBSP_GRAMS,
   classifyPortionType,
   getNextSteppedGrams,
   getPortionStepGrams,
@@ -92,9 +97,11 @@ export function normalizeAnalyzedItem(rawItem, id) {
   const grams = typeof rawItem.grams === "number" && Number.isFinite(rawItem.grams) ? rawItem.grams : 0;
   const count = typeof rawItem.count === "number" && Number.isFinite(rawItem.count) ? rawItem.count : 1;
   const quantity =
-    typeof rawItem.quantity === "number" && Number.isFinite(rawItem.quantity) && rawItem.quantity > 0
-      ? rawItem.quantity
-      : undefined;
+    resolvedUnit === "grams" && grams > 0
+      ? round1(grams)
+      : typeof rawItem.quantity === "number" && Number.isFinite(rawItem.quantity) && rawItem.quantity > 0
+        ? rawItem.quantity
+        : undefined;
   const gramsPerPiece =
     portionType === "countable"
       ? count > 0 && grams > 0
@@ -258,15 +265,45 @@ export function recalculateItemFromGrams(item, nextGrams) {
     high = Math.max(Math.round(grams), Math.round(baseHigh * scale));
   }
 
+  const syncQty =
+    typeof item.quantity === "number" ||
+    normalizeItemUnit(item.unit) === "grams" ||
+    portionType === "grams";
+  const quantity = syncQty
+    ? portionType === "grams"
+      ? grams
+      : portionType === "countable"
+        ? count
+        : portionType === "katori"
+          ? round1(grams / KATORI_GRAMS)
+          : portionType === "cup"
+            ? round1(grams / CUP_GRAMS)
+            : portionType === "glass"
+              ? round1(grams / GLASS_GRAMS)
+              : portionType === "tbsp"
+                ? round1(grams / TBSP_GRAMS)
+                : portionType === "handful"
+                  ? Math.max(0, Math.round(grams / HANDFUL_GRAMS))
+                  : item.quantity
+    : undefined;
+
   const per100g = item.per100g;
   if (!per100g) {
-    return { ...item, grams, count, low, high };
+    return {
+      ...item,
+      grams,
+      count,
+      ...(syncQty ? { quantity } : {}),
+      low,
+      high
+    };
   }
 
   return {
     ...item,
     grams,
     count,
+    ...(syncQty ? { quantity } : {}),
     low,
     high,
     kcal: typeof per100g.kcal === "number" ? Math.round((grams * per100g.kcal) / 100) : item.kcal,

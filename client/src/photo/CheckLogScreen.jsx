@@ -10,8 +10,10 @@ import {
   CloseIcon,
   CommandBar,
   Disclaimer,
+  FirstTapButton,
   ScreenFrame,
-  Sentence
+  Sentence,
+  blurActiveKeyboard
 } from "../ui/index.js";
 import {
   MEAL_TYPE_OPTIONS,
@@ -659,9 +661,24 @@ export function CheckLogScreen({
 
                 {isRenaming ? (
                   <div className="pc-check-inline-panel" role="region" aria-label={`Rename ${displayName}`}>
-                    <div className="pc-check-panel-search-row">
+                    <form
+                      className="pc-check-panel-search-row"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!trimmedRenameQuery) return;
+                        blurActiveKeyboard();
+                        if (renameMatches.length > 0 && !showCustomRenameOption) {
+                          handlePickRenameMatch(idx, renameMatches[0]);
+                        } else if (showCustomRenameOption) {
+                          handlePickCustomRename(idx, trimmedRenameQuery);
+                        } else if (renameMatches.length > 0) {
+                          handlePickRenameMatch(idx, renameMatches[0]);
+                        }
+                      }}
+                    >
                       <input
                         type="search"
+                        enterKeyHint="send"
                         className="pc-check-search-input"
                         value={renameQuery}
                         onChange={(e) => setRenameQuery(e.target.value)}
@@ -669,7 +686,7 @@ export function CheckLogScreen({
                         aria-label="Search dish to rename"
                         autoFocus
                       />
-                      <button
+                      <FirstTapButton
                         type="button"
                         className="pc-check-panel-close"
                         aria-label="Close dish picker"
@@ -679,11 +696,11 @@ export function CheckLogScreen({
                         }}
                       >
                         <CloseIcon size={18} />
-                      </button>
-                    </div>
+                      </FirstTapButton>
+                    </form>
                     <div className="pc-check-match-list">
                       {renameMatches.map((entry) => (
-                        <button
+                        <FirstTapButton
                           key={entry.key}
                           type="button"
                           className="pc-check-match-row"
@@ -695,10 +712,10 @@ export function CheckLogScreen({
                               {formatMealTypeLabel(draftMealType)} menu
                             </span>
                           ) : null}
-                        </button>
+                        </FirstTapButton>
                       ))}
                       {showCustomRenameOption ? (
-                        <button
+                        <FirstTapButton
                           type="button"
                           className="pc-check-match-row pc-check-match-row--custom"
                           onClick={() => handlePickCustomRename(idx, trimmedRenameQuery)}
@@ -706,7 +723,7 @@ export function CheckLogScreen({
                           <span className="pc-check-match-name">
                             Use “{trimmedRenameQuery}”
                           </span>
-                        </button>
+                        </FirstTapButton>
                       ) : null}
                     </div>
                   </div>
@@ -728,27 +745,30 @@ export function CheckLogScreen({
 
           {addOpen ? (
             <div className="pc-check-inline-panel" role="region" aria-label="Add an item">
-              <div className="pc-check-panel-search-row">
+              <form
+                className="pc-check-panel-search-row"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!trimmedAddQuery) return;
+                  blurActiveKeyboard();
+                  if (addMatches.length > 0 && !showAddUnknownOption) {
+                    handlePickKnownAdd(addMatches[0]);
+                  } else if (showAddUnknownOption) {
+                    handleAddUnknown(trimmedAddQuery);
+                  }
+                }}
+              >
                 <input
                   type="search"
+                  enterKeyHint="send"
                   className="pc-check-search-input"
                   value={addQuery}
                   onChange={(e) => setAddQuery(e.target.value)}
                   placeholder="Search dishes or menu"
                   aria-label="Search dishes to add"
                   autoFocus
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && trimmedAddQuery) {
-                      e.preventDefault();
-                      if (addMatches.length > 0 && !showAddUnknownOption) {
-                        handlePickKnownAdd(addMatches[0]);
-                      } else if (showAddUnknownOption) {
-                        handleAddUnknown(trimmedAddQuery);
-                      }
-                    }
-                  }}
                 />
-                <button
+                <FirstTapButton
                   type="button"
                   className="pc-check-panel-close"
                   aria-label="Close add item search"
@@ -758,11 +778,11 @@ export function CheckLogScreen({
                   }}
                 >
                   <CloseIcon size={18} />
-                </button>
-              </div>
+                </FirstTapButton>
+              </form>
               <div className="pc-check-match-list">
                 {addMatches.map((entry) => (
-                  <button
+                  <FirstTapButton
                     key={entry.key}
                     type="button"
                     className="pc-check-match-row"
@@ -775,10 +795,10 @@ export function CheckLogScreen({
                         {formatMealTypeLabel(draftMealType)} menu
                       </span>
                     ) : null}
-                  </button>
+                  </FirstTapButton>
                 ))}
                 {showAddUnknownOption ? (
-                  <button
+                  <FirstTapButton
                     type="button"
                     className="pc-check-match-row pc-check-match-row--custom"
                     disabled={isResolvingAdd}
@@ -792,7 +812,7 @@ export function CheckLogScreen({
                     <span className="pc-check-match-tag">
                       {isOffline ? "Offline" : "Gemini estimate"}
                     </span>
-                  </button>
+                  </FirstTapButton>
                 ) : null}
               </div>
 

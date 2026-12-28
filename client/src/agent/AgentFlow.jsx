@@ -11,6 +11,7 @@ import {
   CloseIcon,
   CommandBar,
   Disclaimer,
+  FirstTapButton,
   Marker,
   ScreenFrame,
   TopBar
@@ -352,7 +353,7 @@ export function AgentFlow({
               const label = typeof item === "string" ? item : item?.text || "";
               if (!label) return null;
               return (
-                <button
+                <FirstTapButton
                   key={label}
                   type="button"
                   className="pc-agent-choice-row"
@@ -360,7 +361,7 @@ export function AgentFlow({
                   onClick={() => onSubmitText?.(label)}
                 >
                   {label}
-                </button>
+                </FirstTapButton>
               );
             })}
           </div>

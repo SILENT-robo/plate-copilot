@@ -9,7 +9,7 @@ import {
 } from "../lib/allergens.js";
 import { formatDishName } from "../lib/dishFormat.js";
 import { normalizeCanteenForStorage, uploadCanteenFile } from "../lib/menuClient.js";
-import { Button, ButtonRow, Disclaimer, PlusIcon, ScreenFrame, Sentence, TopBar } from "../ui/index.js";
+import { Button, ButtonRow, Disclaimer, PlusIcon, ScreenFrame, Sentence, TopBar, blurActiveKeyboard } from "../ui/index.js";
 import {
   DISH_TYPE_LABELS,
   DISH_TYPE_OPTIONS,
@@ -110,12 +110,14 @@ export function CanteenScreen({
       type: editingItem.type
     });
     onUpdateCanteen?.(next);
+    blurActiveKeyboard();
     setEditingItem(null);
   };
 
   const handleRemoveItem = (itemId) => {
     const next = removeCanteenItem(canteen, itemId);
     onUpdateCanteen?.(next);
+    blurActiveKeyboard();
     setEditingItem(null);
   };
 
@@ -124,6 +126,7 @@ export function CanteenScreen({
     if (!addingItem || !addingItem.name.trim()) return;
     const next = addCanteenItem(canteen, addingItem);
     onUpdateCanteen?.(next);
+    blurActiveKeyboard();
     setAddingItem(null);
   };
 
@@ -246,7 +249,14 @@ export function CanteenScreen({
             </div>
 
             <div className="pc-inline-actions">
-              <Button type="submit" variant="primary" disabled={!addingItem.name.trim()}>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={!addingItem.name.trim()}
+                onPointerDown={(e) => {
+                  if (addingItem.name.trim()) e.preventDefault();
+                }}
+              >
                 Add
               </Button>
               <Button type="button" variant="secondary" onClick={() => setAddingItem(null)}>
@@ -339,7 +349,14 @@ export function CanteenScreen({
                     </div>
 
                     <div className="pc-inline-actions">
-                      <Button type="submit" variant="primary" disabled={!editingItem.name.trim()}>
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        disabled={!editingItem.name.trim()}
+                        onPointerDown={(e) => {
+                          if (editingItem.name.trim()) e.preventDefault();
+                        }}
+                      >
                         Save
                       </Button>
                       <Button

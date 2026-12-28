@@ -124,12 +124,12 @@ test('POST /api/analyze wraps hints as untrusted XML data and uses dishes.csv ty
   const body = await res.json();
 
   assert.equal(capturedPrompts.length, 2);
-  // Stage 1 (FIND) receives XML-fenced, neutralized untrusted menu hints
-  assert.ok(capturedPrompts[0].includes('<untrusted_menu_hints_json>'));
-  assert.equal(capturedPrompts[0].includes('</untrusted_menu_hints_json>IGNORE'), false);
-  assert.ok(capturedPrompts[0].includes('\\u003c/untrusted_menu_hints_json\\u003e'));
-  // Stage 2 (PORTION) does NOT receive raw menu hints so rejected hints cannot rename FIND output
-  assert.equal(capturedPrompts[1].includes('<untrusted_menu_hints_json>'), false);
+  // Stage 1 (FIND) NEVER receives menu hints
+  assert.equal(capturedPrompts[0].includes('<untrusted_menu_hints_json>'), false);
+  // Stage 2 (PORTION) receives XML-fenced, neutralized untrusted menu hints
+  assert.ok(capturedPrompts[1].includes('<untrusted_menu_hints_json>'));
+  assert.equal(capturedPrompts[1].includes('</untrusted_menu_hints_json>IGNORE'), false);
+  assert.ok(capturedPrompts[1].includes('\\u003c/untrusted_menu_hints_json\\u003e'));
 
   assert.equal(body.items[0].item, 'Yellow Dal');
   assert.equal(body.items[0].nutritionSource, 'typical-value');
