@@ -274,6 +274,30 @@ Validation rules:
 
 ---
 
+### `POST /api/log-text`
+
+Parses a natural Hindi-English (Hinglish) or English meal description into structured food items and deterministic nutrition totals.
+
+#### Request (`application/json`)
+Strict schema — any unknown top-level property returns `400 INVALID_REQUEST` (never send `weight`, `height`, `age`, `sex`, or `bmi`):
+```json
+{
+  "text": "2 chapati, 1 katori yellow dal, thoda chawal",
+  "hints": ["Yellow Dal", "Steamed Rice", "Chapati"]
+}
+```
+- `text`: required non-empty string after trimming, max `500` chars.
+- `hints`: optional array of strings (sanitized via the same rules as `/api/analyze`: trimmed, deduplicated, max `40` names of max `80` chars each), wrapped inside `<untrusted_menu_hints_json>`.
+- Rate-limited by IP + `X-Device-Id`.
+
+#### Response `200 OK` (`application/json`)
+Identical `{ "items": [...], "totals": { "kcal", "protein", "carbs", "fat" } }` shape as `POST /api/analyze`:
+- Resolves `per100g` from exact cleaned-name match in `data/dishes.csv` (`"typical-value"`) first, then Gemini's estimate (`"gemini-estimate"`).
+- Totals computed deterministically in plain code.
+- If the text describes no food items, returns `200 OK` with `{ "items": [], "totals": { "kcal": 0, "protein": 0, "carbs": 0, "fat": 0 } }`.
+
+---
+
 ### `GET /api/foods?q=<query>`
 
 Searches `data/dishes.csv` without calling Gemini.
@@ -360,12 +384,12 @@ Every error response uses:
 
 ## Shared Client Interfaces & Storage Contract
 
-### `client/src/lib/storage.js` (`STORAGE_KEY = "plate_copilot_state"`, `STORAGE_VERSION = 2`)
-- Migrates `version: 1` seamlessly (keeping `ageConfirmed`, `deviceId`, and `meals`).
+### `client/src/lib/storage.js` (`STORAGE_KEY = "plate_copilot_state"`, `STORAGE_VERSION = 3`)
+- Migrates `version: 1` and `version: 2` seamlessly (keeping `ageConfirmed`, `deviceId`, `meals`, `profile`, `menu`, `canteen`, `plansByDate`).
 - Shape:
 ```js
 {
-  version: 2,
+  version: 3,
   ageConfirmed: boolean,
   setupDismissed: boolean,
   deviceId: string,
@@ -409,6 +433,22 @@ Every error response uses:
       excludedUnknownCount: number
     }
   },
+  waterByDate: {
+    [dayKey]: { ml: number, goalMl: number }
+  },
+  weightLog: [
+    { id: string, dateKey: string, weightKg: number, timestamp: number }
+  ],
+  notesByDate: {
+    [dayKey]: string
+  },
+  preferences: {
+    allergies: string[],
+    dislikes: string[]
+  },
+  favourites: [
+    { id: string, name: string, mealType: "breakfast" | "lunch" | "snacks" | "dinner", items: [], createdAt: number }
+  ],
   meals: []
 }
 ```
@@ -439,6 +479,7 @@ Every error response uses:
 | `GEMINI_PORTION_MODEL` | `gemini-3.1-flash-lite` | Model for photo stage 2 (PORTION). |
 | `GEMINI_MENU_MODEL` | `gemini-3.1-flash-lite` | Model for menu & canteen extraction. |
 | `GEMINI_PLAN_MODEL` | `gemini-3.1-flash-lite` | Model for day plan generation. |
+| `GEMINI_TEXT_MODEL` | `gemini-3.1-flash-lite` | Model for Hinglish/text meal logging. |
 | `MAX_UPLOAD_BYTES` | `10485760` | Maximum allowed upload size in bytes (10 MB). |
 | `RATE_LIMIT_IP_PER_MIN` | `30` | Per-IP AI requests per minute. |
 | `RATE_LIMIT_IP_PER_DAY` | `600` | Per-IP AI requests per day. |
