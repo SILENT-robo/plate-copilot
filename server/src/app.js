@@ -9,6 +9,7 @@ import multer from 'multer';
 import { createAccountStore } from './accountStore.js';
 import { analyzeTrayPhoto } from './analyze.js';
 import {
+  DUMMY_PASSWORD_HASH,
   createSessionManager,
   hashPassword,
   sanitizeDisplayName,
@@ -24,8 +25,13 @@ import { getDefaultDishCatalog } from './dishes.js';
 import { AppError, formatErrorBody, isAbortError, mapToAppError } from './errors.js';
 import { createSpaFallbackHandler, createStaticAssetMiddleware } from './staticAssets.js';
 import { createGeminiAnalyzer, createGenAIClient } from './gemini.js';
-import { detectImageMimeType, detectUploadMimeType } from './imageValidation.js';
-import { createIpMinuteRateLimiter, createRateLimiter } from './rateLimit.js';
+import {
+  DAMAGED_IMAGE_CODE,
+  DAMAGED_IMAGE_MESSAGE,
+  detectUploadMimeType,
+  validateImageBuffer,
+} from './imageValidation.js';
+import { createAuthRateLimiter, createIpMinuteRateLimiter, createRateLimiter } from './rateLimit.js';
 import {
   parseAnalyzeHints,
   parseModelJson,
@@ -111,6 +117,21 @@ export function createApp(options = {}) {
       maxEntries: options.rateLimitMaxEntries,
       now: options.now,
     });
+
+  const authRateLimiter =
+    options.authRateLimiter ??
+    createAuthRateLimiter({
+      maxEntries: options.rateLimitMaxEntries,
+      now: options.now,
+    });
+
+  function sendAppError(res, err) {
+    const appErr = err instanceof AppError ? err : mapToAppError(err);
+    if (Number.isInteger(appErr.retryAfterSeconds) && appErr.retryAfterSeconds > 0) {
+      res.setHeader('Retry-After', String(appErr.retryAfterSeconds));
+    }
+    res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+  }
 
   const dishCatalog = options.dishCatalog ?? getDefaultDishCatalog();
   const clientDistDir = options.clientDistDir ?? DEFAULT_CLIENT_DIST_DIR;
@@ -279,12 +300,18 @@ export function createApp(options = {}) {
 
   app.post('/api/analyze', rateLimitMiddleware, uploadPhotoMiddleware, async (req, res) => {
     const file = req.file;
-    const detectedMime =
+    const imgCheck =
       file && Buffer.isBuffer(file.buffer) && file.buffer.length > 0
-        ? detectImageMimeType(file.buffer)
-        : null;
+        ? validateImageBuffer(file.buffer)
+        : { valid: false, reason: 'invalid', mimeType: null };
 
-    if (!detectedMime) {
+    if (!imgCheck.valid) {
+      if (imgCheck.reason === 'damaged') {
+        res
+          .status(400)
+          .json(formatErrorBody(DAMAGED_IMAGE_CODE, DAMAGED_IMAGE_MESSAGE));
+        return;
+      }
       res
         .status(400)
         .json(
@@ -295,6 +322,8 @@ export function createApp(options = {}) {
         );
       return;
     }
+
+    const detectedMime = imgCheck.mimeType;
 
     if (!geminiConfigured) {
       res
@@ -390,6 +419,12 @@ export function createApp(options = {}) {
         );
       return;
     }
+    if (detectedMime.startsWith('image/') && validateImageBuffer(file.buffer).reason === 'damaged') {
+      res
+        .status(400)
+        .json(formatErrorBody(DAMAGED_IMAGE_CODE, DAMAGED_IMAGE_MESSAGE));
+      return;
+    }
 
     if (!geminiConfigured) {
       res
@@ -447,6 +482,12 @@ export function createApp(options = {}) {
             'Please upload a valid JPEG, PNG, WebP, or PDF canteen file.'
           )
         );
+      return;
+    }
+    if (detectedMime.startsWith('image/') && validateImageBuffer(file.buffer).reason === 'damaged') {
+      res
+        .status(400)
+        .json(formatErrorBody(DAMAGED_IMAGE_CODE, DAMAGED_IMAGE_MESSAGE));
       return;
     }
 
@@ -790,11 +831,13 @@ export function createApp(options = {}) {
 
   app.post('/api/auth/signup', authJsonParser, async (req, res) => {
     try {
+      authRateLimiter.consume({ ip: req.ip, email: req.body?.email });
       const email = validateEmail(req.body?.email);
       const password = validatePassword(req.body?.password);
       const displayName = sanitizeDisplayName(req.body?.displayName);
       const passwordHash = hashPassword(password);
       const user = await accountStore.createUser({ email, passwordHash, displayName });
+      authRateLimiter.clearEmail({ ip: req.ip, email });
       sessionManager.setSessionCookie(res, { userId: user.id, email: user.email });
       res.status(201).json({
         user: {
@@ -804,13 +847,13 @@ export function createApp(options = {}) {
         },
       });
     } catch (err) {
-      const appErr = err instanceof AppError ? err : mapToAppError(err);
-      res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+      sendAppError(res, err);
     }
   });
 
   app.post('/api/auth/login', authJsonParser, async (req, res) => {
     try {
+      authRateLimiter.consume({ ip: req.ip, email: req.body?.email });
       const email = validateEmail(req.body?.email);
       const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
       if (!rawPassword) {
@@ -820,12 +863,16 @@ export function createApp(options = {}) {
         return;
       }
       const account = await accountStore.findUserByEmail(email);
-      if (!account || !verifyPassword(rawPassword, account.passwordHash)) {
+      const boundedPassword = rawPassword.length <= 128 ? rawPassword : rawPassword.slice(0, 128);
+      const hashToCheck = account ? account.passwordHash : DUMMY_PASSWORD_HASH;
+      const passwordOk = verifyPassword(boundedPassword, hashToCheck) && rawPassword.length <= 128;
+      if (!account || !passwordOk) {
         res
           .status(401)
           .json(formatErrorBody('INVALID_CREDENTIALS', 'Incorrect email or password.'));
         return;
       }
+      authRateLimiter.clearEmail({ ip: req.ip, email });
       sessionManager.setSessionCookie(res, { userId: account.id, email: account.email });
       res.status(200).json({
         user: {
@@ -835,8 +882,7 @@ export function createApp(options = {}) {
         },
       });
     } catch (err) {
-      const appErr = err instanceof AppError ? err : mapToAppError(err);
-      res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+      sendAppError(res, err);
     }
   });
 
@@ -899,9 +945,8 @@ export function createApp(options = {}) {
 
   // Safe fallback error handler.
   app.use((err, req, res, _next) => {
-    const appErr = err instanceof AppError ? err : mapToAppError(err);
     if (!res.headersSent) {
-      res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+      sendAppError(res, err);
     }
   });
 

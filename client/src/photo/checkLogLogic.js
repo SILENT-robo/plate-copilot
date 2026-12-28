@@ -25,7 +25,8 @@ import {
   KATORI_GRAMS,
   classifyPortionType,
   computeNutritionFromGrams,
-  getPortionStepGrams
+  getPortionStepGrams,
+  isAtMaxItemGrams
 } from "../lib/portions.js";
 import { logMealFromText } from "../lib/textLogClient.js";
 import { generateUuidV4 } from "../lib/uuid.js";
@@ -327,6 +328,9 @@ export function stepCheckLogItem(items, index, direction) {
 
   if (direction > 0) {
     if (typeof normalized.grams !== "number" || !Number.isFinite(normalized.grams) || step <= 0) {
+      return { items, removed: null };
+    }
+    if (isAtMaxItemGrams(normalized)) {
       return { items, removed: null };
     }
     const stepped = stepPhotoItemPortion(normalized, 1);

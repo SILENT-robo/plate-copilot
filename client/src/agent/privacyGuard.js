@@ -1,3 +1,11 @@
+import {
+  AGE_MAX,
+  AGE_MIN,
+  HEIGHT_MAX_CM,
+  HEIGHT_MIN_CM,
+  WEIGHT_MAX_KG,
+  WEIGHT_MIN_KG
+} from "../../../data/limits.js";
 import { formatNumberUnit } from "../lib/dishFormat.js";
 
 /**
@@ -20,13 +28,6 @@ const MAX_TODAY_MEALS = 10;
 const MAX_STRING_LEN = 80;
 const MAX_DAY_LEN = 32;
 const MAX_TIME_LEN = 16;
-
-const WEIGHT_MIN_KG = 25;
-const WEIGHT_MAX_KG = 250;
-const HEIGHT_MIN_CM = 100;
-const HEIGHT_MAX_CM = 250;
-const AGE_MIN = 18;
-const AGE_MAX = 100;
 
 const VALID_MEAL_TYPES = new Set(["breakfast", "lunch", "snacks", "dinner"]);
 const VALID_PAGE_IDS = new Set([
@@ -274,10 +275,10 @@ function detectHeightAction(text, matchedSpans = []) {
 
   // Centimeters
   const cmPatterns = [
-    /\b(?:my\s+|meri\s+)?(?:height|lambai)\s*(?:is|=|:|to)?\s*(\d{3}(?:\.\d+)?)\s*(cm|cms|centimeters?)?\b/i,
-    /\bset\s+(?:my\s+)?height\s+(?:to\s+)?(\d{3}(?:\.\d+)?)\s*(cm|cms|centimeters?)?\b/i,
-    /\b(?:i'?m|i\s+am)\s+(\d{3}(?:\.\d+)?)\s*(cm|cms)\s*(?:tall)?\b/i,
-    /\b(\d{3}(?:\.\d+)?)\s*(cm|cms)\s+(?:tall|height|lambai)\b/i
+    /\b(?:my\s+|meri\s+)?(?:height|lambai)\s*(?:is|=|:|to)?\s*(\d{2,3}(?:\.\d+)?)\s*(cm|cms|centimeters?)?\b/i,
+    /\bset\s+(?:my\s+)?height\s+(?:to\s+)?(\d{2,3}(?:\.\d+)?)\s*(cm|cms|centimeters?)?\b/i,
+    /\b(?:i'?m|i\s+am)\s+(\d{2,3}(?:\.\d+)?)\s*(cm|cms)\s*(?:tall)?\b/i,
+    /\b(\d{2,3}(?:\.\d+)?)\s*(cm|cms)\s+(?:tall|height|lambai)\b/i
   ];
 
   for (const re of cmPatterns) {

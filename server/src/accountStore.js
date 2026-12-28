@@ -12,6 +12,7 @@ import crypto from 'node:crypto';
 import { Storage } from '@google-cloud/storage';
 import { AppError } from './errors.js';
 import { normalizeEmail, sanitizeDisplayName } from './auth.js';
+import { validateProfileBounds } from './validate.js';
 
 export const MAX_ACCOUNT_STATE_BYTES = 1_048_576;
 
@@ -301,6 +302,8 @@ export function createAccountStore({ bucketName = '', storageClient = null } = {
     if (!isPlainObject(rawState)) {
       throw new AppError('INVALID_STATE', 400, 'Account data must be a JSON object.');
     }
+
+    validateProfileBounds(rawState.profile);
 
     const state = stripForbiddenPhotoData(rawState);
     const updatedAt = Date.now();

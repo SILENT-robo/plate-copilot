@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { normalizeAllergies } from "../lib/allergens.js";
+import { AGE_MAX, AGE_MIN } from "../lib/targets.js";
 import {
   ACTIVITY_CHOICES,
   BMI_LOSE_WARNING,
@@ -128,13 +129,13 @@ export function SentenceProfileForm({
     const nextRaw = Math.round((base + delta) * 10) / 10;
     const min =
       field === "age"
-        ? 18
+        ? AGE_MIN
         : field === "weightKg"
           ? ONBOARDING_WEIGHT_MIN_KG
           : ONBOARDING_HEIGHT_MIN_CM;
     const max =
       field === "age"
-        ? 100
+        ? AGE_MAX
         : field === "weightKg"
           ? ONBOARDING_WEIGHT_MAX_KG
           : ONBOARDING_HEIGHT_MAX_CM;
@@ -270,6 +271,8 @@ export function SentenceProfileForm({
                   type="number"
                   inputMode={activeField === "weightKg" ? "decimal" : "numeric"}
                   step={activeField === "weightKg" ? "0.5" : "1"}
+                  min={activeField === "age" ? AGE_MIN : activeField === "weightKg" ? ONBOARDING_WEIGHT_MIN_KG : ONBOARDING_HEIGHT_MIN_CM}
+                  max={activeField === "age" ? AGE_MAX : activeField === "weightKg" ? ONBOARDING_WEIGHT_MAX_KG : ONBOARDING_HEIGHT_MAX_CM}
                   className="pc-onb-num-input"
                   aria-label={PICKER_TITLES[activeField]}
                   placeholder={activeField === "age" ? "years" : numericUnit}

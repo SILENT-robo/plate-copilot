@@ -154,7 +154,7 @@ const RAW_ROWS = [
   ['Samosa', 'aloo samosa|punjabi samosa', 275, 4.5, 32, 14.2, 'wheat', 'pieces', 65, 2],
   ['Kachori', 'dal kachori|pyaz kachori', 310, 6, 33, 17, 'wheat', 'pieces', 65, 2],
   ['Bread Pakora', 'bread pakoda', 265, 6, 28, 14.2, 'wheat', 'pieces', 65, 2],
-  ['Onion Pakora', 'pyaz pakoda|bhajiya|kanda bhaji', 285, 5.5, 28, 16.8, '', 'pieces', 65, 2],
+  ['Onion Pakora', 'pyaz pakoda|bhajiya|kanda bhaji', 285, 5.5, 28, 16.8, '', 'pieces', 20, 6],
   ['Aloo Bonda', 'batata vada|aloo vada', 235, 4.2, 28, 11.8, 'mustard', 'pieces', 65, 2],
   ['Veg Cutlet', 'vegetable cutlet|aloo tikki', 215, 4.5, 27, 10, 'wheat', 'pieces', 65, 2],
   ['Veg Sandwich', 'grilled veg sandwich|club sandwich', 195, 5.5, 26, 7.5, 'wheat', 'pieces', 140, 2],

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { findDishSpec } from "../../../data/dishesTable.js";
 import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import { formatNumber, formatNutritionSource } from "../lib/nutrition.js";
-import { getPortionStepGrams } from "../lib/portions.js";
+import { getPortionStepGrams, isAtMaxItemGrams } from "../lib/portions.js";
 import {
   Button,
   ButtonRow,
@@ -398,7 +398,7 @@ export function FixScreen({
                       type="button"
                       className="pc-photo-fix-step-btn"
                       aria-label="More"
-                      disabled={!canStep}
+                      disabled={!canStep || isAtMaxItemGrams(normalizedItem)}
                       onClick={() => handleStep(idx, 1)}
                     >
                       +

@@ -3,6 +3,7 @@ import {
   GLASS_GRAMS,
   HANDFUL_GRAMS,
   KATORI_GRAMS,
+  MAX_ITEM_GRAMS,
   TBSP_GRAMS,
   classifyPortionType,
   getNextSteppedGrams,
@@ -241,7 +242,7 @@ export function applyFoodMatchToItem(item, match) {
  * @returns {object}
  */
 export function recalculateItemFromGrams(item, nextGrams) {
-  const grams = Math.max(0, round1(nextGrams));
+  const grams = Math.min(MAX_ITEM_GRAMS, Math.max(0, round1(nextGrams)));
   const portionType = classifyPortionType(item);
   const step = getPortionStepGrams(item);
 

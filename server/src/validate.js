@@ -4,8 +4,27 @@
 
 import { cleanDishName } from './dishes.js';
 import { HANDFUL_GRAMS, KATORI_GRAMS, TBSP_GRAMS } from '../../data/dishesTable.js';
+import {
+  AGE_MAX,
+  AGE_MIN,
+  HEIGHT_MAX_CM,
+  HEIGHT_MIN_CM,
+  MAX_ITEM_GRAMS,
+  MIN_ITEM_GRAMS,
+  WEIGHT_MAX_KG,
+  WEIGHT_MIN_KG,
+} from '../../data/limits.js';
 import { isCondimentDishName, splitMultiDishLine } from '../../data/dishMatch.js';
 import { AppError } from './errors.js';
+
+export {
+  AGE_MAX,
+  AGE_MIN,
+  HEIGHT_MAX_CM,
+  HEIGHT_MIN_CM,
+  WEIGHT_MAX_KG,
+  WEIGHT_MIN_KG,
+};
 
 export const MAX_ITEMS = 30;
 export const MAX_NAME_LENGTH = 80;
@@ -19,8 +38,8 @@ export const MAX_MENU_DISHES_PER_MEAL = 40;
 export const MAX_CANTEEN_ITEMS = 60;
 export const MAX_CANTEEN_ADDONS = 3;
 export const MAX_SPREAD_GRAMS = 40;
-export const MIN_GRAMS = 1;
-export const MAX_GRAMS = 2000;
+export const MIN_GRAMS = MIN_ITEM_GRAMS;
+export const MAX_GRAMS = MAX_ITEM_GRAMS;
 export const MAX_KCAL_PER_100G = 900;
 export const MAX_MACRO_PER_100G = 100;
 export const BOX_2D_MIN = 0;
@@ -753,6 +772,55 @@ function assertExactKeys(obj, expectedKeys, label) {
   for (const key of expectedKeys) {
     if (!Object.hasOwn(obj, key)) {
       throw invalidRequestError(`Missing required field "${key}" in ${label}.`);
+    }
+  }
+}
+
+/**
+ * Validates optional profile body measurements against the shared app bounds
+ * (weight 25-250 kg, height 100-250 cm, age 18-100).
+ * @param {unknown} profile
+ */
+export function validateProfileBounds(profile) {
+  if (profile === null || profile === undefined) {
+    return;
+  }
+  if (!isPlainObject(profile)) {
+    throw new AppError('INVALID_PROFILE', 400, 'Profile must be an object.');
+  }
+  if (profile.weightKg !== null && profile.weightKg !== undefined) {
+    if (
+      !isFiniteNumber(profile.weightKg) ||
+      profile.weightKg < WEIGHT_MIN_KG ||
+      profile.weightKg > WEIGHT_MAX_KG
+    ) {
+      throw new AppError(
+        'INVALID_PROFILE',
+        400,
+        `Weight must be between ${WEIGHT_MIN_KG} kg and ${WEIGHT_MAX_KG} kg.`
+      );
+    }
+  }
+  if (profile.heightCm !== null && profile.heightCm !== undefined) {
+    if (
+      !isFiniteNumber(profile.heightCm) ||
+      profile.heightCm < HEIGHT_MIN_CM ||
+      profile.heightCm > HEIGHT_MAX_CM
+    ) {
+      throw new AppError(
+        'INVALID_PROFILE',
+        400,
+        `Height must be between ${HEIGHT_MIN_CM} cm and ${HEIGHT_MAX_CM} cm.`
+      );
+    }
+  }
+  if (profile.age !== null && profile.age !== undefined) {
+    if (!isFiniteInteger(profile.age) || profile.age < AGE_MIN || profile.age > AGE_MAX) {
+      throw new AppError(
+        'INVALID_PROFILE',
+        400,
+        `Age must be a whole number between ${AGE_MIN} and ${AGE_MAX}.`
+      );
     }
   }
 }

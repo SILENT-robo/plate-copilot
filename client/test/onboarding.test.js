@@ -131,22 +131,25 @@ test("evaluateProfile rejects empty or partially filled profiles until every req
   }
 });
 
-test("validateProfileField enforces age >= 18 integer, weight 20-300, height 120-230", () => {
+test("validateProfileField enforces shared bounds: age 18-100 integer, weight 25-250, height 100-250", () => {
   assert.equal(validateProfileField("age", 17).valid, false);
   assert.equal(validateProfileField("age", 18.5).valid, false);
   assert.equal(validateProfileField("age", "").valid, false);
   assert.equal(validateProfileField("age", 18).valid, true);
+  assert.equal(validateProfileField("age", 100).valid, true);
   assert.equal(validateProfileField("age", 101).valid, false);
 
-  assert.equal(validateProfileField("weightKg", 19).valid, false);
-  assert.equal(validateProfileField("weightKg", 20).valid, true);
-  assert.equal(validateProfileField("weightKg", 300).valid, true);
-  assert.equal(validateProfileField("weightKg", 301).valid, false);
+  assert.equal(validateProfileField("weightKg", 20).valid, false);
+  assert.equal(validateProfileField("weightKg", 24).valid, false);
+  assert.equal(validateProfileField("weightKg", 25).valid, true);
+  assert.equal(validateProfileField("weightKg", 250).valid, true);
+  assert.equal(validateProfileField("weightKg", 251).valid, false);
+  assert.equal(validateProfileField("weightKg", 300).valid, false);
 
-  assert.equal(validateProfileField("heightCm", 119).valid, false);
-  assert.equal(validateProfileField("heightCm", 120).valid, true);
-  assert.equal(validateProfileField("heightCm", 230).valid, true);
-  assert.equal(validateProfileField("heightCm", 231).valid, false);
+  assert.equal(validateProfileField("heightCm", 99).valid, false);
+  assert.equal(validateProfileField("heightCm", 100).valid, true);
+  assert.equal(validateProfileField("heightCm", 250).valid, true);
+  assert.equal(validateProfileField("heightCm", 251).valid, false);
 
   assert.equal(validateProfileField("sex", "other").valid, false);
   assert.equal(validateProfileField("activity", "flying").valid, false);

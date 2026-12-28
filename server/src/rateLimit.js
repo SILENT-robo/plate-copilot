@@ -2,10 +2,14 @@
  * Bounded in-memory rate limiter for IP and valid UUID X-Device-Id.
  */
 
+import crypto from 'node:crypto';
 import { AppError } from './errors.js';
 
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+export const AUTH_WINDOW_MS = 15 * 60 * 1000;
+export const AUTH_RATE_LIMIT_MESSAGE =
+  'Too many tries. Wait 15 minutes, or keep using the app without signing in.';
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 /**
@@ -82,6 +86,32 @@ export class BoundedWindowStore {
     const record = { count: 1, resetAt: now + windowMs };
     this.entries.set(key, record);
     return 1;
+  }
+
+  /**
+   * Returns active window resetAt timestamp (ms), or null if absent/expired.
+   * @param {string} key
+   * @param {number} now
+   * @returns {number | null}
+   */
+  getResetAt(key, now) {
+    const existing = this.entries.get(key);
+    if (!existing) {
+      return null;
+    }
+    if (now >= existing.resetAt) {
+      this.entries.delete(key);
+      return null;
+    }
+    return existing.resetAt;
+  }
+
+  /**
+   * Deletes an entry from the store.
+   * @param {string} key
+   */
+  delete(key) {
+    this.entries.delete(key);
   }
 
   get size() {
@@ -218,6 +248,102 @@ export function createIpMinuteRateLimiter({
     consume,
     stores: {
       ipMinStore,
+    },
+  };
+}
+
+function hashEmailForLimit(email) {
+  if (typeof email !== 'string') {
+    return '';
+  }
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) {
+    return '';
+  }
+  return crypto.createHash('sha256').update(normalized).digest('hex');
+}
+
+/**
+ * Creates a bounded auth rate limiter for /api/auth/login and /api/auth/signup:
+ * 10 tries in 15 minutes per email+IP (email SHA-256 hashed, never stored raw),
+ * and 40 tries in 15 minutes per IP across both endpoints.
+ * @param {object} [options]
+ * @param {number} [options.emailIpLimit]
+ * @param {number} [options.ipLimit]
+ * @param {number} [options.windowMs]
+ * @param {number} [options.maxEntries]
+ * @param {() => number} [options.now]
+ */
+export function createAuthRateLimiter({
+  emailIpLimit = 10,
+  ipLimit = 40,
+  windowMs = AUTH_WINDOW_MS,
+  maxEntries = 10000,
+  now = () => Date.now(),
+} = {}) {
+  const emailIpStore = new BoundedWindowStore(maxEntries);
+  const ipStore = new BoundedWindowStore(maxEntries);
+
+  function computeRetryAfterSeconds(resetAt, timestamp) {
+    const target = resetAt ?? timestamp + windowMs;
+    return Math.max(1, Math.ceil((target - timestamp) / 1000));
+  }
+
+  /**
+   * Checks and records an auth attempt. Throws 429 AppError with retryAfterSeconds when limited.
+   * @param {{ ip?: string, email?: unknown }} params
+   */
+  function consume({ ip, email }) {
+    const timestamp = now();
+    const normalizedIp = typeof ip === 'string' && ip.trim() ? ip.trim() : 'unknown';
+
+    if (ipStore.getCount(normalizedIp, timestamp) >= ipLimit) {
+      const retryAfterSeconds = computeRetryAfterSeconds(
+        ipStore.getResetAt(normalizedIp, timestamp),
+        timestamp
+      );
+      throw new AppError('RATE_LIMIT_AUTH', 429, AUTH_RATE_LIMIT_MESSAGE, {
+        retryAfterSeconds,
+      });
+    }
+
+    const emailHash = hashEmailForLimit(email);
+    const emailKey = emailHash ? `${normalizedIp}:${emailHash}` : '';
+
+    if (emailKey && emailIpStore.getCount(emailKey, timestamp) >= emailIpLimit) {
+      const retryAfterSeconds = computeRetryAfterSeconds(
+        emailIpStore.getResetAt(emailKey, timestamp),
+        timestamp
+      );
+      throw new AppError('RATE_LIMIT_AUTH', 429, AUTH_RATE_LIMIT_MESSAGE, {
+        retryAfterSeconds,
+      });
+    }
+
+    ipStore.increment(normalizedIp, windowMs, timestamp);
+    if (emailKey) {
+      emailIpStore.increment(emailKey, windowMs, timestamp);
+    }
+  }
+
+  /**
+   * Clears the per-email+IP counter after successful login or signup.
+   * @param {{ ip?: string, email?: unknown }} params
+   */
+  function clearEmail({ ip, email }) {
+    const normalizedIp = typeof ip === 'string' && ip.trim() ? ip.trim() : 'unknown';
+    const emailHash = hashEmailForLimit(email);
+    if (emailHash) {
+      emailIpStore.delete(`${normalizedIp}:${emailHash}`);
+    }
+  }
+
+  return {
+    consume,
+    clearEmail,
+    stores: {
+      emailIpStore,
+      ipStore,
     },
   };
 }

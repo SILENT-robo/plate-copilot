@@ -451,6 +451,82 @@ function stripMenuMatch(item) {
   return rest;
 }
 
+const CHOLE_ON_PLATE_RE =
+  /\b(chole|chhole|chana\s+masala|kabuli\s+chana|chickpea|chole\s+bhature|छोले)\b/i;
+const NOT_CHOLE_RE = /\b(chana\s+dal|kala\s+chana|black\s+chana)\b/i;
+const PURI_NAME_RE = /\b(puri|poori|pooree|wheat\s+poori|पूरी)\b/i;
+const NOT_PURI_RE = /\b(bhel\s+puri|pani\s+puri|sev\s+puri)\b/i;
+const BHATURA_APPEARANCE_RE = /\b(large|big|oval|giant|15\s*cm|bhatura)\b/i;
+const SMALL_PURI_APPEARANCE_RE = /\b(small|mini|tiny)\b/i;
+
+function isCholeDishName(name) {
+  const cleaned = cleanDishName(name);
+  if (!cleaned || NOT_CHOLE_RE.test(cleaned)) return false;
+  return CHOLE_ON_PLATE_RE.test(cleaned);
+}
+
+function isPuriDishName(name) {
+  const cleaned = cleanDishName(name);
+  if (!cleaned || NOT_PURI_RE.test(cleaned)) return false;
+  return PURI_NAME_RE.test(cleaned);
+}
+
+/**
+ * Promote mislabeled "Puri" to "Bhatura" when chole is on the same plate
+ * and piece count/appearance fit bhatura (large, puffed, oval, usually 1 or 2 with chole).
+ * Updates both aligned findItem and portionItem so box_2d/labelPos/confidence stay linked.
+ * @param {{ findItems?: Array<object>, portionItems?: Array<object> }} params
+ * @returns {{ findItems: Array<object>, portionItems: Array<object> }}
+ */
+export function promoteBhaturaWithChole({ findItems = [], portionItems = [] } = {}) {
+  const nextFind = Array.isArray(findItems) ? findItems.map((it) => ({ ...it })) : [];
+  const nextPortion = Array.isArray(portionItems) ? portionItems.map((it) => ({ ...it })) : [];
+
+  const hasChole =
+    nextPortion.some((it) => isCholeDishName(it?.item)) ||
+    nextFind.some((it) => isCholeDishName(it?.item));
+
+  if (!hasChole) {
+    return { findItems: nextFind, portionItems: nextPortion };
+  }
+
+  for (let i = 0; i < nextPortion.length; i += 1) {
+    const pItem = nextPortion[i];
+    if (!isPuriDishName(pItem?.item)) continue;
+
+    const pClean = cleanDishName(pItem.item);
+    const pPhon = normalizeDishPhoneticKey(pItem.item);
+    let findIdx = nextFind.findIndex((f) => {
+      const fc = cleanDishName(f?.item);
+      return fc === pClean || (pPhon && normalizeDishPhoneticKey(f?.item) === pPhon);
+    });
+    if (findIdx === -1 && nextFind.length === nextPortion.length && isPuriDishName(nextFind[i]?.item)) {
+      findIdx = i;
+    }
+
+    const fItem = findIdx >= 0 ? nextFind[findIdx] : null;
+    const appearance = String(fItem?.appearance || '').toLowerCase();
+    const count = Number(pItem.count) || Number(fItem?.count) || 1;
+    const grams = Number(pItem.grams) || 0;
+    const gramsPerPiece = count > 0 && grams > 0 ? grams / count : 0;
+
+    const looksBhaturaByAppearance = BHATURA_APPEARANCE_RE.test(appearance);
+    const explicitlySmallPuri = SMALL_PURI_APPEARANCE_RE.test(appearance) && !looksBhaturaByAppearance;
+    const shouldPromote =
+      (count <= 2 && (!explicitlySmallPuri || gramsPerPiece >= 55)) ||
+      (looksBhaturaByAppearance && count <= 3);
+
+    if (shouldPromote) {
+      nextPortion[i] = { ...pItem, item: 'Bhatura' };
+      if (findIdx >= 0 && fItem) {
+        nextFind[findIdx] = { ...fItem, item: 'Bhatura' };
+      }
+    }
+  }
+
+  return { findItems: nextFind, portionItems: nextPortion };
+}
+
 /**
  * Reconcile Stage 2 (PORTION) `menuMatch` suggestions against Stage 1 (FIND) photo-only items.
  * - When `hints` is empty, strips `menuMatch` and keeps photo-only names untouched.
@@ -467,7 +543,7 @@ export function resolvePhotoItemNames({ findItems = [], portionItems = [], hints
   const safePortion = Array.isArray(portionItems) ? portionItems.map(stripMenuMatch) : [];
 
   if (!Array.isArray(hints) || hints.length === 0) {
-    return { findItems: safeFind, portionItems: safePortion };
+    return promoteBhaturaWithChole({ findItems: safeFind, portionItems: safePortion });
   }
 
   const hintLookup = new Map();
@@ -542,5 +618,5 @@ export function resolvePhotoItemNames({ findItems = [], portionItems = [], hints
     return { ...cleanPortion, item: foundName };
   });
 
-  return { findItems: safeFind, portionItems: resolvedPortion };
+  return promoteBhaturaWithChole({ findItems: safeFind, portionItems: resolvedPortion });
 }

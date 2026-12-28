@@ -48,6 +48,14 @@ import { applyMealItemsUpdate } from "../lib/undo.js";
 import { generateUuidV4 } from "../lib/uuid.js";
 import { formatWaterTotal, getWaterForDay, WATER_GLASS_ML } from "../lib/water.js";
 import { computeTargetDiff } from "../pages/pagesHelpers.js";
+import {
+  AGE_MAX,
+  AGE_MIN,
+  HEIGHT_MAX_CM,
+  HEIGHT_MIN_CM,
+  WEIGHT_MAX_KG,
+  WEIGHT_MIN_KG
+} from "../../../data/limits.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
 
 const MEAL_PLURALS = Object.freeze({
@@ -2074,8 +2082,8 @@ export function createAgentHandlers({
     async set_weight(action) {
       const latest = getLatest();
       const kg = Number(action.value ?? action.args?.value);
-      if (!Number.isFinite(kg) || kg < 25 || kg > 250) {
-        return { ok: false, showLogged: false, reason: "Weight must be between 25 and 250 kg." };
+      if (!Number.isFinite(kg) || kg < WEIGHT_MIN_KG || kg > WEIGHT_MAX_KG) {
+        return { ok: false, showLogged: false, reason: `Weight must be between ${WEIGHT_MIN_KG} and ${WEIGHT_MAX_KG} kg.` };
       }
       if (!latest.profile) {
         return { ok: false, showLogged: false, reason: "Set up your profile on the You page first." };
@@ -2094,8 +2102,8 @@ export function createAgentHandlers({
     async set_height(action) {
       const latest = getLatest();
       const cm = Number(action.value ?? action.args?.value);
-      if (!Number.isFinite(cm) || cm < 100 || cm > 250) {
-        return { ok: false, showLogged: false, reason: "Height must be between 100 and 250 cm." };
+      if (!Number.isFinite(cm) || cm < HEIGHT_MIN_CM || cm > HEIGHT_MAX_CM) {
+        return { ok: false, showLogged: false, reason: `Height must be between ${HEIGHT_MIN_CM} and ${HEIGHT_MAX_CM} cm.` };
       }
       if (!latest.profile) {
         return { ok: false, showLogged: false, reason: "Set up your profile on the You page first." };
@@ -2107,8 +2115,8 @@ export function createAgentHandlers({
     async set_age(action) {
       const latest = getLatest();
       const age = Math.round(Number(action.value ?? action.args?.value));
-      if (!Number.isFinite(age) || age < 18 || age > 100) {
-        return { ok: false, showLogged: false, reason: "Age must be 18 or older." };
+      if (!Number.isFinite(age) || age < AGE_MIN || age > AGE_MAX) {
+        return { ok: false, showLogged: false, reason: `Age must be between ${AGE_MIN} and ${AGE_MAX}.` };
       }
       if (!latest.profile) {
         return { ok: false, showLogged: false, reason: "Set up your profile on the You page first." };

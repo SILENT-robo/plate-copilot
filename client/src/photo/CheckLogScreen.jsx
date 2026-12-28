@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import { findDishSpec } from "../../../data/dishesTable.js";
 import { formatDishName } from "../lib/dishFormat.js";
 import { calculateMealTotals } from "../lib/nutrition.js";
+import { isAtMaxItemGrams } from "../lib/portions.js";
 import { generateUuidV4 } from "../lib/uuid.js";
 import {
   BackIcon,
@@ -652,6 +653,7 @@ export function CheckLogScreen({
                       type="button"
                       className="pc-check-step-btn"
                       aria-label={`More ${displayName}`}
+                      disabled={isAtMaxItemGrams(item)}
                       onClick={() => handleStep(idx, 1)}
                     >
                       +

@@ -947,6 +947,11 @@ button.pc-photo-label:focus-visible {
   opacity: 0.7;
 }
 
+.pc-check-step-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .pc-check-step-amount {
   min-width: 68px;
   text-align: center;

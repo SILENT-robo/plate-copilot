@@ -1,4 +1,12 @@
 import React, { useEffect, useState } from "react";
+import {
+  AGE_MAX,
+  AGE_MIN,
+  HEIGHT_MAX_CM,
+  HEIGHT_MIN_CM,
+  WEIGHT_MAX_KG,
+  WEIGHT_MIN_KG
+} from "../../../data/limits.js";
 import { getMealLabel } from "../lib/dayBoundary.js";
 import { formatCleanPortion } from "../lib/commandRouter.js";
 import { formatAllergenDishesLabel, formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
@@ -173,7 +181,7 @@ function buildPrivateCopy(privateChange, isSignedIn = false) {
     return {
       title: first.outOfRange ? "Weight looks out of range" : `Save weight as ${first.label}?`,
       copy: first.outOfRange
-        ? `Enter a weight between 25 and ${formatNumberUnit(250, "kg")} on the You page.`
+        ? `Enter a weight between ${WEIGHT_MIN_KG} and ${formatNumberUnit(WEIGHT_MAX_KG, "kg")} on the You page.`
         : "Your daily estimates will update on this phone.",
       note: formatPrivateInterceptNote(isSignedIn, false),
       cta: first.outOfRange ? "Open You" : "Save weight",
@@ -185,7 +193,7 @@ function buildPrivateCopy(privateChange, isSignedIn = false) {
     return {
       title: first.outOfRange ? "Height looks out of range" : `Save height as ${first.label}?`,
       copy: first.outOfRange
-        ? `Enter a height between 100 and ${formatNumberUnit(250, "cm")} on the You page.`
+        ? `Enter a height between ${HEIGHT_MIN_CM} and ${formatNumberUnit(HEIGHT_MAX_CM, "cm")} on the You page.`
         : "Your daily estimates will update on this phone.",
       note: formatPrivateInterceptNote(isSignedIn, false),
       cta: first.outOfRange ? "Open You" : "Save height",
@@ -194,10 +202,15 @@ function buildPrivateCopy(privateChange, isSignedIn = false) {
   }
 
   if (first.type === "set_age") {
+    const tooYoung = Number(first.value) < AGE_MIN;
     return {
-      title: first.outOfRange ? "Age must be 18 or older" : `Save age as ${first.value}?`,
+      title: first.outOfRange
+        ? (tooYoung ? `Age must be ${AGE_MIN} or older` : "Age looks out of range")
+        : `Save age as ${first.value}?`,
       copy: first.outOfRange
-        ? "Plate Copilot is only for adults aged 18 and older."
+        ? (tooYoung
+            ? `Plate Copilot is only for adults aged ${AGE_MIN} and older.`
+            : `Enter an age between ${AGE_MIN} and ${AGE_MAX}.`)
         : "Your daily estimates will update on this phone.",
       note: formatPrivateInterceptNote(isSignedIn, false),
       cta: first.outOfRange ? "Okay" : "Save age",

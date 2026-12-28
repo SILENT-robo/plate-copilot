@@ -15,7 +15,10 @@ import {
   resolveSafeStaticPath,
 } from '../src/staticAssets.js';
 
-const TINY_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64'
+);
 const SENTINEL_SECRET = 'TOP_SECRET_SENTINEL_DO_NOT_SERVE_12345';
 
 async function startRawServer(t, appOptions = {}) {

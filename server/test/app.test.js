@@ -9,11 +9,18 @@ import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { detectImageMimeType } from '../src/imageValidation.js';
 
-const TINY_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
-const TINY_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
-const TINY_WEBP = Buffer.from([
-  0x52, 0x49, 0x46, 0x46, 0x12, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
-]);
+const TINY_JPEG = Buffer.from(
+  'ffd8ffe000104a46494600010101004800480000ffc0000b080001000101011100ffda0008010100003f00ffd9',
+  'hex'
+);
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64'
+);
+const TINY_WEBP = Buffer.from(
+  '524946461c000000574542505650384c100000002f000000000000000000000000000000',
+  'hex'
+);
 
 async function startTestServer(t, appOptions = {}) {
   const app = createApp(appOptions);

@@ -13,10 +13,10 @@ import {
 
 export const SAMPLE_MENU_URL = "/sample-menu.png";
 
-export const ONBOARDING_WEIGHT_MIN_KG = 20;
-export const ONBOARDING_WEIGHT_MAX_KG = 300;
-export const ONBOARDING_HEIGHT_MIN_CM = 120;
-export const ONBOARDING_HEIGHT_MAX_CM = 230;
+export const ONBOARDING_WEIGHT_MIN_KG = WEIGHT_MIN_KG;
+export const ONBOARDING_WEIGHT_MAX_KG = WEIGHT_MAX_KG;
+export const ONBOARDING_HEIGHT_MIN_CM = HEIGHT_MIN_CM;
+export const ONBOARDING_HEIGHT_MAX_CM = HEIGHT_MAX_CM;
 
 export const REQUIRED_PROFILE_FIELDS = Object.freeze([
   "age",
@@ -355,36 +355,6 @@ export function evaluateProfile(profile) {
   const ageCheck = validateProfileField("age", safe.age);
   const weightCheck = validateProfileField("weightKg", safe.weightKg);
   const heightCheck = validateProfileField("heightCm", safe.heightCm);
-
-  // Clamp check for targets.js narrower bounds (25-250 kg, 100-250 cm)
-  if (weightCheck.value < WEIGHT_MIN_KG || weightCheck.value > WEIGHT_MAX_KG) {
-    return {
-      valid: false,
-      complete: true,
-      incomplete: false,
-      missingFields: [],
-      error: `Enter a weight between ${WEIGHT_MIN_KG} and ${formatNumberUnit(WEIGHT_MAX_KG, "kg")} to work out targets.`,
-      bmi,
-      isUnderweight,
-      loseBlocked,
-      targets: null,
-      targetSummary: ""
-    };
-  }
-  if (heightCheck.value < HEIGHT_MIN_CM || heightCheck.value > HEIGHT_MAX_CM) {
-    return {
-      valid: false,
-      complete: true,
-      incomplete: false,
-      missingFields: [],
-      error: `Enter a height between ${HEIGHT_MIN_CM} and ${formatNumberUnit(HEIGHT_MAX_CM, "cm")} to work out targets.`,
-      bmi,
-      isUnderweight,
-      loseBlocked,
-      targets: null,
-      targetSummary: ""
-    };
-  }
 
   const normalized = {
     age: ageCheck.value,
