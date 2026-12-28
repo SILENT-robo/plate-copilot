@@ -17,6 +17,58 @@ function isFiniteCoord(v) {
   return typeof v === "number" && Number.isFinite(v);
 }
 
+let clearActiveClickGuard = null;
+
+function armOneTimeClickGuard(timeoutMs = 500) {
+  if (clearActiveClickGuard) {
+    clearActiveClickGuard();
+  }
+  if (
+    typeof document === "undefined" ||
+    !document ||
+    typeof document.addEventListener !== "function" ||
+    typeof document.removeEventListener !== "function"
+  ) {
+    return;
+  }
+
+  const targetDoc = document;
+  let active = true;
+  let timerId = null;
+
+  const cleanup = () => {
+    if (!active) return;
+    active = false;
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    targetDoc.removeEventListener("click", onDocumentClick, true);
+    targetDoc.removeEventListener("pointerdown", onDocumentPointerDown, true);
+    if (clearActiveClickGuard === cleanup) {
+      clearActiveClickGuard = null;
+    }
+  };
+
+  const onDocumentClick = (e) => {
+    try {
+      e?.preventDefault?.();
+      e?.stopImmediatePropagation?.();
+    } finally {
+      cleanup();
+    }
+  };
+
+  const onDocumentPointerDown = () => {
+    cleanup();
+  };
+
+  targetDoc.addEventListener("click", onDocumentClick, true);
+  targetDoc.addEventListener("pointerdown", onDocumentPointerDown, true);
+  timerId = setTimeout(cleanup, timeoutMs);
+  clearActiveClickGuard = cleanup;
+}
+
 export function createFirstTapController({
   onActivate,
   isDisabled = () => false,
@@ -63,6 +115,7 @@ export function createFirstTapController({
       activePointer = null;
       if (!matched || isDisabled()) return;
       suppressClickUntil = now() + dedupWindowMs;
+      armOneTimeClickGuard(dedupWindowMs);
       onActivate?.(e);
     },
     onClick(e) {
