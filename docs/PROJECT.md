@@ -4,7 +4,7 @@ A mobile-first web app for Indian hostel students. It plans the day from the mes
 Built for Gemini 4 Sprints. Deployed on Google Cloud Run. These rules win over any brief.
 
 ## Product rules
-- Logging a meal is one tap for the photo. The meal logs itself. Editing is optional, never required.
+- Logging a meal: one tap for the photo — the photo does the work, the person checks amounts and taps Log once. "I ate this" on a planned meal still logs in one tap.
 - Never ask for a scale, calibration or reference object. Never make the user type what they ate.
 - 18+ confirmation on first open; declining shows a short message and no app.
 - Always visible: "Estimates only. General meal planning, not medical advice." Make no accuracy claims.

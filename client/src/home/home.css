@@ -94,7 +94,41 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   min-height: 44px;
+}
+
+.pc-home-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+}
+
+.pc-home-progress-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  white-space: nowrap;
+  flex: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pc-home-progress-short {
+  display: none;
 }
 
 .pc-home-date-btn {
@@ -110,6 +144,8 @@
   min-height: 44px;
   display: flex;
   align-items: center;
+  white-space: nowrap;
+  flex: none;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
@@ -400,6 +436,61 @@
   color: var(--ink, #17201C);
 }
 
+/* Single-line Water tracker slot above draft/toast banners and action buttons */
+.pc-home-water-slot {
+  flex: none;
+}
+
+/* Unlogged draft notice strip (flat storyboard style, no card/shadow) */
+.pc-home-draft-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--soft, #F0F3F1);
+  color: var(--ink, #17201C);
+  border-radius: 14px;
+  padding: 4px 12px 4px 14px;
+  min-height: 44px;
+}
+
+.pc-home-draft-text {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+  min-width: 0;
+}
+
+.pc-home-draft-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.pc-home-draft-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted, #5A655F);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  min-height: 44px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pc-home-draft-btn--primary {
+  color: var(--ink, #17201C);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
 /* Inline dark toast banner for Water (above command bar) */
 .pc-home-water-banner {
   flex: none;
@@ -596,5 +687,24 @@
 
   .pc-home-done-title {
     font-size: 26px;
+  }
+
+  .pc-home-date-btn {
+    font-size: 15px;
+  }
+
+  .pc-home-progress-btn {
+    font-size: 14px;
+  }
+}
+
+/* Narrow width label swap so header never wraps or overlaps at 320px */
+@media (max-width: 350px) {
+  .pc-home-progress-full {
+    display: none;
+  }
+
+  .pc-home-progress-short {
+    display: inline;
   }
 }

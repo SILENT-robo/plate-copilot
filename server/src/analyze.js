@@ -1,7 +1,10 @@
 /**
- * Two-stage photo analysis pipeline: FIND -> PORTION -> CALCULATE.
+ * Two-stage photo analysis pipeline: FIND -> PORTION -> CALCULATE,
+ * with a single high-amount sanity re-ask (> 2x max_per_meal or > 1,600 kcal).
  */
 
+import { findDishSpec } from '../../data/dishesTable.js';
+import { isCondimentDishName, matchDish } from '../../data/dishMatch.js';
 import { calculateMealNutrition, dedupeFindItems } from './calculate.js';
 import {
   isKatoriDishName,
@@ -10,6 +13,97 @@ import {
   validateFindOutput,
   validatePortionOutput,
 } from './validate.js';
+
+export const HIGH_MEAL_KCAL_THRESHOLD = 1600;
+export const HIGH_ITEM_MAX_MULTIPLIER = 2;
+
+function lookupSpec(itemName, dishCatalog) {
+  return dishCatalog?.findExact(itemName) ?? matchDish(itemName) ?? findDishSpec(itemName);
+}
+
+/**
+ * Checks whether any item exceeds 2 * max_per_meal (countable: count > 2 * maxPerMeal;
+ * unit-based: grams > 2 * maxPerMeal * gramsPerUnit) or total meal kcal > 1,600.
+ * @param {{ items: Array<object>, totals: { kcal: number } }} calculated
+ * @param {object} [dishCatalog]
+ */
+export function findHighAmountIssues(calculated, dishCatalog) {
+  const highItemIndices = new Set();
+  const reasons = [];
+
+  for (let i = 0; i < calculated.items.length; i += 1) {
+    const entry = calculated.items[i];
+    const spec = lookupSpec(entry.item, dishCatalog);
+    if (!spec || !Number.isFinite(spec.maxPerMeal) || spec.maxPerMeal <= 0) {
+      continue;
+    }
+
+    const limitUnits = HIGH_ITEM_MAX_MULTIPLIER * spec.maxPerMeal;
+    const isCountable = spec.unit === 'pieces' || spec.unit === 'slice';
+
+    if (isCountable) {
+      if (Number.isFinite(entry.count) && entry.count > limitUnits) {
+        highItemIndices.add(i);
+        reasons.push(
+          `${entry.item} was estimated at ${entry.count} ${spec.unit} (above twice the usual max of ${spec.maxPerMeal} per meal)`
+        );
+      }
+    } else if (Number.isFinite(spec.gramsPerUnit) && spec.gramsPerUnit > 0) {
+      const limitGrams = limitUnits * spec.gramsPerUnit;
+      if (Number.isFinite(entry.grams) && entry.grams > limitGrams) {
+        highItemIndices.add(i);
+        reasons.push(
+          `${entry.item} was estimated at ${entry.grams} g (above twice the usual max of ${Math.round(spec.maxPerMeal * spec.gramsPerUnit)} g per meal)`
+        );
+      }
+    }
+  }
+
+  const mealTooHigh = (calculated.totals?.kcal ?? 0) > HIGH_MEAL_KCAL_THRESHOLD;
+  if (mealTooHigh) {
+    reasons.push(
+      `the meal total was estimated at ${calculated.totals.kcal} kcal (above 1,600 kcal for a single meal)`
+    );
+  }
+
+  return {
+    hasIssues: highItemIndices.size > 0 || mealTooHigh,
+    highItemIndices,
+    mealTooHigh,
+    recheckNotice: reasons.length > 0 ? `Previous estimate seemed unusually high: ${reasons.join('; ')}.` : '',
+  };
+}
+
+function normalizePhotoOutputItems(items, dishCatalog) {
+  return items.map((entry) => {
+    if (isCondimentDishName(entry.item)) {
+      return {
+        ...entry,
+        count: 1,
+        unit: 'tablespoon',
+        portionType: 'tbsp',
+      };
+    }
+    const spec = lookupSpec(entry.item, dishCatalog);
+    if (spec?.unit === 'handful' || /\bfryums?\b/i.test(entry.item)) {
+      return {
+        ...entry,
+        count: 1,
+        unit: 'handful',
+        portionType: 'handful',
+      };
+    }
+    if (!isKatoriDishName(entry.item)) {
+      return entry;
+    }
+    return {
+      ...entry,
+      count: 1,
+      unit: normalizePhotoUnit(entry.item, entry.unit),
+      portionType: 'katori',
+    };
+  });
+}
 
 /**
  * Runs the full meal analysis pipeline on an in-memory image buffer.
@@ -73,21 +167,62 @@ export async function analyzeTrayPhoto({
   const portionParsed = parseModelJson(portionRawText);
   const portionItems = validatePortionOutput(portionParsed);
 
-  const calculated = calculateMealNutrition(portionItems, rawFindItems, { dishCatalog });
-  const normalizedItems = calculated.items.map((entry) => {
-    if (!isKatoriDishName(entry.item)) {
-      return entry;
+  let calculated = calculateMealNutrition(portionItems, rawFindItems, { dishCatalog });
+
+  // Single sanity re-ask if any item > 2x max_per_meal or meal > 1,600 kcal.
+  // Never silently cut or clamp an amount: if still high after the single retry,
+  // keep the exact amount and mark the high item(s) confidence: 'low' ("not sure").
+  const initialIssues = findHighAmountIssues(calculated, dishCatalog);
+  if (initialIssues.hasIssues) {
+    const retryRawText = await analyzer.estimatePortions({
+      imageBase64,
+      mimeType,
+      findItems,
+      hints,
+      recheckNotice: initialIssues.recheckNotice,
+      signal,
+    });
+    const retryParsed = parseModelJson(retryRawText);
+    const retryPortionItems = validatePortionOutput(retryParsed);
+    calculated = calculateMealNutrition(retryPortionItems, rawFindItems, { dishCatalog });
+
+    const remainingIssues = findHighAmountIssues(calculated, dishCatalog);
+    if (remainingIssues.hasIssues) {
+      const flaggedIndices = new Set(remainingIssues.highItemIndices);
+      if (remainingIssues.mealTooHigh && flaggedIndices.size === 0 && calculated.items.length > 0) {
+        // Flag items above 1x max_per_meal, or the highest-kcal contributor if none exceeded 1x
+        let maxKcalIdx = 0;
+        for (let i = 0; i < calculated.items.length; i += 1) {
+          const entry = calculated.items[i];
+          if ((entry.kcal ?? 0) > (calculated.items[maxKcalIdx].kcal ?? 0)) {
+            maxKcalIdx = i;
+          }
+          const spec = lookupSpec(entry.item, dishCatalog);
+          if (spec && spec.maxPerMeal > 0) {
+            const isCountable = spec.unit === 'pieces' || spec.unit === 'slice';
+            if (isCountable && entry.count > spec.maxPerMeal) {
+              flaggedIndices.add(i);
+            } else if (!isCountable && spec.gramsPerUnit > 0 && entry.grams > spec.maxPerMeal * spec.gramsPerUnit) {
+              flaggedIndices.add(i);
+            }
+          }
+        }
+        if (flaggedIndices.size === 0) {
+          flaggedIndices.add(maxKcalIdx);
+        }
+      }
+
+      calculated = {
+        ...calculated,
+        items: calculated.items.map((entry, idx) =>
+          flaggedIndices.has(idx) ? { ...entry, confidence: 'low' } : entry
+        ),
+      };
     }
-    return {
-      ...entry,
-      count: 1,
-      unit: normalizePhotoUnit(entry.item, entry.unit),
-      portionType: 'katori',
-    };
-  });
+  }
 
   return {
     ...calculated,
-    items: normalizedItems,
+    items: normalizePhotoOutputItems(calculated.items, dishCatalog),
   };
 }

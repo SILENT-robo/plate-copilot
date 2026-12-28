@@ -238,7 +238,8 @@ const DISH_ALLERGEN_ROWS = [
   ["Boondi Laddu", "motichoor laddu", ["milk", "tree_nuts"]],
   ["Vermicelli Kheer", "seviyan kheer|semiya payasam", ["milk", "tree_nuts", "wheat"]],
   ["Custard", "fruit custard", ["milk"]],
-  ["Ice Cream", "vanilla ice cream", ["milk"]]
+  ["Ice Cream", "vanilla ice cream", ["milk"]],
+  ["Fryums", "fryum|papad pieces|papad curls|farfar|kachri|wheel fryums", []]
 ];
 
 export const DISH_ALLERGEN_MAP = (() => {

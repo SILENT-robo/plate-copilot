@@ -4,10 +4,13 @@
  * and typical nutrition values shared by server and client.
  */
 
+import { matchDish } from './dishMatch.js';
+
 export const KATORI_GRAMS = 150;
 export const CUP_GRAMS = 150;
 export const GLASS_GRAMS = 200;
 export const TBSP_GRAMS = 15;
+export const HANDFUL_GRAMS = 15;
 
 export const MEAL_MAX_SHARE = Object.freeze({
   breakfast: 0.30,
@@ -206,6 +209,7 @@ const RAW_ROWS = [
   ['Vermicelli Kheer', 'seviyan kheer|semiya payasam', 145, 3.8, 23, 4.2, 'milk|tree_nuts|wheat', 'katori', 100, 2],
   ['Custard', 'fruit custard', 115, 3, 19, 3, 'milk', 'katori', 100, 2],
   ['Ice Cream', 'vanilla ice cream', 205, 3.5, 24, 10.5, 'milk', 'katori', 100, 2],
+  ['Fryums', 'fryum|papad pieces|papad curls|farfar|kachri|wheel fryums', 480, 4.5, 65, 22, '', 'handful', 15, 2],
 ];
 
 export const DISH_ROWS = Object.freeze(
@@ -247,8 +251,9 @@ for (const row of DISH_ROWS) {
 }
 
 /**
- * Exact cleaned-name lookup against DISH_ROWS (`dish` or `otherNames`).
- * Returns a cloned record or null. Never performs substring matching.
+ * Shared spelling-tolerant lookup against DISH_ROWS (`dish` or `otherNames`).
+ * Tries exact cleaned-name match first, then falls back to `matchDish`.
+ * Returns a cloned record or null.
  * @param {unknown} name
  */
 export function findDishSpec(name) {
@@ -256,7 +261,7 @@ export function findDishSpec(name) {
   if (!cleaned) {
     return null;
   }
-  const hit = SPEC_MAP.get(cleaned);
+  const hit = SPEC_MAP.get(cleaned) ?? matchDish(name, DISH_ROWS);
   if (!hit) {
     return null;
   }

@@ -5,8 +5,11 @@
 
 import {
   findDishSpec,
+  KATORI_GRAMS,
   MEAL_MAX_SHARE,
+  TBSP_GRAMS,
 } from '../../data/dishesTable.js';
+import { isCondimentDishName, matchDish } from '../../data/dishMatch.js';
 import { cleanDishName, getDefaultDishCatalog } from './dishes.js';
 import {
   isCappedSpreadOrPickle,
@@ -37,6 +40,10 @@ const CONFIDENCE_RANK = {
 
 function isCountableUnit(unit) {
   return unit === 'pieces' || unit === 'slice';
+}
+
+function isWholeStepUnit(unit) {
+  return unit === 'pieces' || unit === 'slice' || unit === 'handful';
 }
 
 /**
@@ -100,7 +107,7 @@ export function resolvePer100g(itemData, dishCatalog = getDefaultDishCatalog()) 
 }
 
 function lookupDishPortionSpec(name, dishCatalog = getDefaultDishCatalog()) {
-  return dishCatalog?.findExact(name) ?? findDishSpec(name);
+  return dishCatalog?.findExact(name) ?? matchDish(name) ?? findDishSpec(name);
 }
 
 /**
@@ -177,13 +184,45 @@ export function calculateItemNutrition(
   return result;
 }
 
-function getDishMergeKey(name) {
+function getDishMergeKey(name, dishCatalog = null) {
+  const matched = dishCatalog?.findExact(name);
+  if (matched?.dish) {
+    return cleanDishName(matched.dish);
+  }
   return cleanDishName(name) || String(name || '').trim().toLowerCase();
 }
 
+function boxesEqual(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== 4 || b.length !== 4) {
+    return false;
+  }
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
+}
+
+function labelPosEqual(a, b) {
+  if (!a || !b) return false;
+  return a.x === b.x && a.y === b.y;
+}
+
+function appendUniqueBox(list, box) {
+  if (!box) return;
+  if (!list.some((existing) => boxesEqual(existing, box))) {
+    list.push(box);
+  }
+}
+
+function appendUniqueLabelPos(list, pos) {
+  if (!pos) return;
+  if (!list.some((existing) => labelPosEqual(existing, pos))) {
+    list.push(pos);
+  }
+}
+
 /**
- * Deduplicates validated FIND items by cleaned dish name.
- * Keeps lower confidence, first valid `box_2d` / `labelPos`, and count=1 for katori dishes.
+ * Deduplicates validated FIND items by matched/cleaned dish name.
+ * Keeps lower confidence, preserves ALL valid `box_2d` / `labelPos` entries
+ * (in `boxes_2d` / `labelPositions` when > 1), keeps primary `box_2d` / `labelPos`,
+ * preserves multi-bowl count in `bowls` for katori dishes, and keeps count=1 for katori dishes.
  * @param {Array<{ item: string, count: number, confidence: 'high' | 'medium' | 'low', box_2d?: [number, number, number, number], labelPos?: { x: number, y: number } }>} findItems
  * @param {ReturnType<typeof getDefaultDishCatalog>} [dishCatalog]
  */
@@ -198,7 +237,7 @@ export function dedupeFindItems(findItems, dishCatalog = getDefaultDishCatalog()
     if (!found || typeof found !== 'object' || typeof found.item !== 'string') {
       continue;
     }
-    const key = getDishMergeKey(found.item);
+    const key = getDishMergeKey(found.item, dishCatalog);
     const existing = byKey.get(key);
     const validBox = validateBox2d(found.box_2d);
     const labelPos = validBox
@@ -206,11 +245,12 @@ export function dedupeFindItems(findItems, dishCatalog = getDefaultDishCatalog()
       : found.labelPos
         ? { ...found.labelPos }
         : undefined;
+    const isKatori = isKatoriDishName(found.item);
 
     if (!existing) {
       const entry = {
         item: found.item,
-        count: isKatoriDishName(found.item) ? 1 : found.count,
+        count: isKatori ? 1 : found.count,
         confidence: found.confidence,
       };
       if (validBox) {
@@ -219,26 +259,51 @@ export function dedupeFindItems(findItems, dishCatalog = getDefaultDishCatalog()
       if (labelPos) {
         entry.labelPos = labelPos;
       }
-      byKey.set(key, entry);
+      byKey.set(key, {
+        entry,
+        boxes: validBox ? [validBox] : [],
+        positions: labelPos ? [labelPos] : [],
+        bowls: isKatori ? 1 : 0,
+      });
       order.push(key);
       continue;
     }
 
-    existing.confidence = combineConfidence(existing.confidence, found.confidence);
-    if (!isKatoriDishName(existing.item)) {
-      existing.count = existing.count + found.count;
+    existing.entry.confidence = combineConfidence(existing.entry.confidence, found.confidence);
+    if (!isKatoriDishName(existing.entry.item)) {
+      existing.entry.count = existing.entry.count + found.count;
     } else {
-      existing.count = 1;
+      existing.entry.count = 1;
+      existing.bowls += 1;
     }
-    if (!existing.box_2d && validBox) {
-      existing.box_2d = validBox;
-      existing.labelPos = labelPos;
-    } else if (!existing.labelPos && labelPos) {
-      existing.labelPos = labelPos;
+    if (validBox) {
+      appendUniqueBox(existing.boxes, validBox);
+      if (!existing.entry.box_2d) {
+        existing.entry.box_2d = validBox;
+        existing.entry.labelPos = labelPos;
+      }
+    }
+    if (labelPos) {
+      appendUniqueLabelPos(existing.positions, labelPos);
+      if (!existing.entry.labelPos) {
+        existing.entry.labelPos = labelPos;
+      }
     }
   }
 
-  return order.map((key) => byKey.get(key));
+  return order.map((key) => {
+    const rec = byKey.get(key);
+    if (rec.boxes.length > 1) {
+      rec.entry.boxes_2d = rec.boxes;
+    }
+    if (rec.positions.length > 1) {
+      rec.entry.labelPositions = rec.positions;
+    }
+    if (rec.bowls > 1) {
+      rec.entry.bowls = rec.bowls;
+    }
+    return rec.entry;
+  });
 }
 
 function mergeCalculatedItems(existing, next, dishCatalog) {
@@ -326,15 +391,38 @@ function mergeCalculatedItems(existing, next, dishCatalog) {
     merged.labelPos = next.labelPos;
   }
 
+  const mergedBoxes = [];
+  for (const b of existing.boxes_2d ?? (existing.box_2d ? [existing.box_2d] : [])) {
+    appendUniqueBox(mergedBoxes, b);
+  }
+  for (const b of next.boxes_2d ?? (next.box_2d ? [next.box_2d] : [])) {
+    appendUniqueBox(mergedBoxes, b);
+  }
+  if (mergedBoxes.length > 1) {
+    merged.boxes_2d = mergedBoxes;
+  }
+
+  const mergedPositions = [];
+  for (const p of existing.labelPositions ?? (existing.labelPos ? [existing.labelPos] : [])) {
+    appendUniqueLabelPos(mergedPositions, p);
+  }
+  for (const p of next.labelPositions ?? (next.labelPos ? [next.labelPos] : [])) {
+    appendUniqueLabelPos(mergedPositions, p);
+  }
+  if (mergedPositions.length > 1) {
+    merged.labelPositions = mergedPositions;
+  }
+
   return merged;
 }
 
 /**
  * Calculates item-level nutrition and meal totals from validated PORTION items
- * and FIND items (used to take the lower confidence of both stages and carry box_2d/labelPos).
- * Duplicate dishes (same cleaned name) are merged deterministically into one line.
+ * and FIND items (used to take the lower confidence of both stages and carry box_2d/labelPos,
+ * including multi-bowl boxes_2d/labelPositions and combined katori amounts).
+ * Duplicate dishes (same matched/cleaned name) are merged deterministically into one line.
  * @param {Array<object>} portionItems
- * @param {Array<{ item: string, count: number, confidence: 'high' | 'medium' | 'low', box_2d?: [number, number, number, number], labelPos?: { x: number, y: number } }>} findItems
+ * @param {Array<{ item: string, count: number, confidence: 'high' | 'medium' | 'low', bowls?: number, box_2d?: [number, number, number, number], boxes_2d?: Array<[number, number, number, number]>, labelPos?: { x: number, y: number }, labelPositions?: Array<{ x: number, y: number }> }>} findItems
  * @param {{ dishCatalog?: ReturnType<typeof getDefaultDishCatalog> }} [options]
  */
 export function calculateMealNutrition(portionItems, findItems = [], options = {}) {
@@ -342,33 +430,110 @@ export function calculateMealNutrition(portionItems, findItems = [], options = {
   const findConfidenceByName = new Map();
   const findLabelPosByName = new Map();
   const findBoxByName = new Map();
+  const findBoxesByName = new Map();
+  const findLabelPositionsByName = new Map();
+  const findBowlsByName = new Map();
+
   for (const found of findItems) {
-    const key = getDishMergeKey(found.item);
+    const key = getDishMergeKey(found.item, dishCatalog);
     const existing = findConfidenceByName.get(key);
     findConfidenceByName.set(key, combineConfidence(existing, found.confidence));
-    const validBox = validateBox2d(found.box_2d);
-    if (validBox && !findBoxByName.has(key)) {
-      findBoxByName.set(key, validBox);
-      findLabelPosByName.set(key, deriveLabelPosFromBox2d(validBox));
-    } else if (found.labelPos && !findLabelPosByName.has(key)) {
-      findLabelPosByName.set(key, found.labelPos);
+
+    const boxes = findBoxesByName.get(key) ?? [];
+    const positions = findLabelPositionsByName.get(key) ?? [];
+
+    const candidateBoxes = Array.isArray(found.boxes_2d) && found.boxes_2d.length > 0
+      ? found.boxes_2d
+      : found.box_2d
+        ? [found.box_2d]
+        : [];
+    for (const rawBox of candidateBoxes) {
+      const validBox = validateBox2d(rawBox);
+      if (validBox) {
+        appendUniqueBox(boxes, validBox);
+        appendUniqueLabelPos(positions, deriveLabelPosFromBox2d(validBox));
+        if (!findBoxByName.has(key)) {
+          findBoxByName.set(key, validBox);
+          findLabelPosByName.set(key, deriveLabelPosFromBox2d(validBox));
+        }
+      }
     }
+
+    if (candidateBoxes.length === 0) {
+      const candidatePositions = Array.isArray(found.labelPositions) && found.labelPositions.length > 0
+        ? found.labelPositions
+        : found.labelPos
+          ? [found.labelPos]
+          : [];
+      for (const pos of candidatePositions) {
+        if (pos && typeof pos.x === 'number' && typeof pos.y === 'number') {
+          appendUniqueLabelPos(positions, { x: pos.x, y: pos.y });
+          if (!findLabelPosByName.has(key)) {
+            findLabelPosByName.set(key, { x: pos.x, y: pos.y });
+          }
+        }
+      }
+    }
+
+    findBoxesByName.set(key, boxes);
+    findLabelPositionsByName.set(key, positions);
+
+    if (isKatoriDishName(found.item)) {
+      const inc = Number.isInteger(found.bowls) && found.bowls > 1 ? found.bowls : 1;
+      findBowlsByName.set(key, (findBowlsByName.get(key) ?? 0) + inc);
+    }
+  }
+
+  const portionCountByKey = new Map();
+  for (const portionItem of portionItems) {
+    const key = getDishMergeKey(portionItem.item, dishCatalog);
+    portionCountByKey.set(key, (portionCountByKey.get(key) ?? 0) + 1);
   }
 
   const mergedByKey = new Map();
   const order = [];
   for (const portionItem of portionItems) {
-    const key = getDishMergeKey(portionItem.item);
+    const key = getDishMergeKey(portionItem.item, dishCatalog);
     const findConfidence = findConfidenceByName.get(key);
     const labelPos = findLabelPosByName.get(key);
     const box2d = findBoxByName.get(key);
+
+    // If FIND detected N > 1 separate bowls of a katori dish (e.g. 2 bowls of dal)
+    // and PORTION returned a single entry at roughly 1 bowl (<= 1.25 katori), scale by N.
+    let adjustedPortion = portionItem;
+    const findBowls = findBowlsByName.get(key) ?? 0;
+    const portionCount = portionCountByKey.get(key) ?? 1;
+    if (
+      findBowls > 1 &&
+      portionCount === 1 &&
+      isKatoriDishName(portionItem.item) &&
+      portionItem.grams <= Math.round(KATORI_GRAMS * 1.25)
+    ) {
+      adjustedPortion = {
+        ...portionItem,
+        grams: Math.min(2000, Math.round(portionItem.grams * findBowls)),
+        low: Math.min(2000, Math.round(portionItem.low * findBowls)),
+        high: Math.min(2000, Math.round(portionItem.high * findBowls)),
+      };
+    }
+
     const calculated = calculateItemNutrition(
-      portionItem,
+      adjustedPortion,
       findConfidence,
       dishCatalog,
       labelPos,
       box2d
     );
+
+    const boxes = findBoxesByName.get(key) ?? [];
+    if (boxes.length > 1) {
+      calculated.boxes_2d = boxes;
+    }
+    const positions = findLabelPositionsByName.get(key) ?? [];
+    if (positions.length > 1) {
+      calculated.labelPositions = positions;
+    }
+
     const existing = mergedByKey.get(key);
     if (!existing) {
       mergedByKey.set(key, calculated);
@@ -404,14 +569,14 @@ export function calculateMealNutrition(portionItems, findItems = [], options = {
 }
 
 function getUnitStep(unit) {
-  if (isCountableUnit(unit)) {
+  if (isWholeStepUnit(unit)) {
     return 1;
   }
   return 0.5;
 }
 
 function getMinQuantity(unit) {
-  if (isCountableUnit(unit)) {
+  if (isWholeStepUnit(unit)) {
     return 1;
   }
   return 0.5;
@@ -424,6 +589,9 @@ function getMaxQuantityForDish(dishName, unit, dishCatalog) {
   }
   if (isCountableUnit(unit)) {
     return 4;
+  }
+  if (unit === 'handful') {
+    return 2;
   }
   if (unit === 'tablespoon') {
     return 2;
@@ -490,19 +658,25 @@ export function calculateDayPlan(validatedPlan, requestPayload, options = {}) {
     meals[mealType] = validatedPlan.meals[mealType].map((rawItem) => {
       const { per100g, nutritionSource } = resolvePer100g(rawItem, dishCatalog);
       const spec = lookupDishPortionSpec(rawItem.dish, dishCatalog);
-      const maxQty = getMaxQuantityForDish(rawItem.dish, rawItem.unit, dishCatalog);
-      const quantity = Math.min(rawItem.quantity, maxQty);
-      const grams =
-        spec && isCountableUnit(spec.unit) && rawItem.unit === spec.unit
-          ? Math.round(quantity * spec.gramsPerUnit)
-          : quantity !== rawItem.quantity && rawItem.quantity > 0
-            ? Math.round((rawItem.grams / rawItem.quantity) * quantity)
-            : rawItem.grams;
+      const unit = isCondimentDishName(rawItem.dish) ? 'tablespoon' : rawItem.unit;
+      const minQty = getMinQuantity(unit);
+      const maxQty = getMaxQuantityForDish(rawItem.dish, unit, dishCatalog);
+      const quantity = Math.max(minQty, Math.min(rawItem.quantity, maxQty));
+      let grams;
+      if (unit !== rawItem.unit && unit === 'tablespoon') {
+        grams = Math.max(Math.round(minQty * TBSP_GRAMS), Math.min(MAX_SPREAD_GRAMS, Math.round(quantity * TBSP_GRAMS)));
+      } else if (spec && isWholeStepUnit(spec.unit) && unit === spec.unit) {
+        grams = Math.round(quantity * spec.gramsPerUnit);
+      } else if (quantity !== rawItem.quantity && rawItem.quantity > 0) {
+        grams = Math.round((rawItem.grams / rawItem.quantity) * quantity);
+      } else {
+        grams = rawItem.grams;
+      }
 
       const entry = {
         dish: rawItem.dish,
         quantity,
-        unit: rawItem.unit,
+        unit,
         grams,
         kcal: 0,
         protein: 0,

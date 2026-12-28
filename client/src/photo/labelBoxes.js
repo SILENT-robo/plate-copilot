@@ -8,12 +8,14 @@ import { stepItemPortion } from "../lib/nutrition.js";
 import {
   CUP_GRAMS,
   GLASS_GRAMS,
+  HANDFUL_GRAMS,
   KATORI_GRAMS,
   TBSP_GRAMS,
   classifyPortionType,
   formatFractionNumber,
   getPortionStepGrams
 } from "../lib/portions.js";
+import { isCondimentDishName } from "../../../data/dishMatch.js";
 
 export const LABEL_MIN_PCT = 5;
 export const LABEL_MAX_PCT = 95;
@@ -27,7 +29,7 @@ export const LABEL_DEFAULT_HEIGHT_PX = 26;
 export const LABEL_MAX_WIDTH_PX = 156;
 
 const NON_KATORI_WRAPPER_RE =
-  /\b(pakor[ae]|pakod[ae]|parath?a|parotta|roll|wrap|sandwich|burger|cutlet|tikki|kachori|samosa|vada|wada|bhalla|naan|kulcha|dosa|idli|uttapam|uthappam|chilla|cheela|pattice|patties|momo|momos|puff|toast|slice|bread|roti|chapati|phulka|puri|poori|bhakri|thepla|biscuit|cookie|papad|papadum)\b/i;
+  /\b(pakor[ae]|pakod[ae]|parath?a|parotta|roll|wrap|sandwich|burger|cutlet|tikki|kachori|samosa|vada|wada|bhalla|naan|kulcha|dosa|idli|uttapam|uthappam|chilla|cheela|pattice|patties|momo|momos|puff|toast|slice|bread|roti|chapati|phulka|puri|poori|bhakri|thepla|biscuit|cookie|papad|papadum|fryums?)\b/i;
 
 const KATORI_FORCE_RE =
   /\b(kadhi|curry|gravy|sab[zj]i|bhaji|dal|daal|dhal|sambh?ar|rasam|rajma|rajmah|chole|chhole|curd|dahi|raita|rice|chawal|pulao|pulav|biryani|khichdi|masala|makhani|korma|kurma|bhurji|do\s+pyaza|kofta|palak|saag|matar|mutter|chana|lobia|yogh?urt|paneer\s+butter|kadai\s+paneer|shahi\s+paneer|chilli\s+paneer|chili\s+paneer|plain\s+paneer|mix(?:ed)?\s+veg|baingan|bhindi|gobh?i|dum\s+aloo|aloo\s+jeera|lauki|turai|tori|tinda|karela|kootu|gatte|mushroom|soya)\b/i;
@@ -63,6 +65,7 @@ function cleanPhotoDishName(name) {
 export function isKatoriDishName(name) {
   const clean = cleanPhotoDishName(name);
   if (!clean) return false;
+  if (isCondimentDishName(clean)) return false;
   if (/\bkadhi\b/i.test(clean) || /कढ़ी/.test(clean)) return true;
   if (DEVANAGARI_NON_KATORI_RE.test(clean)) return false;
   if (DEVANAGARI_KATORI_RE.test(clean)) return true;
@@ -83,6 +86,12 @@ export function isKatoriDishName(name) {
 export function resolvePhotoPortionType(item) {
   if (!item || typeof item !== "object") return "grams";
   const name = item.item || item.dish || item.name || "";
+  if (isCondimentDishName(name)) {
+    return "tbsp";
+  }
+  if (/\bfryums?\b/i.test(name) || item.unit === "handful" || item.portionType === "handful") {
+    return "handful";
+  }
   if (isKatoriDishName(name)) {
     return "katori";
   }
@@ -92,13 +101,32 @@ export function resolvePhotoPortionType(item) {
 /**
  * Returns a display-safe normalized item for photo screens.
  * Preserves grams, low, high, per100g, kcal, protein, carbs, and fat while
- * forcing katori unit/portionType and count: 1 for spoonable dishes.
+ * forcing tablespoon for condiments, handful for fryums, and katori unit/portionType
+ * and count: 1 for spoonable dishes.
  * @param {object} item
  * @returns {object}
  */
 export function normalizePhotoItemForDisplay(item) {
   if (!item || typeof item !== "object") return item;
   const name = item.item || item.dish || item.name || "";
+  if (isCondimentDishName(name)) {
+    return {
+      ...item,
+      count: 1,
+      unit: "tablespoon",
+      portionType: "tbsp",
+      gramsPerPiece: null
+    };
+  }
+  if (/\bfryums?\b/i.test(name) || item.unit === "handful" || item.portionType === "handful") {
+    return {
+      ...item,
+      count: 1,
+      unit: "handful",
+      portionType: "handful",
+      gramsPerPiece: null
+    };
+  }
   if (!isKatoriDishName(name)) {
     return item;
   }
@@ -155,7 +183,11 @@ export function formatPhotoPortion(item) {
   }
 
   let qty =
-    typeof item.quantity === "number" && Number.isFinite(item.quantity) && type !== "katori"
+    typeof item.quantity === "number" &&
+    Number.isFinite(item.quantity) &&
+    type !== "katori" &&
+    type !== "tbsp" &&
+    type !== "handful"
       ? item.quantity
       : null;
 
@@ -176,7 +208,9 @@ export function formatPhotoPortion(item) {
               ? GLASS_GRAMS
               : type === "tbsp"
                 ? TBSP_GRAMS
-                : getPortionStepGrams(item) || KATORI_GRAMS;
+                : type === "handful"
+                  ? HANDFUL_GRAMS
+                  : getPortionStepGrams(item) || KATORI_GRAMS;
       qty = denom > 0 ? item.grams / denom : 1;
     } else if (typeof item.quantity === "number" && Number.isFinite(item.quantity)) {
       qty = item.quantity;
@@ -189,38 +223,46 @@ export function formatPhotoPortion(item) {
   }
 
   if (item.asTake === true) {
-    return formatNumberUnit("take", formatFractionNumber(qty));
+    const safeTake = type === "countable" || type === "handful" ? Math.max(1, Math.round(qty)) : Math.max(0.5, qty);
+    return formatNumberUnit("take", formatFractionNumber(safeTake));
   }
 
   if (type === "countable") {
-    return String(Math.max(0, Math.round(qty)));
+    return String(Math.max(1, Math.round(qty)));
+  }
+
+  if (type === "handful") {
+    const count = Math.max(1, Math.round(qty));
+    return formatNumberUnit(count, count === 1 ? "handful" : "handfuls");
   }
 
   if (type === "grams") {
     const grams =
       typeof item.grams === "number" && Number.isFinite(item.grams) ? item.grams : qty;
-    return formatNumberUnit(Math.round(Math.max(0, grams)), "g");
+    return formatNumberUnit(Math.max(1, Math.round(grams)), "g");
   }
 
   if (type === "katori") {
-    return formatNumberUnit(formatFractionNumber(qty), "katori");
+    return formatNumberUnit(formatFractionNumber(Math.max(0.5, qty)), "katori");
   }
 
   if (type === "cup") {
-    const frac = formatFractionNumber(qty);
-    return formatNumberUnit(frac, qty <= 1 ? "cup" : "cups");
+    const clamped = Math.max(0.5, qty);
+    const frac = formatFractionNumber(clamped);
+    return formatNumberUnit(frac, clamped <= 1 ? "cup" : "cups");
   }
 
   if (type === "glass") {
-    const frac = formatFractionNumber(qty);
-    return formatNumberUnit(frac, qty <= 1 ? "glass" : "glasses");
+    const clamped = Math.max(0.5, qty);
+    const frac = formatFractionNumber(clamped);
+    return formatNumberUnit(frac, clamped <= 1 ? "glass" : "glasses");
   }
 
   if (type === "tbsp") {
-    return formatNumberUnit(formatFractionNumber(qty), "tbsp");
+    return formatNumberUnit(formatFractionNumber(Math.max(0.5, qty)), "tbsp");
   }
 
-  return formatNumberUnit(formatFractionNumber(qty), "katori");
+  return formatNumberUnit(formatFractionNumber(Math.max(0.5, qty)), "katori");
 }
 
 /**
@@ -266,17 +308,32 @@ export function formatPhotoLikelyRangeText(item, sourceLabel = "Typical value") 
           ? GLASS_GRAMS
           : type === "tbsp"
             ? TBSP_GRAMS
-            : getPortionStepGrams(normalized) || 40;
+            : type === "handful"
+              ? HANDFUL_GRAMS
+              : getPortionStepGrams(normalized) || 40;
 
-  const lowUnits = Math.max(0, low / unitGrams);
+  const minUnits =
+    type === "countable" || type === "handful"
+      ? 1
+      : type === "katori"
+        ? 0.25
+        : 0.5;
+  const lowUnits = Math.max(minUnits, low / unitGrams);
   const highUnits = Math.max(lowUnits, high / unitGrams);
-  const fmt = type === "katori" ? formatQuarterFraction : formatFractionNumber;
+  const fmt =
+    type === "katori"
+      ? formatQuarterFraction
+      : type === "handful" || type === "countable"
+        ? (v) => String(Math.max(1, Math.round(v)))
+        : formatFractionNumber;
   const lowText = fmt(lowUnits);
   const highText = fmt(highUnits);
 
   let unitWord = "katori";
   if (type === "countable") {
-    unitWord = highUnits <= 1 ? "piece" : "pieces";
+    unitWord = Math.round(highUnits) <= 1 ? "piece" : "pieces";
+  } else if (type === "handful") {
+    unitWord = Math.round(highUnits) <= 1 ? "handful" : "handfuls";
   } else if (type === "cup") {
     unitWord = highUnits <= 1 ? "cup" : "cups";
   } else if (type === "glass") {
@@ -330,15 +387,7 @@ export function deriveLabelPosFromBox2d(box) {
   };
 }
 
-/**
- * Returns true if an item carries a valid `box_2d` OR a finite `labelPos` within [5, 95] percent.
- * @param {unknown} item
- * @returns {boolean}
- */
-export function hasValidLabelBox(item) {
-  if (!item || typeof item !== "object") return false;
-  if (isValidBox2d(item.box_2d)) return true;
-  const pos = item.labelPos;
+function isValidLabelPos(pos) {
   if (!pos || typeof pos !== "object") return false;
   const { x, y } = pos;
   return (
@@ -351,6 +400,20 @@ export function hasValidLabelBox(item) {
     y >= LABEL_MIN_PCT &&
     y <= LABEL_MAX_PCT
   );
+}
+
+/**
+ * Returns true if an item carries a valid `box_2d` (or `boxes_2d`) OR a finite
+ * `labelPos` (or `labelPositions`) within [5, 95] percent.
+ * @param {unknown} item
+ * @returns {boolean}
+ */
+export function hasValidLabelBox(item) {
+  if (!item || typeof item !== "object") return false;
+  if (Array.isArray(item.boxes_2d) && item.boxes_2d.some(isValidBox2d)) return true;
+  if (isValidBox2d(item.box_2d)) return true;
+  if (Array.isArray(item.labelPositions) && item.labelPositions.some(isValidLabelPos)) return true;
+  return isValidLabelPos(item.labelPos);
 }
 
 /**
@@ -548,23 +611,38 @@ export function layoutPhotoLabels(
   const dims = { containerWidth: cw, containerHeight: ch, naturalWidth, naturalHeight, objectPosition };
 
   const nodes = [];
+  let orderCounter = 0;
   items.forEach((item, idx) => {
     if (!hasValidLabelBox(item)) return;
-    let anchorX;
-    let anchorY;
-    if (isValidBox2d(item.box_2d)) {
+
+    const anchors = [];
+    const validBoxes = Array.isArray(item.boxes_2d)
+      ? item.boxes_2d.filter(isValidBox2d)
+      : [];
+    if (validBoxes.length > 0) {
+      for (const box of validBoxes) {
+        const projected = projectBox2dToCover(box, dims);
+        anchors.push({ anchorX: projected.centerX, anchorY: projected.centerY });
+      }
+    } else if (isValidBox2d(item.box_2d)) {
       const projected = projectBox2dToCover(item.box_2d, dims);
-      anchorX = projected.centerX;
-      anchorY = projected.centerY;
+      anchors.push({ anchorX: projected.centerX, anchorY: projected.centerY });
     } else {
-      const projected = projectNormalizedPointToCover(
-        item.labelPos.x / 100,
-        item.labelPos.y / 100,
-        dims
-      );
-      anchorX = projected.x;
-      anchorY = projected.y;
+      const validPositions = Array.isArray(item.labelPositions)
+        ? item.labelPositions.filter(isValidLabelPos)
+        : [];
+      const positionsToUse = validPositions.length > 0
+        ? validPositions
+        : isValidLabelPos(item.labelPos)
+          ? [item.labelPos]
+          : [];
+      for (const pos of positionsToUse) {
+        const projected = projectNormalizedPointToCover(pos.x / 100, pos.y / 100, dims);
+        anchors.push({ anchorX: projected.x, anchorY: projected.y });
+      }
     }
+
+    if (anchors.length === 0) return;
 
     const labelText = String(getLabelText(item, idx) || "");
     const measured = typeof measureLabel === "function" ? measureLabel(item, labelText, idx) : null;
@@ -578,23 +656,28 @@ export function layoutPhotoLabels(
         ? Math.min(ch - edgePadding * 2 > 0 ? ch - edgePadding * 2 : measured.height, measured.height)
         : Math.min(ch - edgePadding * 2 > 0 ? ch - edgePadding * 2 : est.height, est.height);
 
-    const clamped = clampLabelCenter(anchorX, anchorY, width, height, cw, ch, edgePadding);
-    nodes.push({
-      item,
-      idx,
-      labelText,
-      anchorX,
-      anchorY,
-      x: clamped.x,
-      y: clamped.y,
-      width,
-      height,
-      clamped: clamped.clamped
+    anchors.forEach(({ anchorX, anchorY }, boxIdx) => {
+      const clamped = clampLabelCenter(anchorX, anchorY, width, height, cw, ch, edgePadding);
+      nodes.push({
+        item,
+        idx,
+        boxIdx,
+        _order: orderCounter,
+        labelText,
+        anchorX,
+        anchorY,
+        x: clamped.x,
+        y: clamped.y,
+        width,
+        height,
+        clamped: clamped.clamped
+      });
+      orderCounter += 1;
     });
   });
 
   if (nodes.length <= 1) {
-    return nodes.map((n) => ({
+    return nodes.map(({ _order: _unused, ...n }) => ({
       ...n,
       x: Math.round(n.x * 10) / 10,
       y: Math.round(n.y * 10) / 10,
@@ -605,8 +688,8 @@ export function layoutPhotoLabels(
     }));
   }
 
-  // Deterministic order: top-to-bottom, left-to-right, original index tie-break.
-  nodes.sort((a, b) => a.anchorY - b.anchorY || a.anchorX - b.anchorX || a.idx - b.idx);
+  // Deterministic order: top-to-bottom, left-to-right, original node order tie-break.
+  nodes.sort((a, b) => a.anchorY - b.anchorY || a.anchorX - b.anchorX || a._order - b._order);
 
   // Pass 1: iterative minimum-penetration repulsion with boundary clamping.
   const maxIterations = 80;
@@ -731,10 +814,10 @@ export function layoutPhotoLabels(
     }
   }
 
-  // Restore original item order for stable React keys / tab order.
-  nodes.sort((a, b) => a.idx - b.idx);
+  // Restore original item + box order for stable React keys / tab order.
+  nodes.sort((a, b) => a._order - b._order);
 
-  return nodes.map((n) => ({
+  return nodes.map(({ _order: _unused, ...n }) => ({
     ...n,
     x: Math.round(n.x * 10) / 10,
     y: Math.round(n.y * 10) / 10,

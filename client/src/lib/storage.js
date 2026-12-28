@@ -57,8 +57,12 @@ const VALID_DAYS = new Set([
   "any"
 ]);
 
+const VALID_DRAFT_SOURCES = new Set(["photo", "text", "voice", "edit"]);
+const MAX_DRAFT_ITEMS = 40;
+
 const FORBIDDEN_PHOTO_KEYS = new Set([
   "photo",
+  "photoUrl",
   "image",
   "imageUrl",
   "dataUrl",
@@ -416,6 +420,39 @@ function sanitizeWorkoutLogs(list) {
   return clean;
 }
 
+function sanitizeMealDraft(draft) {
+  if (!isPlainObject(draft)) return null;
+  const rawItems = Array.isArray(draft.items) ? draft.items : [];
+  const items = rawItems
+    .slice(0, MAX_DRAFT_ITEMS)
+    .map(sanitizeItem)
+    .filter((it) => it && !(typeof it.grams === "number" && it.grams <= 0));
+  if (items.length === 0) return null;
+
+  const createdAt =
+    typeof draft.createdAt === "number" && Number.isFinite(draft.createdAt)
+      ? draft.createdAt
+      : Date.now();
+  const rawDayKey = typeof draft.dayKey === "string" ? draft.dayKey.trim() : "";
+  const dayKey =
+    rawDayKey && !containsForbiddenUri(rawDayKey)
+      ? rawDayKey
+      : getLogicalDayKey(createdAt);
+  const rawId = typeof draft.id === "string" ? draft.id.trim() : "";
+  const id = rawId && !containsForbiddenUri(rawId) ? rawId : generateUuidV4();
+  const mealType = MEAL_TYPES.includes(draft.mealType) ? draft.mealType : "dinner";
+  const source = VALID_DRAFT_SOURCES.has(draft.source) ? draft.source : "photo";
+
+  return {
+    id,
+    mealType,
+    dayKey,
+    source,
+    items,
+    createdAt
+  };
+}
+
 export function createDefaultState(deviceId) {
   return {
     version: STORAGE_VERSION,
@@ -434,6 +471,7 @@ export function createDefaultState(deviceId) {
     gymEquipment: [],
     workoutRoutines: [],
     workoutLogs: [],
+    mealDraft: null,
     meals: []
   };
 }
@@ -458,6 +496,7 @@ export function sanitizeStateForStorage(state) {
     gymEquipment: sanitizeGymEquipment(safe.gymEquipment),
     workoutRoutines: sanitizeWorkoutRoutines(safe.workoutRoutines),
     workoutLogs: sanitizeWorkoutLogs(safe.workoutLogs),
+    mealDraft: sanitizeMealDraft(safe.mealDraft),
     meals
   };
 }
@@ -704,4 +743,21 @@ export function getMealsForLogicalDay(meals, dayKey) {
   return meals
     .filter((meal) => meal && getLogicalDayKey(meal.timestamp) === dayKey)
     .sort((a, b) => b.timestamp - a.timestamp);
+}
+
+/**
+ * Return the active meal draft ONLY if it belongs to `todayKey` (5 AM food day)
+ * and still has at least one item. Drafts never count in totals, plans, or reports
+ * and automatically end at the end of the logical food day.
+ * @param {object} state
+ * @param {string} todayKey
+ * @returns {{ id: string, mealType: string, dayKey: string, source: string, items: Array<object>, createdAt: number } | null}
+ */
+export function getActiveMealDraft(state, todayKey) {
+  if (!isPlainObject(state) || !isPlainObject(state.mealDraft)) return null;
+  if (typeof todayKey !== "string" || !todayKey.trim()) return null;
+  const draft = state.mealDraft;
+  if (draft.dayKey !== todayKey.trim()) return null;
+  if (!Array.isArray(draft.items) || draft.items.length === 0) return null;
+  return draft;
 }

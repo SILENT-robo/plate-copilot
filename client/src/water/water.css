@@ -1,0 +1,347 @@
+/* Flat storyboard water controls — zero cards, zero borders, zero extra accent colours */
+
+/* --- Home single-line water tracker --- */
+.pc-water-line {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 2px;
+  flex: none;
+}
+
+.pc-water-line-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--ink, #17201C);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pc-water-line-btn:active .pc-water-line-label {
+  opacity: 0.72;
+}
+
+.pc-water-line-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.pc-water-line-icon {
+  flex: none;
+  display: block;
+  width: 22px;
+  height: 26px;
+}
+
+.pc-water-line-fill {
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pc-water-line-wave {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pc-water-line-wave--active {
+  animation: pc-water-wave-ripple 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pc-water-line-label {
+  font-size: 16px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--ink, #17201C);
+  white-space: nowrap;
+}
+
+.pc-water-line-amount {
+  flex: none;
+  font-size: 15px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--muted, #5A655F);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-water-line-amount--filled {
+  color: var(--ink, #17201C);
+}
+
+.pc-water-line-minus {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0 -10px 0 0;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted, #5A655F);
+  font: inherit;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pc-water-line-minus:active {
+  color: var(--ink, #17201C);
+}
+
+/* --- Your progress large interactive 3D steel glass --- */
+.pc-water-glass {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.pc-water-glass-readout {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+}
+
+.pc-water-glass-value {
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+  color: var(--ink, #17201C);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-water-glass-stage {
+  position: relative;
+  width: 220px;
+  height: 220px;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: ns-resize;
+}
+
+.pc-water-glass-stage--dragging {
+  cursor: grabbing;
+}
+
+.pc-water-glass-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+.pc-water-glass-fallback {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  transition: opacity 160ms ease;
+}
+
+.pc-water-glass-fallback--hidden {
+  opacity: 0;
+}
+
+.pc-water-glass-fallback-svg {
+  width: auto;
+  height: 92%;
+  max-width: 100%;
+  max-height: 100%;
+  display: block;
+}
+
+.pc-water-glass-controls {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pc-water-step-btn {
+  appearance: none;
+  border: 0;
+  background: var(--soft, #F0F3F1);
+  color: var(--ink, #17201C);
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 14px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  font: inherit;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pc-water-step-btn:active:not(:disabled) {
+  background: var(--line, #DCE1DE);
+}
+
+.pc-water-step-btn:disabled {
+  color: var(--muted, #5A655F);
+  opacity: 0.42;
+  cursor: default;
+}
+
+.pc-water-slider-wrap {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+
+.pc-water-slider {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.pc-water-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--ink, #17201C) 0%,
+    var(--ink, #17201C) var(--pc-water-pct, 0%),
+    var(--line, #DCE1DE) var(--pc-water-pct, 0%),
+    var(--line, #DCE1DE) 100%
+  );
+}
+
+.pc-water-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--ink, #17201C);
+  border: 2px solid var(--page, #FFFFFF);
+  margin-top: -9px;
+}
+
+.pc-water-slider::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line, #DCE1DE);
+}
+
+.pc-water-slider::-moz-range-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ink, #17201C);
+}
+
+.pc-water-slider::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--ink, #17201C);
+  border: 2px solid var(--page, #FFFFFF);
+}
+
+@keyframes pc-water-wave-ripple {
+  0% {
+    transform: translateX(0) scaleY(1);
+  }
+  25% {
+    transform: translateX(-2px) scaleY(1.35);
+  }
+  60% {
+    transform: translateX(2px) scaleY(0.85);
+  }
+  100% {
+    transform: translateX(0) scaleY(1);
+  }
+}
+
+/* Short phone fit (360x740) */
+@media (max-height: 760px) {
+  .pc-water-line-label {
+    font-size: 15px;
+  }
+
+  .pc-water-line-amount {
+    font-size: 14px;
+  }
+
+  .pc-water-glass-stage {
+    width: 196px;
+    height: 196px;
+  }
+}
+
+/* Very short / narrow phone fit (320x640) */
+@media (max-height: 660px), (max-width: 350px) {
+  .pc-water-line-label,
+  .pc-water-line-amount {
+    font-size: 14px;
+  }
+
+  .pc-water-line-icon {
+    width: 20px;
+    height: 24px;
+  }
+
+  .pc-water-glass-stage {
+    width: 176px;
+    height: 176px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pc-water-line-fill,
+  .pc-water-glass-fallback {
+    transition: none !important;
+  }
+
+  .pc-water-line-wave,
+  .pc-water-line-wave--active {
+    animation: none !important;
+  }
+}

@@ -3,6 +3,8 @@
  * Safe to import in Node tests (no DOM, WebGL, or three.js imports).
  */
 
+import { matchDish } from "../../../data/dishMatch.js";
+
 export const WELLS = [
   [-2.35, -1.28, 0.62], // 0: top-left (main curry)
   [-0.86, -1.28, 0.62], // 1: top-second (dal / second curry)
@@ -27,19 +29,40 @@ const BIG_AREA_COUNTED_KINDS = new Set([
   "samosa",
   "vada",
   "kachori",
-  "fried_snack",
-  "puff"
+  "pakora",
+  "bread_pakora",
+  "cutlet",
+  "bonda",
+  "vada_pav",
+  "puff",
+  "momos",
+  "dhokla",
+  "papad",
+  "fried_papad"
+]);
+
+const COUNTABLE_WELL_KINDS = new Set([
+  "boiled_egg",
+  "gulab_jamun",
+  "rasgulla",
+  "laddu",
+  "barfi",
+  "jalebi",
+  "banana",
+  "apple",
+  "whole_fruit",
+  "vada_sambar"
 ]);
 
 /**
  * Pure deterministic layout offsets for 1-5 counted pieces inside the BIG compartment
- * (or half-width left/right slot when paired with another BIG-area item).
+ * (or half-width / third-width slot when paired with companion BIG-area items).
  * Coordinates are [dx, dz, rotY] relative to the slot center.
  */
-export function getBigCountedOffsets(count, hasCompanion = false) {
+export function getBigCountedOffsets(count, hasCompanion = false, slotCount = hasCompanion ? 2 : 1) {
   const n = Math.min(MAX_COUNTED_PIECE_COUNT, Math.max(1, Math.round(Number(count) || 1)));
-  const sx = hasCompanion ? 0.52 : 1;
-  const sz = hasCompanion ? 0.88 : 1;
+  const sx = slotCount >= 3 ? 0.34 : hasCompanion ? 0.52 : 1;
+  const sz = slotCount >= 3 ? 0.82 : hasCompanion ? 0.88 : 1;
   let base;
   if (n === 1) {
     base = [[0, 0, 0.35]];
@@ -78,6 +101,57 @@ export function getBigCountedOffsets(count, hasCompanion = false) {
   ]);
 }
 
+/**
+ * Pure bounds for a BIG compartment slot ("full", "left", "center", "right").
+ * Strictly fits inside BIG = [1.02, 0.62, 3.75, 2.0] with safe steel-wall margin.
+ */
+export function getBigSlotBounds(slot = "full", totalSlots = 1) {
+  const halfDepth = 0.86;
+  if (totalSlots >= 3) {
+    const hw = slot === "center" ? 0.54 : 0.58;
+    const cx =
+      slot === "left"
+        ? BIG[0] - 1.18
+        : slot === "right"
+          ? BIG[0] + 1.18
+          : BIG[0];
+    return { cx, cz: BIG[1], halfWidth: hw, halfDepth };
+  }
+  if (totalSlots === 2 || slot === "left" || slot === "right") {
+    const cx = slot === "right" ? BIG[0] + 0.88 : BIG[0] - 0.88;
+    return { cx, cz: BIG[1], halfWidth: 0.86, halfDepth };
+  }
+  return { cx: BIG[0], cz: BIG[1], halfWidth: 1.72, halfDepth };
+}
+
+/**
+ * Pure sub-slot position and sub-radius inside a shared round well (1, 2, or 3 items).
+ * Mathematically guaranteed non-overlapping and strictly inside well wall (<= 0.90 * wellRadius).
+ */
+export function getSharedWellSubPosition(wellRadius, subSlot = 0, subTotal = 1) {
+  if (subTotal <= 1) {
+    return { dx: 0, dz: 0, radius: wellRadius };
+  }
+  if (subTotal === 2) {
+    const subR = Number((wellRadius * 0.43).toFixed(4));
+    const offset = Number((wellRadius * 0.44).toFixed(4));
+    return {
+      dx: subSlot === 0 ? -offset : offset,
+      dz: 0,
+      radius: subR
+    };
+  }
+  // 3 items in a clean equilateral triangle inside the well
+  const subR = Number((wellRadius * 0.35).toFixed(4));
+  const dist = wellRadius * 0.44;
+  const angle = -Math.PI / 2 + (subSlot % 3) * ((Math.PI * 2) / 3);
+  return {
+    dx: Number((Math.cos(angle) * dist).toFixed(4)),
+    dz: Number((Math.sin(angle) * dist).toFixed(4)),
+    radius: subR
+  };
+}
+
 export const UNKNOWN_CURRY_VISUAL = Object.freeze({
   kind: "unknown_curry",
   color: 0x7c5b43,
@@ -85,6 +159,7 @@ export const UNKNOWN_CURRY_VISUAL = Object.freeze({
   isDrink: false,
   isBread: false,
   isBigArea: false,
+  isDrySide: false,
   isCurdLike: false,
   isSmallCondiment: false,
   isEgg: false,
@@ -100,6 +175,35 @@ function normalizeName(raw) {
     .replace(/[^a-z0-9\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/**
+ * Lightweight phonetic spelling normalizer used as a fallback until shared matchDish
+ * canonicalizes spelling variants (th/t, ee/i, aa/a, oo/u, double letters, etc.).
+ */
+function normalizeSpellingFallback(text) {
+  return text
+    .replace(/\bparata\b/g, "paratha")
+    .replace(/\bparotta\b/g, "paratha")
+    .replace(/\bparotha\b/g, "paratha")
+    .replace(/\bchapathi\b/g, "chapati")
+    .replace(/\bchappati\b/g, "chapati")
+    .replace(/\bsambhar\b/g, "sambar")
+    .replace(/\bsubji\b/g, "sabzi")
+    .replace(/\bsubzi\b/g, "sabzi")
+    .replace(/\bsabji\b/g, "sabzi")
+    .replace(/\bdaal\b/g, "dal")
+    .replace(/\bgobhi\b/g, "gobi")
+    .replace(/\bmutter\b/g, "matar")
+    .replace(/\bchhole\b/g, "chole")
+    .replace(/\bpoori\b/g, "puri")
+    .replace(/\bpakoda\b/g, "pakora")
+    .replace(/\bladoo\b/g, "laddu")
+    .replace(/\bburfi\b/g, "barfi")
+    .replace(/\bpanir\b/g, "paneer")
+    .replace(/\balu\b/g, "aloo")
+    .replace(/\bpayasam\b/g, "kheer")
+    .replace(/\bfryum\b/g, "fryums");
 }
 
 function hasAny(text, terms) {
@@ -123,6 +227,7 @@ function makeVisual(overrides) {
     isDrink: false,
     isBread: false,
     isBigArea: false,
+    isDrySide: false,
     isCurdLike: false,
     isSmallCondiment: false,
     isEgg: false,
@@ -134,81 +239,114 @@ function makeVisual(overrides) {
 }
 
 /**
- * Deterministically maps any dish name to a 3D visual descriptor.
- * Unknown dishes map to a plain curry in neutral brown.
+ * Deterministically maps any dish name (including misspellings and aliases via shared `matchDish`)
+ * to a specific 3D visual descriptor. Unknown dishes map to a plain curry in neutral brown.
  */
 export function mapDishToVisual(dishName) {
-  const n = normalizeName(dishName);
-  if (!n) return { ...UNKNOWN_CURRY_VISUAL };
+  const rawNorm = normalizeName(dishName);
+  if (!rawNorm) return { ...UNKNOWN_CURRY_VISUAL };
 
-  // 1. Drinks -> steel glass standing beside the tray (check BEFORE solid foods like mango/banana/butter)
+  const rawSpelled = normalizeSpellingFallback(rawNorm);
+
+  // Preserve visual sub-variants that share a canonical row in dishes.csv
+  // (e.g. "Triangle Paratha" -> Plain Paratha, "Dal Tadka" -> Yellow Dal, "Sambar Vada" -> Medu Vada, "Sevai" -> Semiya Upma)
+  const isTriangleParatha = hasAny(rawSpelled, ["triangle paratha", "trikon paratha"]);
+  if (isTriangleParatha) {
+    return makeVisual({
+      kind: "plain_paratha",
+      variant: "triangle",
+      color: 0xd29346,
+      accentColor: 0x6e3a16,
+      isBread: true,
+      isBigArea: true,
+      slotPriority: 70
+    });
+  }
+  if (hasAny(rawSpelled, ["dal tadka", "dal tarka", "dal fry"])) {
+    return makeVisual({ kind: "dal_tadka", color: 0xdca300, accentColor: 0xc82c0a, slotPriority: 48 });
+  }
+  if (hasAny(rawSpelled, ["medu vada in sambar", "vada in sambar", "sambar vada", "sambar wada"])) {
+    return makeVisual({ kind: "vada_sambar", color: 0xb65012, accentColor: 0xa86420, slotPriority: 52 });
+  }
+  if (rawSpelled === "sevai" || hasAny(rawSpelled, ["sweet sevai", "milk sevai", "sevai kheer"])) {
+    return makeVisual({ kind: "sevai", color: 0xf5ebd2, accentColor: 0xc8923c, isSweet: true, slotPriority: 15 });
+  }
+
+  // Canonicalize misspellings & aliases via shared fuzzy matcher (`data/dishMatch.js`)
+  const matchedRow = matchDish(String(dishName));
+  const n = matchedRow ? normalizeSpellingFallback(normalizeName(matchedRow.dish)) : rawSpelled;
+
+  // 1. Drinks -> steel glass standing beside the tray (check BEFORE solid foods)
   if (hasAny(n, ["black coffee", "americano"])) {
-    return makeVisual({ kind: "coffee", color: 0x2a1810, accentColor: 0x422618, isDrink: true, slotPriority: 90 });
+    return makeVisual({ kind: "black_coffee", color: 0x28160e, accentColor: 0x422618, isDrink: true, slotPriority: 90 });
   }
   if (hasAny(n, ["black tea", "lemon tea"])) {
-    return makeVisual({ kind: "tea", color: 0x6a2c10, accentColor: 0x8f4318, isDrink: true, slotPriority: 90 });
+    return makeVisual({ kind: "black_tea", color: 0x6e2a0e, accentColor: 0xebd838, isDrink: true, slotPriority: 90 });
   }
   if (hasAny(n, ["cold coffee", "iced coffee"])) {
-    return makeVisual({ kind: "coffee", color: 0x7c5236, accentColor: 0x5c3821, isDrink: true, slotPriority: 90 });
+    return makeVisual({ kind: "cold_coffee", color: 0x825638, accentColor: 0xdcc7ab, isDrink: true, slotPriority: 90 });
   }
   if (hasAny(n, ["coffee", "filter coffee"])) {
-    return makeVisual({ kind: "coffee", color: 0x643c22, accentColor: 0x875636, isDrink: true, slotPriority: 90 });
+    return makeVisual({ kind: "coffee", color: 0x663a1e, accentColor: 0xb68456, isDrink: true, slotPriority: 90 });
   }
   if (hasAny(n, ["chai", "tea"])) {
-    return makeVisual({ kind: "tea", color: 0x9b643b, accentColor: 0xbe8558, isDrink: true, slotPriority: 90 });
+    return makeVisual({ kind: "tea", color: 0x9e6438, accentColor: 0xbe8558, isDrink: true, slotPriority: 90 });
   }
   if (hasAny(n, ["buttermilk", "chaas", "chaach", "mattha"])) {
-    return makeVisual({ kind: "buttermilk", color: 0xf1eee2, accentColor: 0x4d7d34, isDrink: true, slotPriority: 90 });
+    return makeVisual({ kind: "buttermilk", color: 0xf0ede0, accentColor: 0x467e2c, isDrink: true, slotPriority: 90 });
   }
   if (hasAny(n, ["lassi"])) {
-    return makeVisual({ kind: "lassi", color: 0xf6f2e8, accentColor: 0xe6dcc5, isDrink: true, slotPriority: 90 });
+    return makeVisual({ kind: "lassi", color: 0xf7f2e6, accentColor: 0xe6dcc5, isDrink: true, slotPriority: 90 });
   }
   if (hasAny(n, ["mango shake", "mango milkshake", "mango juice"])) {
-    return makeVisual({ kind: "juice", color: 0xf2b528, accentColor: 0xd99610, isDrink: true, slotPriority: 90 });
+    return makeVisual({ kind: "juice", color: 0xf2b422, accentColor: 0xd99610, isDrink: true, slotPriority: 90 });
   }
   if (hasAny(n, ["banana shake", "banana milkshake"])) {
     return makeVisual({ kind: "milk", color: 0xefe5bd, accentColor: 0xd9cca0, isDrink: true, slotPriority: 90 });
   }
   if (hasAny(n, ["nimbu pani", "lemonade", "shikanji", "juice", "lime water"])) {
-    return makeVisual({ kind: "juice", color: 0xebdf7f, accentColor: 0xd8c852, isDrink: true, slotPriority: 90 });
+    return makeVisual({ kind: "juice", color: 0xebdf76, accentColor: 0xd8c852, isDrink: true, slotPriority: 90 });
   }
   if (hasAny(n, ["shake", "milkshake", "smoothie"])) {
     return makeVisual({ kind: "milk", color: 0xeed9b0, accentColor: 0xd9bf90, isDrink: true, slotPriority: 90 });
   }
-  if (hasAny(n, ["milk", "doodh"]) && !hasAny(n, ["oats", "cornflakes", "porridge", "kheer", "payasam", "seviyan", "chocolate"])) {
-    return makeVisual({ kind: "milk", color: 0xf7f5ee, accentColor: 0xede8dc, isDrink: true, slotPriority: 90 });
+  if (hasAny(n, ["milk", "doodh"]) && !hasAny(n, ["oats", "cornflakes", "porridge", "kheer", "seviyan", "sevai", "barfi", "chocolate"])) {
+    return makeVisual({ kind: "milk", color: 0xf8f6ef, accentColor: 0xede8dc, isDrink: true, slotPriority: 90 });
   }
 
-  // 2. Condiments & small amounts (check BEFORE fruits/paneer/tomato/coconut)
+  // 2. Condiments & small amounts (small realistic portions, NEVER a full curry bowl)
   if (hasAny(n, ["coconut chutney", "nariyal chutney"])) {
-    return makeVisual({ kind: "chutney", color: 0xeeece0, accentColor: 0x3b2a1e, isSmallCondiment: true, slotPriority: 5 });
+    return makeVisual({ kind: "coconut_chutney", color: 0xf0ede0, accentColor: 0x201a14, isSmallCondiment: true, slotPriority: 5 });
   }
-  if (hasAny(n, ["green chutney", "mint chutney", "pudina chutney", "dhaniya chutney"])) {
-    return makeVisual({ kind: "chutney", color: 0x3c7d2c, accentColor: 0x26581c, isSmallCondiment: true, slotPriority: 5 });
+  if (hasAny(n, ["red chutney", "garlic chutney", "tomato chutney", "schezwan chutney", "chilli chutney"])) {
+    return makeVisual({ kind: "red_chutney", color: 0xb82214, accentColor: 0x7c1008, isSmallCondiment: true, slotPriority: 5 });
   }
   if (hasAny(n, ["tamarind chutney", "imli chutney", "meethi chutney"])) {
-    return makeVisual({ kind: "chutney", color: 0x5c2214, accentColor: 0x3d140a, isSmallCondiment: true, slotPriority: 5 });
+    return makeVisual({ kind: "imli_chutney", color: 0x541e10, accentColor: 0x361006, isSmallCondiment: true, slotPriority: 5 });
   }
-  if (hasAny(n, ["chutney"])) {
-    return makeVisual({ kind: "chutney", color: 0x4b7f30, accentColor: 0x2e581a, isSmallCondiment: true, slotPriority: 5 });
+  if (hasAny(n, ["green chutney", "mint chutney", "pudina chutney", "dhaniya chutney", "chutney"])) {
+    return makeVisual({ kind: "green_chutney", color: 0x347c24, accentColor: 0x205216, isSmallCondiment: true, slotPriority: 5 });
   }
   if (hasAny(n, ["ketchup", "tomato sauce"])) {
-    return makeVisual({ kind: "chutney", color: 0xb61d14, accentColor: 0x82100a, isSmallCondiment: true, slotPriority: 5 });
+    return makeVisual({ kind: "ketchup", color: 0xc41a12, accentColor: 0x90100a, isSmallCondiment: true, slotPriority: 5 });
   }
   if (hasAny(n, ["pickle", "achar", "achaar"])) {
-    return makeVisual({ kind: "pickle", color: 0x8e2e0d, accentColor: 0xd48e1a, isSmallCondiment: true, slotPriority: 4 });
+    return makeVisual({ kind: "pickle", color: 0x8c280a, accentColor: 0xd68e1a, isSmallCondiment: true, slotPriority: 4 });
   }
   if (hasAny(n, ["peanut butter"])) {
-    return makeVisual({ kind: "chutney", color: 0xa66a2e, accentColor: 0x7a4a1a, isSmallCondiment: true, slotPriority: 6 });
+    return makeVisual({ kind: "peanut_butter", color: 0xa86c2e, accentColor: 0x7e4e1c, isSmallCondiment: true, slotPriority: 6 });
   }
   if (hasAny(n, ["jam", "fruit jam"]) && !hasAny(n, ["toast", "bread", "gulab"])) {
-    return makeVisual({ kind: "chutney", color: 0x9b1838, accentColor: 0x6e0e25, isSmallCondiment: true, slotPriority: 5 });
+    return makeVisual({ kind: "jam", color: 0x9e1436, accentColor: 0x6c0a22, isSmallCondiment: true, slotPriority: 5 });
+  }
+  if (hasAny(n, ["cheese slice", "cheese cube", "processed cheese"])) {
+    return makeVisual({ kind: "cheese_slice", color: 0xf4cb44, accentColor: 0xdcb030, isSmallCondiment: true, slotPriority: 8 });
   }
   if (hasAny(n, ["butter"]) && !hasAny(n, ["chapati", "roti", "naan", "toast", "bread", "paneer", "chicken", "masala", "pav", "paratha", "peanut"])) {
-    return makeVisual({ kind: "butter", color: 0xf4dc76, accentColor: 0xe3c24b, isSmallCondiment: true, slotPriority: 5 });
+    return makeVisual({ kind: "butter", color: 0xf6e074, accentColor: 0xe3c24b, isSmallCondiment: true, slotPriority: 5 });
   }
 
-  // 3. Sweets (check BEFORE rice/curd/fruit so "rice kheer", "fruit custard", "suji halwa" land here)
+  // 3. Sweets (check BEFORE rice/curd/fruit/vermicelli so "rice kheer", "vermicelli kheer", "fruit custard", "suji halwa" land here)
   if (hasAny(n, ["gulab jamun", "gulab jamoon"])) {
     return makeVisual({ kind: "gulab_jamun", color: 0x5c2410, accentColor: 0xc28a36, isSweet: true, slotPriority: 14 });
   }
@@ -218,48 +356,60 @@ export function mapDishToVisual(dishName) {
   if (hasAny(n, ["jalebi"])) {
     return makeVisual({ kind: "jalebi", color: 0xe87b12, accentColor: 0xf2a51a, isSweet: true, slotPriority: 14 });
   }
-  if (hasAny(n, ["besan laddu", "besan ladoo"])) {
+  if (hasAny(n, ["besan laddu"])) {
     return makeVisual({ kind: "laddu", color: 0xdca030, accentColor: 0xbe7e18, isSweet: true, slotPriority: 14 });
   }
-  if (hasAny(n, ["laddu", "ladoo", "boondi laddu", "motichoor"])) {
+  if (hasAny(n, ["laddu", "boondi laddu", "motichoor"])) {
     return makeVisual({ kind: "laddu", color: 0xe88b1c, accentColor: 0xc86a0e, isSweet: true, slotPriority: 14 });
   }
+  if (hasAny(n, ["barfi", "kaju katli", "katli", "peda"])) {
+    return makeVisual({ kind: "barfi", color: 0xf2ead6, accentColor: 0xd6d9de, isSweet: true, slotPriority: 14 });
+  }
   if (hasAny(n, ["gajar halwa", "carrot halwa"])) {
-    return makeVisual({ kind: "halwa", color: 0xc84e18, accentColor: 0xede5d2, isSweet: true, slotPriority: 15 });
+    return makeVisual({ kind: "gajar_halwa", color: 0xc84414, accentColor: 0xf6f0e2, isSweet: true, slotPriority: 15 });
   }
   if (hasAny(n, ["halwa", "sheera", "rava kesari"])) {
-    return makeVisual({ kind: "halwa", color: 0xdca034, accentColor: 0xede5d2, isSweet: true, slotPriority: 15 });
+    return makeVisual({ kind: "halwa", color: 0xdc9a28, accentColor: 0xf6eedc, isSweet: true, slotPriority: 15 });
   }
-  if (hasAny(n, ["kheer", "payasam", "seviyan"])) {
-    return makeVisual({ kind: "kheer", color: 0xf4ead4, accentColor: 0xbf8634, isSweet: true, slotPriority: 15 });
+  if (hasAny(n, ["vermicelli kheer", "seviyan kheer", "semiya kheer", "seviyan"])) {
+    return makeVisual({ kind: "vermicelli_kheer", color: 0xf5ebd2, accentColor: 0xc8923c, isSweet: true, slotPriority: 15 });
+  }
+  if (n === "sevai" || hasAny(n, ["sweet sevai", "milk sevai", "sevai kheer"])) {
+    return makeVisual({ kind: "sevai", color: 0xf5ebd2, accentColor: 0xc8923c, isSweet: true, slotPriority: 15 });
+  }
+  if (hasAny(n, ["kheer"])) {
+    return makeVisual({ kind: "kheer", color: 0xf6eedc, accentColor: 0xdc4a0c, isSweet: true, slotPriority: 15 });
   }
   if (hasAny(n, ["custard"])) {
-    return makeVisual({ kind: "custard", color: 0xf5d66b, accentColor: 0xd64f30, isSweet: true, slotPriority: 15 });
+    return makeVisual({ kind: "fruit_custard", color: 0xf6da6c, accentColor: 0xd02c28, isSweet: true, slotPriority: 15 });
   }
   if (hasAny(n, ["ice cream"])) {
-    return makeVisual({ kind: "ice_cream", color: 0xf7f1e1, accentColor: 0xe6dac0, isSweet: true, slotPriority: 14 });
+    return makeVisual({ kind: "ice_cream", color: 0xf8f2e4, accentColor: 0xe6dac0, isSweet: true, slotPriority: 14 });
   }
 
-  // 4. Fruits (whole / sliced fruit)
+  // 4. Fruits (check AFTER sweets & avoid matching "apple gourd" or "jackfruit")
   if (hasAny(n, ["banana", "kela"])) {
     return makeVisual({ kind: "banana", color: 0xf0c934, accentColor: 0x6b471e, slotPriority: 18 });
   }
-  if (hasAny(n, ["apple", "seb"])) {
-    return makeVisual({ kind: "fruit", color: 0xc92c28, accentColor: 0x5c361a, slotPriority: 18 });
+  if (hasAny(n, ["cut fruit", "fruit salad", "sliced fruit", "mixed fruit", "watermelon", "papaya", "muskmelon", "pineapple"])) {
+    return makeVisual({ kind: "cut_fruit", color: 0xe87a24, accentColor: 0xd42c28, slotPriority: 18 });
   }
-  if (hasAny(n, ["orange", "santra", "mango", "papaya", "guava", "pear", "fruit"])) {
-    return makeVisual({ kind: "fruit", color: 0xe68422, accentColor: 0x4f7c2c, slotPriority: 18 });
+  if (hasAny(n, ["apple", "seb"]) && !hasAny(n, ["gourd", "tinda"])) {
+    return makeVisual({ kind: "apple", color: 0xc92c28, accentColor: 0x5c361a, slotPriority: 18 });
+  }
+  if (hasAny(n, ["orange", "santra", "mango", "guava", "pear", "whole fruit", "fruit"]) && !hasAny(n, ["jackfruit", "gourd"])) {
+    return makeVisual({ kind: "whole_fruit", color: 0xe68422, accentColor: 0x4f7c2c, slotPriority: 18 });
   }
 
   // 5. Curd & Raita -> large round well (well 4)
   if (hasAny(n, ["boondi raita", "raita"])) {
-    return makeVisual({ kind: "raita", color: 0xf2efe4, accentColor: 0xd6a03c, isCurdLike: true, slotPriority: 80 });
+    return makeVisual({ kind: "raita", color: 0xf3f0e5, accentColor: 0xdca234, isCurdLike: true, slotPriority: 80 });
   }
   if (hasAny(n, ["curd", "dahi", "yogurt", "yoghurt"]) && !hasAny(n, ["curd rice", "dahi chawal"])) {
-    return makeVisual({ kind: "curd", color: 0xf4f1e8, accentColor: 0xe8e2d2, isCurdLike: true, slotPriority: 80 });
+    return makeVisual({ kind: "curd", color: 0xf6f3ea, accentColor: 0xe8e2d2, isCurdLike: true, slotPriority: 80 });
   }
 
-  // 6. Salad & Sprouts
+  // 6. Salad & Sprouts (check BEFORE kala chana)
   if (hasAny(n, ["sprouts", "moong sprouts", "kala chana sprouts"])) {
     return makeVisual({ kind: "salad", color: 0x8ea848, accentColor: 0xc94238, isSalad: true, slotPriority: 22 });
   }
@@ -267,15 +417,18 @@ export function mapDishToVisual(dishName) {
     return makeVisual({ kind: "salad", color: 0x5a9a36, accentColor: 0xd63e2f, isSalad: true, slotPriority: 22 });
   }
 
-  // 7. Combo meals & rolls / wraps / sandwiches / bread slices (check BEFORE paneer/egg/chicken/chole)
-  if (hasAny(n, ["chole bhature", "chhole bhature"])) {
-    return makeVisual({ kind: "puri", color: 0xd49448, accentColor: 0x8a4818, isBread: true, isBigArea: true, slotPriority: 68 });
+  // 7. Combo meals, rolls, wraps, sandwiches, burgers, vada pav, bread slices
+  if (hasAny(n, ["chole bhature"])) {
+    return makeVisual({ kind: "chole_bhature", color: 0xd49448, accentColor: 0x6c3614, isBread: true, isBigArea: true, slotPriority: 68 });
+  }
+  if (hasAny(n, ["vada pav", "vada pao"])) {
+    return makeVisual({ kind: "vada_pav", color: 0xe6bd7a, accentColor: 0xb87624, isBigArea: true, slotPriority: 66 });
   }
   if (hasAny(n, ["pav bhaji", "pao bhaji"])) {
     return makeVisual({ kind: "pav_bhaji", color: 0xc44818, accentColor: 0xe8bc7a, isBigArea: true, slotPriority: 68 });
   }
   if (hasAny(n, ["misal pav", "usal pav"])) {
-    return makeVisual({ kind: "pav_bhaji", color: 0xb63612, accentColor: 0xe6bb78, isBigArea: true, slotPriority: 66 });
+    return makeVisual({ kind: "misal_pav", color: 0xb63612, accentColor: 0xe6bb78, isBigArea: true, slotPriority: 66 });
   }
   if (hasAny(n, ["roll", "kathi roll", "wrap"])) {
     return makeVisual({ kind: "roll", color: 0xd49c54, accentColor: 0x9b441e, isBigArea: true, slotPriority: 66 });
@@ -283,8 +436,8 @@ export function mapDishToVisual(dishName) {
   if (hasAny(n, ["burger"])) {
     return makeVisual({ kind: "burger", color: 0xd28b3e, accentColor: 0x5a8c2f, isBigArea: true, slotPriority: 66 });
   }
-  if (hasAny(n, ["bread pakora", "bread pakoda"])) {
-    return makeVisual({ kind: "samosa", color: 0xc98b2c, accentColor: 0x8a5412, isBigArea: true, slotPriority: 42 });
+  if (hasAny(n, ["bread pakora"])) {
+    return makeVisual({ kind: "bread_pakora", color: 0xc98b2c, accentColor: 0x8a5412, isBigArea: true, slotPriority: 62 });
   }
   if (hasAny(n, ["bread omelette", "omelette bread"])) {
     return makeVisual({ kind: "bread_toast", color: 0xe3ba74, accentColor: 0xefc040, isBread: true, isBigArea: true, slotPriority: 66 });
@@ -296,95 +449,182 @@ export function mapDishToVisual(dishName) {
     return makeVisual({ kind: "bread_toast", color: 0xd49d56, accentColor: 0x9e1c36, isBread: true, isBigArea: true, slotPriority: 64 });
   }
   if (hasAny(n, ["sandwich"])) {
-    return makeVisual({ kind: "bread_toast", color: 0xdcb070, accentColor: 0x5c9638, isBread: true, isBigArea: true, slotPriority: 64 });
+    return makeVisual({ kind: "sandwich", color: 0xdcb070, accentColor: 0x5c9638, isBread: true, isBigArea: true, slotPriority: 64 });
   }
   if (hasAny(n, ["bread", "toast"])) {
     return makeVisual({ kind: "bread", color: 0xd9a864, accentColor: 0xb07c3c, isBread: true, isBigArea: true, slotPriority: 64 });
   }
-  if (hasAny(n, ["cheese slice", "cheese cube", "processed cheese"])) {
-    return makeVisual({ kind: "butter", color: 0xf2cb4d, accentColor: 0xdcb030, isSmallCondiment: true, slotPriority: 8 });
-  }
 
   // 8. Flatbreads -> BIG area (real count up to 5)
-  if (hasAny(n, ["puri", "poori", "bhatura", "bhature", "bhatoora"])) {
+  // Check specific parathas first!
+  if (hasAny(n, ["aloo paratha", "potato paratha"])) {
+    return makeVisual({ kind: "aloo_paratha", color: 0xcf8e42, accentColor: 0xe0b044, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["gobi paratha", "cauliflower paratha"])) {
+    return makeVisual({ kind: "gobi_paratha", color: 0xd49848, accentColor: 0xeee2bc, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["paneer paratha", "cottage cheese paratha"])) {
+    return makeVisual({ kind: "paneer_paratha", color: 0xd29446, accentColor: 0xf6f0e0, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["methi paratha", "thepla", "fenugreek paratha"])) {
+    return makeVisual({ kind: "methi_paratha", color: 0xc6903a, accentColor: 0x3b7624, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["laccha paratha", "lachha paratha", "layered paratha", "laccha", "lachha"])) {
+    return makeVisual({ kind: "laccha_paratha", color: 0xcf8c3c, accentColor: 0x7a4218, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["onion paratha", "pyaz paratha", "pyaaz paratha"])) {
+    return makeVisual({ kind: "onion_paratha", color: 0xd09044, accentColor: 0x9c4e38, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["triangle paratha"])) {
+    return makeVisual({ kind: "plain_paratha", variant: "triangle", color: 0xd29346, accentColor: 0x6e3a16, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["paratha"])) {
+    return makeVisual({ kind: "plain_paratha", color: 0xd29346, accentColor: 0x6e3a16, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["puri bhaji"])) {
+    return makeVisual({ kind: "aloo_sabzi", color: 0xb85818, accentColor: 0xe2b248, slotPriority: 40 });
+  }
+  if (hasAny(n, ["bhatura", "bhature", "bhatoora"])) {
+    return makeVisual({ kind: "bhatura", color: 0xd9a054, accentColor: 0x9e6322, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["puri"])) {
     return makeVisual({ kind: "puri", color: 0xd79a4c, accentColor: 0x9e6322, isBread: true, isBigArea: true, slotPriority: 70 });
   }
-  if (hasAny(n, ["paratha", "thepla", "lachha", "laccha"])) {
-    return makeVisual({ kind: "paratha", color: 0xcf8e42, accentColor: 0x6e3a16, isBread: true, isBigArea: true, slotPriority: 70 });
+  if (hasAny(n, ["masala dosa", "aloo masala dosa"])) {
+    return makeVisual({ kind: "masala_dosa", color: 0xcf8d38, accentColor: 0xe5b832, isBread: true, isBigArea: true, slotPriority: 72 });
   }
   if (hasAny(n, ["dosa"])) {
     return makeVisual({ kind: "dosa", color: 0xcf8d38, accentColor: 0x7e4814, isBread: true, isBigArea: true, slotPriority: 72 });
   }
-  if (hasAny(n, ["uttapam", "uthappam", "chilla", "cheela", "gram flour pancake"])) {
+  if (hasAny(n, ["uttapam", "uthappam"])) {
     return makeVisual({ kind: "uttapam", color: 0xdcb068, accentColor: 0xc4482a, isBread: true, isBigArea: true, slotPriority: 70 });
   }
-  if (hasAny(n, ["naan", "kulcha"])) {
+  if (hasAny(n, ["chilla", "cheela", "gram flour pancake"])) {
+    return makeVisual({ kind: "chilla", color: 0xdca42e, accentColor: 0x3c7c24, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["butter naan", "garlic naan", "garlic butter naan"])) {
+    return makeVisual({ kind: "butter_naan", color: 0xe6c48a, accentColor: 0x467e2c, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["naan"])) {
     return makeVisual({ kind: "naan", color: 0xe6c792, accentColor: 0x7a481e, isBread: true, isBigArea: true, slotPriority: 70 });
   }
-  if (hasAny(n, ["chapati", "roti", "phulka", "fulka", "bhakri"])) {
+  if (hasAny(n, ["kulcha"])) {
+    return makeVisual({ kind: "kulcha", color: 0xe4c48e, accentColor: 0x427c28, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["missi roti", "besan roti"])) {
+    return makeVisual({ kind: "missi_roti", color: 0xcf9b3c, accentColor: 0x5c3614, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["bhakri", "bajra roti"])) {
+    return makeVisual({ kind: "bhakri", color: 0xb6a284, accentColor: 0x62503c, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["tandoori roti", "tandoori chapati"])) {
+    return makeVisual({ kind: "tandoori_roti", color: 0xd29c56, accentColor: 0x3e1e0c, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["butter chapati", "butter roti", "ghee roti", "ghee chapati"])) {
+    return makeVisual({ kind: "butter_chapati", color: 0xdca85e, accentColor: 0x5a3014, isBread: true, isBigArea: true, slotPriority: 70 });
+  }
+  if (hasAny(n, ["chapati", "roti", "phulka", "fulka"])) {
     return makeVisual({ kind: "chapati", color: 0xd9a663, accentColor: 0x4a2610, isBread: true, isBigArea: true, slotPriority: 70 });
   }
 
-  // 9. Breakfast & South Indian solids & Rice dishes -> BIG area
+  // 9. Crisp sides: Fryums & Papad (dry foods -> prefer BIG area side slot, or well if BIG full)
+  if (hasAny(n, ["fryums", "papad pieces"])) {
+    return makeVisual({ kind: "fryums", color: 0xead488, accentColor: 0xd8a848, isBigArea: true, isDrySide: true, slotPriority: 16 });
+  }
+  if (hasAny(n, ["fried papad", "tala papad"])) {
+    return makeVisual({ kind: "fried_papad", color: 0xdca84e, accentColor: 0x9b6624, isBigArea: true, isDrySide: true, slotPriority: 16 });
+  }
+  if (hasAny(n, ["papad"])) {
+    return makeVisual({ kind: "papad", color: 0xe2c484, accentColor: 0x8b6028, isBigArea: true, isDrySide: true, slotPriority: 16 });
+  }
+
+  // 10. Breakfast & South Indian solids & Rice dishes -> BIG area
   if (hasAny(n, ["idli"])) {
     return makeVisual({ kind: "idli", color: 0xf4f0e4, accentColor: 0xe2dac8, isBigArea: true, slotPriority: 72 });
+  }
+  if (hasAny(n, ["medu vada in sambar", "vada in sambar", "sambar vada"])) {
+    return makeVisual({ kind: "vada_sambar", color: 0xb65012, accentColor: 0xa86420, slotPriority: 52 });
   }
   if (hasAny(n, ["biryani"])) {
     return makeVisual({ kind: "biryani", color: 0xdf9e34, accentColor: 0x8f3a12, isBigArea: true, slotPriority: 65 });
   }
-  if (hasAny(n, ["peas pulao", "matar pulao", "mattar pulao", "pulao", "pulav"])) {
-    return makeVisual({ kind: "pulao", color: 0xefe2be, accentColor: 0x5c8f32, isBigArea: true, slotPriority: 65 });
+  if (hasAny(n, ["peas pulao", "matar pulao", "mattar pulao"])) {
+    return makeVisual({ kind: "peas_pulao", color: 0xf0e4c4, accentColor: 0x4ca028, isBigArea: true, slotPriority: 65 });
   }
-  if (hasAny(n, ["lemon rice", "chitranna"])) {
-    return makeVisual({ kind: "poha", color: 0xe8bc26, accentColor: 0x9b5a22, isBigArea: true, slotPriority: 65 });
+  if (hasAny(n, ["pulao", "pulav"])) {
+    return makeVisual({ kind: "pulao", color: 0xefe2be, accentColor: 0xe2741c, isBigArea: true, slotPriority: 65 });
+  }
+  if (hasAny(n, ["lemon rice", "chitranna", "nimbu chawal"])) {
+    return makeVisual({ kind: "lemon_rice", color: 0xebc226, accentColor: 0x9b5a22, isBigArea: true, slotPriority: 65 });
   }
   if (hasAny(n, ["tamarind rice", "puliyogare", "pulihora"])) {
-    return makeVisual({ kind: "biryani", color: 0x9b5220, accentColor: 0x4d220a, isBigArea: true, slotPriority: 65 });
+    return makeVisual({ kind: "tamarind_rice", color: 0x9b5220, accentColor: 0x4d220a, isBigArea: true, slotPriority: 65 });
   }
   if (hasAny(n, ["tomato rice", "tamatar chawal"])) {
-    return makeVisual({ kind: "biryani", color: 0xcf5428, accentColor: 0x588228, isBigArea: true, slotPriority: 65 });
+    return makeVisual({ kind: "tomato_rice", color: 0xcf5428, accentColor: 0x588228, isBigArea: true, slotPriority: 65 });
   }
   if (hasAny(n, ["curd rice", "dahi chawal", "thayir sadam"])) {
-    return makeVisual({ kind: "rice", color: 0xf5f2e8, accentColor: 0x4f7e2d, isBigArea: true, slotPriority: 65 });
+    return makeVisual({ kind: "curd_rice", color: 0xf5f2e8, accentColor: 0x3b7a28, isBigArea: true, slotPriority: 65 });
   }
-  if (hasAny(n, ["schezwan"])) {
-    return makeVisual({ kind: "biryani", color: 0xb8381c, accentColor: 0x55842c, isBigArea: true, slotPriority: 65 });
-  }
-  if (hasAny(n, ["fried rice"])) {
-    return makeVisual({ kind: "pulao", color: 0xe6d4a8, accentColor: 0xd46a20, isBigArea: true, slotPriority: 65 });
+  if (hasAny(n, ["schezwan", "fried rice"])) {
+    const isSchezwan = hasAny(n, ["schezwan"]);
+    return makeVisual({
+      kind: "fried_rice",
+      color: isSchezwan ? 0xc24824 : 0xe6d4a8,
+      accentColor: isSchezwan ? 0x4e8e28 : 0xd46a20,
+      isBigArea: true,
+      slotPriority: 65
+    });
   }
   if (hasAny(n, ["jeera rice", "cumin rice"])) {
-    return makeVisual({ kind: "rice", color: 0xf3ecd8, accentColor: 0x583c1c, isBigArea: true, slotPriority: 65 });
+    return makeVisual({ kind: "jeera_rice", color: 0xf3ecd8, accentColor: 0x4a3014, isBigArea: true, slotPriority: 65 });
   }
-  if (hasAny(n, ["khichdi", "pongal"])) {
-    return makeVisual({ kind: "upma", color: 0xe5be4e, accentColor: 0x4f7d2d, isBigArea: true, slotPriority: 65 });
+  if (hasAny(n, ["khichdi"])) {
+    return makeVisual({ kind: "khichdi", color: 0xe6be46, accentColor: 0x4a7a28, isBigArea: true, slotPriority: 65 });
   }
-  if (hasAny(n, ["poha"])) {
-    return makeVisual({ kind: "poha", color: 0xe0a81c, accentColor: 0xa65a26, isBigArea: true, slotPriority: 65 });
+  if (hasAny(n, ["pongal"])) {
+    return makeVisual({ kind: "pongal", color: 0xebd89a, accentColor: 0x32261c, isBigArea: true, slotPriority: 65 });
   }
-  if (hasAny(n, ["upma", "sevai", "vermicelli"])) {
-    return makeVisual({ kind: "upma", color: 0xebd9a8, accentColor: 0x588630, isBigArea: true, slotPriority: 65 });
+  if (hasAny(n, ["poha", "flattened rice"])) {
+    return makeVisual({ kind: "poha", color: 0xe2aa1e, accentColor: 0xa65a26, isBigArea: true, slotPriority: 65 });
   }
-  if (hasAny(n, ["daliya", "dalia", "oats", "porridge", "cornflakes"])) {
+  if (hasAny(n, ["semiya upma", "vermicelli upma", "vermicelli"])) {
+    return makeVisual({ kind: "vermicelli", color: 0xebd69c, accentColor: 0x4e822a, isBigArea: true, slotPriority: 65 });
+  }
+  if (hasAny(n, ["upma"])) {
+    return makeVisual({ kind: "upma", color: 0xefe0b4, accentColor: 0x588630, isBigArea: true, slotPriority: 65 });
+  }
+  if (hasAny(n, ["daliya", "dalia", "broken wheat"])) {
+    return makeVisual({ kind: "daliya", color: 0xd8be94, accentColor: 0xa8824e, isBigArea: true, slotPriority: 62 });
+  }
+  if (hasAny(n, ["cornflakes"])) {
+    return makeVisual({ kind: "cornflakes", color: 0xf6f3ea, accentColor: 0xe0aa32, isBigArea: true, slotPriority: 62 });
+  }
+  if (hasAny(n, ["oats", "porridge"])) {
     return makeVisual({ kind: "oats", color: 0xe6d8bc, accentColor: 0xbd9c68, isBigArea: true, slotPriority: 62 });
   }
   if (hasAny(n, ["rice", "chawal"])) {
     return makeVisual({ kind: "rice", color: 0xf3ecd8, accentColor: 0xe2d9c2, isBigArea: true, slotPriority: 65 });
   }
-  if (hasAny(n, ["chowmein", "noodles", "maggi", "pasta", "macaroni"])) {
-    const isWhite = hasAny(n, ["white sauce", "macaroni"]);
+  if (hasAny(n, ["maggi", "instant noodles"])) {
+    return makeVisual({ kind: "maggi", color: 0xe4b838, accentColor: 0x4e8a28, isBigArea: true, slotPriority: 64 });
+  }
+  if (hasAny(n, ["chowmein", "noodles"])) {
+    return makeVisual({ kind: "chowmein", color: 0xdcb052, accentColor: 0xa64e1c, isBigArea: true, slotPriority: 64 });
+  }
+  if (hasAny(n, ["pasta", "macaroni"])) {
     const isRed = hasAny(n, ["red sauce", "masala pasta"]);
     return makeVisual({
-      kind: "noodles",
-      color: isWhite ? 0xf2e9d0 : isRed ? 0xcf4a24 : 0xdcb45a,
-      accentColor: isRed ? 0x55842c : 0xa6541e,
+      kind: "pasta",
+      color: isRed ? 0xcf4a24 : 0xf2e9d0,
+      accentColor: isRed ? 0x55842c : 0xdcb860,
       isBigArea: true,
       slotPriority: 64
     });
   }
 
-  // 10. Fried & dry snacks -> BIG area at natural size (real count up to 5)
-  if (hasAny(n, ["medu vada", "uzhunnu vada", "sambar vada", "vada"]) && !hasAny(n, ["batata vada", "aloo vada"])) {
+  // 11. Fried & dry snacks -> BIG area at natural size (real count up to 5)
+  if (hasAny(n, ["medu vada", "uzhunnu vada", "vada"]) && !hasAny(n, ["batata vada", "aloo vada"])) {
     return makeVisual({ kind: "vada", color: 0xa86420, accentColor: 0x703e10, isBigArea: true, slotPriority: 64 });
   }
   if (hasAny(n, ["samosa"])) {
@@ -396,110 +636,236 @@ export function mapDishToVisual(dishName) {
   if (hasAny(n, ["puff", "puffs", "patties", "patty"])) {
     return makeVisual({ kind: "puff", color: 0xd49c48, accentColor: 0x9b641e, isBigArea: true, slotPriority: 62 });
   }
-  if (hasAny(n, ["pakora", "pakoda", "bhajiya", "kanda bhaji", "bhaji", "bonda", "batata vada", "aloo vada", "cutlet", "tikki"])) {
-    return makeVisual({ kind: "fried_snack", color: 0xb87624, accentColor: 0x784610, isBigArea: true, slotPriority: 60 });
+  if (hasAny(n, ["bonda", "batata vada", "aloo vada"])) {
+    return makeVisual({ kind: "bonda", color: 0xc28024, accentColor: 0x824e12, isBigArea: true, slotPriority: 60 });
+  }
+  if (hasAny(n, ["cutlet", "tikki"])) {
+    return makeVisual({ kind: "cutlet", color: 0xb06e22, accentColor: 0x784410, isBigArea: true, slotPriority: 60 });
+  }
+  if (hasAny(n, ["pakora", "bhajiya", "kanda bhaji", "bhaji"])) {
+    return makeVisual({ kind: "pakora", color: 0xb87624, accentColor: 0x784610, isBigArea: true, slotPriority: 60 });
   }
   if (hasAny(n, ["french fries", "finger chips", "fries"])) {
-    return makeVisual({ kind: "fries", color: 0xe6b83e, accentColor: 0xb8841c, slotPriority: 38 });
+    return makeVisual({ kind: "fries", color: 0xe6b83e, accentColor: 0xb8841c, isBigArea: true, isDrySide: true, slotPriority: 38 });
   }
   if (hasAny(n, ["dhokla"])) {
-    return makeVisual({ kind: "dhokla", color: 0xf0ca36, accentColor: 0x427c28, slotPriority: 40 });
+    return makeVisual({ kind: "dhokla", color: 0xf0ca36, accentColor: 0x427c28, isBigArea: true, slotPriority: 40 });
   }
   if (hasAny(n, ["momos"])) {
-    return makeVisual({ kind: "idli", color: 0xf2eee2, accentColor: 0xd9cbb4, slotPriority: 40 });
+    return makeVisual({ kind: "momos", color: 0xf2eee2, accentColor: 0xd9cbb4, isBigArea: true, slotPriority: 40 });
   }
-  if (hasAny(n, ["papad"])) {
-    return makeVisual({ kind: "papad", color: 0xe2c484, accentColor: 0x9b7034, slotPriority: 16 });
+  if (hasAny(n, ["bhel", "bhelpuri", "jhalmuri"])) {
+    return makeVisual({ kind: "bhel", color: 0xd4aa5a, accentColor: 0xb8341c, slotPriority: 24 });
   }
-  if (hasAny(n, ["bhel", "bhelpuri", "jhalmuri", "peanuts", "singdana", "moongfali"])) {
-    return makeVisual({ kind: "snack_mix", color: 0xc89a4c, accentColor: 0x8f4c1c, slotPriority: 24 });
+  if (hasAny(n, ["peanuts", "singdana", "moongfali"])) {
+    return makeVisual({ kind: "peanuts", color: 0xba8444, accentColor: 0x8a5220, isSmallCondiment: true, slotPriority: 10 });
   }
 
-  // 11. Eggs (boiled eggs, egg curry, omelette, bhurji)
+  // 12. Eggs (egg curry, omelette, egg bhurji, boiled egg)
   if (hasAny(n, ["egg curry", "anda curry"])) {
-    return makeVisual({ kind: "eggcurry", color: 0x8f2203, accentColor: 0xfaf6ea, isEgg: true, slotPriority: 60 });
+    return makeVisual({ kind: "egg_curry", color: 0x8f2206, accentColor: 0xfaf6ea, isEgg: true, slotPriority: 60 });
   }
-  if (hasAny(n, ["omelette", "egg bhurji", "anda bhurji", "scrambled egg"])) {
-    return makeVisual({ kind: "omelette", color: 0xeec44c, accentColor: 0xb86e1c, isEgg: true, slotPriority: 58 });
+  if (hasAny(n, ["egg bhurji", "anda bhurji", "scrambled egg", "scrambled eggs"])) {
+    return makeVisual({ kind: "egg_bhurji", color: 0xebb834, accentColor: 0xc24e1c, isEgg: true, slotPriority: 58 });
+  }
+  if (hasAny(n, ["omelette", "omlette"])) {
+    return makeVisual({ kind: "omelette", color: 0xeec44c, accentColor: 0x488228, isEgg: true, slotPriority: 58 });
   }
   if (hasAny(n, ["boiled egg", "egg", "anda"])) {
-    return makeVisual({ kind: "egg", color: 0xfbf8f0, accentColor: 0xf2a516, isEgg: true, slotPriority: 58 });
+    return makeVisual({ kind: "boiled_egg", color: 0xfbf8f0, accentColor: 0xf2a516, isEgg: true, slotPriority: 58 });
   }
 
-  // 12. Paneer dishes
+  // 13. Paneer dishes (each gravy distinct!)
   if (hasAny(n, ["palak paneer", "saag paneer"])) {
-    return makeVisual({ kind: "palak_paneer", color: 0x2f6324, accentColor: 0xeed9b0, slotPriority: 58 });
+    return makeVisual({ kind: "palak_paneer", color: 0x2a5e20, accentColor: 0xf5ecd6, slotPriority: 58 });
+  }
+  if (hasAny(n, ["matar paneer"])) {
+    return makeVisual({ kind: "matar_paneer", color: 0xc44818, accentColor: 0xf4e8ce, slotPriority: 58 });
+  }
+  if (hasAny(n, ["paneer butter masala", "butter paneer", "paneer makhani", "shahi paneer"])) {
+    return makeVisual({ kind: "butter_paneer", color: 0xc84414, accentColor: 0xf6e8ca, slotPriority: 60 });
+  }
+  if (hasAny(n, ["kadai paneer", "karahi paneer"])) {
+    return makeVisual({ kind: "kadai_paneer", color: 0x9e3210, accentColor: 0xf2e2be, slotPriority: 59 });
+  }
+  if (hasAny(n, ["paneer do pyaza", "paneer pyaaza"])) {
+    return makeVisual({ kind: "paneer_do_pyaza", color: 0xb23e14, accentColor: 0xe8d4c4, slotPriority: 59 });
   }
   if (hasAny(n, ["paneer bhurji", "scrambled paneer"])) {
-    return makeVisual({ kind: "omelette", color: 0xe6c87a, accentColor: 0xc45824, slotPriority: 56 });
+    return makeVisual({ kind: "paneer_bhurji", color: 0xead48e, accentColor: 0xc45824, slotPriority: 56 });
   }
-  if (hasAny(n, ["chilli paneer", "paneer tikka", "raw paneer", "plain paneer", "cottage cheese"])) {
-    return makeVisual({ kind: "paneer_dry", color: 0x9c3210, accentColor: 0xedc88c, slotPriority: 56 });
+  if (hasAny(n, ["chilli paneer"])) {
+    return makeVisual({ kind: "chilli_paneer", color: 0x6b1e10, accentColor: 0xdfa652, slotPriority: 57 });
+  }
+  if (hasAny(n, ["paneer tikka", "tandoori paneer"])) {
+    return makeVisual({ kind: "paneer_tikka", color: 0xb63c12, accentColor: 0xecc480, slotPriority: 57 });
+  }
+  if (hasAny(n, ["dry paneer"])) {
+    return makeVisual({ kind: "paneer_dry", color: 0xf8f5eb, accentColor: 0xe4dcc8, slotPriority: 56 });
+  }
+  if (hasAny(n, ["raw paneer", "plain paneer", "cottage cheese"])) {
+    return makeVisual({ kind: "plain_paneer", color: 0xf8f5eb, accentColor: 0xe4dcc8, slotPriority: 56 });
   }
   if (hasAny(n, ["paneer"])) {
-    return makeVisual({ kind: "paneer", color: 0xa62a04, accentColor: 0xeec27e, slotPriority: 60 });
+    return makeVisual({ kind: "butter_paneer", color: 0xc84414, accentColor: 0xf6e8ca, slotPriority: 60 });
   }
 
-  // 13. Meat & fish dishes
-  if (hasAny(n, ["chicken tikka", "tandoori chicken", "fish fry", "chilli chicken"])) {
-    return makeVisual({ kind: "chicken_dry", color: 0xa63c12, accentColor: 0xd97a32, slotPriority: 60 });
+  // 14. Meat & fish dishes
+  if (hasAny(n, ["fried chicken"])) {
+    return makeVisual({ kind: "fried_chicken", color: 0xa65218, accentColor: 0xd48434, slotPriority: 60 });
+  }
+  if (hasAny(n, ["dry chicken", "chicken dry"])) {
+    return makeVisual({ kind: "chicken_dry", color: 0x9e3c14, accentColor: 0xc86428, slotPriority: 60 });
+  }
+  if (hasAny(n, ["chilli chicken", "chicken manchurian"])) {
+    return makeVisual({ kind: "chilli_chicken", color: 0x721e10, accentColor: 0xb8461c, slotPriority: 60 });
+  }
+  if (hasAny(n, ["chicken tikka", "tandoori chicken"])) {
+    return makeVisual({ kind: "chicken_tikka", color: 0xb03a12, accentColor: 0xd9722a, slotPriority: 60 });
   }
   if (hasAny(n, ["butter chicken", "murgh makhani"])) {
-    return makeVisual({ kind: "meat_curry", color: 0xc44816, accentColor: 0xedd2a4, slotPriority: 62 });
+    return makeVisual({ kind: "butter_chicken", color: 0xc84614, accentColor: 0xf8f3e6, slotPriority: 62 });
   }
-  if (hasAny(n, ["chicken", "murgh", "fish", "machli"])) {
-    return makeVisual({ kind: "meat_curry", color: 0x912c0a, accentColor: 0xd8a878, slotPriority: 62 });
+  if (hasAny(n, ["kadai chicken", "karahi chicken"])) {
+    return makeVisual({ kind: "kadai_chicken", color: 0x8a280a, accentColor: 0x3a8a22, slotPriority: 62 });
+  }
+  if (hasAny(n, ["fish fry", "fried fish"])) {
+    return makeVisual({ kind: "fish_fry", color: 0xb85818, accentColor: 0xdc9c3c, slotPriority: 60 });
+  }
+  if (hasAny(n, ["fish", "machli"])) {
+    return makeVisual({ kind: "fish_curry", color: 0xb83c10, accentColor: 0xe8cfa0, slotPriority: 62 });
+  }
+  if (hasAny(n, ["chicken", "murgh"])) {
+    return makeVisual({ kind: "chicken_curry", color: 0x8a280a, accentColor: 0xc6824c, slotPriority: 62 });
   }
 
-  // 14. Dals & Sambar / Kadhi / Rasam
+  // 15. Dals & Sambar / Kadhi / Rasam / Kootu (distinct!)
   if (hasAny(n, ["dal makhani", "kaali dal", "black dal", "urad dal"])) {
-    return makeVisual({ kind: "dal_dark", color: 0x4d2214, accentColor: 0xede6d6, slotPriority: 48 });
+    return makeVisual({ kind: "dal_makhani", color: 0x461e12, accentColor: 0xf8f3e8, slotPriority: 48 });
   }
   if (hasAny(n, ["dal palak", "spinach dal"])) {
-    return makeVisual({ kind: "palak", color: 0x426e22, accentColor: 0xe0aa26, slotPriority: 48 });
+    return makeVisual({ kind: "dal_palak", color: 0x6e821c, accentColor: 0x23521a, slotPriority: 48 });
+  }
+  if (hasAny(n, ["masoor dal", "red lentil"])) {
+    return makeVisual({ kind: "masoor_dal", color: 0xcf661e, accentColor: 0xe88a34, slotPriority: 48 });
+  }
+  if (hasAny(n, ["chana dal", "bengal gram"])) {
+    return makeVisual({ kind: "chana_dal", color: 0xd09218, accentColor: 0xefc244, slotPriority: 48 });
+  }
+  if (hasAny(n, ["dal tadka", "dal fry"])) {
+    return makeVisual({ kind: "dal_tadka", color: 0xdca300, accentColor: 0xc82c0a, slotPriority: 48 });
   }
   if (hasAny(n, ["kadhi"])) {
-    return makeVisual({ kind: "kadhi", color: 0xe8bc26, accentColor: 0xc47e18, slotPriority: 48 });
+    return makeVisual({ kind: "kadhi", color: 0xefc426, accentColor: 0xb86e16, slotPriority: 48 });
   }
-  if (hasAny(n, ["sambar", "sambhar"])) {
-    return makeVisual({ kind: "sambar", color: 0xb25414, accentColor: 0xd88824, slotPriority: 50 });
+  if (hasAny(n, ["sambar"])) {
+    return makeVisual({ kind: "sambar", color: 0xb65012, accentColor: 0x4c7e28, slotPriority: 50 });
   }
   if (hasAny(n, ["rasam"])) {
-    return makeVisual({ kind: "rasam", color: 0x9a2a10, accentColor: 0x3f7a2c, slotPriority: 46 });
+    return makeVisual({ kind: "rasam", color: 0xa02a10, accentColor: 0x3b7a28, slotPriority: 46 });
   }
-  if (hasAny(n, ["dal", "lentil"])) {
-    return makeVisual({ kind: "dal", color: 0xdca300, accentColor: 0xf2c230, slotPriority: 48 });
+  if (hasAny(n, ["kootu"])) {
+    return makeVisual({ kind: "kootu", color: 0xa89b32, accentColor: 0xf4f0e4, slotPriority: 46 });
   }
-
-  // 15. Beans & Legumes (Rajma, Chole, Kala Chana, Sukha Chana, Soya)
-  if (hasAny(n, ["rajma", "kidney bean"])) {
-    return makeVisual({ kind: "rajma", color: 0x6f2214, accentColor: 0x8f2e1c, slotPriority: 54 });
-  }
-  if (hasAny(n, ["chole", "chhole", "kabuli chana", "chickpea"])) {
-    return makeVisual({ kind: "chole", color: 0x8c4d1a, accentColor: 0xc89a4c, slotPriority: 54 });
-  }
-  if (hasAny(n, ["kala chana", "black chana", "desi chana", "sukha chana", "chana masala", "chana"])) {
-    return makeVisual({ kind: "chole", color: 0x5c3618, accentColor: 0x4a2c14, slotPriority: 52 });
-  }
-  if (hasAny(n, ["soya", "nutrela"])) {
-    return makeVisual({ kind: "veg", color: 0x8c3a14, accentColor: 0xc48e54, slotPriority: 54 });
+  if (hasAny(n, ["plain dal", "yellow dal", "dal", "lentil"])) {
+    return makeVisual({ kind: "dal_plain", color: 0xe2ad14, accentColor: 0xf4c838, slotPriority: 48 });
   }
 
-  // 16. Sabzis & Curries
-  if (hasAny(n, ["aloo palak", "palak", "spinach", "saag"])) {
-    return makeVisual({ kind: "palak", color: 0x336222, accentColor: 0xd8a84e, slotPriority: 38 });
+  // 16. Beans & Legumes (Rajma, Chole, Kala Chana, Sukha Chana, Soya)
+  if (hasAny(n, ["rajma", "kidney bean", "kidney beans"])) {
+    return makeVisual({ kind: "rajma", color: 0x742214, accentColor: 0x8e2a18, slotPriority: 54 });
   }
-  if (hasAny(n, ["bhindi", "okra", "karela", "bitter gourd", "cabbage", "patta gobhi", "lauki", "ghiya", "turai", "tori", "tinda", "shimla", "capsicum", "methi", "fenugreek"])) {
-    return makeVisual({ kind: "green_veg", color: 0x4f7828, accentColor: 0x7aa03e, slotPriority: 36 });
+  if (hasAny(n, ["sukha chana", "chana masala dry"])) {
+    return makeVisual({ kind: "chana", variant: "dry", color: 0x5c3416, accentColor: 0x3a2010, slotPriority: 52 });
+  }
+  if (hasAny(n, ["kala chana", "black chana", "desi chana"])) {
+    return makeVisual({ kind: "kala_chana", color: 0x4b2914, accentColor: 0x3a2010, slotPriority: 52 });
+  }
+  if (hasAny(n, ["chole", "kabuli chana", "chickpea", "chana masala"])) {
+    return makeVisual({ kind: "chole", color: 0x6c3614, accentColor: 0xd6a656, slotPriority: 54 });
+  }
+  if (hasAny(n, ["chana"])) {
+    return makeVisual({ kind: "chana", color: 0x4b2914, accentColor: 0x3a2010, slotPriority: 52 });
+  }
+  if (hasAny(n, ["soya", "nutrela", "soybean"])) {
+    return makeVisual({ kind: "soya_chunks", color: 0x8c3814, accentColor: 0xc28e54, slotPriority: 54 });
+  }
+
+  // 17. Sabzis (every single one distinct!)
+  if (hasAny(n, ["beetroot"])) {
+    return makeVisual({ kind: "beetroot", color: 0x6e0e32, accentColor: 0x9a1446, slotPriority: 36 });
+  }
+  if (hasAny(n, ["beans", "french bean", "green beans"])) {
+    return makeVisual({ kind: "beans", color: 0x487624, accentColor: 0x3a8624, slotPriority: 36 });
+  }
+  if (hasAny(n, ["bhindi", "okra"])) {
+    return makeVisual({ kind: "bhindi", color: 0x4c6820, accentColor: 0x3a7c22, slotPriority: 36 });
+  }
+  if (hasAny(n, ["karela", "bitter gourd"])) {
+    return makeVisual({ kind: "karela", color: 0x4c4a1c, accentColor: 0x285418, slotPriority: 36 });
+  }
+  if (hasAny(n, ["cabbage", "patta gobi"])) {
+    return makeVisual({ kind: "cabbage", color: 0xa4bd58, accentColor: 0xbad67a, slotPriority: 36 });
+  }
+  if (hasAny(n, ["lauki", "ghiya", "bottle gourd"])) {
+    return makeVisual({ kind: "lauki", color: 0xc0aa4c, accentColor: 0xa6c878, slotPriority: 36 });
+  }
+  if (hasAny(n, ["turai", "tori", "ridge gourd"])) {
+    return makeVisual({ kind: "turai", color: 0xc0aa4c, accentColor: 0x76a048, slotPriority: 36 });
+  }
+  if (hasAny(n, ["tinda", "apple gourd"])) {
+    return makeVisual({ kind: "tinda", color: 0xb47c24, accentColor: 0x90b458, slotPriority: 36 });
+  }
+  if (hasAny(n, ["aloo baingan", "potato brinjal"])) {
+    return makeVisual({ kind: "aloo_baingan", color: 0x6e4422, accentColor: 0x4c2444, slotPriority: 36 });
   }
   if (hasAny(n, ["baingan", "brinjal", "eggplant"])) {
-    return makeVisual({ kind: "veg", color: 0x6e4220, accentColor: 0xa66e34, slotPriority: 36 });
+    return makeVisual({ kind: "baingan", color: 0x6e4422, accentColor: 0xc4321a, slotPriority: 36 });
   }
-  if (hasAny(n, ["aloo gobi", "aloo gobhi", "aloo jeera", "jeera aloo", "methi aloo", "dum aloo", "aloo matar", "aloo sabzi", "aloo", "potato", "potatoes"])) {
-    return makeVisual({ kind: "veg", color: 0x9c5e18, accentColor: 0xdca444, slotPriority: 36 });
+  if (hasAny(n, ["aloo palak", "spinach potato", "palak", "spinach", "saag"])) {
+    return makeVisual({ kind: "aloo_palak", color: 0x2e6022, accentColor: 0xdca43c, slotPriority: 38 });
   }
-  if (hasAny(n, ["kofta", "korma", "kurma", "manchurian", "mushroom", "kathal", "gatte", "besan gatta", "kootu", "mix veg", "mixed vegetable", "veg", "sabzi", "curry", "masala"])) {
-    return makeVisual({ kind: "veg", color: 0x7d420a, accentColor: 0xd98324, slotPriority: 36 });
+  if (hasAny(n, ["aloo gobi", "potato cauliflower", "gobi", "cauliflower"])) {
+    return makeVisual({ kind: "aloo_gobi", color: 0xc88a1c, accentColor: 0xebd89c, slotPriority: 38 });
+  }
+  if (hasAny(n, ["aloo matar", "potato peas"])) {
+    return makeVisual({ kind: "aloo_matar", color: 0xb53c14, accentColor: 0x4fa42c, slotPriority: 38 });
+  }
+  if (hasAny(n, ["aloo jeera", "jeera aloo", "cumin potatoes"])) {
+    return makeVisual({ kind: "aloo_jeera", color: 0xc48c20, accentColor: 0x3a200e, slotPriority: 38 });
+  }
+  if (hasAny(n, ["dum aloo", "aloo dum"])) {
+    return makeVisual({ kind: "dum_aloo", color: 0x9e2c10, accentColor: 0xcf842c, slotPriority: 38 });
+  }
+  if (hasAny(n, ["methi aloo", "fenugreek potato", "methi"])) {
+    return makeVisual({ kind: "methi_aloo", color: 0xc48c20, accentColor: 0x285c1c, slotPriority: 38 });
+  }
+  if (hasAny(n, ["shimla mirch", "capsicum potato", "capsicum"])) {
+    return makeVisual({ kind: "shimla_mirch", color: 0xc48c20, accentColor: 0x3d8a22, slotPriority: 38 });
+  }
+  if (hasAny(n, ["aloo sabzi", "aloo rasedar", "aloo", "potato", "potatoes"])) {
+    return makeVisual({ kind: "aloo_sabzi", color: 0xb85818, accentColor: 0xe2b248, slotPriority: 36 });
+  }
+  if (hasAny(n, ["kofta"])) {
+    return makeVisual({ kind: "malai_kofta", color: 0xdc8826, accentColor: 0xb66c1a, slotPriority: 42 });
+  }
+  if (hasAny(n, ["mushroom"])) {
+    return makeVisual({ kind: "mushroom", color: 0x8e3a16, accentColor: 0xcbb496, slotPriority: 40 });
+  }
+  if (hasAny(n, ["korma", "kurma"])) {
+    return makeVisual({ kind: "korma", color: 0xe2c47c, accentColor: 0x4fa02c, slotPriority: 40 });
+  }
+  if (hasAny(n, ["manchurian"])) {
+    return makeVisual({ kind: "manchurian", color: 0x521e10, accentColor: 0x884218, slotPriority: 42 });
+  }
+  if (hasAny(n, ["gatte", "besan gatta", "gatta"])) {
+    return makeVisual({ kind: "gatte", color: 0xcc7c1c, accentColor: 0xdfa838, slotPriority: 40 });
+  }
+  if (hasAny(n, ["kathal", "jackfruit"])) {
+    return makeVisual({ kind: "kathal", color: 0x8a3210, accentColor: 0xb2722c, slotPriority: 40 });
+  }
+  if (hasAny(n, ["mix veg", "mixed vegetable", "veg jalfrezi", "jalfrezi", "sabzi"])) {
+    return makeVisual({ kind: "mix_veg", color: 0x9a5618, accentColor: 0xe87418, slotPriority: 38 });
   }
 
   // Unknown dish -> plain curry in neutral brown
@@ -517,21 +883,23 @@ function getItemCount(item, visual) {
     if (visual.isBread) {
       return Math.min(MAX_BREAD_COUNT, Math.max(1, Math.round(num)));
     }
-    if (visual.isEgg && visual.kind === "egg") {
+    if (visual.kind === "boiled_egg") {
       return Math.min(MAX_EGG_COUNT, Math.max(1, Math.round(num)));
     }
-    if (["samosa", "vada", "kachori", "puff", "fried_snack", "gulab_jamun", "rasgulla", "laddu", "idli", "banana", "dhokla"].includes(visual.kind)) {
+    if (BIG_AREA_COUNTED_KINDS.has(visual.kind) || COUNTABLE_WELL_KINDS.has(visual.kind)) {
       return Math.min(MAX_COUNTED_PIECE_COUNT, Math.max(1, Math.round(num)));
     }
     return num;
   }
   if (visual.isBread) {
-    if (visual.kind === "dosa" || visual.kind === "uttapam" || visual.kind === "roll" || visual.kind === "burger") {
-      return 1;
-    }
     return 1;
   }
-  if (visual.kind === "egg" || visual.kind === "idli" || visual.kind === "gulab_jamun" || visual.kind === "rasgulla") {
+  if (
+    visual.kind === "boiled_egg" ||
+    visual.kind === "idli" ||
+    visual.kind === "gulab_jamun" ||
+    visual.kind === "rasgulla"
+  ) {
     return 2;
   }
   return 1;
@@ -547,11 +915,14 @@ function matchesSuggested(item, itemName, suggestedNorm) {
 
 /**
  * Assigns meal items to the 5 steel wells, big compartment, and side glass deterministically.
- * - Big curry first (well 0 -> well 1 -> well 2 -> well 3)
- * - Curd / raita in large round well (well 4)
- * - Bread shows real count up to 5
+ * - Dry foods go in the BIG compartment (up to 3 clean non-overlapping slots for >6 foods)
+ * - Wet foods go in the 5 round bowls (big curry first, curd/raita in well 4)
  * - Drinks stand in the steel glass beside the tray
- * - Extra items that exceed tray capacity go into `overflow` gracefully
+ * - When >6 foods are present, extra items share wells sensibly:
+ *   * Up to 3 condiments share a single well in neat sub-sections
+ *   * Extra dry sides (papad, fryums, etc.) take a 3rd BIG slot (or share a well)
+ *   * Extra curries/sabzis/sweets share wells 3, 2, 4 side-by-side without overlap or spill
+ * - Only items beyond full shared capacity go into `overflow` gracefully
  */
 export function buildTrayLayout(items = [], suggestedDish = "") {
   const safeItems = Array.isArray(items) ? items : [];
@@ -613,85 +984,65 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
     }
   }
 
-  // 2. Place BIG area (prefer up to 1 bread + 1 rice/grain; if only 1, it takes full area)
+  // 2. Place BIG area (dry foods: breads, grains, snacks, papad/fryums)
+  // Supports 1 ("full"), 2 ("left"+"right"), or 3 ("left"+"center"+"right") cleanly!
   const bigArea = [];
   const breads = bigCandidates.filter((c) => c.visual.isBread);
-  const nonBreads = bigCandidates.filter((c) => !c.visual.isBread);
+  const drySides = bigCandidates.filter((c) => !c.visual.isBread && c.visual.isDrySide);
+  const mainNonBreads = bigCandidates.filter((c) => !c.visual.isBread && !c.visual.isDrySide);
 
-  if (breads.length > 0 && nonBreads.length > 0) {
-    const b = breads[0];
-    const r = nonBreads[0];
-    bigArea.push({
-      kind: b.visual.kind,
-      dish: b.dish,
-      label: b.dish,
-      visual: b.visual,
-      count: b.count,
-      suggested: b.suggested,
-      slot: "left"
-    });
-    bigArea.push({
-      kind: r.visual.kind,
-      dish: r.dish,
-      label: r.dish,
-      visual: r.visual,
-      count: r.count,
-      suggested: r.suggested,
-      slot: "right"
-    });
+  const chosenBig = [];
+  const extraBig = [];
+
+  if (breads.length > 0) {
+    chosenBig.push(breads[0]);
+    if (mainNonBreads.length > 0) {
+      chosenBig.push(mainNonBreads[0]);
+      for (let i = 1; i < mainNonBreads.length; i += 1) extraBig.push(mainNonBreads[i]);
+    }
+    if (drySides.length > 0) {
+      chosenBig.push(drySides[0]);
+      for (let i = 1; i < drySides.length; i += 1) extraBig.push(drySides[i]);
+    }
     for (let i = 1; i < breads.length; i += 1) {
-      overflow.push({ dish: breads[i].dish, count: breads[i].count });
+      if (chosenBig.length < 3) chosenBig.push(breads[i]);
+      else extraBig.push(breads[i]);
     }
-    for (let i = 1; i < nonBreads.length; i += 1) {
-      overflow.push({ dish: nonBreads[i].dish, count: nonBreads[i].count });
+  } else {
+    const ordered = [...mainNonBreads, ...drySides];
+    for (const c of ordered) {
+      if (chosenBig.length < 3) chosenBig.push(c);
+      else extraBig.push(c);
     }
-  } else if (bigCandidates.length > 0) {
-    // Allow pairing a dry snack / idli with a grain or second snack (e.g. idli + vada, poha + samosa)
-    const canSplitPair =
-      bigCandidates.length >= 2 &&
-      breads.length === 0 &&
-      (BIG_AREA_COUNTED_KINDS.has(bigCandidates[0].visual.kind) ||
-        BIG_AREA_COUNTED_KINDS.has(bigCandidates[1].visual.kind));
+  }
 
-    if (canSplitPair) {
-      const left = bigCandidates[0];
-      const right = bigCandidates[1];
-      bigArea.push({
-        kind: left.visual.kind,
-        dish: left.dish,
-        label: left.dish,
-        visual: left.visual,
-        count: left.count,
-        suggested: left.suggested,
-        slot: "left"
-      });
-      bigArea.push({
-        kind: right.visual.kind,
-        dish: right.dish,
-        label: right.dish,
-        visual: right.visual,
-        count: right.count,
-        suggested: right.suggested,
-        slot: "right"
-      });
-      for (let i = 2; i < bigCandidates.length; i += 1) {
-        overflow.push({ dish: bigCandidates[i].dish, count: bigCandidates[i].count });
-      }
-    } else {
-      const first = bigCandidates[0];
-      bigArea.push({
-        kind: first.visual.kind,
-        dish: first.dish,
-        label: first.dish,
-        visual: first.visual,
-        count: first.count,
-        suggested: first.suggested,
-        slot: "full"
-      });
-      for (let i = 1; i < bigCandidates.length; i += 1) {
-        overflow.push({ dish: bigCandidates[i].dish, count: bigCandidates[i].count });
-      }
-    }
+  // If still room up to 3 in BIG and extraBig has items, fill 3rd slot
+  while (chosenBig.length < 3 && extraBig.length > 0) {
+    chosenBig.push(extraBig.shift());
+  }
+
+  const slotNames =
+    chosenBig.length === 1
+      ? ["full"]
+      : chosenBig.length === 2
+        ? ["left", "right"]
+        : ["left", "center", "right"];
+
+  for (let i = 0; i < chosenBig.length; i += 1) {
+    const c = chosenBig[i];
+    bigArea.push({
+      kind: c.visual.kind,
+      dish: c.dish,
+      label: c.dish,
+      visual: c.visual,
+      count: c.count,
+      suggested: c.suggested,
+      slot: slotNames[i],
+      totalBigSlots: chosenBig.length
+    });
+  }
+  for (const extra of extraBig) {
+    overflow.push({ dish: extra.dish, count: extra.count });
   }
 
   // 3. Place curd/raita in the large round well (well 4)
@@ -699,6 +1050,8 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
     const c = curdCandidates[0];
     wells.push({
       wellIndex: 4,
+      subSlot: 0,
+      subTotal: 1,
       kind: c.visual.kind,
       dish: c.dish,
       label: c.dish,
@@ -713,8 +1066,7 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
     }
   }
 
-  // 4. Sort remaining well items: big/protein curry first, dals, sabzis, eggs, snacks, sweets, condiments
-  // Stable tie-breaker by original index
+  // 4. Sort remaining well items: big/protein curry first, dals, sabzis, eggs, sweets, condiments
   wellCandidates.sort((a, b) => {
     const pd = b.visual.slotPriority - a.visual.slotPriority;
     if (pd !== 0) return pd;
@@ -723,11 +1075,13 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
 
   // If well 4 is free and we have boiled eggs (no curd), prefer the large well 4 for clean 1-5 layout
   if (!usedWells.has(4) && curdCandidates.length === 0) {
-    const eggIdx = wellCandidates.findIndex((c) => c.visual.kind === "egg");
+    const eggIdx = wellCandidates.findIndex((c) => c.visual.kind === "boiled_egg");
     if (eggIdx !== -1 && (wellCandidates[eggIdx].count >= 3 || (bigArea.length > 0 && wellCandidates.length <= 2))) {
       const [eggItem] = wellCandidates.splice(eggIdx, 1);
       wells.push({
         wellIndex: 4,
+        subSlot: 0,
+        subTotal: 1,
         kind: eggItem.visual.kind,
         dish: eggItem.dish,
         label: eggItem.dish,
@@ -740,16 +1094,56 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
     }
   }
 
-  // Fill top row wells 0, 1, 2, 3 first, then well 4 if still open
-  const wellOrder = [0, 1, 2, 3, 4].filter((idx) => !usedWells.has(idx));
-  for (const item of wellCandidates) {
-    const nextWell = wellOrder.shift();
+  const openWells = [0, 1, 2, 3, 4].filter((idx) => !usedWells.has(idx));
+  const needsSharing = wellCandidates.length > openWells.length;
+
+  // 4a. When sharing is needed and >= 2 condiments exist, group up to 3 condiments in one well (preferring well 3)
+  let sharedCondiments = [];
+  let remainingCandidates = wellCandidates;
+  if (needsSharing) {
+    const condiments = wellCandidates.filter((c) => c.visual.isSmallCondiment);
+    if (condiments.length >= 2 && openWells.length > 0) {
+      sharedCondiments = condiments.slice(0, 3);
+      const sharedSet = new Set(sharedCondiments);
+      remainingCandidates = wellCandidates.filter((c) => !sharedSet.has(c));
+    }
+  }
+
+  // Reserve a well (prefer well 3) for grouped condiments if any
+  let condimentWellIdx = null;
+  if (sharedCondiments.length >= 2) {
+    const prefIdx = openWells.indexOf(3);
+    condimentWellIdx = prefIdx !== -1 ? openWells.splice(prefIdx, 1)[0] : openWells.pop();
+    usedWells.add(condimentWellIdx);
+    for (let i = 0; i < sharedCondiments.length; i += 1) {
+      const c = sharedCondiments[i];
+      wells.push({
+        wellIndex: condimentWellIdx,
+        subSlot: i,
+        subTotal: sharedCondiments.length,
+        kind: c.visual.kind,
+        dish: c.dish,
+        label: c.dish,
+        visual: c.visual,
+        count: c.count,
+        suggested: c.suggested,
+        isSmallCondiment: true
+      });
+    }
+  }
+
+  // 4b. Fill remaining open wells 1-per-well
+  const unplacedWellItems = [];
+  for (const item of remainingCandidates) {
+    const nextWell = openWells.shift();
     if (nextWell === undefined) {
-      overflow.push({ dish: item.dish, count: item.count });
+      unplacedWellItems.push(item);
       continue;
     }
     wells.push({
       wellIndex: nextWell,
+      subSlot: 0,
+      subTotal: 1,
       kind: item.visual.kind,
       dish: item.dish,
       label: item.dish,
@@ -761,8 +1155,68 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
     usedWells.add(nextWell);
   }
 
-  // Keep wells sorted by wellIndex for deterministic rendering order
-  wells.sort((a, b) => a.wellIndex - b.wellIndex);
+  // 4c. Share wells sensibly for any remaining >6 well items (prefer wells 3, 2, 4, 1 in that order, max 2 items per non-condiment well)
+  const shareOrder = [3, 2, 4, 1];
+  for (const extra of unplacedWellItems) {
+    // First check if a condiment can join a condiment well that has < 3 items
+    if (extra.visual.isSmallCondiment) {
+      const condTarget = wells.find(
+        (w) => w.isSmallCondiment && wells.filter((x) => x.wellIndex === w.wellIndex).length < 3
+      );
+      if (condTarget) {
+        const group = wells.filter((x) => x.wellIndex === condTarget.wellIndex);
+        const nextTotal = group.length + 1;
+        for (let i = 0; i < group.length; i += 1) {
+          group[i].subTotal = nextTotal;
+        }
+        wells.push({
+          wellIndex: condTarget.wellIndex,
+          subSlot: group.length,
+          subTotal: nextTotal,
+          kind: extra.visual.kind,
+          dish: extra.dish,
+          label: extra.dish,
+          visual: extra.visual,
+          count: extra.count,
+          suggested: extra.suggested,
+          isSmallCondiment: true
+        });
+        continue;
+      }
+    }
+
+    // Otherwise pair side-by-side inside a single-occupancy well (3 -> 2 -> 4 -> 1)
+    let pairedWellIdx = null;
+    for (const candidateWell of shareOrder) {
+      const occupants = wells.filter((w) => w.wellIndex === candidateWell);
+      if (occupants.length === 1) {
+        pairedWellIdx = candidateWell;
+        occupants[0].subSlot = 0;
+        occupants[0].subTotal = 2;
+        break;
+      }
+    }
+
+    if (pairedWellIdx !== null) {
+      wells.push({
+        wellIndex: pairedWellIdx,
+        subSlot: 1,
+        subTotal: 2,
+        kind: extra.visual.kind,
+        dish: extra.dish,
+        label: extra.dish,
+        visual: extra.visual,
+        count: extra.count,
+        suggested: extra.suggested,
+        isSmallCondiment: Boolean(extra.visual.isSmallCondiment)
+      });
+    } else {
+      overflow.push({ dish: extra.dish, count: extra.count });
+    }
+  }
+
+  // Keep wells sorted by wellIndex then subSlot for deterministic rendering order
+  wells.sort((a, b) => a.wellIndex - b.wellIndex || a.subSlot - b.subSlot);
 
   return {
     wells,
@@ -791,17 +1245,8 @@ export function buildTrayAriaLabel(items = []) {
     const unit = String(item?.unit || "").toLowerCase();
     const isCountable =
       visual.isBread ||
-      visual.kind === "egg" ||
-      visual.kind === "idli" ||
-      visual.kind === "samosa" ||
-      visual.kind === "vada" ||
-      visual.kind === "kachori" ||
-      visual.kind === "puff" ||
-      visual.kind === "fried_snack" ||
-      visual.kind === "banana" ||
-      visual.kind === "gulab_jamun" ||
-      visual.kind === "rasgulla" ||
-      visual.kind === "laddu" ||
+      BIG_AREA_COUNTED_KINDS.has(visual.kind) ||
+      COUNTABLE_WELL_KINDS.has(visual.kind) ||
       unit === "pieces" ||
       unit === "piece" ||
       unit === "slice" ||
@@ -810,13 +1255,8 @@ export function buildTrayAriaLabel(items = []) {
     if (isCountable && Number.isFinite(num) && num >= 1) {
       const capFive =
         visual.isBread ||
-        visual.kind === "egg" ||
-        visual.kind === "idli" ||
-        visual.kind === "samosa" ||
-        visual.kind === "vada" ||
-        visual.kind === "kachori" ||
-        visual.kind === "puff" ||
-        visual.kind === "fried_snack";
+        visual.kind === "boiled_egg" ||
+        BIG_AREA_COUNTED_KINDS.has(visual.kind);
       const capped = capFive ? Math.min(MAX_COUNTED_PIECE_COUNT, Math.round(num)) : Math.round(num);
       parts.push(`${capped} ${lower}`);
     } else {

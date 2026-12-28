@@ -3,7 +3,8 @@
  */
 
 import { cleanDishName } from './dishes.js';
-import { KATORI_GRAMS } from '../../data/dishesTable.js';
+import { HANDFUL_GRAMS, KATORI_GRAMS, TBSP_GRAMS } from '../../data/dishesTable.js';
+import { isCondimentDishName, splitMultiDishLine } from '../../data/dishMatch.js';
 import { AppError } from './errors.js';
 
 export const MAX_ITEMS = 30;
@@ -45,6 +46,7 @@ export const ALLOWED_PLAN_UNITS = new Set([
   'glass',
   'slice',
   'tablespoon',
+  'handful',
   'serving',
 ]);
 
@@ -53,7 +55,7 @@ const VALID_MENU_DAY_SET = new Set(VALID_MENU_DAYS);
 const MEAL_TYPE_SET = new Set(MEAL_TYPES);
 
 const NON_KATORI_WRAPPER_RE =
-  /\b(pakor[ae]|pakod[ae]|parath?a|parotta|roll|wrap|sandwich|burger|cutlet|tikki|kachori|samosa|vada|wada|bhalla|naan|kulcha|dosa|idli|uttapam|uthappam|chilla|cheela|pattice|patties|momo|momos|puff|toast|slice|bread|roti|chapati|phulka|puri|poori|bhakri|thepla|biscuit|cookie|papad|papadum)\b/i;
+  /\b(pakor[ae]|pakod[ae]|parath?a|parotta|roll|wrap|sandwich|burger|cutlet|tikki|kachori|samosa|vada|wada|bhalla|naan|kulcha|dosa|idli|uttapam|uthappam|chilla|cheela|pattice|patties|momo|momos|puff|toast|slice|bread|roti|chapati|phulka|puri|poori|bhakri|thepla|biscuit|cookie|papad|papadum|fryums?)\b/i;
 
 const KATORI_FORCE_RE =
   /\b(kadhi|curry|gravy|sab[zj]i|bhaji|dal|daal|dhal|sambh?ar|rasam|rajma|rajmah|chole|chhole|curd|dahi|raita|rice|chawal|pulao|pulav|biryani|khichdi|masala|makhani|korma|kurma|bhurji|do\s+pyaza|kofta|palak|saag|matar|mutter|chana|lobia|yogh?urt|paneer\s+butter|kadai\s+paneer|shahi\s+paneer|chilli\s+paneer|chili\s+paneer|plain\s+paneer|mix(?:ed)?\s+veg|baingan|bhindi|gobh?i|dum\s+aloo|aloo\s+jeera|lauki|turai|tori|tinda|karela|kootu|gatte|mushroom|soya)\b/i;
@@ -78,6 +80,9 @@ const GRAVY_WORD_RE = /\b(curry|gravy|masala|makhani|sab[zj]i)\b/i;
 export function isKatoriDishName(name) {
   const clean = cleanDishName(name);
   if (!clean) {
+    return false;
+  }
+  if (isCondimentDishName(clean)) {
     return false;
   }
   if (/\bkadhi\b/i.test(clean) || /कढ़ी/.test(clean)) {
@@ -111,6 +116,12 @@ export function isKatoriDishName(name) {
  * @returns {string | null}
  */
 export function normalizePhotoUnit(itemName, rawUnit = null) {
+  if (isCondimentDishName(itemName)) {
+    return 'tablespoon';
+  }
+  if (/\bfryums?\b/i.test(cleanDishName(itemName))) {
+    return 'handful';
+  }
   if (isKatoriDishName(itemName)) {
     return 'katori';
   }
@@ -164,7 +175,7 @@ export function formatPhotoLikelyRange(item) {
 
   const unit = normalizePhotoUnit(name, item.unit);
   if (unit === 'katori') {
-    const lowUnits = Math.max(0, low / KATORI_GRAMS);
+    const lowUnits = Math.max(0.25, low / KATORI_GRAMS);
     const highUnits = Math.max(lowUnits, high / KATORI_GRAMS);
     const lowText = formatQuarterFraction(lowUnits);
     const highText = formatQuarterFraction(highUnits);
@@ -172,6 +183,27 @@ export function formatPhotoLikelyRange(item) {
       return `About ${lowText}\u00A0katori`;
     }
     return `Likely ${lowText} to ${highText}\u00A0katori`;
+  }
+
+  if (unit === 'tablespoon') {
+    const lowUnits = Math.max(0.5, Math.round((low / TBSP_GRAMS) * 2) / 2);
+    const highUnits = Math.max(lowUnits, Math.round((high / TBSP_GRAMS) * 2) / 2);
+    const lowText = formatQuarterFraction(lowUnits);
+    const highText = formatQuarterFraction(highUnits);
+    if (lowText === highText) {
+      return `About ${lowText}\u00A0tbsp`;
+    }
+    return `Likely ${lowText} to ${highText}\u00A0tbsp`;
+  }
+
+  if (unit === 'handful') {
+    const lowUnits = Math.max(1, Math.round(low / HANDFUL_GRAMS));
+    const highUnits = Math.max(lowUnits, Math.round(high / HANDFUL_GRAMS));
+    const word = highUnits <= 1 ? 'handful' : 'handfuls';
+    if (lowUnits === highUnits) {
+      return `About ${lowUnits}\u00A0${word}`;
+    }
+    return `Likely ${lowUnits} to ${highUnits}\u00A0${word}`;
   }
 
   const lowR = Math.round(Math.max(0, low));
@@ -544,19 +576,32 @@ export function validateMenuOutput(parsed) {
         if (!isPlainObject(rawEntry)) {
           continue;
         }
-        const dish = capitalizeDishName(rawEntry.dish);
-        if (!dish) {
+        const rawDish = sanitizeName(rawEntry.dish);
+        if (!rawDish) {
           continue;
         }
-        const cleaned = cleanDishName(dish);
-        if (!cleaned || seen.has(cleaned)) {
-          continue;
+        const splitNames = splitMultiDishLine(rawDish);
+        const candidates = splitNames.length > 0 ? splitNames : [rawDish];
+        const entryType = sanitizeDietType(rawEntry.type);
+
+        for (const candidate of candidates) {
+          const dish = capitalizeDishName(candidate);
+          if (!dish) {
+            continue;
+          }
+          const cleaned = cleanDishName(dish);
+          if (!cleaned || seen.has(cleaned)) {
+            continue;
+          }
+          seen.add(cleaned);
+          dishes.push({
+            dish,
+            type: entryType,
+          });
+          if (dishes.length >= MAX_MENU_DISHES_PER_MEAL) {
+            break;
+          }
         }
-        seen.add(cleaned);
-        dishes.push({
-          dish,
-          type: sanitizeDietType(rawEntry.type),
-        });
         if (dishes.length >= MAX_MENU_DISHES_PER_MEAL) {
           break;
         }

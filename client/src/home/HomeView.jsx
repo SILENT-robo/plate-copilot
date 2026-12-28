@@ -13,6 +13,7 @@ import {
 import { formatMenuDate, isMenuStale } from "../lib/dietFilter.js";
 import { formatDishName } from "../lib/dishFormat.js";
 import { TrayView } from "../tray/index.js";
+import { WaterLine } from "../water/index.js";
 import {
   Button,
   ButtonRow,
@@ -72,12 +73,14 @@ export function HomeView({
   onChangeMealType,
   onSelectDayKey,
   onOpenWeek,
+  onOpenProgress,
   onOpenMore,
   onOpenTray,
   onOpenAsk,
   onStartListening,
   onOpenCamera,
   onOpenFixDish,
+  onEditLoggedMeal,
   onAtePlannedMeal,
   onUndoMeal,
   onAcceptNextBite,
@@ -87,6 +90,16 @@ export function HomeView({
   onUpdatePlanMeal,
   onOpenMenuUpload,
   onGeneratePlan,
+  mealDraft = null,
+  onFinishDraft,
+  onDiscardDraft,
+  mealLoggedToast = null,
+  onUndoMealLoggedToast,
+  onDismissMealLoggedToast,
+  waterMl = 0,
+  waterGoalMl = 2500,
+  onAddWaterGlass,
+  onRemoveWaterGlass,
   dayMeals = [],
   activePlan = null,
   menuDay = null,
@@ -536,14 +549,24 @@ export function HomeView({
             >
               {dateLabel}
             </button>
-            <button
-              type="button"
-              className="pc-home-menu-btn"
-              aria-label="Everything else"
-              onClick={onOpenMore}
-            >
-              <MenuIcon />
-            </button>
+            <div className="pc-home-topbar-right">
+              <button
+                type="button"
+                className="pc-home-progress-btn"
+                onClick={onOpenProgress || onOpenWeek}
+              >
+                <span className="pc-home-progress-full">Track your progress</span>
+                <span className="pc-home-progress-short">Progress</span>
+              </button>
+              <button
+                type="button"
+                className="pc-home-menu-btn"
+                aria-label="Everything else"
+                onClick={onOpenMore}
+              >
+                <MenuIcon />
+              </button>
+            </div>
           </div>
           <nav className="pc-home-tabs" aria-label="Meals">
             {MEAL_TYPES.map((type) => {
@@ -864,18 +887,72 @@ export function HomeView({
                     </Button>
                   </ButtonRow>
                 </div>
-              ) : hasAllergies && !isTomorrow && !waterToast ? (
+              ) : hasAllergies && !isTomorrow ? (
                 <p className="pc-home-sentence pc-home-sentence--sm pc-home-sentence--muted">
                   {ALLERGY_BANNER_TEXT}
                 </p>
-              ) : !waterToast ? (
+              ) : (
                 <p className={`pc-home-sentence ${isTomorrow ? "pc-home-sentence--sm" : ""}`.trim()}>
                   {displaySentence}
                 </p>
-              ) : null}
+              )}
             </>
           )}
         </div>
+
+        {/* Fixed single-line Water tracker — long dish lists scroll above it */}
+        {!isTomorrow && !showAdd && !showOldMenu && !showWorkingOutPlan ? (
+          <div className="pc-home-water-slot">
+            <WaterLine
+              ml={waterMl}
+              goalMl={waterGoalMl}
+              onAddGlass={onAddWaterGlass}
+              onRemoveGlass={onRemoveWaterGlass}
+            />
+          </div>
+        ) : null}
+
+        {/* Unlogged meal draft notice */}
+        {mealDraft && !isTomorrow && !showAdd && !waterToast && !mealLoggedToast ? (
+          <div className="pc-home-draft-bar" role="status">
+            <span className="pc-home-draft-text">
+              {getMealLabel(mealDraft.mealType || activeMealType)} isn’t logged yet
+            </span>
+            <div className="pc-home-draft-actions">
+              <button
+                type="button"
+                className="pc-home-draft-btn pc-home-draft-btn--primary"
+                onClick={() => onFinishDraft?.(mealDraft)}
+              >
+                Finish
+              </button>
+              <button
+                type="button"
+                className="pc-home-draft-btn"
+                onClick={() => onDiscardDraft?.(mealDraft)}
+              >
+                Discard
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Inline dark meal-logged toast banner with Undo */}
+        {mealLoggedToast && mealLoggedToast.text && !waterToast ? (
+          <div className="pc-home-water-banner" role="status">
+            <span className="pc-home-water-text">{mealLoggedToast.text}</span>
+            <button
+              type="button"
+              className="pc-home-water-undo"
+              onClick={() => {
+                if (typeof onUndoMealLoggedToast === "function") onUndoMealLoggedToast(mealLoggedToast);
+                if (typeof onDismissMealLoggedToast === "function") onDismissMealLoggedToast();
+              }}
+            >
+              Undo
+            </button>
+          </div>
+        ) : null}
 
         {/* Inline Water toast banner above buttons/command bar */}
         {waterToast && waterBannerText ? (
@@ -978,13 +1055,22 @@ export function HomeView({
               Add menu photo
             </Button>
           </ButtonRow>
-        ) : !isMealLogged && safePlannedItems.length > 0 && !waterToast ? (
+        ) : isMealLogged && !waterToast && !mealLoggedToast ? (
+          <ButtonRow className="pc-home-actions">
+            <Button
+              variant="secondary"
+              onClick={() => onEditLoggedMeal?.(latestActiveMeal)}
+            >
+              Edit
+            </Button>
+          </ButtonRow>
+        ) : !isMealLogged && safePlannedItems.length > 0 && !waterToast && !mealLoggedToast ? (
           <ButtonRow className="pc-home-actions">
             <Button variant="primary" onClick={handleAteThis}>
               I ate this
             </Button>
           </ButtonRow>
-        ) : showRetryPlanButton && !waterToast ? (
+        ) : showRetryPlanButton && !waterToast && !mealLoggedToast ? (
           <ButtonRow className="pc-home-actions">
             <Button
               variant="primary"

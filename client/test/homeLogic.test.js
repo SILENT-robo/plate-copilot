@@ -366,3 +366,49 @@ test("shouldLeadWithAddSuggestion puts suggestion first only when logged dish li
     true
   );
 });
+
+test("Round 4 (E21 & E17/E18): truthful protein sentence when day target is met/exceeded, and joined-dish/0-katori repair", () => {
+  const loggedAfterDinner = buildMealSentence({
+    mealType: "breakfast",
+    isLogged: true,
+    mealItems: [{ dish: "Boiled Egg", kcal: 210, protein: 15 }],
+    dayTotals: { kcal: 2300, protein: 107 },
+    targets: { kcal: 2400, protein: 82 },
+    hasMenu: true
+  });
+  assert.equal(loggedAfterDinner, "15\u00A0g protein here. 107 of 82\u00A0g today.");
+  assert.doesNotMatch(loggedAfterDinner, BANNED_GUILT_OR_BODY_RE);
+
+  const exactAtTarget = buildMealSentence({
+    mealType: "dinner",
+    isLogged: true,
+    mealItems: [{ dish: "Paneer curry", kcal: 300, protein: 20 }],
+    dayTotals: { kcal: 2200, protein: 82 },
+    targets: { kcal: 2400, protein: 82 },
+    hasMenu: true
+  });
+  assert.equal(exactAtTarget, "20\u00A0g protein here. 82 of 82\u00A0g today.");
+
+  const joinedPlan = {
+    meals: {
+      breakfast: [{ dish: "Butter & mix jam", unit: "katori", quantity: 0.1, grams: 15, kcal: 60, protein: 0.1 }],
+      lunch: [{ dish: "Plain curd, imli & mint chutney", unit: "katori", quantity: 1, grams: 150, kcal: 100, protein: 3.5 }],
+      snacks: [{ dish: "Fryums", unit: "handful", quantity: 1, grams: 15, kcal: 69, protein: 0.6 }],
+      dinner: [{ dish: "Yellow Dal", unit: "katori", quantity: 0, grams: 0, kcal: 0, protein: 0 }]
+    }
+  };
+  const repaired = enforcePlanLimits(joinedPlan, 2400);
+  assert.equal(repaired.changed, true);
+  assert.deepEqual(
+    repaired.plan.meals.breakfast.map((i) => i.dish),
+    ["Butter", "Mix jam"]
+  );
+  assert.equal(repaired.plan.meals.breakfast[0].unit, "tablespoon");
+  assert.equal(repaired.plan.meals.breakfast[1].unit, "tablespoon");
+  assert.deepEqual(
+    repaired.plan.meals.lunch.map((i) => i.dish),
+    ["Plain curd", "Imli chutney", "Mint chutney"]
+  );
+  assert.equal(repaired.plan.meals.dinner[0].quantity, 0.5);
+  assert.equal(repaired.plan.meals.dinner[0].grams, 75);
+});

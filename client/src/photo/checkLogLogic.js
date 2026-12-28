@@ -1,0 +1,834 @@
+/**
+ * Pure logic helpers for CheckLogScreen (check-then-log draft, resumed draft,
+ * typed/spoken meal check, and editing an already-logged meal).
+ * Kept free of JSX/CSS so Node tests can import and verify deterministically.
+ */
+
+import { DISH_ROWS, cleanDishName, findDishSpec } from "../../../data/dishesTable.js";
+import { MEAL_TYPES } from "../lib/dayBoundary.js";
+import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
+import {
+  calculateMealTotals,
+  formatNumber,
+  formatUncountedNotice,
+  normalizeAnalyzedItem,
+  recalculateItemFromGrams
+} from "../lib/nutrition.js";
+import {
+  KATORI_GRAMS,
+  classifyPortionType,
+  computeNutritionFromGrams,
+  getPortionStepGrams
+} from "../lib/portions.js";
+import { logMealFromText } from "../lib/textLogClient.js";
+import { generateUuidV4 } from "../lib/uuid.js";
+import {
+  formatPhotoPortion,
+  isKatoriDishName,
+  normalizePhotoItemForDisplay,
+  resolvePhotoPortionType,
+  stepPhotoItemPortion
+} from "./labelBoxes.js";
+
+const DEVANAGARI_RE = /[\u0900-\u097F]/;
+
+export const MEAL_TYPE_OPTIONS = Object.freeze([...MEAL_TYPES]);
+
+/**
+ * Format the primary bottom button label ("Log dinner" / "Save changes").
+ * @param {string} mealType
+ * @param {"draft" | "edit"} [mode]
+ * @returns {string}
+ */
+export function formatLogButtonLabel(mealType, mode = "draft") {
+  if (mode === "edit") return "Save changes";
+  const normalized = String(mealType || "").trim().toLowerCase();
+  if (MEAL_TYPE_OPTIONS.includes(normalized)) {
+    return `Log ${normalized}`;
+  }
+  return "Log meal";
+}
+
+/**
+ * Format the secondary bottom button label ("Retake" for photo drafts, "Cancel" otherwise).
+ * @param {string} [source]
+ * @param {"draft" | "edit"} [mode]
+ * @returns {string}
+ */
+export function formatSecondaryButtonLabel(source = "photo", mode = "draft") {
+  if (mode === "edit") return "Cancel";
+  return source === "photo" ? "Retake" : "Cancel";
+}
+
+/**
+ * Build the live total sentence (e.g. "56 g protein, 1,200 kcal.").
+ * Uses non-breaking spaces before units via formatNumberUnit.
+ * Never falsely claims "That finishes today's target" when day protein is already at/over target;
+ * instead states the truthful day total (e.g. "107 of 82 g today.").
+ * @param {{
+ *   items?: Array<object>,
+ *   mealTotals?: { kcal?: number, protein?: number, uncountedCount?: number } | null,
+ *   dayTotals?: { kcal?: number, protein?: number } | null,
+ *   targets?: { kcal?: number, protein?: number } | null,
+ *   mode?: "draft" | "edit"
+ * }} params
+ * @returns {string}
+ */
+export function buildCheckLogSummary({
+  items = [],
+  mealTotals = null,
+  dayTotals = null,
+  targets = null,
+  mode = "draft"
+} = {}) {
+  const totals = mealTotals || calculateMealTotals(items);
+  const mealProtein = Math.round(Number(totals?.protein) || 0);
+  const mealKcal = Math.round(Number(totals?.kcal) || 0);
+
+  const parts = [
+    `${formatNumberUnit(mealProtein, "g")} protein, ${formatNumberUnit(formatNumber(mealKcal), "kcal")}.`
+  ];
+
+  const targetProtein = Math.round(Number(targets?.protein) || 0);
+  const existingDayProtein = Math.round(Number(dayTotals?.protein) || 0);
+
+  if (mode === "draft" && targetProtein > 0 && mealProtein > 0) {
+    const projectedDayProtein = existingDayProtein + mealProtein;
+    if (existingDayProtein >= targetProtein) {
+      parts.push(`${projectedDayProtein} of ${formatNumberUnit(targetProtein, "g")} today.`);
+    } else if (projectedDayProtein >= targetProtein) {
+      parts.push("That’s your protein done for today.");
+    }
+  }
+
+  const uncounted = formatUncountedNotice(totals?.uncountedCount || 0);
+  if (uncounted) {
+    parts.push(`${uncounted}.`);
+  }
+
+  return parts.join(" ");
+}
+
+/**
+ * Format an item's portion for CheckLogScreen, guaranteeing "0 katori" (or any
+ * 0-unit portion) is never displayed.
+ * @param {object} item
+ * @returns {string}
+ */
+export function formatCheckLogPortion(item) {
+  if (!item || typeof item !== "object") return "";
+  const normalized = normalizePhotoItemForDisplay(item);
+  const formatted = formatPhotoPortion(normalized);
+  if (formatted && !/^0(?:\s|\u00A0|$)/.test(formatted)) {
+    return formatted;
+  }
+  const type = resolvePhotoPortionType(normalized);
+  const minStep = getPortionStepGrams(normalized);
+  if (minStep > 0) {
+    const safeItem = {
+      ...normalized,
+      grams: minStep,
+      count: type === "countable" ? 1 : normalized.count
+    };
+    return formatPhotoPortion(safeItem);
+  }
+  return type === "countable" ? "1" : formatNumberUnit("½", "katori");
+}
+
+/**
+ * Sanitize items before submitting or persisting so "0 katori" / 0-gram items
+ * are never saved.
+ * @param {Array<object>} items
+ * @returns {Array<object>}
+ */
+export function sanitizeCheckLogItems(items) {
+  if (!Array.isArray(items)) return [];
+  const clean = [];
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    const normalized = normalizePhotoItemForDisplay(raw);
+    if (typeof normalized.grams === "number" && normalized.grams <= 0) {
+      continue;
+    }
+    clean.push(normalized);
+  }
+  return clean;
+}
+
+/**
+ * Step an item's portion up (+1) or down (-1) deterministically with ZERO model calls.
+ * Stepping below the smallest amount removes the line and returns `removed` metadata
+ * so the caller can show "Removed <dish>. Undo" and restore at the exact prior index.
+ * @param {Array<object>} items
+ * @param {number} index
+ * @param {1 | -1} direction
+ * @returns {{
+ *   items: Array<object>,
+ *   removed: { item: object, index: number, dishName: string } | null
+ * }}
+ */
+export function stepCheckLogItem(items, index, direction) {
+  if (!Array.isArray(items) || index < 0 || index >= items.length) {
+    return { items: Array.isArray(items) ? items : [], removed: null };
+  }
+
+  const current = items[index];
+  if (!current || typeof current !== "object") {
+    return { items, removed: null };
+  }
+
+  const normalized = normalizePhotoItemForDisplay(current);
+  const step = getPortionStepGrams(normalized);
+  const type = resolvePhotoPortionType(normalized);
+
+  if (direction < 0) {
+    const hasSteppableGrams =
+      typeof normalized.grams === "number" && Number.isFinite(normalized.grams) && step > 0;
+    if (!hasSteppableGrams) {
+      return {
+        items: items.filter((_, i) => i !== index),
+        removed: {
+          item: current,
+          index,
+          dishName: formatDishName(current.item || current.dish || current.name || "Item") || "Item"
+        }
+      };
+    }
+
+    const stepped = stepPhotoItemPortion(normalized, -1);
+    const hitZero =
+      !stepped ||
+      typeof stepped.grams !== "number" ||
+      stepped.grams <= 0 ||
+      normalized.grams <= step + 1e-4 ||
+      (type === "countable" && Number(stepped.count) <= 0);
+
+    if (hitZero) {
+      return {
+        items: items.filter((_, i) => i !== index),
+        removed: {
+          item: current,
+          index,
+          dishName: formatDishName(current.item || current.dish || current.name || "Item") || "Item"
+        }
+      };
+    }
+
+    return {
+      items: items.map((entry, i) => (i === index ? stepped : entry)),
+      removed: null
+    };
+  }
+
+  if (direction > 0) {
+    if (typeof normalized.grams !== "number" || !Number.isFinite(normalized.grams) || step <= 0) {
+      return { items, removed: null };
+    }
+    const stepped = stepPhotoItemPortion(normalized, 1);
+    return {
+      items: items.map((entry, i) => (i === index ? stepped : entry)),
+      removed: null
+    };
+  }
+
+  return { items, removed: null };
+}
+
+/**
+ * Restore a previously removed item back to its exact previous index and amount.
+ * @param {Array<object>} items
+ * @param {{ item: object, index: number } | null | undefined} removed
+ * @returns {Array<object>}
+ */
+export function restoreRemovedItem(items, removed) {
+  const list = Array.isArray(items) ? [...items] : [];
+  if (!removed || !removed.item || typeof removed.item !== "object") {
+    return list;
+  }
+  const targetIndex =
+    typeof removed.index === "number" && Number.isFinite(removed.index)
+      ? Math.min(list.length, Math.max(0, Math.round(removed.index)))
+      : list.length;
+  list.splice(targetIndex, 0, removed.item);
+  return list;
+}
+
+/**
+ * Format the inline undo notice text: "Removed curd." (paired with Undo button -> "Removed curd. Undo").
+ * @param {{ dishName?: string, item?: object } | null | undefined} removed
+ * @returns {string}
+ */
+export function formatRemovedNotice(removed) {
+  if (!removed) return "";
+  const raw =
+    removed.dishName ||
+    formatDishName(removed.item?.item || removed.item?.dish || removed.item?.name || "item") ||
+    "item";
+  const display = DEVANAGARI_RE.test(raw) ? raw : raw.toLowerCase();
+  return `Removed ${display}.`;
+}
+
+/**
+ * Normalize `menuDishes` prop (strings or `{ dish | item | name }` objects) into
+ * a deduplicated array of clean dish names.
+ * @param {Array<string | object>} menuDishes
+ * @returns {string[]}
+ */
+export function normalizeMenuDishes(menuDishes) {
+  if (!Array.isArray(menuDishes)) return [];
+  const seen = new Set();
+  const result = [];
+  for (const entry of menuDishes) {
+    const raw =
+      typeof entry === "string"
+        ? entry
+        : entry && typeof entry === "object"
+          ? entry.dish || entry.item || entry.name || ""
+          : "";
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) continue;
+    const key = cleanDishName(trimmed);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+/**
+ * Build a combined deterministic dish catalog from today's menuDishes (prioritized)
+ * and DISH_ROWS without duplicate entries.
+ * @param {Array<string | object>} [menuDishes]
+ * @param {Array<object>} [rows]
+ * @returns {Array<{ key: string, dish: string, displayName: string, otherNames: string[], spec: object | null, fromMenu: boolean }>}
+ */
+export function buildDishCatalog(menuDishes = [], rows = DISH_ROWS) {
+  const safeRows = Array.isArray(rows) ? rows : DISH_ROWS;
+  const menuList = normalizeMenuDishes(menuDishes);
+  const byKey = new Map();
+  const ordered = [];
+
+  for (const menuName of menuList) {
+    const spec = findDishSpec(menuName);
+    const canonicalName = spec ? spec.dish : menuName;
+    const key = cleanDishName(canonicalName);
+    if (!key || byKey.has(key)) continue;
+    const entry = {
+      key,
+      dish: canonicalName,
+      displayName: formatDishName(spec ? spec.dish : menuName) || canonicalName,
+      otherNames: spec
+        ? Array.from(new Set([...spec.otherNames, menuName].filter((s) => cleanDishName(s) !== key)))
+        : [],
+      spec: spec || null,
+      fromMenu: true
+    };
+    byKey.set(key, entry);
+    ordered.push(entry);
+  }
+
+  for (const row of safeRows) {
+    if (!row || typeof row.dish !== "string") continue;
+    const key = cleanDishName(row.dish);
+    if (!key || byKey.has(key)) continue;
+    const entry = {
+      key,
+      dish: row.dish,
+      displayName: formatDishName(row.dish) || row.dish,
+      otherNames: Array.isArray(row.otherNames) ? [...row.otherNames] : [],
+      spec: row,
+      fromMenu: false
+    };
+    byKey.set(key, entry);
+    ordered.push(entry);
+  }
+
+  return ordered;
+}
+
+function normalizePhoneticForSearch(str) {
+  return cleanDishName(str)
+    .replace(/ph/g, "f")
+    .replace(/bh/g, "b")
+    .replace(/th/g, "t")
+    .replace(/dh/g, "d")
+    .replace(/kh/g, "k")
+    .replace(/gh/g, "g")
+    .replace(/chh/g, "ch")
+    .replace(/ee/g, "i")
+    .replace(/oo/g, "u")
+    .replace(/aa/g, "a")
+    .replace(/(.)\1+/g, "$1");
+}
+
+function boundedEditDistance(a, b, maxDist = 2) {
+  if (a === b) return 0;
+  if (!a || !b) return maxDist + 1;
+  if (Math.abs(a.length - b.length) > maxDist) return maxDist + 1;
+  const prev = new Array(b.length + 1);
+  const curr = new Array(b.length + 1);
+  for (let j = 0; j <= b.length; j += 1) prev[j] = j;
+  for (let i = 1; i <= a.length; i += 1) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      if (curr[j] < rowMin) rowMin = curr[j];
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    for (let j = 0; j <= b.length; j += 1) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+function scoreCatalogEntry(entry, cleanQuery, phoneticQuery, queryTokens) {
+  const candidates = [entry.dish, ...entry.otherNames];
+  let best = 0;
+
+  for (const rawCandidate of candidates) {
+    const cleanCand = cleanDishName(rawCandidate);
+    if (!cleanCand) continue;
+    const isPrimary = rawCandidate === entry.dish;
+    const primaryBonus = isPrimary ? 20 : 0;
+
+    if (cleanCand === cleanQuery) {
+      best = Math.max(best, 1000 + primaryBonus);
+      continue;
+    }
+    if (cleanCand.startsWith(cleanQuery)) {
+      best = Math.max(best, 750 + primaryBonus);
+      continue;
+    }
+    const candTokens = cleanCand.split(" ").filter(Boolean);
+    if (candTokens.some((t) => t.startsWith(cleanQuery))) {
+      best = Math.max(best, 600 + primaryBonus);
+      continue;
+    }
+    if (cleanCand.includes(cleanQuery)) {
+      best = Math.max(best, 420 + primaryBonus);
+      continue;
+    }
+
+    const phoneticCand = normalizePhoneticForSearch(cleanCand);
+    if (phoneticQuery && phoneticCand === phoneticQuery) {
+      best = Math.max(best, 880 + primaryBonus);
+      continue;
+    }
+    if (phoneticQuery && phoneticCand.includes(phoneticQuery)) {
+      best = Math.max(best, 380 + primaryBonus);
+      continue;
+    }
+
+    // Multi-word token matching & gentle typo tolerance
+    if (queryTokens.length > 0) {
+      let matchedTokens = 0;
+      for (const qt of queryTokens) {
+        const pq = normalizePhoneticForSearch(qt);
+        const hit = candTokens.some((ct) => {
+          if (ct.startsWith(qt) || ct.includes(qt)) return true;
+          const pc = normalizePhoneticForSearch(ct);
+          if (pq.length >= 3 && (pc.startsWith(pq) || boundedEditDistance(pq, pc, 1) <= 1)) {
+            return true;
+          }
+          return false;
+        });
+        if (hit) matchedTokens += 1;
+      }
+      if (matchedTokens === queryTokens.length) {
+        best = Math.max(best, 500 + primaryBonus);
+      } else if (matchedTokens > 0 && queryTokens.length > 1) {
+        best = Math.max(best, 220 + matchedTokens * 60 + primaryBonus);
+      }
+    }
+
+    if (cleanQuery.length >= 4 && boundedEditDistance(phoneticQuery, phoneticCand, 2) <= 2) {
+      best = Math.max(best, 260 + primaryBonus);
+    }
+  }
+
+  if (best === 0) return 0;
+  return best + (entry.fromMenu ? 250 : 0);
+}
+
+/**
+ * Search dishes deterministically over DISH_ROWS and today's menuDishes
+ * (prioritizing today's menu dishes). Zero model call.
+ * @param {string} query
+ * @param {Array<string | object>} [menuDishes]
+ * @param {{ limit?: number, rows?: Array<object> }} [options]
+ */
+export function searchDishes(query, menuDishes = [], { limit = 10, rows = DISH_ROWS } = {}) {
+  const catalog = buildDishCatalog(menuDishes, rows);
+  const cleanQuery = cleanDishName(query);
+  if (!cleanQuery) {
+    return catalog.slice(0, limit);
+  }
+
+  const phoneticQuery = normalizePhoneticForSearch(cleanQuery);
+  const queryTokens = cleanQuery.split(" ").filter(Boolean);
+
+  const scored = [];
+  for (let i = 0; i < catalog.length; i += 1) {
+    const entry = catalog[i];
+    const score = scoreCatalogEntry(entry, cleanQuery, phoneticQuery, queryTokens);
+    if (score > 0) {
+      scored.push({ entry, score, order: i });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.order - b.order);
+  return scored.slice(0, limit).map((s) => s.entry);
+}
+
+/**
+ * Find close matches for an existing item in the inline rename/match picker.
+ * When `query` is non-empty, delegates to `searchDishes`.
+ * When `query` is empty, surfaces token-related DISH_ROWS and today's menu dishes.
+ * @param {string} itemName
+ * @param {Array<string | object>} [menuDishes]
+ * @param {{ query?: string, limit?: number, rows?: Array<object> }} [options]
+ */
+export function findCloseDishMatches(
+  itemName,
+  menuDishes = [],
+  { query = "", limit = 8, rows = DISH_ROWS } = {}
+) {
+  const cleanQuery = cleanDishName(query);
+  if (cleanQuery) {
+    return searchDishes(query, menuDishes, { limit, rows });
+  }
+
+  const catalog = buildDishCatalog(menuDishes, rows);
+  const cleanItem = cleanDishName(itemName);
+  const phoneticItem = normalizePhoneticForSearch(cleanItem);
+  const tokens = cleanItem.split(" ").filter((t) => t.length >= 2);
+  const itemIsKatori = isKatoriDishName(itemName);
+
+  const scored = [];
+  for (let i = 0; i < catalog.length; i += 1) {
+    const entry = catalog[i];
+    let score = 0;
+
+    if (cleanItem) {
+      const matchScore = scoreCatalogEntry(entry, cleanItem, phoneticItem, tokens);
+      if (matchScore > 0) {
+        score += matchScore;
+      }
+    }
+
+    if (entry.fromMenu) {
+      score += 320;
+    }
+
+    if (entry.spec) {
+      const entryIsKatori = entry.spec.unit === "katori";
+      if (itemIsKatori && entryIsKatori && score > 0) {
+        score += 40;
+      }
+    }
+
+    if (score > 0) {
+      scored.push({ entry, score, order: i });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.order - b.order);
+  const picked = scored.slice(0, limit).map((s) => s.entry);
+  if (picked.length < limit) {
+    const pickedKeys = new Set(picked.map((p) => p.key));
+    for (const entry of catalog) {
+      if (pickedKeys.has(entry.key)) continue;
+      picked.push(entry);
+      pickedKeys.add(entry.key);
+      if (picked.length >= limit) break;
+    }
+  }
+  return picked;
+}
+
+function mapSpecUnitToPortionType(unit, dishName) {
+  if (isKatoriDishName(dishName)) return "katori";
+  switch (unit) {
+    case "pieces":
+    case "slice":
+      return "countable";
+    case "katori":
+      return "katori";
+    case "cup":
+      return "cup";
+    case "glass":
+      return "glass";
+    case "tablespoon":
+    case "tbsp":
+      return "tbsp";
+    default:
+      return classifyPortionType({ item: dishName, unit });
+  }
+}
+
+/**
+ * Create a new meal item from a DISH_ROWS / menu catalog entry with ZERO model call.
+ * @param {{ dish: string, spec?: object | null }} entry
+ * @param {string} [id]
+ * @returns {object}
+ */
+export function createItemFromCatalogEntry(entry, id = generateUuidV4()) {
+  const rawDish = entry?.spec?.dish || entry?.dish || "Item";
+  const dishName = formatDishName(rawDish) || rawDish;
+  const spec = entry?.spec || findDishSpec(rawDish);
+
+  if (spec) {
+    const grams =
+      typeof spec.gramsPerUnit === "number" && spec.gramsPerUnit > 0
+        ? spec.gramsPerUnit
+        : KATORI_GRAMS;
+    const per100g = spec.per100g ? { ...spec.per100g } : null;
+    const macros = per100g
+      ? computeNutritionFromGrams(per100g, grams)
+      : { kcal: null, protein: null, carbs: null, fat: null };
+    const portionType = mapSpecUnitToPortionType(spec.unit, spec.dish);
+    const gramsPerPiece = portionType === "countable" ? grams : null;
+
+    return normalizePhotoItemForDisplay({
+      id,
+      item: dishName,
+      count: 1,
+      unit: spec.unit,
+      grams,
+      low: grams,
+      high: grams,
+      baseGrams: grams,
+      baseLow: grams,
+      baseHigh: grams,
+      kcal: macros.kcal,
+      protein: macros.protein,
+      carbs: macros.carbs,
+      fat: macros.fat,
+      per100g,
+      confidence: "high",
+      nutritionSource: "typical-value",
+      portionType,
+      gramsPerPiece
+    });
+  }
+
+  const portionType = classifyPortionType({ item: dishName, count: 1, grams: KATORI_GRAMS });
+  const fallbackGrams = getPortionStepGrams({ item: dishName, portionType }) || KATORI_GRAMS;
+  return normalizePhotoItemForDisplay({
+    id,
+    item: dishName,
+    count: 1,
+    grams: fallbackGrams,
+    low: fallbackGrams,
+    high: fallbackGrams,
+    baseGrams: fallbackGrams,
+    baseLow: fallbackGrams,
+    baseHigh: fallbackGrams,
+    kcal: null,
+    protein: null,
+    carbs: null,
+    fat: null,
+    per100g: null,
+    confidence: "medium",
+    nutritionSource: "user-entry",
+    portionType,
+    gramsPerPiece: portionType === "countable" ? fallbackGrams : null
+  });
+}
+
+/**
+ * Deterministically rename/rematch an existing item to a selected catalog entry
+ * (ZERO model call). Preserves label positions/boxes and recalculates nutrition.
+ * @param {object} existingItem
+ * @param {{ dish: string, spec?: object | null }} entry
+ * @returns {object}
+ */
+export function renameItemToCatalogEntry(existingItem, entry) {
+  if (!existingItem || typeof existingItem !== "object") {
+    return createItemFromCatalogEntry(entry);
+  }
+  const rawDish = entry?.spec?.dish || entry?.dish || existingItem.item || "Item";
+  const dishName = formatDishName(rawDish) || rawDish;
+  const spec = entry?.spec || findDishSpec(rawDish);
+
+  if (!spec) {
+    return normalizePhotoItemForDisplay({
+      ...existingItem,
+      item: dishName,
+      confidence: "high"
+    });
+  }
+
+  const oldType = resolvePhotoPortionType(existingItem);
+  const newType = mapSpecUnitToPortionType(spec.unit, spec.dish);
+  const unitGrams =
+    typeof spec.gramsPerUnit === "number" && spec.gramsPerUnit > 0
+      ? spec.gramsPerUnit
+      : KATORI_GRAMS;
+
+  let nextGrams;
+  let nextCount = 1;
+  if (oldType === newType && typeof existingItem.grams === "number" && existingItem.grams > 0) {
+    if (newType === "countable") {
+      nextCount = Math.max(1, Math.round(Number(existingItem.count) || 1));
+      nextGrams = nextCount * unitGrams;
+    } else {
+      const minStep = getPortionStepGrams({ item: spec.dish, unit: spec.unit, portionType: newType }) || unitGrams;
+      nextGrams = Math.max(minStep, existingItem.grams);
+    }
+  } else {
+    nextGrams = unitGrams;
+    nextCount = 1;
+  }
+
+  const per100g = spec.per100g ? { ...spec.per100g } : null;
+  const gramsPerPiece = newType === "countable" ? unitGrams : null;
+
+  const updatedBase = normalizePhotoItemForDisplay({
+    ...existingItem,
+    item: dishName,
+    unit: spec.unit,
+    portionType: newType,
+    count: nextCount,
+    grams: nextGrams,
+    low: nextGrams,
+    high: nextGrams,
+    baseGrams: nextGrams,
+    baseLow: nextGrams,
+    baseHigh: nextGrams,
+    per100g,
+    gramsPerPiece,
+    nutritionSource: "typical-value",
+    confidence: "high"
+  });
+
+  return recalculateItemFromGrams(updatedBase, nextGrams);
+}
+
+function buildOfflineUnknownItem(text, id = generateUuidV4()) {
+  const dishName = formatDishName(text) || String(text || "Item").trim();
+  const portionType = classifyPortionType({ item: dishName, count: 1 });
+  const defaultGrams =
+    portionType === "countable"
+      ? 40
+      : portionType === "tbsp"
+        ? 15
+        : portionType === "glass"
+          ? 200
+          : KATORI_GRAMS;
+
+  return normalizePhotoItemForDisplay({
+    id,
+    item: dishName,
+    count: 1,
+    grams: defaultGrams,
+    low: defaultGrams,
+    high: defaultGrams,
+    baseGrams: defaultGrams,
+    baseLow: defaultGrams,
+    baseHigh: defaultGrams,
+    kcal: null,
+    protein: null,
+    carbs: null,
+    fat: null,
+    per100g: null,
+    confidence: "low",
+    nutritionSource: "gemini-estimate",
+    portionType,
+    gramsPerPiece: portionType === "countable" ? defaultGrams : null
+  });
+}
+
+/**
+ * Resolve adding an item typed by the user that is not in DISH_ROWS.
+ * - If it matches DISH_ROWS exactly, creates deterministically with ZERO model call.
+ * - If offline, returns a clean fallback item with nutritionSource: "gemini-estimate" (zero network call).
+ * - If online, calls logMealFromText passing ONLY { text, mealType, deviceId } (zero PII!),
+ *   marking returned items nutritionSource: "gemini-estimate".
+ * @param {{
+ *   text: string,
+ *   mealType?: string,
+ *   deviceId?: string,
+ *   isOffline?: boolean,
+ *   logTextFn?: Function,
+ *   signal?: AbortSignal
+ * }} params
+ * @returns {Promise<{ items: Array<object>, usedModel: boolean, offlineFallback: boolean }>}
+ */
+export async function resolveUnknownDishAddition({
+  text,
+  mealType = "dinner",
+  deviceId = "",
+  isOffline = false,
+  logTextFn = logMealFromText,
+  signal
+}) {
+  const trimmed = String(text || "").trim();
+  if (!trimmed) {
+    return { items: [], usedModel: false, offlineFallback: false };
+  }
+
+  const exactSpec = findDishSpec(trimmed);
+  if (exactSpec) {
+    return {
+      items: [createItemFromCatalogEntry({ dish: exactSpec.dish, spec: exactSpec })],
+      usedModel: false,
+      offlineFallback: false
+    };
+  }
+
+  if (isOffline) {
+    return {
+      items: [buildOfflineUnknownItem(trimmed)],
+      usedModel: false,
+      offlineFallback: true
+    };
+  }
+
+  try {
+    const payload = { text: trimmed, mealType, deviceId };
+    if (signal) payload.signal = signal;
+    const response = await logTextFn(payload);
+    const rawItems = Array.isArray(response?.items) ? response.items : [];
+    if (rawItems.length === 0) {
+      return {
+        items: [buildOfflineUnknownItem(trimmed)],
+        usedModel: true,
+        offlineFallback: true
+      };
+    }
+
+    const normalizedItems = rawItems
+      .map((raw) => {
+        const norm = normalizePhotoItemForDisplay(
+          normalizeAnalyzedItem(
+            {
+              ...raw,
+              nutritionSource: "gemini-estimate"
+            },
+            generateUuidV4()
+          )
+        );
+        const minStep = getPortionStepGrams(norm);
+        if (typeof norm.grams === "number" && norm.grams <= 0 && minStep > 0) {
+          return recalculateItemFromGrams(norm, minStep);
+        }
+        return norm;
+      })
+      .filter(Boolean);
+
+    return {
+      items: normalizedItems.length > 0 ? normalizedItems : [buildOfflineUnknownItem(trimmed)],
+      usedModel: true,
+      offlineFallback: false
+    };
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    return {
+      items: [buildOfflineUnknownItem(trimmed)],
+      usedModel: true,
+      offlineFallback: true
+    };
+  }
+}

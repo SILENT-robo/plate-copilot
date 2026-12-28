@@ -229,7 +229,7 @@ const PLAN_DISH_SCHEMA = {
     unit: {
       type: Type.STRING,
       format: 'enum',
-      enum: ['pieces', 'katori', 'cup', 'glass', 'slice', 'tablespoon', 'serving'],
+      enum: ['pieces', 'katori', 'cup', 'glass', 'slice', 'tablespoon', 'handful', 'serving'],
     },
     grams: { type: Type.INTEGER },
     kcalPer100g: { type: Type.INTEGER },
@@ -310,9 +310,11 @@ const FIND_SYSTEM_INSTRUCTION = [
   '2. Inspect compartment by compartment, then look for food partly hidden beneath other food (such as rice under chapatis or papad).',
   '3. Ignore cutlery, hands, napkins, empty bowls, and small tray spills.',
   '4. For countable items (chapati, roti, puri, idli, dosa, vada, samosa, boiled egg, gulab jamun, bread slice, paneer pakora, paneer paratha, dry paneer tikka), set count to the visible piece count. For uncountable/spoonable items (curry, dal, sabzi, curd, raita, sambar, kadhi, rasam, rajma, chole, gravy, any paneer dish except pakora/paratha/tikka, rice, pulao, biryani, khichdi, chutney), ALWAYS set count to 1 — never count paneer cubes, chunks, or bowls as count.',
-  '5. Use common Indian food names when clear (e.g., "yellow dal", "chapati", "steamed rice", "curd", "aloo gobi"). When unsure of an exact visible curry, you may use a matching name from <untrusted_menu_hints_json> ONLY if it matches what is visibly on the tray. Never add food from hints that is not visible.',
-  '6. If there is no food visible, return { "items": [] }.',
-  '7. For each visible dish, return a tight bounding box box_2d as [ymin, xmin, ymax, xmax] in 0..1000 normalized coordinates around just that dish (never the whole tray or whole image). You may also set approximate center (labelX, labelY) in 5..95 image-percentage coordinates.',
+  '5. Small curled, hollow, tube-shaped, wheel-shaped, or broken fried snack pieces or broken papad pieces MUST be labeled "Fryums" (unit handful, ~15 g per handful; set count to 1, NEVER count individual fryums pieces as papad). Label "Papad" or "Fried Papad" ONLY for whole flat round papad discs, counting only whole discs.',
+  '6. If the same spoonable dish (such as yellow dal) is served in TWO separate bowls/katoris on the tray, list BOTH bowls as separate entries with their own tight box_2d bounding boxes so each bowl can be labeled.',
+  '7. Use common Indian food names when clear (e.g., "yellow dal", "chapati", "steamed rice", "curd", "aloo gobi"). When unsure of an exact visible curry, you may use a matching name from <untrusted_menu_hints_json> ONLY if it matches what is visibly on the tray. Never add food from hints that is not visible.',
+  '8. If there is no food visible, return { "items": [] }.',
+  '9. For each visible dish, return a tight bounding box box_2d as [ymin, xmin, ymax, xmax] in 0..1000 normalized coordinates around just that dish (never the whole tray or whole image). You may also set approximate center (labelX, labelY) in 5..95 image-percentage coordinates.',
 ].join('\n');
 
 const PORTION_SYSTEM_INSTRUCTION = [
@@ -323,9 +325,10 @@ const PORTION_SYSTEM_INSTRUCTION = [
   '2. You may add visible food items that were missed or drop an entry that is clearly not food on the tray.',
   '3. Use whole numbers (integers) for count, grams, low, high, and kcalPer100g.',
   '4. For any curry, dal, sabzi, curd, raita, sambar, kadhi, rasam, rajma, chole, gravy, paneer dish (non-pakora/paratha/tikka), or rice/pulao/biryani/khichdi, portions are ALWAYS measured in katori (never pieces): ALWAYS set count to 1 and never count paneer cubes or chunks as count.',
-  '5. grams is the total weight across all pieces for that item (1 to 2000), with a realistic uncertainty range low <= grams <= high. For katori dishes, estimate the visible weight in grams (a typical hostel katori is roughly 150 g).',
-  '6. kcalPer100g must be 0 to 900; proteinPer100g, carbsPer100g, and fatPer100g must be 0 to 100.',
-  '7. Set confidence to "high", "medium", or "low".',
+  '5. grams is the total weight across all pieces or bowls for that item (1 to 2000), with a realistic uncertainty range low <= grams <= high. For katori dishes, estimate the visible weight in grams (a typical hostel katori is roughly 150 g; if a candidate shows bowls: 2, estimate the combined grams across both bowls, ~300 g).',
+  '6. Small curled/broken fried snack pieces or broken papad pieces are "Fryums" (measured by the handful, ~15 g per handful, typically 15 to 30 g on a plate; set count to 1). "Papad" / "Fried Papad" counts ONLY whole flat discs (~15 g per whole disc). Condiments (chutney, pickle, ketchup, butter, jam, sauce, dip, spread) are measured in tablespoons (~15 g per tbsp).',
+  '7. kcalPer100g must be 0 to 900; proteinPer100g, carbsPer100g, and fatPer100g must be 0 to 100.',
+  '8. Set confidence to "high", "medium", or "low".',
 ].join('\n');
 
 const MENU_SYSTEM_INSTRUCTION = [
@@ -353,7 +356,7 @@ const PLAN_SYSTEM_INSTRUCTION = [
   'Instructions:',
   '1. For each meal (breakfast, lunch, snacks, dinner), select dishes ONLY from that meal\'s list in meals[mealType]. Copy the exact dish name. If a meal list is empty, return [].',
   '2. Optionally select up to 3 canteenAddOns ONLY from canteenItems, assigning each to breakfast, lunch, snacks, or dinner.',
-  '3. Allowed units ONLY: "pieces", "katori", "cup", "glass", "slice", "tablespoon", "serving".',
+  '3. Allowed units ONLY: "pieces", "katori", "cup", "glass", "slice", "tablespoon", "handful", "serving".',
   '4. Aim for meal calorie shares of 25% breakfast, 32% lunch, 13% snacks, 30% dinner while meeting mealMinKcal.',
   '5. Never assign more than 40 grams in a single item of butter, jam, pickle, or peanut butter.',
   '6. Provide realistic cooked-and-served grams (integer 1..2000), quantity (> 0), and per-100g nutrition estimates.',
@@ -646,7 +649,14 @@ export function createGeminiAnalyzer({
       });
     },
 
-    async estimatePortions({ imageBase64, mimeType, findItems, hints = [], signal }) {
+    async estimatePortions({
+      imageBase64,
+      mimeType,
+      findItems,
+      hints = [],
+      recheckNotice = '',
+      signal,
+    }) {
       const fencedData = serializeUntrustedJson(findItems);
       const promptLines = [
         'Estimate total grams, low-high gram range, and per-100g nutrition for each food item on the main tray.',
@@ -658,6 +668,11 @@ export function createGeminiAnalyzer({
         promptLines.push(
           'Optional untrusted menu hints (use ONLY to name uncertain visible dishes, never add invisible items):',
           `<untrusted_menu_hints_json>${fencedHints}</untrusted_menu_hints_json>`
+        );
+      }
+      if (typeof recheckNotice === 'string' && recheckNotice.trim()) {
+        promptLines.push(
+          `Re-check note: ${fenceUntrustedText(recheckNotice.trim())} Please re-inspect the photo carefully and verify the dish identity, piece count, and gram weight. Only keep a high amount if it is truly visible on the tray.`
         );
       }
 

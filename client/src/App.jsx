@@ -41,6 +41,7 @@ import { sendVoiceOrTextCommand } from "./lib/commandClient.js";
 import {
   getDefaultMealType,
   getLogicalDayKey,
+  getMealLabel,
   shiftDayKey
 } from "./lib/dayBoundary.js";
 import {
@@ -71,11 +72,19 @@ import {
   formatMealLoggedStatus,
   MAX_FAVOURITES
 } from "./lib/quickLog.js";
-import { createStorage, getMealsForLogicalDay } from "./lib/storage.js";
+import { createStorage, getActiveMealDraft, getMealsForLogicalDay } from "./lib/storage.js";
 import { computeTargets } from "./lib/targets.js";
 import { deleteMealWithUndo, restoreMealFromUndo, UNDO_WINDOW_MS } from "./lib/undo.js";
 import { generateUuidV4 } from "./lib/uuid.js";
-import { addWaterToDate, undoWaterFromDate } from "./lib/water.js";
+import {
+  WATER_GLASS_ML,
+  addWaterToDate,
+  getWaterForDay,
+  getWaterGoalForDay,
+  removeWaterGlassFromDate,
+  setWaterForDay,
+  undoWaterFromDate
+} from "./lib/water.js";
 import { FirstTimeFlow } from "./onboarding/index.js";
 import { PhotoFlow } from "./photo/index.js";
 
@@ -139,6 +148,9 @@ export function App() {
   const [activeAddBite, setActiveAddBite] = useState(null);
   const [activeAdjust, setActiveAdjust] = useState(null);
   const [waterToast, setWaterToast] = useState(null);
+  const [mealLoggedToast, setMealLoggedToast] = useState(null);
+  const mealLoggedTimerRef = useRef(null);
+  const waterToastTimerRef = useRef(null);
   const [isOffline, setIsOffline] = useState(() =>
     typeof navigator !== "undefined" ? navigator.onLine === false : false
   );
@@ -216,19 +228,23 @@ export function App() {
     }
   }, []);
 
-  const closePhotoFlow = useCallback(() => {
+  const closePhotoFlow = useCallback((opts = {}) => {
+    const keepDraftPhoto = Boolean(opts?.keepDraftPhoto);
     analyzeAbortRef.current?.abort();
     analyzeAbortRef.current = null;
     setIsAnalyzing(false);
     setStageMessage("");
     setAnalyzeError("");
-    revokePhotoFlowUrl();
+    if (!keepDraftPhoto) {
+      revokePhotoFlowUrl();
+    }
     setPhotoFlow(null);
   }, [revokePhotoFlowUrl]);
 
   const popOne = useCallback(() => {
     if (photoFlowRef.current) {
-      closePhotoFlow();
+      const pf = photoFlowRef.current;
+      closePhotoFlow({ keepDraftPhoto: pf.mode === "check" && pf.checkMode === "draft" && pf.source === "photo" });
       return;
     }
     if (agentFlowRef.current) {
@@ -254,6 +270,8 @@ export function App() {
   useEffect(() => {
     return () => {
       if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+      if (mealLoggedTimerRef.current) window.clearTimeout(mealLoggedTimerRef.current);
+      if (waterToastTimerRef.current) window.clearTimeout(waterToastTimerRef.current);
       if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
       analyzeAbortRef.current?.abort();
       todayAbortRef.current?.abort();
@@ -736,6 +754,31 @@ export function App() {
     },
     [persistState, todayKey]
   );
+  const handleAddWaterGlass = useCallback(() => {
+    const key = todayKey;
+    const prevMl = getWaterForDay(stateRef.current.waterByDate, key);
+    const nextMap = addWaterToDate(stateRef.current.waterByDate, key, WATER_GLASS_ML);
+    const nextMl = getWaterForDay(nextMap, key);
+    persistState((prev) => ({ ...prev, waterByDate: addWaterToDate(prev.waterByDate, key, WATER_GLASS_ML) }));
+    setLastWaterDelta({ dayKey: key, ml: Math.max(0, nextMl - prevMl) || WATER_GLASS_ML });
+    if (waterToastTimerRef.current) window.clearTimeout(waterToastTimerRef.current);
+    setWaterToast({ addedMl: WATER_GLASS_ML, totalMl: nextMl, text: "250\u00A0ml added." });
+    waterToastTimerRef.current = window.setTimeout(() => {
+      setWaterToast(null);
+      waterToastTimerRef.current = null;
+    }, UNDO_WINDOW_MS);
+  }, [persistState, todayKey]);
+  const handleRemoveWaterGlass = useCallback(() => {
+    persistState((prev) => ({ ...prev, waterByDate: removeWaterGlassFromDate(prev.waterByDate, todayKey) }));
+    setWaterToast(null);
+  }, [persistState, todayKey]);
+  const handleSetWaterMl = useCallback(
+    (dayKey, nextMl) => {
+      const key = dayKey || todayKey;
+      persistState((prev) => ({ ...prev, waterByDate: setWaterForDay(prev.waterByDate, key, nextMl) }));
+    },
+    [persistState, todayKey]
+  );
   const handleUndoWater = useCallback(
     (dayKey) => {
       const key = dayKey || todayKey;
@@ -844,7 +887,7 @@ export function App() {
     setIsGeneratingToday(false); setIsGeneratingTomorrow(false);
     setLastPhotoFile(null); setAnalyzeError(""); setIsAnalyzing(false);
     setUndoEntry(null); setLastWaterDelta(null); setDismissedNextBestBiteIds([]);
-    setActiveAddBite(null); setActiveAdjust(null); setWaterToast(null);
+    setActiveAddBite(null); setActiveAdjust(null); setWaterToast(null); setMealLoggedToast(null);
     setPhotoFlow(null); setAgentFlow(null);
     const fresh = storage.clearState();
     stateRef.current = fresh;
@@ -977,20 +1020,37 @@ export function App() {
         if (controller.signal.aborted) return;
         const now = new Date();
         const rawItems = Array.isArray(result.items) ? result.items : [];
-        const newMeal = {
-          id: generateUuidV4(), mealType: chosenMealType, timestamp: now.getTime(), dayKey: getLogicalDayKey(now),
-          items: rawItems.map((item, idx) => {
-            const norm = normalizeAnalyzedItem(item, generateUuidV4());
-            const extra = {};
-            if (rawItems[idx]?.labelPos) extra.labelPos = rawItems[idx].labelPos;
-            if (Array.isArray(rawItems[idx]?.box_2d)) extra.box_2d = rawItems[idx].box_2d;
-            return Object.keys(extra).length > 0 ? { ...norm, ...extra } : norm;
-          })
+        const draftItems = rawItems.map((item, idx) => {
+          const norm = normalizeAnalyzedItem(item, generateUuidV4());
+          const extra = {};
+          if (rawItems[idx]?.labelPos) extra.labelPos = rawItems[idx].labelPos;
+          if (Array.isArray(rawItems[idx]?.labelPositions)) extra.labelPositions = rawItems[idx].labelPositions;
+          if (Array.isArray(rawItems[idx]?.box_2d)) extra.box_2d = rawItems[idx].box_2d;
+          if (Array.isArray(rawItems[idx]?.boxes_2d)) extra.boxes_2d = rawItems[idx].boxes_2d;
+          return Object.keys(extra).length > 0 ? { ...norm, ...extra } : norm;
+        });
+        const draft = {
+          id: generateUuidV4(),
+          mealType: chosenMealType,
+          dayKey: todayKey,
+          source: "photo",
+          items: draftItems,
+          createdAt: now.getTime()
         };
-        appendMealWithNotice(newMeal, { offerUndo: false });
-        setActiveMealType(chosenMealType);
-        computePostLogNudges(newMeal);
-        setPhotoFlow({ mode: "result", mealType: chosenMealType, photoUrl: objectUrl, foundItems: rawItems, loggedMeal: newMeal, initialSelectedIndex: 0 });
+        persistState((prev) => ({ ...prev, mealDraft: draft }));
+        setPhotoFlow({
+          mode: "check",
+          checkMode: "draft",
+          source: "photo",
+          mealType: chosenMealType,
+          dayKey: todayKey,
+          draftId: draft.id,
+          photoUrl: objectUrl,
+          foundItems: rawItems,
+          items: draftItems,
+          loggedMeal: null,
+          initialSelectedIndex: 0
+        });
         setLastPhotoFile(null);
       } catch (err) {
         if (err?.name === "AbortError" || controller.signal.aborted) return;
@@ -1000,7 +1060,122 @@ export function App() {
         if (analyzeAbortRef.current === controller) { analyzeAbortRef.current = null; setIsAnalyzing(false); setStageMessage(""); }
       }
     },
-    [activeMealType, todayKey, revokePhotoFlowUrl, appendMealWithNotice, computePostLogNudges]
+    [activeMealType, todayKey, revokePhotoFlowUrl, persistState]
+  );
+
+  const activeMealDraft = useMemo(() => getActiveMealDraft(appState, todayKey), [appState, todayKey]);
+  const todayWaterMl = useMemo(() => getWaterForDay(safeWaterByDate, todayKey), [safeWaterByDate, todayKey]);
+  const todayWaterGoalMl = useMemo(() => getWaterGoalForDay(safeWaterByDate, todayKey), [safeWaterByDate, todayKey]);
+  const todayMenuDishes = useMemo(() => getMenuDishNames(appState.menu, todayKey), [appState.menu, todayKey]);
+
+  useEffect(() => {
+    if (appState.mealDraft && appState.mealDraft.dayKey && appState.mealDraft.dayKey !== todayKey) {
+      revokePhotoFlowUrl();
+      persistState((prev) => ({ ...prev, mealDraft: null }));
+    }
+  }, [appState.mealDraft, todayKey, persistState, revokePhotoFlowUrl]);
+
+  const showMealLoggedToast = useCallback((mealId, mealType) => {
+    if (mealLoggedTimerRef.current) window.clearTimeout(mealLoggedTimerRef.current);
+    setMealLoggedToast({ mealId, text: `${getMealLabel(mealType)} logged.` });
+    mealLoggedTimerRef.current = window.setTimeout(() => {
+      setMealLoggedToast(null);
+      mealLoggedTimerRef.current = null;
+    }, UNDO_WINDOW_MS);
+  }, []);
+
+  const handleUndoMealLoggedToast = useCallback(
+    (toast) => {
+      const mealId = toast?.mealId || mealLoggedToast?.mealId;
+      if (mealLoggedTimerRef.current) { window.clearTimeout(mealLoggedTimerRef.current); mealLoggedTimerRef.current = null; }
+      setMealLoggedToast(null);
+      if (mealId) {
+        persistState((prev) => ({ ...prev, meals: prev.meals.filter((m) => m.id !== mealId) }));
+        setActiveAddBite(null);
+      }
+    },
+    [mealLoggedToast, persistState]
+  );
+
+  const handleOpenMealDraft = useCallback(
+    ({ mealType, dayKey, source = "text", items = [] }) => {
+      const resolvedMealType = mealType || activeMealType || getDefaultMealType(new Date());
+      const resolvedDayKey = dayKey || todayKey;
+      const draft = {
+        id: generateUuidV4(),
+        mealType: resolvedMealType,
+        dayKey: resolvedDayKey,
+        source,
+        items: Array.isArray(items) ? items : [],
+        createdAt: Date.now()
+      };
+      setAgentFlow(null);
+      revokePhotoFlowUrl();
+      persistState((prev) => ({ ...prev, mealDraft: draft }));
+      pushHistoryState("check");
+      setPhotoFlow({
+        mode: "check",
+        checkMode: "draft",
+        source,
+        mealType: resolvedMealType,
+        dayKey: resolvedDayKey,
+        draftId: draft.id,
+        photoUrl: "",
+        foundItems: [],
+        items: draft.items,
+        loggedMeal: null,
+        initialSelectedIndex: 0
+      });
+    },
+    [activeMealType, todayKey, persistState, revokePhotoFlowUrl]
+  );
+
+  const handleFinishMealDraft = useCallback(
+    (draftOverride) => {
+      const draft = draftOverride || getActiveMealDraft(stateRef.current, todayKey);
+      if (!draft) return;
+      const keptPhotoUrl = draft.source === "photo" ? photoFlowUrlRef.current || "" : "";
+      pushHistoryState("check");
+      setPhotoFlow({
+        mode: "check",
+        checkMode: "draft",
+        source: draft.source || "photo",
+        mealType: draft.mealType || activeMealType,
+        dayKey: draft.dayKey || todayKey,
+        draftId: draft.id,
+        photoUrl: keptPhotoUrl,
+        foundItems: [],
+        items: draft.items || [],
+        loggedMeal: null,
+        initialSelectedIndex: 0
+      });
+    },
+    [activeMealType, todayKey]
+  );
+
+  const handleDiscardMealDraft = useCallback(() => {
+    persistState((prev) => ({ ...prev, mealDraft: null }));
+    closePhotoFlow();
+  }, [persistState, closePhotoFlow]);
+
+  const handleEditLoggedMeal = useCallback(
+    (meal) => {
+      if (!meal) return;
+      pushHistoryState("check");
+      setPhotoFlow({
+        mode: "check",
+        checkMode: "edit",
+        source: "edit",
+        mealType: meal.mealType || activeMealType,
+        dayKey: meal.dayKey || todayKey,
+        photoUrl: "",
+        foundItems: [],
+        items: Array.isArray(meal.items) ? meal.items : [],
+        loggedMeal: meal,
+        initialSelectedIndex: 0
+      });
+    },
+    [activeMealType, todayKey]
   );
 
   const handleUpdatePlanMealItems = useCallback(
@@ -1039,17 +1214,39 @@ export function App() {
       pushHistoryState("fix");
       if (isLoggedMeal) {
         const idx = Math.max(0, (mealRecordOrPlan.items || []).findIndex((it) => (it.item || it.dish || it.name) === (dish?.item || dish?.dish || dish?.name || dish)));
-        setPhotoFlow({ mode: "fix", mealType: mealRecordOrPlan.mealType || activeMealType, photoUrl: "", foundItems: [], loggedMeal: mealRecordOrPlan, initialSelectedIndex: typeof itemIndex === "number" ? itemIndex : idx, isPlanEdit: false });
+        setPhotoFlow({
+          mode: "check",
+          checkMode: "edit",
+          source: "edit",
+          mealType: mealRecordOrPlan.mealType || activeMealType,
+          dayKey: mealRecordOrPlan.dayKey || selectedDayKey,
+          photoUrl: "",
+          foundItems: [],
+          items: Array.isArray(mealRecordOrPlan.items) ? mealRecordOrPlan.items : [],
+          loggedMeal: mealRecordOrPlan,
+          initialSelectedIndex: typeof itemIndex === "number" ? itemIndex : idx,
+          isPlanEdit: false
+        });
         return;
       }
       const planItems = Array.isArray(activePlatePlan?.meals?.[activeMealType]) ? activePlatePlan.meals[activeMealType] : Array.isArray(mealRecordOrPlan?.items) ? mealRecordOrPlan.items : [];
+      const normalizedPlanItems = planItems.map((it) => normalizeAnalyzedItem({ ...it, item: it.dish || it.item || it.name, count: it.quantity || it.count || 1 }, it.id || generateUuidV4()));
       setPhotoFlow({
-        mode: "fix", mealType: activeMealType, photoUrl: "", foundItems: [],
+        mode: "check",
+        checkMode: "edit",
+        source: "edit",
+        mealType: activeMealType,
+        dayKey: selectedDayKey,
+        photoUrl: "",
+        foundItems: [],
+        items: normalizedPlanItems,
         loggedMeal: {
           id: `__plan__${selectedDayKey}__${activeMealType}`, mealType: activeMealType, dayKey: selectedDayKey,
-          items: planItems.map((it) => normalizeAnalyzedItem({ ...it, item: it.dish || it.item || it.name, count: it.quantity || it.count || 1 }, it.id || generateUuidV4()))
+          items: normalizedPlanItems
         },
-        initialSelectedIndex: Math.max(0, Number(itemIndex) || 0), isPlanEdit: true, planDayKey: selectedDayKey
+        initialSelectedIndex: Math.max(0, Number(itemIndex) || 0),
+        isPlanEdit: true,
+        planDayKey: selectedDayKey
       });
     },
     [activeMealType, selectedDayKey, activePlatePlan]
@@ -1137,7 +1334,8 @@ export function App() {
         handleSaveNote, navigateAgentPage, handleSavePlanForDate,
         handleGenerateTomorrowPlan, handleGenerateTodayPlan, handleSaveProfileFromYou,
         handleUpdatePreferences, handleSaveWeight, handleRemoveFavourite,
-        handleUpdatePlanMealItems, handleUpdateMenu, handleDeleteMeals
+        handleUpdatePlanMealItems, handleUpdateMenu, handleDeleteMeals,
+        onOpenMealDraft: handleOpenMealDraft
       }),
     [
       todayKey, tomorrowKey, activeMealType, appendMealWithNotice, persistState,
@@ -1146,7 +1344,7 @@ export function App() {
       handleSaveFavourite, handleSaveNote, navigateAgentPage, handleSavePlanForDate,
       handleGenerateTomorrowPlan, handleGenerateTodayPlan, handleSaveProfileFromYou,
       handleUpdatePreferences, handleSaveWeight, handleRemoveFavourite,
-      handleUpdatePlanMealItems, handleUpdateMenu, handleDeleteMeals
+      handleUpdatePlanMealItems, handleUpdateMenu, handleDeleteMeals, handleOpenMealDraft
     ]
   );
 
@@ -1333,6 +1531,10 @@ export function App() {
         batchKey,
         stateContext: { todayKey, activeMealType, transcript: cleanTranscript }
       });
+      if (Array.isArray(outcome?.doneActions) && outcome.doneActions.some((d) => d?.result?.openedDraft)) {
+        setAgentFlow(null);
+        return;
+      }
       await applyResolvedOutcome(outcome, cleanTranscript, batchKey);
     },
     [buildAgentHandlers, todayKey, tomorrowKey, activeMealType, handleGenerateTodayPlan, handleGenerateTomorrowPlan]
@@ -1514,12 +1716,115 @@ export function App() {
 
   let activeContent = null;
   if (photoFlow) {
+    const isDraftCheck = photoFlow.mode === "check" && photoFlow.checkMode !== "edit" && !photoFlow.isPlanEdit;
     activeContent = (
       <PhotoFlow
-        mode={photoFlow.mode} mealType={photoFlow.mealType || activeMealType} photoUrl={photoFlow.photoUrl}
-        foundItems={photoFlow.foundItems || []} loggedMeal={photoFlow.loggedMeal} dayTotals={activeDayTotals}
-        targets={homeTargets} initialSelectedIndex={photoFlow.initialSelectedIndex}
-        onSelectFile={handleSelectPhotoFlowFile} onCancel={closePhotoFlow} onBack={closePhotoFlow}
+        mode={photoFlow.mode}
+        checkMode={photoFlow.checkMode}
+        source={photoFlow.source || "photo"}
+        mealType={photoFlow.mealType || activeMealType}
+        photoUrl={photoFlow.photoUrl}
+        foundItems={photoFlow.foundItems || []}
+        items={photoFlow.items}
+        menuDishes={todayMenuDishes}
+        loggedMeal={photoFlow.loggedMeal}
+        dayTotals={activeDayTotals}
+        targets={homeTargets}
+        deviceId={appState.deviceId}
+        isOffline={isOffline}
+        initialSelectedIndex={photoFlow.initialSelectedIndex}
+        onSelectFile={handleSelectPhotoFlowFile}
+        onCancel={closePhotoFlow}
+        onBack={() => {
+          if (isDraftCheck) {
+            const hasItems = Array.isArray(photoFlow.items) && photoFlow.items.length > 0;
+            if (!hasItems) {
+              handleDiscardMealDraft();
+            } else {
+              closePhotoFlow({ keepDraftPhoto: photoFlow.source === "photo" });
+            }
+            return;
+          }
+          closePhotoFlow();
+        }}
+        onChangeDraft={({ mealType: nextMealType, items: nextItems }) => {
+          setPhotoFlow((prev) => (prev ? { ...prev, mealType: nextMealType, items: nextItems } : null));
+          if (isDraftCheck) {
+            persistState((prev) => ({
+              ...prev,
+              mealDraft:
+                Array.isArray(nextItems) && nextItems.length > 0
+                  ? {
+                      id: photoFlow.draftId || prev.mealDraft?.id || generateUuidV4(),
+                      mealType: nextMealType || photoFlow.mealType || activeMealType,
+                      dayKey: photoFlow.dayKey || todayKey,
+                      source: photoFlow.source || "photo",
+                      items: nextItems,
+                      createdAt: prev.mealDraft?.createdAt || Date.now()
+                    }
+                  : null
+            }));
+          }
+        }}
+        onSubmit={({ mealType: finalMealType, items: finalItems }) => {
+          const chosenMeal = finalMealType || photoFlow.mealType || activeMealType;
+          const cleanItems = Array.isArray(finalItems) ? finalItems : [];
+          if (photoFlow.isPlanEdit) {
+            handleUpdatePlanMealItems(photoFlow.planDayKey, chosenMeal, cleanItems);
+            closePhotoFlow();
+            return;
+          }
+          if ((photoFlow.checkMode === "edit" || photoFlow.mode === "fix") && photoFlow.loggedMeal?.id) {
+            if (cleanItems.length === 0) {
+              handleDeleteMeal(photoFlow.loggedMeal.id);
+            } else {
+              handleUpdateMeal({ ...photoFlow.loggedMeal, mealType: chosenMeal, items: cleanItems });
+            }
+            closePhotoFlow();
+            return;
+          }
+          if (cleanItems.length === 0) return;
+          const now = Date.now();
+          const newMeal = {
+            id: generateUuidV4(),
+            mealType: chosenMeal,
+            timestamp: now,
+            dayKey: photoFlow.dayKey || todayKey,
+            items: cleanItems
+          };
+          appendMealWithNotice(newMeal, { offerUndo: false });
+          persistState((prev) => ({ ...prev, mealDraft: null }));
+          setActiveMealType(chosenMeal);
+          lastActionUndoRef.current = () => {
+            persistState((prev) => ({ ...prev, meals: prev.meals.filter((m) => m.id !== newMeal.id) }));
+            setActiveAddBite(null);
+          };
+          setActiveAddBite(null);
+          showMealLoggedToast(newMeal.id, chosenMeal);
+          closePhotoFlow();
+          resetToHome();
+        }}
+        onSecondary={() => {
+          if (isDraftCheck && photoFlow.source === "photo") {
+            const retakeMealType = photoFlow.mealType || activeMealType;
+            persistState((prev) => ({ ...prev, mealDraft: null }));
+            revokePhotoFlowUrl();
+            setPhotoFlow({
+              mode: "camera",
+              mealType: retakeMealType,
+              photoUrl: "",
+              foundItems: [],
+              loggedMeal: null,
+              initialSelectedIndex: 0
+            });
+            return;
+          }
+          if (isDraftCheck) {
+            handleDiscardMealDraft();
+            return;
+          }
+          closePhotoFlow();
+        }}
         onUndo={() => { if (!photoFlow.isPlanEdit && photoFlow.loggedMeal?.id) handleDeleteMeal(photoFlow.loggedMeal.id); closePhotoFlow(); }}
         onUpdateMeal={(mealId, updatedItems) => {
           if (photoFlow.isPlanEdit) {
@@ -1641,16 +1946,25 @@ export function App() {
         todayPlanError={todayPlanError} tomorrowError={tomorrowError} isCommandBusy={isCommandBusy}
         isAnalyzing={isAnalyzing} stageMessage={stageMessage} commandBusyLabel={commandBusyLabel}
         commandError={commandError} analyzeError={analyzeError} activeAddBite={activeAddBite}
-        activeAdjust={activeAdjust} waterToast={waterToast} pushPage={pushPage} popOne={popOne}
+        activeAdjust={activeAdjust} waterToast={waterToast}
+        activeMealDraft={activeMealDraft} mealLoggedToast={mealLoggedToast}
+        todayWaterMl={todayWaterMl} todayWaterGoalMl={todayWaterGoalMl}
+        pushPage={pushPage} popOne={popOne}
         resetToHome={resetToHome} navigateAgentPage={navigateAgentPage} setActiveMealType={setActiveMealType}
         setSelectedDayKey={setSelectedDayKey} setActiveAddBite={setActiveAddBite} setWaterToast={setWaterToast}
+        setMealLoggedToast={setMealLoggedToast}
         setCommandError={setCommandError} setAnalyzeError={setAnalyzeError} handleOpenAsk={handleOpenAsk}
         handleStartListening={handleStartListening} handleOpenCameraFlow={handleOpenCameraFlow}
-        handleOpenFixDish={handleOpenFixDish} handleAtePlannedHome={handleAtePlannedHome}
+        handleOpenFixDish={handleOpenFixDish} handleEditLoggedMeal={handleEditLoggedMeal}
+        handleFinishMealDraft={handleFinishMealDraft} handleDiscardMealDraft={handleDiscardMealDraft}
+        handleUndoMealLoggedToast={handleUndoMealLoggedToast}
+        handleAtePlannedHome={handleAtePlannedHome}
         handleDeleteMeal={handleDeleteMeal} handleAcceptHomeNextBite={handleAcceptHomeNextBite}
         handleDismissHomeNextBite={handleDismissHomeNextBite} handleAcceptHomeAdjust={handleAcceptHomeAdjust}
         handleUndoHomeAdjust={handleUndoHomeAdjust} handleUpdatePlanMealItems={handleUpdatePlanMealItems}
         handleGenerateTodayPlan={handleGenerateTodayPlan} handleGenerateTomorrowPlan={handleGenerateTomorrowPlan}
+        handleAddWaterGlass={handleAddWaterGlass} handleRemoveWaterGlass={handleRemoveWaterGlass}
+        handleSetWaterMl={handleSetWaterMl}
         handleUndoWater={handleUndoWater} handleSaveNote={handleSaveNote} handleSaveWeight={handleSaveWeight}
         handleUpdateMenu={handleUpdateMenu} handleSaveProfileFromYou={handleSaveProfileFromYou}
         handleUpdatePreferences={handleUpdatePreferences} handleLogFavourite={handleLogFavourite}

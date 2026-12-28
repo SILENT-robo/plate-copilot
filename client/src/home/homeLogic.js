@@ -19,12 +19,14 @@ import {
   formatStoryPortion,
   getMaxPerMeal,
   GLASS_GRAMS,
+  HANDFUL_GRAMS,
   KATORI_GRAMS,
   lookupDishPortion,
   MEAL_MAX_SHARE,
   round1,
   TBSP_GRAMS
 } from "../lib/portions.js";
+import { isCondimentDishName, repairPlanJoinedDishes } from "../../../data/dishMatch.js";
 
 const STAPLE_CARB_RE = /\b(chapati|roti|phulka|fulka|puri|poori|paratha|naan|kulcha|bhakri|bhatura|rice|chawal|pulao|biryani|khichdi|bread|toast|pav)\b/i;
 const PROTEIN_CORE_RE = /\b(paneer|egg|anda|omelette|chicken|murgh|fish|machli|soya|nutrela|dal|daal|rajma|chole|chana|curd|dahi|raita|milk|lassi|sprouts|besan)\b/i;
@@ -40,7 +42,7 @@ const DEVANAGARI_RE = /[\u0900-\u097F]/;
 function applyNbspToUnits(text) {
   if (typeof text !== "string" || !text) return "";
   return text.replace(
-    /(\d|[½¼¾])\s+(katori|cups?|glass(?:es)?|tbsp|tablespoons?|g|kcal|litres?|ml|pieces?|slices?)\b/gi,
+    /(\d|[½¼¾])\s+(katori|cups?|glass(?:es)?|tbsp|tablespoons?|handfuls?|g|kcal|litres?|ml|pieces?|slices?)\b/gi,
     "$1\u00A0$2"
   );
 }
@@ -71,7 +73,9 @@ function getNumericQuantity(item) {
             ? GLASS_GRAMS
             : unit === "tablespoon"
               ? TBSP_GRAMS
-              : spec?.gramsPerUnit || KATORI_GRAMS;
+              : unit === "handful"
+                ? HANDFUL_GRAMS
+                : spec?.gramsPerUnit || KATORI_GRAMS;
     if (denom > 0) return round1(item.grams / denom);
   }
   return typeof item.count === "number" && Number.isFinite(item.count) ? item.count : 1;
@@ -84,11 +88,12 @@ function normalizeUnit(rawUnit) {
   if (u === "cups") return "cup";
   if (u === "glasses") return "glass";
   if (u === "tbsp" || u === "tablespoons") return "tablespoon";
+  if (u === "handfuls") return "handful";
   return u || "katori";
 }
 
 function isWholeUnit(unit) {
-  return unit === "pieces" || unit === "slice";
+  return unit === "pieces" || unit === "slice" || unit === "handful";
 }
 
 function getMinUnit(unit) {
@@ -193,11 +198,14 @@ export function enforcePlanLimits(plan, dailyTargetKcal = 0) {
     return { plan: plan ?? null, changed: false, needsRegenerate: false };
   }
 
+  const repairedPlan = repairPlanJoinedDishes(plan);
+  let changed = repairedPlan !== plan;
+  const workingPlan = repairedPlan || plan;
+
   const hasTargetCap = typeof dailyTargetKcal === "number" && Number.isFinite(dailyTargetKcal) && dailyTargetKcal > 0;
-  let changed = false;
   let needsRegenerate = false;
-  const nextMeals = { ...plan.meals };
-  const nextMealTotals = { ...(plan.mealTotals && typeof plan.mealTotals === "object" ? plan.mealTotals : {}) };
+  const nextMeals = { ...workingPlan.meals };
+  const nextMealTotals = { ...(workingPlan.mealTotals && typeof workingPlan.mealTotals === "object" ? workingPlan.mealTotals : {}) };
 
   let totalKcal = 0;
   let totalProtein = 0;
@@ -205,14 +213,27 @@ export function enforcePlanLimits(plan, dailyTargetKcal = 0) {
   let totalFat = 0;
 
   for (const mealType of MEAL_TYPES) {
-    const rawList = Array.isArray(plan.meals[mealType]) ? plan.meals[mealType] : [];
+    const rawList = Array.isArray(workingPlan.meals[mealType]) ? workingPlan.meals[mealType] : [];
     const working = rawList.map((item) => {
       if (!item || typeof item !== "object") return item;
       const name = getDishName(item);
       if (!name) return item;
-      const unit = normalizeUnit(item.unit || lookupDishPortion(name)?.unit);
+      const rawUnit = normalizeUnit(item.unit || lookupDishPortion(name)?.unit);
+      const unit = isCondimentDishName(name) ? "tablespoon" : rawUnit;
       const qty = getNumericQuantity(item);
+      const minQty = getMinUnit(unit);
       const maxQty = getMaxPerMeal({ dish: name, unit });
+
+      if (unit !== rawUnit) {
+        changed = true;
+        const clampedCondimentQty = Math.max(minQty, Math.min(maxQty, qty > 0 ? qty : 1));
+        return scalePlanItem({ ...item, unit }, clampedCondimentQty);
+      }
+
+      if (qty < minQty - 0.001) {
+        changed = true;
+        return scalePlanItem(item, minQty);
+      }
 
       if (qty > maxQty + 0.001) {
         changed = true;
@@ -259,7 +280,7 @@ export function enforcePlanLimits(plan, dailyTargetKcal = 0) {
 
   return {
     plan: {
-      ...plan,
+      ...workingPlan,
       meals: nextMeals,
       mealTotals: nextMealTotals,
       totals: {
@@ -379,7 +400,7 @@ export function buildMealSentence({
     if (targetProtein > 0) {
       const remaining = Math.max(0, targetProtein - loggedProtein);
       if (remaining === 0) {
-        return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein logged. That finishes today’s target.`;
+        return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein here. ${formatNumber(loggedProtein)} of ${formatNumberUnit(formatNumber(targetProtein), "g")} today.`;
       }
       return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein logged. ${formatNumberUnit(formatNumber(remaining), "g")} left for today.`;
     }
@@ -389,6 +410,9 @@ export function buildMealSentence({
   if (targetProtein > 0) {
     const remainingBefore = Math.max(0, targetProtein - loggedProtein);
     const remainingAfter = Math.max(0, remainingBefore - mealProtein);
+    if (remainingBefore === 0) {
+      return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein here. ${formatNumber(loggedProtein)} of ${formatNumberUnit(formatNumber(targetProtein), "g")} today.`;
+    }
     if (remainingBefore > 0 && remainingAfter === 0) {
       return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein. That finishes today’s target.`;
     }

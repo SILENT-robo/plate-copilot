@@ -78,9 +78,13 @@ test("classifyPortionType and step sizes match single portion table rules", () =
   assert.equal(classifyPortionType(butter), "tbsp");
   assert.equal(getPortionStepGrams(butter), 7.5);
 
-  const salad = normalizeAnalyzedItem({ item: "Sprout salad", count: 1, grams: 100 });
-  assert.equal(classifyPortionType(salad), "grams");
-  assert.equal(getPortionStepGrams(salad), 25);
+  const sproutSalad = normalizeAnalyzedItem({ item: "Sprout salad", count: 1, grams: 80 });
+  assert.equal(classifyPortionType(sproutSalad), "katori");
+  assert.equal(getPortionStepGrams(sproutSalad), 75);
+
+  const unknownDish = normalizeAnalyzedItem({ item: "Quinoa bowl", count: 1, grams: 100 });
+  assert.equal(classifyPortionType(unknownDish), "grams");
+  assert.equal(getPortionStepGrams(unknownDish), 25);
 });
 
 test("formatPortionAmount uses nearest half with 'about', and grams under half a unit", () => {
@@ -223,4 +227,27 @@ test("Round 3 (A3): half-serving helpers detect thoda/thoda sa/thodi/a little/ha
   assert.equal(getHalfServingGrams("Tea"), 75);
   assert.equal(getHalfServingGrams("Sweet Lassi"), 100);
   assert.equal(getHalfServingGrams("Chapati"), 20);
+});
+
+test("Round 4 (E16/E18/E19): fuzzy matching for Aloo parata, Fryums handfuls, condiments in tbsp, and never 0 katori", () => {
+  const alooParata = lookupDishPortion("Aloo parata");
+  assert.ok(alooParata);
+  assert.equal(alooParata.dish, "Aloo Paratha");
+  assert.equal(alooParata.unit, "pieces");
+  assert.equal(alooParata.gramsPerUnit, 70);
+
+  assert.equal(classifyPortionType({ item: "Aloo parata", count: 1, grams: 70 }), "countable");
+  assert.equal(classifyPortionType({ item: "Fryums", grams: 15 }), "handful");
+  assert.equal(getPortionStepGrams({ item: "Fryums", grams: 15 }), 15);
+  assert.equal(formatStoryPortion({ dish: "Fryums", quantity: 1, unit: "handful" }), "1 handful");
+  assert.equal(formatStoryPortion({ dish: "Fryums", quantity: 2, unit: "handful" }), "2 handfuls");
+
+  // Never 0 katori
+  assert.equal(formatStoryPortion({ dish: "Yellow Dal", quantity: 0, unit: "katori", grams: 0 }), "½ katori");
+  assert.equal(formatStoryPortion({ dish: "Yellow Dal", unit: "katori", grams: 10 }), "½ katori");
+  assert.equal(formatPortionAmount({ item: "Yellow Dal", unit: "katori", grams: 0 }), "about ½ katori");
+
+  // Condiments always tbsp
+  assert.equal(formatStoryPortion({ dish: "Imli chutney", unit: "katori", grams: 15 }), "1 tbsp");
+  assert.equal(formatStoryPortion({ dish: "Mix jam", unit: "katori", grams: 15 }), "1 tbsp");
 });

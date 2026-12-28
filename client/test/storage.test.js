@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   createStorage,
+  getActiveMealDraft,
   getMealsForLogicalDay,
   migrateV1ToV2,
   migrateV2ToV3,
@@ -567,4 +568,99 @@ test("getMealsForLogicalDay filters by 5 AM boundary and sorts newest first", ()
     may15Meals.map((m) => m.id),
     ["breakfast"]
   );
+});
+
+test("storage persists sanitized mealDraft, strips photos/URIs, and expires drafts at end of 5 AM food day", () => {
+  const backend = makeMemoryBackend();
+  const storage = createStorage(backend);
+
+  // Default state has mealDraft: null
+  const init = storage.loadState();
+  assert.equal(init.state.mealDraft, null);
+  assert.equal(getActiveMealDraft(init.state, "2026-12-28"), null);
+
+  const res = storage.saveState({
+    ...init.state,
+    mealDraft: {
+      id: "draft-1",
+      mealType: "dinner",
+      dayKey: "2026-12-28",
+      source: "photo",
+      photoUrl: "blob:http://localhost:5173/tray-photo",
+      photo: "raw-photo-bytes",
+      dataUrl: "data:image/jpeg;base64,/9j/4AAQ",
+      createdAt: 1700000000000,
+      items: [
+        {
+          id: "di-1",
+          item: "Yellow Dal",
+          grams: 150,
+          kcal: 165,
+          protein: 9,
+          photoUrl: "blob:http://localhost/item",
+          imageUrl: "data:image/png;base64,abc",
+          nestedUri: "data:image/webp;base64,xyz"
+        },
+        {
+          id: "di-zero",
+          item: "Curd",
+          grams: 0,
+          kcal: 0,
+          protein: 0
+        }
+      ]
+    }
+  });
+
+  assert.equal(res.ok, true);
+  const raw = backend.getItem(STORAGE_KEY);
+  assert.equal(raw.includes("data:image"), false);
+  assert.equal(raw.includes("blob:"), false);
+  assert.equal(raw.includes("raw-photo-bytes"), false);
+  assert.equal(raw.includes("photoUrl"), false);
+
+  // Only valid non-zero item kept in draft
+  assert.ok(res.state.mealDraft);
+  assert.equal(res.state.mealDraft.id, "draft-1");
+  assert.equal(res.state.mealDraft.mealType, "dinner");
+  assert.equal(res.state.mealDraft.dayKey, "2026-12-28");
+  assert.equal(res.state.mealDraft.source, "photo");
+  assert.equal(res.state.mealDraft.items.length, 1);
+  assert.equal(res.state.mealDraft.items[0].item, "Yellow Dal");
+  assert.equal(res.state.mealDraft.items[0].nestedUri, undefined);
+
+  // Active on same logical food day
+  const active = getActiveMealDraft(res.state, "2026-12-28");
+  assert.ok(active);
+  assert.equal(active.id, "draft-1");
+
+  // Automatically expired on next logical food day (after 5 AM boundary)
+  assert.equal(getActiveMealDraft(res.state, "2026-12-29"), null);
+
+  // Draft never counts in meals / day totals
+  assert.deepEqual(getMealsForLogicalDay(res.state.meals, "2026-12-28"), []);
+
+  // Empty items draft sanitizes to null
+  const emptyDraftRes = storage.saveState({
+    ...res.state,
+    mealDraft: {
+      id: "draft-empty",
+      mealType: "lunch",
+      dayKey: "2026-12-28",
+      source: "text",
+      items: [],
+      createdAt: 1700000000000
+    }
+  });
+  assert.equal(emptyDraftRes.state.mealDraft, null);
+  assert.equal(getActiveMealDraft(emptyDraftRes.state, "2026-12-28"), null);
+
+  // Migrations preserve null mealDraft cleanly
+  assert.equal(migrateV1ToV2({ version: 1, meals: [] }).mealDraft, null);
+  assert.equal(migrateV2ToV3({ version: 2, meals: [] }).mealDraft, null);
+  assert.equal(migrateV3ToV4({ version: 3, meals: [] }).mealDraft, null);
+
+  // clearState resets mealDraft to null
+  const cleared = storage.clearState();
+  assert.equal(cleared.mealDraft, null);
 });

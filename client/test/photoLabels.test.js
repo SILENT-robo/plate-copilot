@@ -527,3 +527,45 @@ test("analyzeTrayPhoto deduplicates duplicate dishes found twice, streams box_2d
   assert.equal(Object.hasOwn(dal, "box_2d"), false);
   assert.equal(result.totals.kcal, paneer.kcal + dal.kcal);
 });
+
+test("Round 4 (E18/E19/E20): multi-bowl dal labels, Fryums handfuls, condiments in tbsp, never 0 katori", () => {
+  const twoBowlItems = [
+    {
+      item: "Yellow Dal",
+      count: 1,
+      grams: 300,
+      confidence: "high",
+      box_2d: [120, 80, 320, 280],
+      boxes_2d: [
+        [120, 80, 320, 280],
+        [120, 420, 320, 620]
+      ]
+    },
+    {
+      item: "Chapati",
+      count: 3,
+      grams: 120,
+      confidence: "high",
+      box_2d: [420, 500, 780, 920]
+    }
+  ];
+
+  const placed = layoutPhotoLabels(twoBowlItems, {
+    containerWidth: 390,
+    containerHeight: 292
+  });
+  const dalPlaced = placed.filter((p) => p.item.item === "Yellow Dal");
+  assert.equal(dalPlaced.length, 2);
+  assert.equal(placed.length, 3);
+  assert.equal(formatPhotoPortion(twoBowlItems[0]), "2\u00A0katori");
+
+  // Fryums handfuls
+  assert.equal(resolvePhotoPortionType({ item: "Fryums", grams: 15 }), "handful");
+  assert.equal(formatPhotoPortion({ item: "Fryums", grams: 15 }), "1\u00A0handful");
+  assert.equal(formatPhotoPortion({ item: "Fryums", grams: 30 }), "2\u00A0handfuls");
+
+  // Condiments always tbsp, never 0 katori
+  assert.equal(formatPhotoPortion({ item: "Mint Chutney", unit: "katori", grams: 15 }), "1\u00A0tbsp");
+  assert.equal(formatPhotoPortion({ item: "Yellow Dal", unit: "katori", grams: 10 }), "½\u00A0katori");
+  assert.equal(formatPhotoPortion({ item: "Yellow Dal", unit: "katori", grams: 0 }), "½\u00A0katori");
+});

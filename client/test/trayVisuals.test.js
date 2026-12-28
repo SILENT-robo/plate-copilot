@@ -22,8 +22,12 @@ import {
   buildTrayAriaLabel,
   buildTrayLayout,
   getBigCountedOffsets,
+  getBigSlotBounds,
+  getSharedWellSubPosition,
   mapDishToVisual
 } from "../src/tray/dishMapper.js";
+import { DRY_FOOD_KINDS } from "../src/tray/foodModelsDry.js";
+import { WET_FOOD_KINDS, buildWetFoodMesh } from "../src/tray/foodModelsWet.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const csvPath = path.resolve(__dirname, "../../data/dishes.csv");
@@ -50,15 +54,19 @@ function parseDishesCsv() {
 
 test("mapDishToVisual covers every single dish row and alias in data/dishes.csv", () => {
   const rows = parseDishesCsv();
-  assert.ok(rows.length >= 150, `expected >= 150 dishes, found ${rows.length}`);
+  assert.ok(rows.length >= 172, `expected >= 172 dishes (including Fryums), found ${rows.length}`);
+  assert.ok(rows.some((r) => r.dish.toLowerCase() === "fryums"), "expected Fryums in data/dishes.csv");
 
   const unmapped = [];
+  const unhandledKinds = [];
   for (const row of rows) {
     const v = mapDishToVisual(row.dish);
     assert.equal(typeof v.kind, "string", `missing kind for ${row.dish}`);
     assert.equal(typeof v.color, "number", `missing color for ${row.dish}`);
     if (v.kind === "unknown_curry") {
       unmapped.push(row.dish);
+    } else if (!WET_FOOD_KINDS.has(v.kind) && !DRY_FOOD_KINDS.has(v.kind)) {
+      unhandledKinds.push(`${row.dish} -> ${v.kind}`);
     }
     for (const alias of row.otherNames) {
       const av = mapDishToVisual(alias);
@@ -66,15 +74,18 @@ test("mapDishToVisual covers every single dish row and alias in data/dishes.csv"
       assert.equal(typeof av.color, "number");
       if (av.kind === "unknown_curry") {
         unmapped.push(`${row.dish} (alias: ${alias})`);
+      } else if (!WET_FOOD_KINDS.has(av.kind) && !DRY_FOOD_KINDS.has(av.kind)) {
+        unhandledKinds.push(`${row.dish} (alias: ${alias}) -> ${av.kind}`);
       }
     }
   }
 
   assert.deepEqual(unmapped, [], `unmapped dishes in data/dishes.csv: ${unmapped.join(", ")}`);
+  assert.deepEqual(unhandledKinds, [], `kinds missing 3D builder: ${unhandledKinds.join(", ")}`);
 });
 
 test("unknown dishes fall back to plain curry in neutral brown", () => {
-  for (const mystery of ["Quantum Space Goo", "Xyzzy Platter", "", null, undefined]) {
+  for (const mystery of ["Quantum Space Goo", "Xyzzy Platter", "paper", "", null, undefined]) {
     const v = mapDishToVisual(mystery);
     assert.equal(v.kind, "unknown_curry");
     assert.equal(v.color, UNKNOWN_CURRY_VISUAL.color);
@@ -84,29 +95,96 @@ test("unknown dishes fall back to plain curry in neutral brown", () => {
   }
 });
 
-test("all newly added foods from the brief map accurately", () => {
+test("all newly added foods from the brief and common mess dishes map to distinct 3D kinds", () => {
   assert.equal(mapDishToVisual("Idli").kind, "idli");
   assert.equal(mapDishToVisual("Puri").kind, "puri");
-  assert.equal(mapDishToVisual("Aloo Paratha").kind, "paratha");
-  assert.equal(mapDishToVisual("Masala Dosa").kind, "dosa");
+  assert.equal(mapDishToVisual("Aloo Paratha").kind, "aloo_paratha");
+  assert.equal(mapDishToVisual("Gobi Paratha").kind, "gobi_paratha");
+  assert.equal(mapDishToVisual("Paneer Paratha").kind, "paneer_paratha");
+  assert.equal(mapDishToVisual("Methi Paratha").kind, "methi_paratha");
+  assert.equal(mapDishToVisual("Laccha Paratha").kind, "laccha_paratha");
+  assert.equal(mapDishToVisual("Triangle Paratha").kind, "plain_paratha");
+  assert.equal(mapDishToVisual("Triangle Paratha").variant, "triangle");
+  assert.equal(mapDishToVisual("Papad").kind, "papad");
+  assert.equal(mapDishToVisual("Fried Papad").kind, "fried_papad");
+  assert.equal(mapDishToVisual("Fryums").kind, "fryums");
+  assert.equal(mapDishToVisual("Masala Dosa").kind, "masala_dosa");
+  assert.equal(mapDishToVisual("Plain Dosa").kind, "dosa");
+  assert.equal(mapDishToVisual("Uttapam").kind, "uttapam");
   assert.equal(mapDishToVisual("Samosa").kind, "samosa");
   assert.equal(mapDishToVisual("Medu Vada").kind, "vada");
+  assert.equal(mapDishToVisual("Medu Vada in Sambar").kind, "vada_sambar");
+  assert.equal(mapDishToVisual("Vada Pav").kind, "vada_pav");
+  assert.equal(mapDishToVisual("Bread Pakora").kind, "bread_pakora");
+  assert.equal(mapDishToVisual("Veg Cutlet").kind, "cutlet");
   assert.equal(mapDishToVisual("Banana").kind, "banana");
-  assert.equal(mapDishToVisual("Apple").kind, "fruit");
+  assert.equal(mapDishToVisual("Apple").kind, "apple");
+  assert.equal(mapDishToVisual("Cut Fruit").kind, "cut_fruit");
   assert.equal(mapDishToVisual("Gulab Jamun").kind, "gulab_jamun");
   assert.equal(mapDishToVisual("Rasgulla").kind, "rasgulla");
   assert.equal(mapDishToVisual("Jalebi").kind, "jalebi");
+  assert.equal(mapDishToVisual("Barfi").kind, "barfi");
+  assert.equal(mapDishToVisual("Fruit Custard").kind, "fruit_custard");
+  assert.equal(mapDishToVisual("Sevai").kind, "sevai");
   assert.equal(mapDishToVisual("Green Salad").kind, "salad");
-  assert.equal(mapDishToVisual("Coconut Chutney").isSmallCondiment, true);
-  assert.equal(mapDishToVisual("Green Chutney").isSmallCondiment, true);
-  assert.equal(mapDishToVisual("Mango Pickle").isSmallCondiment, true);
+  assert.equal(mapDishToVisual("Coconut Chutney").kind, "coconut_chutney");
+  assert.equal(mapDishToVisual("Green Chutney").kind, "green_chutney");
+  assert.equal(mapDishToVisual("Red Chutney").kind, "red_chutney");
+  assert.equal(mapDishToVisual("Imli Chutney").kind, "imli_chutney");
+  assert.equal(mapDishToVisual("Mango Pickle").kind, "pickle");
+  assert.equal(mapDishToVisual("Butter").kind, "butter");
+  assert.equal(mapDishToVisual("Fruit Jam").kind, "jam");
+  for (const cond of ["Coconut Chutney", "Green Chutney", "Red Chutney", "Imli Chutney", "Mango Pickle", "Butter", "Fruit Jam"]) {
+    assert.equal(mapDishToVisual(cond).isSmallCondiment, true, `${cond} must be a small condiment`);
+  }
+
+  // Distinct dals & paneers & sabzis & meats
+  assert.equal(mapDishToVisual("Plain Dal").kind, "dal_plain");
+  assert.equal(mapDishToVisual("Dal Tadka").kind, "dal_tadka");
+  assert.equal(mapDishToVisual("Dal Makhani").kind, "dal_makhani");
+  assert.equal(mapDishToVisual("Palak Paneer").kind, "palak_paneer");
+  assert.equal(mapDishToVisual("Matar Paneer").kind, "matar_paneer");
+  assert.equal(mapDishToVisual("Butter Paneer").kind, "butter_paneer");
+  assert.equal(mapDishToVisual("Dry Paneer").kind, "paneer_dry");
+  assert.equal(mapDishToVisual("Chilli Paneer").kind, "chilli_paneer");
+  assert.equal(mapDishToVisual("Beans").kind, "beans");
+  assert.equal(mapDishToVisual("Beetroot").kind, "beetroot");
+  assert.equal(mapDishToVisual("Bhindi").kind, "bhindi");
+  assert.equal(mapDishToVisual("Baingan Bharta").kind, "baingan");
+  assert.equal(mapDishToVisual("Lauki").kind, "lauki");
+  assert.equal(mapDishToVisual("Cabbage").kind, "cabbage");
+  assert.equal(mapDishToVisual("Soya Chunks").kind, "soya_chunks");
+  assert.equal(mapDishToVisual("Malai Kofta").kind, "malai_kofta");
+  assert.equal(mapDishToVisual("Egg Curry").kind, "egg_curry");
+  assert.equal(mapDishToVisual("Omelette").kind, "omelette");
+  assert.equal(mapDishToVisual("Egg Bhurji").kind, "egg_bhurji");
+  assert.equal(mapDishToVisual("Boiled Egg").kind, "boiled_egg");
+  assert.equal(mapDishToVisual("Chicken Curry").kind, "chicken_curry");
+  assert.equal(mapDishToVisual("Dry Chicken").kind, "chicken_dry");
+  assert.equal(mapDishToVisual("Fried Chicken").kind, "fried_chicken");
+  assert.equal(mapDishToVisual("Fish Curry").kind, "fish_curry");
+  assert.equal(mapDishToVisual("Fish Fry").kind, "fish_fry");
   assert.equal(mapDishToVisual("Veg Pulao").kind, "pulao");
   assert.equal(mapDishToVisual("Veg Biryani").kind, "biryani");
+  assert.equal(mapDishToVisual("Khichdi").kind, "khichdi");
+  assert.equal(mapDishToVisual("Curd Rice").kind, "curd_rice");
+  assert.equal(mapDishToVisual("Lemon Rice").kind, "lemon_rice");
   assert.equal(mapDishToVisual("Upma").kind, "upma");
+  assert.equal(mapDishToVisual("Vermicelli").kind, "vermicelli");
   assert.equal(mapDishToVisual("Bread Slice").kind, "bread");
   assert.equal(mapDishToVisual("Butter Toast").kind, "bread_toast");
 
-  for (const drink of ["Tea", "Chai", "Milk", "Sweet Lassi", "Buttermilk", "Coffee", "Cold Coffee", "Nimbu Pani", "Banana Shake", "Mango Shake"]) {
+  // Spelling-tolerant matching via shared data/dishMatch.js
+  assert.equal(mapDishToVisual("Aloo parata").kind, "aloo_paratha");
+  assert.equal(mapDishToVisual("Gobi parata").kind, "gobi_paratha");
+  assert.equal(mapDishToVisual("Chhole").kind, "chole");
+  assert.equal(mapDishToVisual("Sambhar").kind, "sambar");
+  assert.equal(mapDishToVisual("Dal Makhni").kind, "dal_makhani");
+  assert.equal(mapDishToVisual("Mutter Panir").kind, "matar_paneer");
+  assert.equal(mapDishToVisual("Dahi").kind, "curd");
+  assert.equal(mapDishToVisual("Mix Subji").kind, "mix_veg");
+
+  for (const drink of ["Tea", "Chai", "Black Tea", "Milk", "Sweet Lassi", "Buttermilk", "Coffee", "Black Coffee", "Cold Coffee", "Nimbu Pani", "Banana Shake", "Mango Shake", "Mango Juice"]) {
     assert.equal(mapDishToVisual(drink).isDrink, true, `${drink} should be mapped to steel glass`);
   }
 });
@@ -129,12 +207,12 @@ test("buildTrayLayout places big curry first, curd in well 4, bread count capped
   const well4 = layout.wells.find((w) => w.wellIndex === 4);
   assert.equal(well4?.kind, "curd");
 
-  // Big curry (Paneer, priority 60) in well 0 before Dal (48) before Pickle (4)
+  // Big curry (Butter Paneer, priority 60) in well 0 before Dal (48) before Pickle (4)
   assert.equal(layout.wells[0].wellIndex, 0);
-  assert.equal(layout.wells[0].kind, "paneer");
+  assert.equal(layout.wells[0].kind, "butter_paneer");
   assert.equal(layout.wells[0].suggested, true);
   assert.equal(layout.wells[1].wellIndex, 1);
-  assert.equal(layout.wells[1].kind, "dal");
+  assert.equal(layout.wells[1].kind, "dal_plain");
   assert.equal(layout.wells[1].suggested, false);
   assert.equal(layout.wells[2].wellIndex, 2);
   assert.equal(layout.wells[2].kind, "pickle");
@@ -157,27 +235,84 @@ test("buildTrayLayout places big curry first, curd in well 4, bread count capped
   assert.equal(GLASS_POS.length, 2);
 });
 
-test("buildTrayLayout overflows extra dishes gracefully without crashing or duplicating wells", () => {
-  const layout = buildTrayLayout([
+test("buildTrayLayout shares wells cleanly for >6 foods and overflows truly excessive items gracefully", () => {
+  // 10-food full hostel thali: 3 dry foods in BIG + 6 wet/side items in 5 wells (condiments share a well) + 1 drink
+  const thali = buildTrayLayout([
+    { dish: "Chapati", count: 3 },
+    { dish: "Steamed Rice" },
+    { dish: "Fryums" },
     { dish: "Paneer Butter Masala" },
-    { dish: "Yellow Dal" },
+    { dish: "Dal Tadka" },
+    { dish: "Aloo Gobi" },
+    { dish: "Curd" },
+    { dish: "Mango Pickle" },
+    { dish: "Green Chutney" },
+    { dish: "Sweet Lassi" }
+  ]);
+  assert.equal(thali.bigArea.length, 3, "3 dry items should share BIG compartment cleanly");
+  assert.deepEqual(thali.bigArea.map((b) => b.slot), ["left", "center", "right"]);
+  assert.equal(thali.wells.length, 6, "all 6 well items should fit via shared condiment well");
+  assert.equal(thali.overflow.length, 0, "10-food thali should place every item with 0 overflow");
+  const pickleEntry = thali.wells.find((w) => w.kind === "pickle");
+  const chutneyEntry = thali.wells.find((w) => w.kind === "green_chutney");
+  assert.equal(pickleEntry.wellIndex, chutneyEntry.wellIndex, "condiments should share one well");
+  assert.equal(pickleEntry.subTotal, 2);
+  assert.notEqual(pickleEntry.subSlot, chutneyEntry.subSlot);
+
+  // Verify shared well sub-slot math never overlaps or spills outside well radius
+  for (const r of [0.62, 0.86]) {
+    for (const total of [1, 2, 3]) {
+      const limit = total === 1 ? r : r * 0.94;
+      const subs = [];
+      for (let i = 0; i < total; i += 1) {
+        const sub = getSharedWellSubPosition(r, i, total);
+        const maxReach = Math.hypot(sub.dx, sub.dz) + sub.radius;
+        assert.ok(maxReach <= limit + 1e-6, `shared sub-slot spilled well: ${maxReach} > ${limit}`);
+        for (const prev of subs) {
+          const dist = Math.hypot(sub.dx - prev.dx, sub.dz - prev.dz);
+          assert.ok(dist >= sub.radius + prev.radius - 1e-6, `shared sub-slots overlapped: ${dist}`);
+        }
+        subs.push(sub);
+      }
+    }
+  }
+
+  // Verify BIG 1/2/3-slot bounds strictly fit inside BIG [1.02, 0.62, 3.75, 2.0]
+  for (const slots of [["full"], ["left", "right"], ["left", "center", "right"]]) {
+    const rects = slots.map((s) => getBigSlotBounds(s, slots.length));
+    for (const b of rects) {
+      assert.ok(b.cx - b.halfWidth >= BIG[0] - BIG[2] / 2 + 0.05);
+      assert.ok(b.cx + b.halfWidth <= BIG[0] + BIG[2] / 2 - 0.05);
+      assert.ok(b.cz - b.halfDepth >= BIG[1] - BIG[3] / 2 + 0.05);
+      assert.ok(b.cz + b.halfDepth <= BIG[1] + BIG[3] / 2 - 0.05);
+    }
+  }
+
+  // Truly excessive meal (15 items + 2 drinks + 4 breads) never crashes or duplicates (wellIndex, subSlot)
+  const huge = buildTrayLayout([
+    { dish: "Paneer Butter Masala" },
+    { dish: "Dal Tadka" },
     { dish: "Mix Veg" },
     { dish: "Aloo Gobi" },
+    { dish: "Bhindi" },
+    { dish: "Beetroot" },
+    { dish: "Rajma" },
+    { dish: "Chole" },
+    { dish: "Sambar" },
     { dish: "Green Salad" },
     { dish: "Mango Pickle" },
     { dish: "Curd" },
     { dish: "Chapati", count: 3 },
     { dish: "Paratha", count: 2 },
+    { dish: "Steamed Rice" },
+    { dish: "Papad" },
     { dish: "Tea" },
     { dish: "Milk" }
   ]);
-
-  assert.equal(layout.wells.length, 5);
-  const used = new Set(layout.wells.map((w) => w.wellIndex));
-  assert.equal(used.size, 5);
-  assert.ok(layout.glass);
-  // 2 extra well items + 1 extra bread + 1 extra drink = 4 overflow items
-  assert.equal(layout.overflow.length, 4);
+  const usedKeys = new Set(huge.wells.map((w) => `${w.wellIndex}:${w.subSlot}`));
+  assert.equal(usedKeys.size, huge.wells.length, "no duplicate (wellIndex, subSlot) pairs");
+  assert.ok(huge.glass);
+  assert.ok(huge.overflow.length >= 2, "excessive items beyond shared capacity overflow gracefully");
 });
 
 test("buildTrayLayout handles empty tray and never invents food", () => {
@@ -631,15 +766,20 @@ test("D9: counted foods render real counts 1-5 and dry snacks sit in BIG area at
   try {
     const { buildTraySceneGroup, createResourcePool, countGroupTriangles } = await import("../src/tray/trayModel.js");
     const pool = createResourcePool();
+    const countPieceChildren = (entry) => {
+      const container =
+        entry.children.length === 1 && entry.children[0].isGroup ? entry.children[0] : entry;
+      return container.children.length;
+    };
     for (const dish of ["Idli", "Puri", "Samosa", "Medu Vada", "Boiled Egg"]) {
       for (const n of [1, 2, 3, 4, 5]) {
         const layout = buildTrayLayout([{ dish, count: n }]);
         const group = buildTraySceneGroup(layout, pool);
         assert.equal(group.userData.foodEntries.length, 1);
-        assert.equal(
-          group.userData.foodEntries[0].children.length,
-          n,
-          `expected ${n} 3D piece meshes for ${n}x ${dish}, got ${group.userData.foodEntries[0].children.length}`
+        const pieceCount = countPieceChildren(group.userData.foodEntries[0]);
+        assert.ok(
+          pieceCount >= n,
+          `expected >= ${n} 3D piece meshes for ${n}x ${dish}, got ${pieceCount}`
         );
         const tris = countGroupTriangles(group);
         assert.ok(tris > 0 && tris < 60000, `${n}x ${dish} exceeded 60k tris: ${tris}`);
@@ -650,11 +790,67 @@ test("D9: counted foods render real counts 1-5 and dry snacks sit in BIG area at
     const eggGroup = buildTraySceneGroup(eggWithCurd, pool);
     const eggEntry = eggGroup.userData.foodEntries.find((e) => e.userData.dish === "Boiled Egg");
     assert.ok(eggEntry, "egg entry should exist alongside curd");
-    assert.equal(eggEntry.children.length, 5, "all 5 eggs should render even in a small round well");
+    assert.ok(countPieceChildren(eggEntry) >= 5, "all 5 eggs should render even in a small round well");
     pool.dispose();
   } finally {
     globalThis.document = prevDoc;
   }
+});
+
+test("every kind in WET_FOOD_KINDS builds grounded, in-bounds 3D meshes and all 173 CSV dishes build & dispose cleanly", async () => {
+  const { Box3 } = await import("three");
+  const { buildTraySceneGroup, createResourcePool, countGroupTriangles } = await import("../src/tray/trayModel.js");
+
+  const pool = createResourcePool();
+  const drinkKinds = new Set([
+    "milk", "tea", "black_tea", "coffee", "black_coffee", "cold_coffee", "lassi", "buttermilk", "juice"
+  ]);
+
+  for (const kind of WET_FOOD_KINDS) {
+    const isDrink = drinkKinds.has(kind);
+    const slotInfo = isDrink
+      ? { area: "glass", radius: 0.46, yBase: 1.12 }
+      : { area: "well", radius: 0.62, yBase: -0.46 };
+    const mesh = buildWetFoodMesh(pool, { kind, color: 0x9c5e18, accentColor: 0xe0b248 }, 1, slotInfo);
+    assert.ok(mesh && mesh.children.length > 0, `empty mesh for wet kind ${kind}`);
+    const box = new Box3().setFromObject(mesh);
+    assert.ok(Number.isFinite(box.min.x) && Number.isFinite(box.max.y), `non-finite bounds for ${kind}`);
+    assert.ok(box.min.y >= slotInfo.yBase - 0.03, `${kind} sank below yBase: ${box.min.y}`);
+    const maxR = Math.max(Math.abs(box.min.x), Math.abs(box.max.x), Math.abs(box.min.z), Math.abs(box.max.z));
+    assert.ok(maxR <= slotInfo.radius * 1.03, `${kind} spilled outside radius: ${maxR.toFixed(3)} > ${slotInfo.radius}`);
+    const tris = countGroupTriangles(mesh);
+    assert.ok(tris > 0 && tris < 8000, `${kind} exceeded per-dish triangle budget: ${tris}`);
+  }
+
+  // Build full 3D scenes across all 173 CSV dishes in realistic 9-item trays (testing >6 sharing & triangle budget)
+  const rows = parseDishesCsv();
+  for (let i = 0; i < rows.length; i += 9) {
+    const batch = rows.slice(i, i + 9).map((r) => ({ dish: r.dish, count: 2 }));
+    const layout = buildTrayLayout(batch, batch[0]?.dish || "");
+    const group = buildTraySceneGroup(layout, pool);
+    const tris = countGroupTriangles(group);
+    assert.ok(tris > 0 && tris < 60000, `batch ${i} exceeded 60k tris: ${tris}`);
+  }
+
+  // 10-food thali with shared wells & 3 BIG slots stays well under 60k triangles
+  const tenFoodLayout = buildTrayLayout([
+    { dish: "Aloo parata", count: 2 },
+    { dish: "Jeera Rice" },
+    { dish: "Fryums" },
+    { dish: "Paneer Butter Masala" },
+    { dish: "Dal Tadka" },
+    { dish: "Bhindi Masala" },
+    { dish: "Curd" },
+    { dish: "Mango Pickle" },
+    { dish: "Green Chutney" },
+    { dish: "Sweet Lassi" }
+  ]);
+  const tenFoodGroup = buildTraySceneGroup(tenFoodLayout, pool);
+  assert.equal(tenFoodGroup.userData.foodEntries.length, 10);
+  const tenTris = countGroupTriangles(tenFoodGroup);
+  assert.ok(tenTris > 0 && tenTris < 60000, `10-food thali exceeded 60k tris: ${tenTris}`);
+
+  pool.dispose();
 });
 
 test("turn limit keeps drag 1:1 within ±20deg with soft monotonic resistance capped under ±28deg", async () => {

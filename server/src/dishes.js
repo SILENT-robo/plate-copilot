@@ -13,6 +13,7 @@ import {
   findDishSpec,
   KATORI_GRAMS,
 } from '../../data/dishesTable.js';
+import { matchDish } from '../../data/dishMatch.js';
 
 export { cleanDishName };
 
@@ -66,6 +67,7 @@ const VALID_UNITS = new Set([
   'glass',
   'slice',
   'tablespoon',
+  'handful',
 ]);
 
 function parseAllergens(rawValue, dishName) {
@@ -242,8 +244,9 @@ export function createDishCatalog(options = {}) {
   }
 
   /**
-   * Exact cleaned-name match ONLY (`dish` or `other_names`).
-   * Never performs substring or loose matching.
+   * Matches a cleaned name against catalog entries (`dish` or `other_names`),
+   * checking exact cleaned-name first and then the shared phonetic/fuzzy matcher
+   * with strict closeness guards so unrelated dishes still return null.
    * @param {unknown} name
    */
   function findExact(name) {
@@ -251,7 +254,7 @@ export function createDishCatalog(options = {}) {
     if (!cleaned) {
       return null;
     }
-    const hit = exactMap.get(cleaned);
+    const hit = exactMap.get(cleaned) ?? matchDish(name, entries);
     if (!hit) {
       return null;
     }
@@ -309,6 +312,13 @@ export function createDishCatalog(options = {}) {
 
       if (rank !== -1) {
         scored.push({ entry, rank });
+      }
+    }
+
+    if (scored.length === 0) {
+      const fuzzy = matchDish(trimmed, entries);
+      if (fuzzy) {
+        scored.push({ entry: fuzzy, rank: 6 });
       }
     }
 

@@ -160,7 +160,8 @@ export function createAgentHandlers({
   handleRemoveFavourite,
   handleUpdatePlanMealItems,
   handleUpdateMenu,
-  handleDeleteMeals
+  handleDeleteMeals,
+  onOpenMealDraft
 }) {
   const getLatest = () => stateRef.current || {};
 
@@ -189,6 +190,22 @@ export function createAgentHandlers({
       }
       const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
       const mealType = action.args?.mealType || activeMealType || getDefaultMealType(new Date());
+      if (typeof onOpenMealDraft === "function") {
+        onOpenMealDraft({
+          mealType,
+          dayKey,
+          source: action.source || "text",
+          items
+        });
+        return {
+          ok: true,
+          openedDraft: true,
+          dismiss: true,
+          showLogged: false,
+          mealType,
+          items
+        };
+      }
       const newMeal = {
         id: generateUuidV4(),
         mealType,

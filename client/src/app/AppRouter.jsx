@@ -66,6 +66,10 @@ export function AppRouter({
   activeAddBite,
   activeAdjust,
   waterToast,
+  activeMealDraft,
+  mealLoggedToast,
+  todayWaterMl,
+  todayWaterGoalMl,
   pushPage,
   popOne,
   resetToHome,
@@ -74,12 +78,17 @@ export function AppRouter({
   setSelectedDayKey,
   setActiveAddBite,
   setWaterToast,
+  setMealLoggedToast,
   setCommandError,
   setAnalyzeError,
   handleOpenAsk,
   handleStartListening,
   handleOpenCameraFlow,
   handleOpenFixDish,
+  handleEditLoggedMeal,
+  handleFinishMealDraft,
+  handleDiscardMealDraft,
+  handleUndoMealLoggedToast,
   handleAtePlannedHome,
   handleDeleteMeal,
   handleAcceptHomeNextBite,
@@ -89,6 +98,9 @@ export function AppRouter({
   handleUpdatePlanMealItems,
   handleGenerateTodayPlan,
   handleGenerateTomorrowPlan,
+  handleAddWaterGlass,
+  handleRemoveWaterGlass,
+  handleSetWaterMl,
   handleUndoWater,
   handleSaveNote,
   handleSaveWeight,
@@ -133,9 +145,15 @@ export function AppRouter({
           targets={targetsResult?.valid ? targetsResult : null}
           profile={appState.profile}
           preferences={safePreferences}
+          waterByDate={safeWaterByDate}
+          workoutLogs={safeWorkoutLogs}
           todayKey={todayKey}
+          initialSection={currentRoute.params?.section || "today"}
           onBack={popOne}
           onSelectDay={(dayKey) => pushPage("day", { dayKey })}
+          onEditMeal={(meal) => handleEditLoggedMeal?.(meal)}
+          onSetWaterMl={(nextMl) => handleSetWaterMl?.(todayKey, nextMl)}
+          onLogFirstMeal={() => handleOpenCameraFlow(activeMealType)}
           onOpenReport={() => pushPage("report")}
           onOpenNumbers={() => pushPage("numbers")}
         />
@@ -395,14 +413,26 @@ export function AppRouter({
             setSelectedDayKey(key);
             setActiveAddBite(null);
           }}
-          onOpenWeek={() => pushPage("week")}
+          onOpenWeek={() => pushPage("week", { section: "week" })}
+          onOpenProgress={() => pushPage("week", { section: "today" })}
           onOpenMore={() => pushPage("more")}
           onOpenTray={() => pushPage("tray")}
           onOpenAsk={() => handleOpenAsk("")}
           onStartListening={handleStartListening}
           onOpenCamera={(slot) => handleOpenCameraFlow(slot || activeMealType)}
           onOpenFixDish={handleOpenFixDish}
+          onEditLoggedMeal={handleEditLoggedMeal}
           onAtePlannedMeal={handleAtePlannedHome}
+          mealDraft={activeMealDraft}
+          onFinishDraft={handleFinishMealDraft}
+          onDiscardDraft={handleDiscardMealDraft}
+          mealLoggedToast={mealLoggedToast}
+          onUndoMealLoggedToast={handleUndoMealLoggedToast}
+          onDismissMealLoggedToast={() => setMealLoggedToast?.(null)}
+          waterMl={todayWaterMl}
+          waterGoalMl={todayWaterGoalMl}
+          onAddWaterGlass={handleAddWaterGlass}
+          onRemoveWaterGlass={handleRemoveWaterGlass}
           onUndoMeal={(mealId) => {
             if (mealId) handleDeleteMeal(mealId);
             setActiveAddBite(null);

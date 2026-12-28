@@ -1,17 +1,24 @@
 import React, { useEffect, useState } from "react";
 import { CameraScreen } from "./CameraScreen.jsx";
+import { CheckLogScreen } from "./CheckLogScreen.jsx";
+import { FixScreen } from "./FixScreen.jsx";
 import { ReadingScreen } from "./ReadingScreen.jsx";
 import { ResultScreen } from "./ResultScreen.jsx";
-import { FixScreen } from "./FixScreen.jsx";
 
 export function PhotoFlow({
   mode = "camera",
+  checkMode,
+  source = "photo",
   mealType,
   photoUrl,
   foundItems = [],
+  items,
+  menuDishes = [],
   loggedMeal,
   dayTotals,
   targets,
+  deviceId = "",
+  isOffline = false,
   onSelectFile,
   onCancel,
   onBack,
@@ -22,6 +29,9 @@ export function PhotoFlow({
   canSaveFavourite = true,
   onDone,
   onOpenAskForFix,
+  onChangeDraft,
+  onSubmit,
+  onSecondary,
   errorMessage,
   onRetry,
   initialSelectedIndex
@@ -50,6 +60,43 @@ export function PhotoFlow({
         errorMessage={errorMessage}
         onCancel={onCancel}
         onRetry={onRetry}
+      />
+    );
+  }
+
+  const hasCheckLogProps = Boolean(onSubmit || onChangeDraft || Array.isArray(items));
+  if (
+    mode === "check" ||
+    mode === "draft" ||
+    mode === "edit" ||
+    ((mode === "result" || mode === "fix") && hasCheckLogProps)
+  ) {
+    const resolvedCheckMode =
+      checkMode || (mode === "edit" || mode === "fix" ? "edit" : "draft");
+    const resolvedSource =
+      source || (resolvedCheckMode === "edit" ? "edit" : "photo");
+    const resolvedItems = Array.isArray(items)
+      ? items
+      : Array.isArray(loggedMeal?.items)
+        ? loggedMeal.items
+        : [];
+
+    return (
+      <CheckLogScreen
+        mode={resolvedCheckMode}
+        source={resolvedSource}
+        mealType={mealType || loggedMeal?.mealType || "dinner"}
+        photoUrl={photoUrl || ""}
+        items={resolvedItems}
+        menuDishes={menuDishes}
+        dayTotals={dayTotals || { kcal: 0, protein: 0 }}
+        targets={targets || null}
+        deviceId={deviceId}
+        isOffline={isOffline}
+        onChangeDraft={onChangeDraft}
+        onSubmit={onSubmit}
+        onSecondary={onSecondary || onCancel}
+        onBack={onBack || onCancel}
       />
     );
   }

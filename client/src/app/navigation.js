@@ -58,12 +58,13 @@ export function resolveAgentNavigation(rawPage, { selectedDayKey = "", todayKey 
   if (page === "tomorrow") return { kind: "reset", page: "home", dayKey: tomorrowKey };
 
   if (page === "tray") return { kind: "push", page: "tray" };
-  if (page === "week") return { kind: "push", page: "week" };
+  if (page === "week") return { kind: "push", page: "week", params: { section: "week" } };
   if (page === "day") return { kind: "push", page: "day", params: { dayKey: selectedDayKey || todayKey } };
   if (page === "report" || page === "report-card" || page === "report_card") {
     return { kind: "push", page: "report" };
   }
-  if (page === "numbers" || page === "progress") return { kind: "push", page: "numbers" };
+  if (page === "progress") return { kind: "push", page: "week", params: { section: "today" } };
+  if (page === "numbers") return { kind: "push", page: "numbers" };
   if (page === "weight") return { kind: "push", page: "numbers", params: { initialFocus: "weight" } };
   if (page === "more" || page === "settings") return { kind: "push", page: "more" };
   if (page === "menu" || page === "mess_menu" || page === "clear_menu") return { kind: "push", page: "menu" };
