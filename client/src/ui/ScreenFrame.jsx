@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import "./ui.css";
 
 export function ScreenFrame({
@@ -8,7 +8,31 @@ export function ScreenFrame({
   gap,
   padding,
   scrollBody = false,
+  screenKey,
+  focusHeading = true,
 }) {
+  const rootRef = useRef(null);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (typeof window !== "undefined") {
+      window.scrollTo(0, 0);
+    }
+    if (!el) return;
+    el.scrollTop = 0;
+    const bodyEl = el.querySelector?.(".pc-body");
+    if (bodyEl) {
+      bodyEl.scrollTop = 0;
+    }
+    if (!focusHeading) return;
+    const heading = el.querySelector?.("h1, [data-screen-heading]");
+    if (!heading || typeof heading.focus !== "function") return;
+    if (!heading.hasAttribute("tabindex")) {
+      heading.setAttribute("tabindex", "-1");
+    }
+    heading.focus({ preventScroll: true });
+  }, [screenKey, focusHeading]);
+
   const mergedStyle = {
     ...(gap !== undefined ? { gap } : null),
     ...(padding !== undefined ? { padding } : null),
@@ -19,7 +43,7 @@ export function ScreenFrame({
     .join(" ");
 
   return (
-    <div className={cls} style={mergedStyle}>
+    <div ref={rootRef} className={cls} style={mergedStyle}>
       {children}
     </div>
   );

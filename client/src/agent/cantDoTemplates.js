@@ -1,0 +1,150 @@
+import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
+
+/**
+ * Hardcoded plain-English templates for CantDo responses.
+ * NEVER renders Gemini-generated free text, and NEVER uses the word "sorry".
+ */
+export const CANT_DO_TEMPLATES = Object.freeze({
+  order_food: Object.freeze({
+    heading: "I can\u2019t order food.",
+    message: "I can show what fits from the mess or canteen instead.",
+    nearest: Object.freeze({ label: "Check canteen", page: "canteen" })
+  }),
+  medical_advice: Object.freeze({
+    heading: "I can\u2019t diagnose medical conditions.",
+    message:
+      "Plate Copilot gives general meal planning estimates, not medical advice. Talk to a doctor for health concerns.",
+    nearest: Object.freeze({ label: "See where numbers come from", page: "sources" })
+  }),
+  delete_all_data: Object.freeze({
+    heading: "I can\u2019t delete all your data from the bar.",
+    message: "You can review and clear everything on the Wipe data page.",
+    nearest: Object.freeze({ label: "Open wipe data", page: "wipe" })
+  }),
+  account_action: Object.freeze({
+    heading: "I can\u2019t change account settings from the bar.",
+    message: "Open Account to sign in, sign out, or manage sync.",
+    nearest: Object.freeze({ label: "Open account", page: "account" })
+  }),
+  clear_menu: Object.freeze({
+    heading: "I can\u2019t clear the menu from the bar.",
+    message: "You can replace or clear it on the Mess menu page.",
+    nearest: Object.freeze({ label: "Open mess menu", page: "menu" })
+  }),
+  external_app: Object.freeze({
+    heading: "I can\u2019t control other apps.",
+    message: "I only work with your meals, mess menu, and workouts inside Plate Copilot.",
+    nearest: Object.freeze({ label: "Back to home", page: "home" })
+  }),
+  web_search: Object.freeze({
+    heading: "I can\u2019t search the web.",
+    message: "Ask about your meals, mess menu, targets, or this week instead.",
+    nearest: Object.freeze({ label: "Show my week", page: "week" })
+  }),
+  reminder: Object.freeze({
+    heading: "I can\u2019t set reminders or timers.",
+    message: "I can plan your meals for today or tomorrow instead.",
+    nearest: Object.freeze({ label: "Back to home", page: "home" })
+  }),
+  payments: Object.freeze({
+    heading: "I can\u2019t handle payments or delivery.",
+    message: "You can check saved canteen prices to plan a budget.",
+    nearest: Object.freeze({ label: "Open canteen prices", page: "canteen" })
+  }),
+  unsupported: Object.freeze({
+    heading: "I can\u2019t do that.",
+    message: "Try logging what you ate, swapping a dish, or checking what\u2019s left today.",
+    nearest: Object.freeze({ label: "Back to home", page: "home" })
+  })
+});
+
+export function inferCantDoCategory(rawText = "") {
+  const s = String(rawText || "").toLowerCase();
+  if (/\b(order|pizza|burger|swiggy|zomato|ubereats|deliver|delivery|book\s+food|buy\s+food|mangwa|mangwao)\b/.test(s)) {
+    return "order_food";
+  }
+  if (/\b(diagnos|doctor|medical|medicine|tablet|pill|prescription|disease|illness|symptom|diabetes|thyroid|injury|fever|cure|treat|sick)\b/.test(s)) {
+    return "medical_advice";
+  }
+  if (/\b(delete\s+all|wipe|erase\s+everything|clear\s+all\s+data|factory\s+reset)\b/.test(s)) {
+    return "delete_all_data";
+  }
+  if (/\b(clear\s+menu|delete\s+menu|remove\s+menu)\b/.test(s)) {
+    return "clear_menu";
+  }
+  if (/\b(password|login|log\s+in|sign\s+in|sign\s+out|logout|delete\s+account|email\s+change|sync\s+account)\b/.test(s)) {
+    return "account_action";
+  }
+  if (/\b(remind|reminder|alarm|timer|schedule\s+notification|notify\s+me)\b/.test(s)) {
+    return "reminder";
+  }
+  if (/\b(pay|payment|upi|refund|money|bank|wallet|checkout)\b/.test(s)) {
+    return "payments";
+  }
+  if (/\b(google|search\s+the\s+web|weather|news|score|stock|internet|browse)\b/.test(s)) {
+    return "web_search";
+  }
+  if (/\b(whatsapp|instagram|youtube|spotify|uber|ola|call\s+|text\s+|send\s+message|open\s+app)\b/.test(s)) {
+    return "external_app";
+  }
+  return "unsupported";
+}
+
+/**
+ * Resolve a CantDo response strictly from our own hardcoded templates.
+ * Discards any free-text message coming from Gemini.
+ *
+ * @param {object | string | null | undefined} cantDoInput
+ * @param {string} [transcript]
+ * @param {{ canteenItems?: Array<object>, backLabel?: string }} [options]
+ */
+export function resolveCantDoTemplate(cantDoInput, transcript = "", options = {}) {
+  const inputCategory =
+    typeof cantDoInput === "string"
+      ? cantDoInput.trim().toLowerCase()
+      : typeof cantDoInput?.category === "string"
+        ? cantDoInput.category.trim().toLowerCase()
+        : "";
+
+  const category = Object.hasOwn(CANT_DO_TEMPLATES, inputCategory)
+    ? inputCategory
+    : inferCantDoCategory(
+        `${transcript || ""} ${typeof cantDoInput === "object" ? `${cantDoInput?.heading || ""} ${cantDoInput?.message || ""}` : ""}`
+      );
+
+  const template = CANT_DO_TEMPLATES[category] || CANT_DO_TEMPLATES.unsupported;
+  let message = template.message;
+  let items = [];
+
+  if (category === "order_food" && Array.isArray(options.canteenItems)) {
+    const affordable = options.canteenItems
+      .filter((it) => it && typeof it.priceRupees === "number" && Number.isFinite(it.priceRupees) && it.priceRupees <= 50)
+      .sort((a, b) => a.priceRupees - b.priceRupees)
+      .slice(0, 3);
+    if (affordable.length > 0) {
+      message = `But the canteen has these for under \u20B9${50}.`;
+      items = affordable.map((it, idx) => ({
+        label: formatDishName(it.name || it.dish || ""),
+        right: `\u20B9${Math.round(it.priceRupees)}`,
+        muted: idx >= 2,
+        page: "canteen"
+      }));
+    }
+  }
+
+  return {
+    category,
+    heading: template.heading,
+    message,
+    items,
+    nearest: { ...template.nearest },
+    backLabel: options.backLabel || "Back"
+  };
+}
+
+/**
+ * Helper to format a budget string with non-breaking space when needed.
+ */
+export function formatBudgetNote(amountRupees) {
+  return formatNumberUnit(`\u20B9${Math.round(Number(amountRupees) || 0)}`, "").trim();
+}

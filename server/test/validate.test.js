@@ -6,6 +6,9 @@ import {
   resolvePer100g,
 } from '../src/calculate.js';
 import {
+  formatPhotoLikelyRange,
+  isKatoriDishName,
+  normalizePhotoUnit,
   parseModelJson,
   validateFindOutput,
   validatePortionOutput,
@@ -189,4 +192,89 @@ test('calculateMealNutrition computes totals, rounds macros, uses lower confiden
     carbs: 68.7,
     fat: 8.3,
   });
+});
+
+test('isKatoriDishName, normalizePhotoUnit, and formatPhotoLikelyRange enforce katori for spoonable dishes', () => {
+  for (const dish of [
+    'Paneer Curry',
+    'Paneer Butter Masala',
+    'Yellow Dal',
+    'Mix Veg',
+    'Curd',
+    'Raita',
+    'Sambar',
+    'Kadhi Pakora',
+    'Rasam',
+    'Rajma',
+    'Chole',
+    'Veg Biryani',
+    'Khichdi',
+    'Steamed Rice',
+    'पनीर करी',
+    'कढ़ी पकोड़ा',
+  ]) {
+    assert.equal(isKatoriDishName(dish), true, `Expected katori for ${dish}`);
+    assert.equal(normalizePhotoUnit(dish, 'pieces'), 'katori');
+  }
+
+  for (const dish of [
+    'Chapati',
+    'Paneer Pakora',
+    'Paneer Paratha',
+    'Paneer Tikka',
+    'Boiled Egg',
+    'Dal Kachori',
+    'Curry Puff',
+    'पनीर पराठा',
+  ]) {
+    assert.equal(isKatoriDishName(dish), false, `Expected non-katori for ${dish}`);
+    assert.equal(normalizePhotoUnit(dish, 'pieces'), 'pieces');
+  }
+
+  const found = validateFindOutput({
+    items: [
+      { item: 'Paneer Curry', count: 5, confidence: 'high' },
+      { item: 'Yellow Dal', count: 2, confidence: 'medium' },
+      { item: 'Chapati', count: 3, confidence: 'high' },
+    ],
+  });
+  assert.equal(found[0].count, 1);
+  assert.equal(found[1].count, 1);
+  assert.equal(found[2].count, 3);
+
+  const portioned = validatePortionOutput({
+    items: [
+      {
+        item: 'Paneer Curry',
+        count: 4,
+        grams: 165,
+        low: 112,
+        high: 188,
+        kcalPer100g: 215,
+        proteinPer100g: 7.5,
+        carbsPer100g: 8.2,
+        fatPer100g: 17,
+        confidence: 'high',
+      },
+    ],
+  });
+  assert.equal(portioned[0].count, 1);
+  assert.equal(portioned[0].grams, 165);
+  assert.equal(
+    formatPhotoLikelyRange({
+      item: 'Paneer Curry',
+      unit: 'pieces',
+      low: 112,
+      high: 188,
+    }),
+    'Likely ¾ to 1¼\u00A0katori'
+  );
+  assert.equal(
+    formatPhotoLikelyRange({
+      item: 'Paneer Curry',
+      low: 150,
+      high: 150,
+    }),
+    'About 1\u00A0katori'
+  );
 });

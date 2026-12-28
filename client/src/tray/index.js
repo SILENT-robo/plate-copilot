@@ -1,5 +1,13 @@
 export { TrayView } from "./TrayView.jsx";
 export { TrayScreen } from "./TrayScreen.jsx";
+export { BreadStackView, renderBreadStackDataUrl } from "./BreadStackView.jsx";
+export {
+  MAX_STACK_BREADS,
+  clampBreadCount,
+  getBreadStackStyle,
+  buildBreadStackSlices,
+  buildBreadStackAriaLabel
+} from "./breadStackConfig.js";
 export {
   WELLS,
   BIG,

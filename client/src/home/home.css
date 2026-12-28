@@ -4,8 +4,8 @@
   --pc-home-pad-bottom: 18px;
   --pc-home-gap: 22px;
   --pc-home-body-gap: 9px;
-  --pc-home-tray-w: 306px;
-  --pc-home-tray-h: 229px;
+  --pc-home-tray-w: 342px;
+  --pc-home-tray-h: 234px;
   --pc-home-row-min-h: 44px;
 
   box-sizing: border-box;
@@ -26,52 +26,52 @@
 }
 
 .pc-home--swap {
-  --pc-home-body-gap: 12px;
-  --pc-home-tray-w: 300px;
-  --pc-home-tray-h: 224px;
+  --pc-home-body-gap: 10px;
+  --pc-home-tray-w: 342px;
+  --pc-home-tray-h: 226px;
 }
 
 .pc-home--add {
-  --pc-home-body-gap: 20px;
+  --pc-home-body-gap: 18px;
   --pc-home-tray-w: 342px;
-  --pc-home-tray-h: 256px;
+  --pc-home-tray-h: 246px;
 }
 
 .pc-home--adjust {
-  --pc-home-body-gap: 14px;
-  --pc-home-tray-w: 290px;
-  --pc-home-tray-h: 217px;
+  --pc-home-body-gap: 12px;
+  --pc-home-tray-w: 342px;
+  --pc-home-tray-h: 230px;
 }
 
 .pc-home--allergy,
 .pc-home--oldmenu {
-  --pc-home-body-gap: 10px;
-  --pc-home-tray-w: 240px;
-  --pc-home-tray-h: 179px;
+  --pc-home-body-gap: 8px;
+  --pc-home-tray-w: 342px;
+  --pc-home-tray-h: 214px;
 }
 
 .pc-home--offline {
-  --pc-home-body-gap: 14px;
-  --pc-home-tray-w: 300px;
-  --pc-home-tray-h: 224px;
+  --pc-home-body-gap: 12px;
+  --pc-home-tray-w: 342px;
+  --pc-home-tray-h: 230px;
 }
 
 .pc-home--done {
   --pc-home-body-gap: 14px;
-  --pc-home-tray-w: 318px;
+  --pc-home-tray-w: 342px;
   --pc-home-tray-h: 238px;
 }
 
 .pc-home--water {
   --pc-home-body-gap: 12px;
-  --pc-home-tray-w: 318px;
-  --pc-home-tray-h: 238px;
+  --pc-home-tray-w: 342px;
+  --pc-home-tray-h: 234px;
 }
 
 .pc-home--tomorrow {
   --pc-home-body-gap: 12px;
-  --pc-home-tray-w: 318px;
-  --pc-home-tray-h: 238px;
+  --pc-home-tray-w: 342px;
+  --pc-home-tray-h: 234px;
 }
 
 /* Header: Date + Hamburger + 4 Meal Tabs */
@@ -470,26 +470,26 @@
     --pc-home-pad-bottom: 12px;
     --pc-home-gap: 12px;
     --pc-home-body-gap: 8px;
-    --pc-home-tray-w: 224px;
-    --pc-home-tray-h: 168px;
+    --pc-home-tray-w: 280px;
+    --pc-home-tray-h: 186px;
     --pc-home-row-min-h: 40px;
   }
 
   .pc-home--add {
     --pc-home-body-gap: 10px;
-    --pc-home-tray-w: 240px;
-    --pc-home-tray-h: 180px;
+    --pc-home-tray-w: 288px;
+    --pc-home-tray-h: 192px;
   }
 
   .pc-home--allergy,
   .pc-home--oldmenu {
-    --pc-home-tray-w: 192px;
-    --pc-home-tray-h: 144px;
+    --pc-home-tray-w: 240px;
+    --pc-home-tray-h: 158px;
   }
 
   .pc-home--done {
-    --pc-home-tray-w: 256px;
-    --pc-home-tray-h: 192px;
+    --pc-home-tray-w: 296px;
+    --pc-home-tray-h: 198px;
   }
 
   .pc-home-header {
@@ -531,20 +531,20 @@
     --pc-home-pad-bottom: 10px;
     --pc-home-gap: 8px;
     --pc-home-body-gap: 6px;
-    --pc-home-tray-w: 176px;
-    --pc-home-tray-h: 132px;
+    --pc-home-tray-w: 222px;
+    --pc-home-tray-h: 148px;
     --pc-home-row-min-h: 36px;
   }
 
   .pc-home--add {
-    --pc-home-tray-w: 192px;
-    --pc-home-tray-h: 144px;
+    --pc-home-tray-w: 234px;
+    --pc-home-tray-h: 156px;
   }
 
   .pc-home--allergy,
   .pc-home--oldmenu {
-    --pc-home-tray-w: 144px;
-    --pc-home-tray-h: 108px;
+    --pc-home-tray-w: 186px;
+    --pc-home-tray-h: 124px;
   }
 
   .pc-home-tab {

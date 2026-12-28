@@ -5,16 +5,18 @@
  * via calculateMealNutrition + dishCatalog, and keeps legacy response fields populated.
  */
 
+import { findDishSpec } from '../../data/dishesTable.js';
 import { calculateMealNutrition } from './calculate.js';
 import { getDefaultDishCatalog } from './dishes.js';
 import {
   ACTIVITY_ENUM,
   DIET_ENUM,
   EXPLAIN_TOPIC_ENUM,
+  getHardcodedCantDo,
   GOAL_TYPE_ENUM,
   MEAL_TYPE_ENUM,
   PLAN_STYLE_ENUM,
-  SAFE_PAGE_ENUM,
+  resolveCanonicalPage,
   SENSITIVE_PAGE_ENUM,
   TOOL_TIERS,
   UNIT_ENUM,
@@ -39,13 +41,138 @@ const UNIT_SET = new Set(UNIT_ENUM);
 const CONFIDENCE_SET = new Set(['high', 'medium', 'low']);
 const GOAL_TYPE_SET = new Set(GOAL_TYPE_ENUM);
 const PLAN_STYLE_SET = new Set(PLAN_STYLE_ENUM);
-const SAFE_PAGE_SET = new Set(SAFE_PAGE_ENUM);
 const SENSITIVE_PAGE_SET = new Set(SENSITIVE_PAGE_ENUM);
 const EXPLAIN_TOPIC_SET = new Set(EXPLAIN_TOPIC_ENUM);
 const WEEK_METRIC_SET = new Set(WEEK_METRIC_ENUM);
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const RELATIVE_DAY_SET = new Set(['today', 'tomorrow', 'yesterday']);
 const SAFE_SOURCE_DAY_RE = /^[a-z0-9\s-]{2,32}$/i;
+
+const EXPLICIT_MEAL_RE =
+  /\b(breakfast|nashta|nashte|nasta|subah\s+ka|lunch|dopahar|afternoon\s+meal|snacks?|shaam\s+ka|evening\s+snack|teatime|tea\s+time|dinner|raat\s+ka|supper)\b/i;
+
+const CLAUSE_SPLIT_RE = /[,+&;]|\b(?:and|aur|with|plus|saath|sath)\b/i;
+const EXPLICIT_AMOUNT_TOKEN_RE =
+  /(?:\b\d+(?:\.\d+)?(?:\s*\/\s*\d+)?\b|[½¼¾]|(?:\b(?:one|two|three|four|five|six|seven|eight|half|quarter|double|triple|ek|do|teen|char|paanch|aadha|aadhi|dedh|dhai|thoda|thodi|kam|jyada|zyada|extra|more|big|large|small|bada|chota|chhoti|badi|full)\b))/i;
+
+const DEFAULT_UNIT_GRAMS = Object.freeze({
+  pieces: 40,
+  slice: 35,
+  katori: 150,
+  cup: 150,
+  glass: 200,
+  tablespoon: 15,
+  serving: 150,
+});
+
+function hasExplicitMealInTranscript(transcript) {
+  if (typeof transcript !== 'string' || !transcript.trim()) return false;
+  return EXPLICIT_MEAL_RE.test(transcript);
+}
+
+function getSearchTermsForDish(itemName, dishCatalog) {
+  const lower = String(itemName || '').toLowerCase().trim();
+  const terms = new Set();
+  if (lower) {
+    terms.add(lower);
+    const words = lower.split(/\s+/).filter((w) => w.length >= 3);
+    for (const w of words) terms.add(w);
+  }
+  const spec = dishCatalog?.findExact?.(itemName) ?? findDishSpec(itemName);
+  if (spec) {
+    if (spec.dish) terms.add(spec.dish.toLowerCase());
+    if (Array.isArray(spec.otherNames)) {
+      for (const alias of spec.otherNames) {
+        const a = String(alias || '').toLowerCase().trim();
+        if (a.length >= 2) terms.add(a);
+      }
+    }
+  }
+  return [...terms].sort((a, b) => b.length - a.length);
+}
+
+function clauseMentionsTerm(clause, term) {
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(clause);
+}
+
+function hasExplicitAmountForItem(itemName, transcript, dishCatalog) {
+  if (typeof transcript !== 'string' || !transcript.trim()) return null;
+  const clauses = transcript
+    .split(CLAUSE_SPLIT_RE)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  const terms = getSearchTermsForDish(itemName, dishCatalog);
+  if (terms.length === 0) return null;
+
+  for (const clause of clauses) {
+    const matchedTerm = terms.find((term) => clauseMentionsTerm(clause, term));
+    if (!matchedTerm) continue;
+
+    // If this clause matches a single dish (e.g. "2 roti" or "dal"), check the whole clause
+    // If multiple numbers/words precede the dish in a multi-dish clause (e.g. "2 roti dal"),
+    // look specifically at the window immediately before/after the matched term.
+    const escaped = matchedTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = new RegExp(`(^|[^a-z0-9])(${escaped})(?=$|[^a-z0-9])`, 'i').exec(clause);
+    if (match) {
+      const termStart = match.index + match[1].length;
+      const termEnd = termStart + match[2].length;
+      const beforeText = clause.slice(0, termStart).trim();
+      const afterText = clause.slice(termEnd).trim();
+      const beforeWords = beforeText ? beforeText.split(/\s+/) : [];
+      const afterWords = afterText ? afterText.split(/\s+/) : [];
+
+      // Look at up to 2 words immediately before the dish (handles "2 roti", "1.5 katori dal", "thoda dahi")
+      // Skip unit word if right before dish and check word before it too ("1.5 katori dal").
+      const immediateBefore = beforeWords.slice(-2).join(' ');
+      if (EXPLICIT_AMOUNT_TOKEN_RE.test(immediateBefore)) return true;
+
+      // Also check number immediately after (e.g. "roti 2", "eggs 2")
+      const immediateAfter = afterWords[0] || '';
+      if (/^(?:\d+(?:\.\d+)?|[½¼¾])$/.test(immediateAfter)) return true;
+
+      return false;
+    }
+  }
+  return null;
+}
+
+function normalizeDefaultSingleServing(entry, { transcript, dishCatalog }) {
+  const spec = dishCatalog?.findExact?.(entry.item) ?? findDishSpec(entry.item);
+  const resolvedUnit = spec?.unit || entry.unit || 'katori';
+  const isCountable = resolvedUnit === 'pieces' || resolvedUnit === 'slice';
+
+  const explicitFlag = entry._explicitAmount;
+  const detectedExplicit =
+    explicitFlag === false
+      ? false
+      : explicitFlag === true
+        ? true
+        : hasExplicitAmountForItem(entry.item, transcript, dishCatalog);
+
+  if (detectedExplicit === false) {
+    const unitGrams =
+      spec && Number.isFinite(spec.gramsPerUnit) && spec.gramsPerUnit > 0
+        ? Math.round(spec.gramsPerUnit)
+        : DEFAULT_UNIT_GRAMS[resolvedUnit] ?? 150;
+    entry.unit = resolvedUnit;
+    entry.quantity = 1;
+    entry.count = 1;
+    entry.grams = unitGrams;
+    entry.low = Math.min(unitGrams, Math.max(0, Math.round(unitGrams * 0.85)));
+    entry.high = Math.max(unitGrams, Math.round(unitGrams * 1.15));
+  } else if (entry.unit === undefined && spec?.unit) {
+    entry.unit = spec.unit;
+    if (entry.quantity === undefined) {
+      entry.quantity = isCountable ? entry.count : 1;
+    }
+  } else if (entry.unit && entry.quantity === undefined) {
+    entry.quantity = isCountable ? entry.count : 1;
+  }
+
+  delete entry._explicitAmount;
+  return entry;
+}
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -151,6 +278,9 @@ function validateLogItems(rawItems) {
     if (unit) entry.unit = unit;
     const quantity = cleanNumInRange(raw.quantity, 0.1, 20, 2);
     if (quantity !== null) entry.quantity = quantity;
+    if (typeof raw.explicitAmount === 'boolean') {
+      entry._explicitAmount = raw.explicitAmount;
+    }
 
     valid.push(entry);
     if (valid.length >= MAX_ITEMS) break;
@@ -178,6 +308,20 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
   const tier = TOOL_TIERS[name];
   const argsIn = isPlainObject(rawArgs) ? rawArgs : {};
   const dishCatalog = options.dishCatalog ?? getDefaultDishCatalog();
+  const transcript = typeof options.transcript === 'string' ? options.transcript : '';
+  const activeMealType =
+    typeof options.activeMealType === 'string' && MEAL_TYPE_SET.has(options.activeMealType.trim().toLowerCase())
+      ? options.activeMealType.trim().toLowerCase()
+      : null;
+  const mealExplicitInText = hasExplicitMealInTranscript(transcript);
+
+  function resolveMealTypeArg(rawMealType) {
+    const cleaned = cleanEnum(rawMealType, MEAL_TYPE_SET);
+    if (activeMealType && !mealExplicitInText) {
+      return activeMealType;
+    }
+    return cleaned ?? activeMealType;
+  }
 
   switch (name) {
     // --- do ---
@@ -185,17 +329,29 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       const validItems = validateLogItems(argsIn.items);
       if (!validItems) return null;
 
+      // Enforce default 1 normal serving for unquantified items (e.g. "2 roti and dal" -> 1 katori dal)
+      const normalizedItems = validItems.map((entry) =>
+        normalizeDefaultSingleServing({ ...entry }, { transcript, dishCatalog })
+      );
+
       // Resolve nutrition deterministically using calculateMealNutrition + dishCatalog
-      const nutrition = calculateMealNutrition(validItems, [], { dishCatalog });
+      const nutrition = calculateMealNutrition(normalizedItems, [], { dishCatalog });
+      const enrichedItems = nutrition.items.map((item, idx) => {
+        const src = normalizedItems[idx];
+        const out = { ...item };
+        if (src?.unit) out.unit = src.unit;
+        if (typeof src?.quantity === 'number') out.quantity = src.quantity;
+        return out;
+      });
       const args = {};
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
-      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      assignIfPresent(args, 'mealType', resolveMealTypeArg(argsIn.mealType));
       return {
         type: name,
         tier,
         args,
         nutrition: {
-          items: nutrition.items,
+          items: enrichedItems,
           totals: nutrition.totals,
         },
       };
@@ -204,7 +360,7 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     case 'log_planned_meal': {
       const args = {};
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
-      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      assignIfPresent(args, 'mealType', resolveMealTypeArg(argsIn.mealType));
       return { type: name, tier, args };
     }
 
@@ -213,7 +369,7 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       if (!favName) return null;
       const args = { name: favName };
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
-      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      assignIfPresent(args, 'mealType', resolveMealTypeArg(argsIn.mealType));
       return { type: name, tier, args };
     }
 
@@ -292,7 +448,7 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     }
 
     case 'open_page': {
-      const page = cleanEnum(argsIn.page, SAFE_PAGE_SET);
+      const page = resolveCanonicalPage(argsIn.page);
       if (!page) return null;
       return { type: name, tier, args: { page } };
     }
@@ -311,11 +467,12 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     case 'add_dish_to_plan': {
       const dish = cleanStr(argsIn.dish);
       if (!dish) return null;
+      const spec = dishCatalog?.findExact?.(dish) ?? findDishSpec(dish);
       const args = { dish };
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
-      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
-      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.25, 10, 2));
-      assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET));
+      assignIfPresent(args, 'mealType', resolveMealTypeArg(argsIn.mealType));
+      args.quantity = cleanNumInRange(argsIn.quantity, 0.25, 10, 2) ?? 1;
+      args.unit = cleanEnum(argsIn.unit, UNIT_SET) ?? spec?.unit ?? 'katori';
       return { type: name, tier, args };
     }
 
@@ -386,7 +543,7 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     case 'delete_meal': {
       const args = {};
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
-      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      assignIfPresent(args, 'mealType', resolveMealTypeArg(argsIn.mealType));
       assignIfPresent(args, 'item', cleanStr(argsIn.item));
       return { type: name, tier: 'delete', args };
     }
@@ -484,24 +641,13 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     }
 
     case 'cant_do': {
-      const message = cleanStr(argsIn.message, 220);
-      if (!message) return null;
-      const nearestLabel = cleanStr(argsIn.nearestLabel, 80);
-      const rawNearestType = cleanStr(argsIn.nearestActionType, 64);
-      const nearestActionType =
-        rawNearestType && Object.hasOwn(TOOL_TIERS, rawNearestType) && rawNearestType !== 'cant_do'
-          ? rawNearestType
-          : null;
+      // ALWAYS use our own hardcoded plain-English templates — never Gemini-generated free text, never "sorry".
+      const rawHint = `${cleanStr(argsIn.message, 220) || ''} ${transcript}`.trim();
+      const hardcoded = getHardcodedCantDo(argsIn.category, rawHint);
       return {
         type: name,
         tier: 'meta',
-        cantDo: {
-          message,
-          nearest:
-            nearestLabel && nearestActionType
-              ? { label: nearestLabel, actionType: nearestActionType }
-              : null,
-        },
+        cantDo: hardcoded,
       };
     }
 
@@ -526,6 +672,7 @@ export function buildCommandResponse({
   functionCalls = [],
   transcript = '',
   dishCatalog = getDefaultDishCatalog(),
+  activeMealType = null,
 } = {}) {
   const safeTranscript =
     typeof transcript === 'string'
@@ -539,7 +686,11 @@ export function buildCommandResponse({
   if (Array.isArray(functionCalls)) {
     for (const call of functionCalls) {
       if (!call || typeof call !== 'object') continue;
-      const validated = validateSingleToolCall(call.name, call.args, { dishCatalog });
+      const validated = validateSingleToolCall(call.name, call.args, {
+        dishCatalog,
+        transcript: safeTranscript,
+        activeMealType,
+      });
       if (!validated) continue;
 
       if (validated.tier === 'meta') {

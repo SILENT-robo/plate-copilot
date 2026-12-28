@@ -1,3 +1,5 @@
+import { formatNumberUnit } from "../lib/dishFormat.js";
+
 /**
  * Client-side privacy guard for the command bar.
  * 1. Intercepts allergies (English + Hinglish) and body details (weight, height, age)
@@ -187,7 +189,7 @@ function detectWeightAction(text) {
       type: "set_weight",
       value: kg,
       unit: "kg",
-      label: `${kg} kg`,
+      label: formatNumberUnit(kg, "kg"),
       outOfRange
     };
   }
@@ -212,7 +214,7 @@ function detectHeightAction(text) {
       type: "set_height",
       value: cm,
       unit: "cm",
-      label: `${cm} cm`,
+      label: formatNumberUnit(cm, "cm"),
       outOfRange: cm < HEIGHT_MIN_CM || cm > HEIGHT_MAX_CM
     };
   }
@@ -234,7 +236,7 @@ function detectHeightAction(text) {
       type: "set_height",
       value: cm,
       unit: "cm",
-      label: `${cm} cm`,
+      label: formatNumberUnit(cm, "cm"),
       outOfRange: cm < HEIGHT_MIN_CM || cm > HEIGHT_MAX_CM
     };
   }
@@ -252,7 +254,7 @@ function detectHeightAction(text) {
       type: "set_height",
       value: cm,
       unit: "cm",
-      label: `${cm} cm`,
+      label: formatNumberUnit(cm, "cm"),
       outOfRange: cm < HEIGHT_MIN_CM || cm > HEIGHT_MAX_CM
     };
   }
@@ -435,7 +437,7 @@ export function buildCommandContext(appState = {}, targets = null, now = new Dat
   const time = cleanSingleLine(typeof state.time === "string" ? state.time : fallbackTime, MAX_TIME_LEN);
 
   // Strictly allowlisted return object — zero extra keys
-  return {
+  const contextOut = {
     menuDishes,
     favourites,
     todayMeals,
@@ -443,6 +445,15 @@ export function buildCommandContext(appState = {}, targets = null, now = new Dat
     day,
     time
   };
+
+  if (typeof state.activeMealType === "string") {
+    const normalizedActiveMeal = state.activeMealType.trim().toLowerCase();
+    if (VALID_MEAL_TYPES.has(normalizedActiveMeal)) {
+      contextOut.activeMealType = normalizedActiveMeal;
+    }
+  }
+
+  return contextOut;
 }
 
 function computeMealMacroSum(items, field) {

@@ -3,6 +3,7 @@
  */
 
 import { cleanDishName } from './dishes.js';
+import { KATORI_GRAMS } from '../../data/dishesTable.js';
 import { AppError } from './errors.js';
 
 export const MAX_ITEMS = 30;
@@ -47,6 +48,136 @@ export const ALLOWED_PLAN_UNITS = new Set([
 const VALID_CONFIDENCES = new Set(['high', 'medium', 'low']);
 const VALID_MENU_DAY_SET = new Set(VALID_MENU_DAYS);
 const MEAL_TYPE_SET = new Set(MEAL_TYPES);
+
+const NON_KATORI_WRAPPER_RE =
+  /\b(pakor[ae]|pakod[ae]|parath?a|parotta|roll|wrap|sandwich|burger|cutlet|tikki|kachori|samosa|vada|wada|bhalla|naan|kulcha|dosa|idli|uttapam|uthappam|chilla|cheela|pattice|patties|momo|momos|puff|toast|slice|bread|roti|chapati|phulka|puri|poori|bhakri|thepla|biscuit|cookie|papad|papadum)\b/i;
+
+const KATORI_FORCE_RE =
+  /\b(kadhi|curry|gravy|sab[zj]i|bhaji|dal|daal|dhal|sambh?ar|rasam|rajma|rajmah|chole|chhole|curd|dahi|raita|rice|chawal|pulao|pulav|biryani|khichdi|masala|makhani|korma|kurma|bhurji|do\s+pyaza|kofta|palak|saag|matar|mutter|chana|lobia|yogh?urt|paneer\s+butter|kadai\s+paneer|shahi\s+paneer|chilli\s+paneer|chili\s+paneer|plain\s+paneer|mix(?:ed)?\s+veg|baingan|bhindi|gobh?i|dum\s+aloo|aloo\s+jeera|lauki|turai|tori|tinda|karela|kootu|gatte|mushroom|soya)\b/i;
+
+const DEVANAGARI_KATORI_RE =
+  /(दाल|पनीर|चावल|दही|रायता|सब्जी|सब्ज़ी|राजमा|छोले|कढ़ी|सांभर|सांबर|रसम|खिचड़ी|खिचडी|पुलाव|बिरयानी|करी|ग्रेवी|मटर|पालक|चना)/;
+
+const DEVANAGARI_NON_KATORI_RE =
+  /(टिक्का|पराठा|पकोड़ा|पकौड़ा|पकौड़े|पकोड़े|रोटी|नान|कुलचा|समोसा|कचौरी|कचौड़ी|वड़ा|इडली|डोसा|रोल|सैंडविच)/;
+
+const PANEER_TIKKA_DRY_RE = /\bpaneer\s+tikka\b/i;
+const GRAVY_WORD_RE = /\b(curry|gravy|masala|makhani|sab[zj]i)\b/i;
+
+/**
+ * Returns true if the dish is a spoonable dish that MUST always use unit "katori"
+ * in photo results (never "pieces"): curry, dal, sabzi, curd, raita, sambar, kadhi,
+ * rasam, rajma, chole, gravy, paneer dish (non-pakora/paratha/tikka), or
+ * rice/pulao/biryani/khichdi.
+ * @param {unknown} name
+ * @returns {boolean}
+ */
+export function isKatoriDishName(name) {
+  const clean = cleanDishName(name);
+  if (!clean) {
+    return false;
+  }
+  if (/\bkadhi\b/i.test(clean) || /कढ़ी/.test(clean)) {
+    return true;
+  }
+  if (DEVANAGARI_NON_KATORI_RE.test(clean)) {
+    return false;
+  }
+  if (DEVANAGARI_KATORI_RE.test(clean)) {
+    return true;
+  }
+  if (PANEER_TIKKA_DRY_RE.test(clean) && !GRAVY_WORD_RE.test(clean)) {
+    return false;
+  }
+  if (NON_KATORI_WRAPPER_RE.test(clean)) {
+    return false;
+  }
+  if (KATORI_FORCE_RE.test(clean)) {
+    return true;
+  }
+  if (/\bpaneer\b/i.test(clean)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Normalizes a photo item's unit. Spoonable dishes always return "katori" (never "pieces").
+ * @param {unknown} itemName
+ * @param {unknown} [rawUnit]
+ * @returns {string | null}
+ */
+export function normalizePhotoUnit(itemName, rawUnit = null) {
+  if (isKatoriDishName(itemName)) {
+    return 'katori';
+  }
+  if (typeof rawUnit === 'string') {
+    const trimmed = rawUnit.trim().toLowerCase();
+    if (trimmed) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Formats a positive numeric value rounded to the nearest quarter using Unicode ¼, ½, ¾.
+ * @param {number} value
+ * @returns {string}
+ */
+export function formatQuarterFraction(value) {
+  if (!Number.isFinite(value) || value <= 0) {
+    return '0';
+  }
+  const snapped = Math.round(value * 4) / 4;
+  if (snapped <= 0) {
+    return '0';
+  }
+  const whole = Math.floor(snapped + 1e-9);
+  const rem = Math.round((snapped - whole) * 4);
+  if (rem === 0) {
+    return String(whole);
+  }
+  const frac = rem === 1 ? '¼' : rem === 2 ? '½' : '¾';
+  return whole > 0 ? `${whole}${frac}` : frac;
+}
+
+/**
+ * Generates a "Likely …" range string for a photo item using non-breaking spaces
+ * between numbers and units. Spoonable dishes always use "katori".
+ * @param {{ item?: string, dish?: string, name?: string, unit?: string, low?: number, high?: number }} item
+ * @returns {string}
+ */
+export function formatPhotoLikelyRange(item) {
+  if (!isPlainObject(item)) {
+    return '';
+  }
+  const name = item.item ?? item.dish ?? item.name ?? '';
+  const low = item.low;
+  const high = item.high;
+  if (!isFiniteNumber(low) || !isFiniteNumber(high) || high <= 0) {
+    return '';
+  }
+
+  const unit = normalizePhotoUnit(name, item.unit);
+  if (unit === 'katori') {
+    const lowUnits = Math.max(0, low / KATORI_GRAMS);
+    const highUnits = Math.max(lowUnits, high / KATORI_GRAMS);
+    const lowText = formatQuarterFraction(lowUnits);
+    const highText = formatQuarterFraction(highUnits);
+    if (lowText === highText) {
+      return `About ${lowText}\u00A0katori`;
+    }
+    return `Likely ${lowText} to ${highText}\u00A0katori`;
+  }
+
+  const lowR = Math.round(Math.max(0, low));
+  const highR = Math.round(Math.max(lowR, high));
+  if (lowR === highR) {
+    return `About ${lowR}\u00A0g`;
+  }
+  return `Likely ${lowR} to ${highR}\u00A0g`;
+}
 
 function unreadableError(message = 'Could not read the food estimate clearly. Please try again.') {
   return new AppError('UNREADABLE_REPLY', 502, message);
@@ -191,7 +322,7 @@ export function validateFindOutput(parsed) {
     }
     const entry = {
       item,
-      count: raw.count,
+      count: isKatoriDishName(item) ? 1 : raw.count,
       confidence,
     };
     if (
@@ -292,7 +423,7 @@ export function validatePortionOutput(parsed) {
 
     valid.push({
       item,
-      count: raw.count,
+      count: isKatoriDishName(item) ? 1 : raw.count,
       grams: raw.grams,
       low: raw.low,
       high: raw.high,

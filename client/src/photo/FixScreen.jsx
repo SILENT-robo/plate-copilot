@@ -1,19 +1,7 @@
-import React, { useEffect, useState } from "react";
-import {
-  formatNumber,
-  formatNutritionSource,
-  stepItemPortion
-} from "../lib/nutrition.js";
-import {
-  CUP_GRAMS,
-  GLASS_GRAMS,
-  KATORI_GRAMS,
-  TBSP_GRAMS,
-  classifyPortionType,
-  formatFractionNumber,
-  formatStoryPortion,
-  getPortionStepGrams
-} from "../lib/portions.js";
+import React, { useEffect, useRef, useState } from "react";
+import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
+import { formatNumber, formatNutritionSource } from "../lib/nutrition.js";
+import { getPortionStepGrams } from "../lib/portions.js";
 import {
   Button,
   ButtonRow,
@@ -21,72 +9,24 @@ import {
   ScreenFrame,
   TopBar
 } from "../ui/index.js";
-import { formatMealTypeLabel } from "./labelBoxes.js";
+import {
+  formatMealTypeLabel,
+  formatPhotoLikelyRangeText,
+  formatPhotoPortion,
+  normalizePhotoItemForDisplay,
+  stepPhotoItemPortion
+} from "./labelBoxes.js";
 import "./photo.css";
 
-function formatLikelyRangeText(item) {
-  const sourceLabel = formatNutritionSource(item?.nutritionSource);
-  const low = item?.low;
-  const high = item?.high;
-
-  if (
-    typeof low !== "number" ||
-    typeof high !== "number" ||
-    !Number.isFinite(low) ||
-    !Number.isFinite(high) ||
-    high <= 0
-  ) {
-    return `${sourceLabel}.`;
-  }
-
-  const type = classifyPortionType(item);
-  if (type === "grams" || type === "custom") {
-    const lowR = Math.round(Math.max(0, low));
-    const highR = Math.round(Math.max(lowR, high));
-    if (lowR === highR) return `About ${lowR} g. ${sourceLabel}.`;
-    return `Likely ${lowR} to ${highR} g. ${sourceLabel}.`;
-  }
-
-  const unitGrams =
-    type === "katori"
-      ? KATORI_GRAMS
-      : type === "cup"
-        ? CUP_GRAMS
-        : type === "glass"
-          ? GLASS_GRAMS
-          : type === "tbsp"
-            ? TBSP_GRAMS
-            : getPortionStepGrams(item) || 40;
-
-  const lowUnits = Math.max(0, low / unitGrams);
-  const highUnits = Math.max(lowUnits, high / unitGrams);
-  const lowText = formatFractionNumber(lowUnits);
-  const highText = formatFractionNumber(highUnits);
-
-  let unitWord = "katori";
-  if (type === "countable") {
-    unitWord = highUnits <= 1 ? "piece" : "pieces";
-  } else if (type === "cup") {
-    unitWord = highUnits <= 1 ? "cup" : "cups";
-  } else if (type === "glass") {
-    unitWord = highUnits <= 1 ? "glass" : "glasses";
-  } else if (type === "tbsp") {
-    unitWord = "tbsp";
-  }
-
-  if (lowText === highText) {
-    return `About ${lowText} ${unitWord}. ${sourceLabel}.`;
-  }
-  return `Likely ${lowText} to ${highText} ${unitWord}. ${sourceLabel}.`;
-}
+const DEVANAGARI_RE = /[\u0900-\u097F]/;
 
 function formatKcalProteinReadout(item) {
   const parts = [];
   if (typeof item?.kcal === "number" && Number.isFinite(item.kcal)) {
-    parts.push(`${formatNumber(item.kcal)} kcal`);
+    parts.push(formatNumberUnit(formatNumber(item.kcal), "kcal"));
   }
   if (typeof item?.protein === "number" && Number.isFinite(item.protein)) {
-    parts.push(`${Math.round(item.protein)} g`);
+    parts.push(formatNumberUnit(Math.round(item.protein), "g"));
   }
   return parts.join(", ");
 }
@@ -117,9 +57,14 @@ export function FixScreen({
   onOpenAskForFix
 }) {
   const items = Array.isArray(loggedMeal?.items) ? loggedMeal.items : [];
+  const headingRef = useRef(null);
   const [selectedIndex, setSelectedIndex] = useState(() =>
     pickInitialIndex(items, initialSelectedIndex)
   );
+
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, [loggedMeal?.id]);
 
   useEffect(() => {
     setSelectedIndex((prev) => {
@@ -152,7 +97,7 @@ export function FixScreen({
   const handleStep = (index, direction) => {
     const current = items[index];
     if (!current) return;
-    const updatedItem = stepItemPortion(current, direction);
+    const updatedItem = stepPhotoItemPortion(current, direction);
     const nextItems = items.map((entry, i) => (i === index ? updatedItem : entry));
     onUpdateMeal?.(loggedMeal?.id, nextItems);
   };
@@ -173,14 +118,21 @@ export function FixScreen({
     items[selectedIndex]?.item ||
     items[0]?.item ||
     "mixed veg";
-  const hintDishLower = String(hintDishRaw).trim().toLowerCase() || "mixed veg";
-  const hintText = `Wrong food? Say it: “that’s not ${hintDishLower}, it’s baingan”.`;
+  const hintDishFormatted = formatDishName(hintDishRaw) || "Mixed veg";
+  const hintDishText = DEVANAGARI_RE.test(hintDishFormatted)
+    ? hintDishFormatted
+    : hintDishFormatted.toLowerCase();
+  const hintText = `Wrong food? Say it: “that’s not ${hintDishText}, it’s baingan”.`;
 
   return (
     <ScreenFrame>
       <TopBar
         onBack={onBack}
-        title={mealLabel}
+        title={
+          <h1 ref={headingRef} tabIndex={-1} className="pc-photo-fix-title">
+            {mealLabel}
+          </h1>
+        }
         right={
           onUndo ? (
             <Button variant="text" onClick={onUndo}>
@@ -193,19 +145,26 @@ export function FixScreen({
       <div className="pc-photo-fix-body">
         <div className="pc-photo-fix-list">
           {items.map((item, idx) => {
-            const displayName = item.item || item.dish || item.name || "Item";
-            const portionLabel = formatStoryPortion(item);
+            const normalizedItem = normalizePhotoItemForDisplay(item);
+            const displayName =
+              formatDishName(normalizedItem.item || normalizedItem.dish || normalizedItem.name || "Item") ||
+              "Item";
+            const portionLabel = formatPhotoPortion(normalizedItem);
             const isExpanded = idx === selectedIndex;
 
             if (isExpanded) {
               const canStep =
-                typeof item.grams === "number" && getPortionStepGrams(item) > 0;
-              const readout = formatKcalProteinReadout(item);
-              const rangeNote = formatLikelyRangeText(item);
+                typeof normalizedItem.grams === "number" &&
+                getPortionStepGrams(normalizedItem) > 0;
+              const readout = formatKcalProteinReadout(normalizedItem);
+              const rangeNote = formatPhotoLikelyRangeText(
+                normalizedItem,
+                formatNutritionSource(normalizedItem?.nutritionSource)
+              );
 
               return (
                 <div
-                  key={item.id || `${displayName}-${idx}`}
+                  key={normalizedItem.id || `${displayName}-${idx}`}
                   className="pc-photo-fix-card"
                 >
                   <div className="pc-photo-fix-card-head">
@@ -220,7 +179,7 @@ export function FixScreen({
                       type="button"
                       className="pc-photo-fix-step-btn"
                       aria-label="Less"
-                      disabled={!canStep || item.grams <= 0}
+                      disabled={!canStep || normalizedItem.grams <= 0}
                       onClick={() => handleStep(idx, -1)}
                     >
                       −
@@ -253,7 +212,7 @@ export function FixScreen({
 
             return (
               <button
-                key={item.id || `${displayName}-${idx}`}
+                key={normalizedItem.id || `${displayName}-${idx}`}
                 type="button"
                 className="pc-photo-fix-row"
                 onClick={() => setSelectedIndex(idx)}
@@ -269,7 +228,7 @@ export function FixScreen({
           type="button"
           className="pc-photo-fix-hint"
           onClick={() =>
-            onOpenAskForFix?.(`that's not ${hintDishLower}, it's `)
+            onOpenAskForFix?.(`that's not ${hintDishText}, it's `)
           }
         >
           {hintText}

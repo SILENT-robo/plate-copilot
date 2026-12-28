@@ -4,7 +4,11 @@ import { ThinkingLevel } from '@google/genai';
 import { createApp } from '../src/app.js';
 import {
   buildCommandSystemInstruction,
+  CANONICAL_PAGE_IDS,
+  CANT_DO_CATEGORY_ENUM,
+  CANT_DO_TEMPLATES,
   FUNCTION_DECLARATIONS,
+  resolveCanonicalPage,
   sanitizeCommandContext,
   TOOL_TIERS,
 } from '../src/commandTools.js';
@@ -584,4 +588,256 @@ test('POST /api/command retries once on transient 503 and returns 504 TIMEOUT cl
   assert.equal(toRes.status, 504);
   assert.equal(attempts, 2);
   assert.equal((await toRes.json()).error.code, 'TIMEOUT');
+});
+
+test('Round 2 (0.5): unquantified food defaults to 1 normal serving ("2 roti and dal" -> 2 chapati + 1 katori dal)', () => {
+  const res = buildCommandResponse({
+    transcript: '2 roti and dal',
+    functionCalls: [
+      {
+        name: 'log_meal',
+        args: {
+          day: 'today',
+          items: [
+            {
+              item: 'Chapati',
+              count: 2,
+              grams: 80,
+              low: 70,
+              high: 90,
+              kcalPer100g: 300,
+              proteinPer100g: 10,
+              carbsPer100g: 53.3,
+              fatPer100g: 4.4,
+              confidence: 'high',
+            },
+            {
+              item: 'Yellow Dal',
+              count: 1,
+              unit: 'katori',
+              quantity: 1.5, // Gemini mistakenly guessed 1.5 katori!
+              grams: 225,
+              low: 180,
+              high: 270,
+              kcalPer100g: 110,
+              proteinPer100g: 6,
+              carbsPer100g: 15,
+              fatPer100g: 3,
+              confidence: 'medium',
+            },
+          ],
+        },
+      },
+    ],
+  });
+
+  const items = res.actions[0].nutrition.items;
+  assert.equal(items.length, 2);
+  assert.equal(items[0].item, 'Chapati');
+  assert.equal(items[0].count, 2);
+  assert.equal(items[0].grams, 80);
+  // Dal MUST be clamped to exactly 1 katori (150 g), NEVER 1.5 katori!
+  assert.equal(items[1].item, 'Yellow Dal');
+  assert.equal(items[1].unit, 'katori');
+  assert.equal(items[1].quantity, 1);
+  assert.equal(items[1].grams, 150);
+
+  // Explicit 1.5 katori dal MUST be preserved!
+  const explicit = buildCommandResponse({
+    transcript: '2 roti and 1.5 katori dal',
+    functionCalls: [
+      {
+        name: 'log_meal',
+        args: {
+          items: [
+            {
+              item: 'Yellow Dal',
+              count: 1,
+              unit: 'katori',
+              quantity: 1.5,
+              grams: 225,
+              low: 180,
+              high: 270,
+              kcalPer100g: 110,
+              proteinPer100g: 6,
+              carbsPer100g: 15,
+              fatPer100g: 3,
+              confidence: 'high',
+            },
+          ],
+        },
+      },
+    ],
+  });
+  assert.equal(explicit.actions[0].nutrition.items[0].quantity, 1.5);
+  assert.equal(explicit.actions[0].nutrition.items[0].grams, 225);
+
+  const sys = buildCommandSystemInstruction();
+  assert.ok(sys.includes('explicitAmount'));
+  assert.ok(sys.includes('activeMealType'));
+});
+
+test('Round 2 (0.6): activeMealType is allowlisted with zero PII and used when no meal is named', async (t) => {
+  const clean = sanitizeCommandContext({
+    day: '2026-12-28',
+    activeMealType: 'SNACKS',
+    weightKg: 70,
+    allergies: ['peanut'],
+  });
+  assert.equal(clean.activeMealType, 'snacks');
+  assert.equal('weightKg' in clean, false);
+  assert.equal('allergies' in clean, false);
+
+  const droppedInvalid = sanitizeCommandContext({ activeMealType: 'brunch' });
+  assert.equal('activeMealType' in droppedInvalid, false);
+
+  const fakeAiClient = {
+    models: {
+      async generateContent() {
+        return {
+          functionCalls: [
+            {
+              name: 'log_meal',
+              args: {
+                mealType: 'dinner', // Gemini guessed wall-clock dinner!
+                items: [
+                  {
+                    item: 'Chapati',
+                    count: 2,
+                    grams: 80,
+                    low: 70,
+                    high: 90,
+                    kcalPer100g: 300,
+                    proteinPer100g: 10,
+                    carbsPer100g: 53,
+                    fatPer100g: 4,
+                    confidence: 'high',
+                  },
+                  {
+                    item: 'Yellow Dal',
+                    count: 1,
+                    quantity: 1.5,
+                    unit: 'katori',
+                    grams: 225,
+                    low: 180,
+                    high: 270,
+                    kcalPer100g: 110,
+                    proteinPer100g: 6,
+                    carbsPer100g: 15,
+                    fatPer100g: 3,
+                    confidence: 'high',
+                  },
+                ],
+              },
+            },
+          ],
+        };
+      },
+    },
+  };
+
+  const baseUrl = await startTestServer(t, {
+    config: loadConfig({ GEMINI_API_KEY: 'test-key' }),
+    aiClient: fakeAiClient,
+  });
+
+  const res = await fetch(`${baseUrl}/api/command`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      text: '2 roti and dal',
+      context: { activeMealType: 'lunch', age: 21, email: 'x@y.com' },
+    }),
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  // Must use activeMealType ('lunch'), NOT Gemini's wall-clock guess ('dinner')
+  assert.equal(body.actions[0].args.mealType, 'lunch');
+  assert.equal(body.mealType, 'lunch');
+  // And dal must be 1 katori (150 g), NOT 1.5 katori (225 g)
+  assert.equal(body.actions[0].nutrition.items[1].grams, 150);
+  assert.equal(body.actions[0].nutrition.items[1].quantity, 1);
+
+  // Explicit meal name in text wins over activeMealType
+  const explicitMealRes = await fetch(`${baseUrl}/api/command`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      text: '2 roti for dinner',
+      context: { activeMealType: 'lunch' },
+    }),
+  });
+  assert.equal((await explicitMealRes.json()).actions[0].args.mealType, 'dinner');
+});
+
+test('Round 2 (0.10): cant_do always uses hardcoded plain-English templates without "sorry"', () => {
+  const order = buildCommandResponse({
+    transcript: 'order me a pizza',
+    functionCalls: [
+      {
+        name: 'cant_do',
+        args: {
+          category: 'order_food',
+          message: 'I am so sorry! As an AI I cannot order pizza from Swiggy.',
+        },
+      },
+    ],
+  });
+  assert.equal(order.cantDo.category, 'order_food');
+  assert.equal(order.cantDo.heading, 'I can\u2019t order food.');
+  assert.equal(order.cantDo.message.toLowerCase().includes('sorry'), false);
+  assert.equal(order.cantDo.message.toLowerCase().includes('swiggy'), false);
+  assert.equal(order.cantDo.nearest.page, 'canteen');
+
+  // Even without category, infers from message/transcript and replaces text
+  const med = buildCommandResponse({
+    transcript: 'diagnose my stomach pain',
+    functionCalls: [
+      { name: 'cant_do', args: { message: 'Sorry, I cannot give medical diagnoses.' } },
+    ],
+  });
+  assert.equal(med.cantDo.category, 'medical_advice');
+  assert.equal(med.cantDo.heading, 'I can\u2019t diagnose medical conditions.');
+
+  const wipe = buildCommandResponse({
+    transcript: 'delete all my data',
+    functionCalls: [{ name: 'cant_do', args: { category: 'delete_all_data' } }],
+  });
+  assert.equal(wipe.cantDo.heading, 'I can\u2019t delete all your data from the bar.');
+  assert.equal(wipe.cantDo.nearest.page, 'wipe');
+
+  for (const cat of CANT_DO_CATEGORY_ENUM) {
+    const tpl = CANT_DO_TEMPLATES[cat];
+    assert.ok(tpl, `Missing template for ${cat}`);
+    assert.equal(tpl.heading.toLowerCase().includes('sorry'), false);
+    assert.equal(tpl.message.toLowerCase().includes('sorry'), false);
+    assert.ok(tpl.nearest?.page && tpl.nearest?.label);
+  }
+});
+
+test('Round 2 (Point 4): open_page supports ALL 23 canonical page IDs and aliases while blocking sensitive-only tokens', () => {
+  const dishCatalog = getDefaultDishCatalog();
+  const expectedPages = [
+    'home', 'tray', 'week', 'day', 'report', 'numbers', 'more',
+    'menu', 'menu-upload', 'you', 'allergies', 'favourites', 'canteen',
+    'weight', 'sources', 'account', 'wipe', 'gym', 'machine', 'hevy',
+    'workouts', 'camera', 'ask',
+  ];
+  assert.deepEqual([...CANONICAL_PAGE_IDS].sort(), [...expectedPages].sort());
+
+  for (const page of expectedPages) {
+    const res = validateSingleToolCall('open_page', { page }, { dishCatalog });
+    assert.ok(res, `open_page must accept "${page}"`);
+    assert.equal(res.args.page, page);
+  }
+
+  assert.equal(resolveCanonicalPage('report_card'), 'report');
+  assert.equal(resolveCanonicalPage('progress'), 'numbers');
+  assert.equal(resolveCanonicalPage('settings'), 'more');
+  assert.equal(resolveCanonicalPage('this_week'), 'week');
+  assert.equal(resolveCanonicalPage('today'), 'home');
+  assert.equal(resolveCanonicalPage('mess_menu'), 'menu');
+  assert.equal(resolveCanonicalPage('delete_all_data'), null);
+  assert.equal(resolveCanonicalPage('clear_menu'), null);
+  assert.equal(resolveCanonicalPage('hevy_key'), null);
 });

@@ -337,6 +337,24 @@
   text-decoration: line-through;
 }
 
+.pc-agent-change-old {
+  font-size: 23px;
+  font-weight: 500;
+  letter-spacing: -0.4px;
+  color: var(--muted, #5A655F);
+}
+
+.pc-agent-swap-arrow {
+  font-size: 21px;
+  font-weight: 600;
+  color: var(--muted, #5A655F);
+}
+
+.pc-agent-choice-row--both {
+  color: var(--danger, #A92A1E);
+  font-weight: 700;
+}
+
 .pc-agent-swap-new {
   font-size: 23px;
   font-weight: 700;

@@ -18,10 +18,17 @@ export function CameraScreen({ onSelectFile, onCancel, errorMessage }) {
   const streamRef = useRef(null);
   const cameraInputRef = useRef(null);
   const galleryInputRef = useRef(null);
+  const fallbackHeadingRef = useRef(null);
   const isMountedRef = useRef(true);
 
   const [streamStatus, setStreamStatus] = useState("starting"); // "starting" | "live" | "fallback"
   const [capturing, setCapturing] = useState(false);
+
+  useEffect(() => {
+    if (streamStatus === "fallback") {
+      fallbackHeadingRef.current?.focus();
+    }
+  }, [streamStatus]);
 
   const releaseStream = useCallback(() => {
     const active = streamRef.current;
@@ -174,17 +181,16 @@ export function CameraScreen({ onSelectFile, onCancel, errorMessage }) {
 
         {streamStatus === "fallback" && (
           <div className="pc-camera-fallback">
-            <h1 className="pc-camera-fallback-title">Take a photo of your plate</h1>
-            <p className="pc-camera-fallback-copy">
-              Live camera preview isn&apos;t available here. Open your phone camera or pick from Gallery.
-            </p>
-            <button
-              type="button"
-              className="pc-camera-fallback-btn"
-              onClick={() => cameraInputRef.current?.click()}
+            <h1
+              ref={fallbackHeadingRef}
+              tabIndex={-1}
+              className="pc-camera-fallback-title"
             >
-              Open camera
-            </button>
+              Take a photo of your plate
+            </h1>
+            <p className="pc-camera-fallback-copy">
+              Live camera preview isn&apos;t available here. Tap the shutter below to open your camera, or pick from Gallery.
+            </p>
           </div>
         )}
 

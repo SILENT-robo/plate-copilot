@@ -468,6 +468,127 @@ button.pc-dish-row:active {
   flex: none;
 }
 
+/* Global visible keyboard focus for storyboard UI */
+.pc-screen :is(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.pc-screen h1[tabindex="-1"]:focus,
+.pc-screen [data-screen-heading][tabindex="-1"]:focus {
+  outline: none;
+}
+
+.pc-screen h1[tabindex="-1"]:focus-visible,
+.pc-screen [data-screen-heading][tabindex="-1"]:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 4px;
+}
+
+/* Prevent line breaks between numbers and units */
+.pc-nowrap {
+  white-space: nowrap;
+}
+
+/* Storyboard list rows (More, Numbers, Gym, MessMenu, etc.) */
+.pc-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.pc-list-row {
+  width: 100%;
+  min-height: 58px;
+  padding: 10px 0;
+  box-sizing: border-box;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  text-decoration: none;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+button.pc-list-row,
+a.pc-list-row {
+  cursor: pointer;
+}
+
+button.pc-list-row:active,
+a.pc-list-row:active {
+  opacity: 0.65;
+}
+
+.pc-list-row-title {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink);
+  min-width: 0;
+}
+
+.pc-list-row-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.pc-list-row-value {
+  flex: none;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Storyboard form inputs (Account, Canteen, Edit dialogs) */
+.pc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pc-input,
+.pc-select,
+.pc-textarea {
+  width: 100%;
+  min-height: 52px;
+  box-sizing: border-box;
+  border: 2px solid var(--line);
+  border-radius: 12px;
+  padding: 0 14px;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 17px;
+  font-weight: 500;
+}
+
+.pc-textarea {
+  min-height: 92px;
+  padding: 12px 14px;
+  resize: vertical;
+}
+
+.pc-input:focus-visible,
+.pc-select:focus-visible,
+.pc-textarea:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+  border-color: var(--ink);
+}
+
 /* Short viewports: compact button / bar padding slightly without breaking min 54px/56px hit areas */
 @media (max-height: 660px) {
   .pc-sentence--lg {

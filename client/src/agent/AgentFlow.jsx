@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { getMealLabel } from "../lib/dayBoundary.js";
 import { formatCleanPortion } from "../lib/commandRouter.js";
+import { formatAllergenDishesLabel, formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import { formatNumber } from "../lib/nutrition.js";
 import { TrayView } from "../tray/index.js";
 import {
@@ -13,6 +14,9 @@ import {
   ScreenFrame,
   TopBar
 } from "../ui/index.js";
+import { resolveCantDoTemplate } from "./cantDoTemplates.js";
+import { buildProfileChangePreview, buildSwapPreview } from "./changePreview.js";
+import { buildDeletePreview } from "./deletePreview.js";
 import { VOICE_PRIVACY_NOTICE } from "./privacyGuard.js";
 import "./agent.css";
 
@@ -25,7 +29,7 @@ function formatQuote(text) {
 }
 
 function getDisplayDishName(item) {
-  return String(item?.item || item?.dish || item?.name || "").trim();
+  return formatDishName(String(item?.item || item?.dish || item?.name || "").trim());
 }
 
 function getSafePortion(item) {
@@ -67,27 +71,92 @@ function OfflineOrErrorBanner({ isOffline, error, onRetry }) {
   );
 }
 
-function buildChangeCopy(action) {
-  if (!action) return { title: "Apply this change?", oldLabel: "", newLabel: "", copy: "", cta: "Change it" };
+function buildChangeCopy(action, appContext = null, swapOverrides = null) {
+  if (!action) {
+    return {
+      title: "Apply this change?",
+      oldLabel: "",
+      newLabel: "",
+      showArrow: false,
+      copy: "",
+      targetsText: "",
+      cta: "Change it",
+      canConfirm: false,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: null
+    };
+  }
   const args = action.args || {};
   const meta = action.preview || {};
 
   if (action.type === "swap_dish") {
-    const dayLabel = args.day === "tomorrow" ? "tomorrow\u2019s" : args.day === "yesterday" ? "yesterday\u2019s" : "today\u2019s";
-    const mealLabel = args.mealType ? getMealLabel(args.mealType).toLowerCase() : "plan";
-    const deltaText =
-      typeof meta.proteinDeltaG === "number" && meta.proteinDeltaG !== 0
-        ? meta.proteinDeltaG > 0
-          ? `Protein goes up by ${Math.round(meta.proteinDeltaG)} g.`
-          : `Protein goes down by ${Math.abs(Math.round(meta.proteinDeltaG))} g.`
-        : "";
+    const swapPreview = buildSwapPreview({
+      action,
+      plansByDate: appContext?.plansByDate || null,
+      menu: appContext?.menu || null,
+      canteen: appContext?.canteen || null,
+      todayKey: appContext?.todayKey || "",
+      tomorrowKey: appContext?.tomorrowKey || "",
+      diet: appContext?.profile?.diet || appContext?.diet || "nonveg",
+      allergies: appContext?.preferences?.allergies || appContext?.allergies || [],
+      dislikes: appContext?.preferences?.dislikes || appContext?.dislikes || [],
+      overrideFromDish: swapOverrides?.fromDish || null,
+      overrideToDish: swapOverrides?.toDish || null
+    });
+    const resolvedAction =
+      swapPreview.status === "ok"
+        ? {
+            ...action,
+            args: {
+              ...args,
+              fromDish: swapPreview.resolvedFromDish || args.fromDish,
+              toDish: swapPreview.resolvedToDish || args.toDish,
+              mealType: swapPreview.mealType || args.mealType,
+              day: swapPreview.day || args.day
+            }
+          }
+        : action;
     return {
-      title: `Change ${dayLabel} ${mealLabel}?`,
-      oldLabel: meta.oldDish || args.fromDish,
-      newLabel: meta.newDish || args.toDish,
-      copy: meta.copy || deltaText || "One serving of each.",
-      cta: "Change it"
+      title: swapPreview.title,
+      oldLabel: swapPreview.oldLabel,
+      newLabel: swapPreview.newLabel,
+      showArrow: false,
+      copy: swapPreview.copy,
+      proteinDeltaText: swapPreview.proteinDeltaText || "",
+      targetsText: "",
+      cta: swapPreview.cta,
+      canConfirm: swapPreview.canConfirm,
+      trayItems: swapPreview.trayItems || [],
+      suggestedDish: swapPreview.suggestedDish || "",
+      options: swapPreview.options || [],
+      resolvedAction
     };
+  }
+
+  if (action.type === "set_goal" || action.type === "set_diet" || action.type === "set_activity") {
+    const profilePreview = buildProfileChangePreview({
+      action,
+      profile: appContext?.profile || null,
+      currentTargets: appContext?.targets || null
+    });
+    if (profilePreview) {
+      return {
+        title: profilePreview.title,
+        oldLabel: profilePreview.oldLabel,
+        newLabel: profilePreview.newLabel,
+        showArrow: Boolean(profilePreview.oldLabel && profilePreview.newLabel),
+        copy: profilePreview.copy,
+        targetsText: profilePreview.targetsText || "",
+        cta: profilePreview.cta,
+        canConfirm: profilePreview.canConfirm,
+        trayItems: [],
+        suggestedDish: "",
+        options: [],
+        resolvedAction: action
+      };
+    }
   }
 
   if (action.type === "plan_day") {
@@ -98,93 +167,104 @@ function buildChangeCopy(action) {
       title: `Make ${dayLabel} ${slotLabel} ${styleWord ? styleWord.trim() : "updated"}?`,
       oldLabel: meta.oldLabel || "",
       newLabel: meta.newLabel || "",
+      showArrow: false,
       copy: meta.copy || `Plate Copilot will rebuild ${dayLabel} ${slotLabel} inside your limits.`,
-      cta: "Change it"
+      targetsText: "",
+      cta: "Change it",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
     };
   }
 
   if (action.type === "add_dish_to_plan") {
+    const dishName = formatDishName(args.dish);
     return {
-      title: `Add ${args.dish} to your plan?`,
+      title: `Add ${dishName} to your plan?`,
       oldLabel: "",
-      newLabel: args.dish,
+      newLabel: dishName,
+      showArrow: false,
       copy: meta.copy || "Your meal stays inside your daily limits.",
-      cta: "Change it"
+      targetsText: "",
+      cta: "Change it",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
     };
   }
 
   if (action.type === "remove_dish_from_plan") {
+    const dishName = formatDishName(args.dish);
     return {
-      title: `Remove ${args.dish} from your plan?`,
-      oldLabel: args.dish,
+      title: `Remove ${dishName} from your plan?`,
+      oldLabel: dishName,
       newLabel: "",
+      showArrow: false,
       copy: meta.copy || "Your meal totals will update.",
-      cta: "Change it"
-    };
-  }
-
-  if (action.type === "set_goal") {
-    const label = args.goal || args.goalType || (args.kcal ? `${args.kcal} kcal` : args.protein ? `${args.protein} g protein` : "updated");
-    return {
-      title: args.goal || args.goalType ? `Switch goal to ${label}?` : `Update daily target to ${label}?`,
-      oldLabel: meta.oldGoal || "",
-      newLabel: label,
-      copy: meta.copy || "Your daily calories and protein will be worked out again.",
-      cta: "Change it"
-    };
-  }
-
-  if (action.type === "set_diet") {
-    const labels = { veg: "Vegetarian", egg: "Eggetarian", nonveg: "Non-vegetarian" };
-    return {
-      title: `Switch diet to ${labels[args.diet] || args.diet}?`,
-      oldLabel: meta.oldDiet ? labels[meta.oldDiet] || meta.oldDiet : "",
-      newLabel: labels[args.diet] || args.diet,
-      copy: meta.copy || "Future plans will follow this diet.",
-      cta: "Change it"
-    };
-  }
-
-  if (action.type === "set_activity") {
-    const labels = { sitting: "Mostly sitting", walking: "Walk a lot", sport: "Regular sport" };
-    return {
-      title: `Set activity to ${labels[args.activity] || args.activity}?`,
-      oldLabel: "",
-      newLabel: labels[args.activity] || args.activity,
-      copy: meta.copy || "Your daily estimate will update.",
-      cta: "Change it"
+      targetsText: "",
+      cta: "Change it",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
     };
   }
 
   if (action.type === "add_dislike") {
-    const target = args.item || args.dish;
+    const target = formatDishName(args.item || args.dish);
     return {
       title: `Avoid ${target}?`,
       oldLabel: "",
       newLabel: target,
+      showArrow: false,
       copy: "Dishes with this will be left out of your plans.",
-      cta: "Change it"
+      targetsText: "",
+      cta: "Change it",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
     };
   }
 
   if (action.type === "remove_dislike") {
-    const target = args.item || args.dish;
+    const target = formatDishName(args.item || args.dish);
     return {
       title: `Allow ${target} again?`,
       oldLabel: target,
       newLabel: "",
+      showArrow: false,
       copy: "This can show up in your plans again.",
-      cta: "Change it"
+      targetsText: "",
+      cta: "Change it",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
     };
   }
 
   if (action.type === "edit_menu_dish") {
     return {
       title: "Update this menu dish?",
-      oldLabel: args.oldDish || args.fromDish,
-      newLabel: args.newDish || args.toDish,
+      oldLabel: formatDishName(args.oldDish || args.fromDish),
+      newLabel: formatDishName(args.newDish || args.toDish),
+      showArrow: false,
       copy: meta.copy || "Your saved mess menu will use the new name.",
-      cta: "Change it"
+      targetsText: "",
+      cta: "Change it",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
     };
   }
 
@@ -193,8 +273,15 @@ function buildChangeCopy(action) {
       title: "Rename this favourite?",
       oldLabel: args.oldName || args.fromName,
       newLabel: args.newName || args.toName,
+      showArrow: false,
       copy: "Your saved favourite meals stay the same.",
-      cta: "Change it"
+      targetsText: "",
+      cta: "Change it",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
     };
   }
 
@@ -202,34 +289,41 @@ function buildChangeCopy(action) {
     title: meta.title || "Apply this change?",
     oldLabel: meta.oldLabel || "",
     newLabel: meta.newLabel || "",
+    showArrow: false,
     copy: meta.copy || "Tap to confirm.",
-    cta: meta.cta || "Change it"
+    targetsText: "",
+    cta: meta.cta || "Change it",
+    canConfirm: true,
+    trayItems: [],
+    suggestedDish: "",
+    options: [],
+    resolvedAction: action
   };
 }
 
-function buildDeleteCopy(action) {
+function buildDeleteCopy(action, appContext = null, selectedDeleteMealIds = null) {
   if (!action) {
-    return { title: "Delete this?", items: [], copy: "", cta: "Delete" };
+    return { kind: "missing", canDelete: false, title: "Delete this?", items: [], copy: "", cta: "Delete", mealIds: [] };
   }
   const args = action.args || {};
   const meta = action.preview || {};
 
   if (action.type === "delete_meal") {
-    const mealLabel = args.mealType ? getMealLabel(args.mealType).toLowerCase() : "meal";
-    const items = Array.isArray(meta.items) ? meta.items : [];
-    return {
-      title: meta.title || `Delete this ${mealLabel}?`,
-      items,
-      copy:
-        meta.copy ||
-        `This removes your logged ${mealLabel}. Your remaining plan will be worked out again.`,
-      cta: meta.cta || `Delete ${mealLabel}`
-    };
+    return buildDeletePreview({
+      action,
+      meals: appContext?.meals || [],
+      todayKey: appContext?.todayKey || "",
+      activeMealType: appContext?.activeMealType || null,
+      selectedMealIds: selectedDeleteMealIds
+    });
   }
 
   if (action.type === "delete_workout") {
     const name = args.name || meta.name || "this workout";
     return {
+      kind: "single",
+      canDelete: true,
+      mealIds: [],
       title: `Delete ${name}?`,
       items: Array.isArray(meta.items) ? meta.items : [],
       copy: meta.copy || "This workout log will be removed.",
@@ -240,6 +334,9 @@ function buildDeleteCopy(action) {
   if (action.type === "delete_favourite") {
     const name = args.name || meta.name || "this favourite";
     return {
+      kind: "single",
+      canDelete: true,
+      mealIds: [],
       title: `Delete ${name}?`,
       items: Array.isArray(meta.items) ? meta.items : [],
       copy: meta.copy || "Meals you already logged stay untouched.",
@@ -249,6 +346,9 @@ function buildDeleteCopy(action) {
 
   if (action.type === "delete_note") {
     return {
+      kind: "single",
+      canDelete: true,
+      mealIds: [],
       title: "Delete this note?",
       items: Array.isArray(meta.items) ? meta.items : [],
       copy: meta.copy || (args.name ? `Removes \u201C${args.name}\u201D.` : "This note will be removed."),
@@ -259,6 +359,9 @@ function buildDeleteCopy(action) {
   if (action.type === "clear_day") {
     const dayLabel = args.day === "yesterday" ? "yesterday" : "today";
     return {
+      kind: "single",
+      canDelete: true,
+      mealIds: [],
       title: `Clear all meals for ${dayLabel}?`,
       items: Array.isArray(meta.items) ? meta.items : [],
       copy: meta.copy || `Every logged meal for ${dayLabel} will be removed.`,
@@ -267,6 +370,9 @@ function buildDeleteCopy(action) {
   }
 
   return {
+    kind: "single",
+    canDelete: true,
+    mealIds: [],
     title: meta.title || "Delete this?",
     items: Array.isArray(meta.items) ? meta.items : [],
     copy: meta.copy || "This cannot be undone.",
@@ -288,9 +394,10 @@ function buildPrivateCopy(privateChange) {
 
   if (first.type === "add_allergy") {
     const lower = String(first.label || first.value || "").toLowerCase();
+    const dishesLabel = formatAllergenDishesLabel(first.value || first.label);
     return {
       title: `Add ${lower} to your allergies?`,
-      copy: `${first.label || first.value} dishes will be left out of your plans.`,
+      copy: `${dishesLabel} will be left out of your plans.`,
       note: "Plate Copilot spotted this on your phone, so it wasn\u2019t sent to Gemini. A mess menu may not list every ingredient, so check with the mess staff.",
       cta: `Add ${lower}`,
       outOfRange: false
@@ -299,9 +406,10 @@ function buildPrivateCopy(privateChange) {
 
   if (first.type === "remove_allergy") {
     const lower = String(first.label || first.value || "").toLowerCase();
+    const dishesLabel = formatAllergenDishesLabel(first.value || first.label);
     return {
       title: `Remove ${lower} from your allergies?`,
-      copy: `${first.label || first.value} dishes can appear in your plans again.`,
+      copy: `${dishesLabel} can appear in your plans again.`,
       note: "Plate Copilot spotted this on your phone, so it wasn\u2019t sent to Gemini. A mess menu may not list every ingredient, so check with the mess staff.",
       cta: `Remove ${lower}`,
       outOfRange: false
@@ -312,7 +420,7 @@ function buildPrivateCopy(privateChange) {
     return {
       title: first.outOfRange ? "Weight looks out of range" : `Save weight as ${first.label}?`,
       copy: first.outOfRange
-        ? "Enter a weight between 25 and 250 kg on the You page."
+        ? `Enter a weight between 25 and ${formatNumberUnit(250, "kg")} on the You page.`
         : "Your daily estimates will update on this phone.",
       note: "Plate Copilot spotted this on your phone, so it wasn\u2019t sent to Gemini.",
       cta: first.outOfRange ? "Open You" : "Save weight",
@@ -324,7 +432,7 @@ function buildPrivateCopy(privateChange) {
     return {
       title: first.outOfRange ? "Height looks out of range" : `Save height as ${first.label}?`,
       copy: first.outOfRange
-        ? "Enter a height between 100 and 250 cm on the You page."
+        ? `Enter a height between 100 and ${formatNumberUnit(250, "cm")} on the You page.`
         : "Your daily estimates will update on this phone.",
       note: "Plate Copilot spotted this on your phone, so it wasn\u2019t sent to Gemini.",
       cta: first.outOfRange ? "Open You" : "Save height",
@@ -379,13 +487,22 @@ export function AgentFlow({
   onStartListening,
   onFixDish,
   onRetry,
-  onStopListening
+  onStopListening,
+  appContext = null
 }) {
   const [draft, setDraft] = useState(initialText);
+  const [selectedDeleteMealIds, setSelectedDeleteMealIds] = useState(null);
+  const [swapOverrides, setSwapOverrides] = useState(null);
 
   useEffect(() => {
     setDraft(initialText || "");
   }, [initialText]);
+
+  const pendingActionId = resultData?.pendingAction?.id || "";
+  useEffect(() => {
+    setSelectedDeleteMealIds(null);
+    setSwapOverrides(null);
+  }, [mode, pendingActionId]);
 
   const quote = transcript || initialText || resultData?.transcript || "";
   const safeSuggestions = Array.isArray(suggestions) ? suggestions.slice(0, 5) : [];
@@ -526,9 +643,9 @@ export function AgentFlow({
 
     const pendingCopy =
       pendingAction?.tier === "delete"
-        ? buildDeleteCopy(pendingAction)
+        ? buildDeleteCopy(pendingAction, appContext, selectedDeleteMealIds)
         : pendingAction?.tier === "confirm"
-          ? buildChangeCopy(pendingAction)
+          ? buildChangeCopy(pendingAction, appContext, swapOverrides)
           : null;
 
     return (
@@ -567,7 +684,7 @@ export function AgentFlow({
 
           {totals && typeof totals.kcal === "number" ? (
             <p className="pc-agent-copy pc-agent-copy--logged">
-              {formatNumber(totals.kcal)} kcal and {Math.round(totals.protein || 0)} g protein.
+              {formatNumberUnit(formatNumber(totals.kcal), "kcal")} and {formatNumberUnit(Math.round(totals.protein || 0), "g")} protein.
             </p>
           ) : primaryDone?.result?.message ? (
             <p className="pc-agent-copy pc-agent-copy--logged">{primaryDone.result.message}</p>
@@ -586,18 +703,30 @@ export function AgentFlow({
             <div className="pc-agent-pending-block">
               <p className="pc-agent-pending-title">{pendingCopy.title}</p>
               {pendingCopy.copy ? <p className="pc-agent-muted">{pendingCopy.copy}</p> : null}
-              <ButtonRow>
-                <Button
-                  variant={pendingAction.tier === "delete" ? "danger" : "primary"}
-                  disabled={isBusy}
-                  onClick={() => onConfirmAction?.(pendingAction)}
-                >
-                  {pendingCopy.cta}
-                </Button>
-                <Button variant="secondary" onClick={() => onDeclineAction?.(pendingAction)}>
-                  {pendingAction.tier === "delete" ? "Keep it" : "Leave it"}
-                </Button>
-              </ButtonRow>
+              {pendingCopy.cta ? (
+                <ButtonRow>
+                  <Button
+                    variant={pendingAction.tier === "delete" ? "danger" : "primary"}
+                    disabled={isBusy}
+                    onClick={() =>
+                      onConfirmAction?.(
+                        pendingAction.tier === "delete" && Array.isArray(pendingCopy.mealIds) && pendingCopy.mealIds.length > 0
+                          ? {
+                              ...pendingAction,
+                              mealIds: pendingCopy.mealIds,
+                              args: { ...pendingAction.args, mealId: pendingCopy.mealIds[0], mealIds: pendingCopy.mealIds }
+                            }
+                          : pendingCopy.resolvedAction || pendingAction
+                      )
+                    }
+                  >
+                    {pendingCopy.cta}
+                  </Button>
+                  <Button variant="secondary" onClick={() => onDeclineAction?.(pendingAction)}>
+                    {pendingAction.tier === "delete" ? "Keep it" : "Leave it"}
+                  </Button>
+                </ButtonRow>
+              ) : null}
             </div>
           ) : null}
 
@@ -718,20 +847,24 @@ export function AgentFlow({
   /* ── 5. CHANGE (confirm tier) ───────────────────────────────────────── */
   if (mode === "change") {
     const action = resultData?.pendingAction || null;
-    const info = buildChangeCopy(action);
-    const previewItems = Array.isArray(action?.preview?.trayItems)
-      ? action.preview.trayItems
-      : [];
+    const info = buildChangeCopy(action, appContext, swapOverrides);
+    const previewItems = Array.isArray(info.trayItems) && info.trayItems.length > 0
+      ? info.trayItems
+      : Array.isArray(action?.preview?.trayItems)
+        ? action.preview.trayItems
+        : [];
+    const missingOptions = Array.isArray(info.options) ? info.options : [];
+    const confirmTarget = info.resolvedAction || action;
 
     return (
       <ScreenFrame gap={22}>
         <QuoteHeader quote={quote} onClose={onClose} />
         <div className="pc-agent-body">
-          {previewItems.length > 0 ? (
+          {previewItems.length > 0 && info.canConfirm ? (
             <div className="pc-agent-tray-slot">
               <TrayView
                 items={previewItems}
-                suggestedDish={info.newLabel || undefined}
+                suggestedDish={info.suggestedDish || info.newLabel || undefined}
                 animationTrigger="swap"
                 height="100%"
                 width="100%"
@@ -744,7 +877,14 @@ export function AgentFlow({
 
           {info.oldLabel || info.newLabel ? (
             <div className="pc-agent-swap-diff">
-              {info.oldLabel ? <span className="pc-agent-swap-old">{info.oldLabel}</span> : null}
+              {info.oldLabel ? (
+                <span className={info.showArrow ? "pc-agent-change-old" : "pc-agent-swap-old"}>
+                  {info.oldLabel}
+                </span>
+              ) : null}
+              {info.showArrow ? (
+                <span className="pc-agent-swap-arrow" aria-hidden="true">{"\u2192"}</span>
+              ) : null}
               {info.newLabel ? (
                 <span className="pc-agent-swap-new">
                   <Marker>{info.newLabel}</Marker>
@@ -755,18 +895,41 @@ export function AgentFlow({
 
           <p className="pc-agent-copy">{info.copy}</p>
 
+          {missingOptions.length > 0 ? (
+            <div className="pc-agent-list-plain">
+              {missingOptions.map((opt) => (
+                <button
+                  key={`${opt.field}-${opt.dish}`}
+                  type="button"
+                  className="pc-agent-choice-row"
+                  disabled={isBusy}
+                  onClick={() =>
+                    setSwapOverrides((prev) => ({
+                      ...(prev || {}),
+                      [opt.field]: opt.dish
+                    }))
+                  }
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+
           <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} />
 
           <div className="pc-agent-spacer" />
 
           <ButtonRow>
-            <Button
-              variant="primary"
-              disabled={isBusy || !action}
-              onClick={() => onConfirmAction?.(action)}
-            >
-              {info.cta}
-            </Button>
+            {info.canConfirm && info.cta ? (
+              <Button
+                variant="primary"
+                disabled={isBusy || !confirmTarget}
+                onClick={() => onConfirmAction?.(confirmTarget)}
+              >
+                {info.cta}
+              </Button>
+            ) : null}
             <Button variant="secondary" onClick={() => onDeclineAction?.(action)}>
               Leave it
             </Button>
@@ -784,10 +947,22 @@ export function AgentFlow({
     );
   }
 
-  /* ── 6. DELETE (destructive tier — red #A92A1E) ─────────────────────── */
+  /* ── 6. DELETE (destructive tier — red #A92A1E + multi-meal disambig) ── */
   if (mode === "delete") {
     const action = resultData?.pendingAction || null;
-    const info = buildDeleteCopy(action);
+    const info = buildDeleteCopy(action, appContext, selectedDeleteMealIds);
+    const confirmActionPayload =
+      Array.isArray(info.mealIds) && info.mealIds.length > 0 && action
+        ? {
+            ...action,
+            mealIds: info.mealIds,
+            args: {
+              ...(action.args || {}),
+              mealId: info.mealIds[0],
+              mealIds: info.mealIds
+            }
+          }
+        : action;
 
     return (
       <ScreenFrame gap={22}>
@@ -795,33 +970,67 @@ export function AgentFlow({
         <div className="pc-agent-body">
           <h1 className="pc-agent-title">{info.title}</h1>
 
-          {info.items.length > 0 ? (
-            <div className="pc-agent-list-gap4">
-              {info.items.map((item, idx) => (
-                <div key={`${getDisplayDishName(item)}-${idx}`} className="pc-agent-delete-row">
-                  <span className="pc-agent-delete-name">{getDisplayDishName(item)}</span>
-                  <span className="pc-agent-delete-qty">{getSafePortion(item)}</span>
+          {info.kind === "disambiguate" ? (
+            <>
+              <div className="pc-agent-list-plain">
+                {(info.options || []).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className="pc-agent-choice-row"
+                    disabled={isBusy}
+                    onClick={() => setSelectedDeleteMealIds(opt.mealIds)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+                {info.bothOption ? (
+                  <button
+                    key={info.bothOption.id}
+                    type="button"
+                    className="pc-agent-choice-row pc-agent-choice-row--both"
+                    disabled={isBusy}
+                    onClick={() => setSelectedDeleteMealIds(info.bothOption.mealIds)}
+                  >
+                    {info.bothOption.label}
+                  </button>
+                ) : null}
+              </div>
+              {info.note ? <p className="pc-agent-muted">{info.note}</p> : null}
+            </>
+          ) : (
+            <>
+              {info.items.length > 0 ? (
+                <div className="pc-agent-list-gap4">
+                  {info.items.map((item, idx) => (
+                    <div key={`${getDisplayDishName(item)}-${idx}`} className="pc-agent-delete-row">
+                      <span className="pc-agent-delete-name">{getDisplayDishName(item)}</span>
+                      <span className="pc-agent-delete-qty">{getSafePortion(item)}</span>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          ) : null}
+              ) : null}
 
-          <p className="pc-agent-copy">{info.copy}</p>
+              <p className="pc-agent-copy">{info.copy}</p>
+            </>
+          )}
 
           <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} />
 
           <div className="pc-agent-spacer" />
 
           <ButtonRow>
-            <Button
-              variant="danger"
-              disabled={isBusy || !action}
-              onClick={() => onConfirmAction?.(action)}
-            >
-              {info.cta}
-            </Button>
+            {info.canDelete && info.cta ? (
+              <Button
+                variant="danger"
+                disabled={isBusy || !confirmActionPayload}
+                onClick={() => onConfirmAction?.(confirmActionPayload)}
+              >
+                {info.cta}
+              </Button>
+            ) : null}
             <Button variant="secondary" onClick={() => onDeclineAction?.(action)}>
-              Keep it
+              {info.canDelete ? "Keep it" : "Cancel"}
             </Button>
           </ButtonRow>
         </div>
@@ -944,8 +1153,19 @@ export function AgentFlow({
     );
   }
 
-  /* ── 9. CANTDO (plainly says what it can't do + nearest tap) ────────── */
-  const cantDo = resultData?.cantDo || {};
+  /* ── 9. CANTDO (hardcoded plain-English template + nearest tap) ─────── */
+  const canteenItems = Array.isArray(appContext?.canteenItems)
+    ? appContext.canteenItems
+    : Array.isArray(appContext?.canteen?.items)
+      ? appContext.canteen.items
+      : [];
+  const activeMealBackLabel = appContext?.activeMealType
+    ? `Back to ${getMealLabel(appContext.activeMealType).toLowerCase()}`
+    : "Back";
+  const cantDo = resolveCantDoTemplate(resultData?.cantDo, quote, {
+    canteenItems,
+    backLabel: resultData?.cantDo?.backLabel || activeMealBackLabel
+  });
   const nearestItems = Array.isArray(cantDo.items) ? cantDo.items : [];
   const backLabel = cantDo.backLabel || "Back";
 
@@ -953,7 +1173,7 @@ export function AgentFlow({
     <ScreenFrame gap={22}>
       <QuoteHeader quote={quote} onClose={onClose} />
       <div className="pc-agent-body">
-        <h1 className="pc-agent-title">{cantDo.heading || "I can\u2019t do that."}</h1>
+        <h1 className="pc-agent-title">{cantDo.heading}</h1>
 
         {cantDo.message ? <p className="pc-agent-copy">{cantDo.message}</p> : null}
 

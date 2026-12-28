@@ -5,7 +5,13 @@ import {
   normalizeAllergies
 } from "../lib/allergens.js";
 import { getDefaultMealType, getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
-import { capitalizeFoodName, formatNumber } from "../lib/nutrition.js";
+import {
+  formatAllergenDishesLabel,
+  formatAllergenModifier,
+  formatDishName,
+  formatNumberUnit
+} from "../lib/dishFormat.js";
+import { formatNumber } from "../lib/nutrition.js";
 import {
   computeDishNutrition,
   CUP_GRAMS,
@@ -27,6 +33,22 @@ function getDishName(entry) {
   if (!entry) return "";
   if (typeof entry === "string") return entry.trim();
   return String(entry.dish || entry.item || entry.name || "").trim();
+}
+
+const DEVANAGARI_RE = /[\u0900-\u097F]/;
+
+function applyNbspToUnits(text) {
+  if (typeof text !== "string" || !text) return "";
+  return text.replace(
+    /(\d|[½¼¾])\s+(katori|cups?|glass(?:es)?|tbsp|tablespoons?|g|kcal|litres?|ml|pieces?|slices?)\b/gi,
+    "$1\u00A0$2"
+  );
+}
+
+function formatAllergenNameForList(rawName, isFirst) {
+  const formatted = formatDishName(rawName);
+  if (isFirst || DEVANAGARI_RE.test(formatted)) return formatted;
+  return formatted.toLowerCase();
 }
 
 function getNumericQuantity(item) {
@@ -103,12 +125,153 @@ function scalePlanItem(item, nextQty) {
 function sumMealTotals(items = []) {
   let kcal = 0;
   let protein = 0;
+  let carbs = 0;
+  let fat = 0;
   for (const item of items) {
     if (!item || typeof item !== "object") continue;
     if (typeof item.kcal === "number" && Number.isFinite(item.kcal)) kcal += item.kcal;
     if (typeof item.protein === "number" && Number.isFinite(item.protein)) protein += item.protein;
+    if (typeof item.carbs === "number" && Number.isFinite(item.carbs)) carbs += item.carbs;
+    if (typeof item.fat === "number" && Number.isFinite(item.fat)) fat += item.fat;
   }
-  return { kcal: Math.round(kcal), protein: Math.round(protein) };
+  return {
+    kcal: Math.round(kcal),
+    protein: Math.round(protein),
+    carbs: Math.round(carbs),
+    fat: Math.round(fat)
+  };
+}
+
+function selectOverCapReducerIndex(items) {
+  let bestIdx = -1;
+  let bestScore = -Infinity;
+
+  for (let i = 0; i < items.length; i += 1) {
+    const it = items[i];
+    const name = getDishName(it);
+    const unit = normalizeUnit(it.unit || lookupDishPortion(name)?.unit);
+    const qty = getNumericQuantity(it);
+    const minQty = getMinUnit(unit);
+    const step = getStepUnit(unit);
+    if (round1(qty - step) < minQty - 1e-4) continue;
+
+    const isStaple = STAPLE_CARB_RE.test(name);
+    const isProtein = PROTEIN_CORE_RE.test(name);
+    const kcal = Number(it.kcal) || 0;
+    const protein = Number(it.protein) || 0;
+    const density = kcal > 0 ? protein / kcal : 0;
+
+    let score = 0;
+    if (isStaple) score += 60;
+    if (!isProtein) score += 30;
+    score -= density * 100;
+    score += kcal * 0.05;
+    score += qty * 5;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+
+  return bestIdx;
+}
+
+/**
+ * Validate and clamp a saved plan against per-dish `max_per_meal` and per-meal
+ * `MEAL_MAX_SHARE[mealType] * dailyTargetKcal` caps.
+ *
+ * Example: rice saved at 2.5 katori -> clamped cleanly to 2 katori with
+ * recomputed grams, nutrition, mealTotals, and totals.
+ *
+ * @param {object | null | undefined} plan
+ * @param {number} [dailyTargetKcal=0]
+ * @returns {{ plan: object | null, changed: boolean, needsRegenerate: boolean }}
+ */
+export function enforcePlanLimits(plan, dailyTargetKcal = 0) {
+  if (!plan || typeof plan !== "object" || !plan.meals || typeof plan.meals !== "object") {
+    return { plan: plan ?? null, changed: false, needsRegenerate: false };
+  }
+
+  const hasTargetCap = typeof dailyTargetKcal === "number" && Number.isFinite(dailyTargetKcal) && dailyTargetKcal > 0;
+  let changed = false;
+  let needsRegenerate = false;
+  const nextMeals = { ...plan.meals };
+  const nextMealTotals = { ...(plan.mealTotals && typeof plan.mealTotals === "object" ? plan.mealTotals : {}) };
+
+  let totalKcal = 0;
+  let totalProtein = 0;
+  let totalCarbs = 0;
+  let totalFat = 0;
+
+  for (const mealType of MEAL_TYPES) {
+    const rawList = Array.isArray(plan.meals[mealType]) ? plan.meals[mealType] : [];
+    const working = rawList.map((item) => {
+      if (!item || typeof item !== "object") return item;
+      const name = getDishName(item);
+      if (!name) return item;
+      const unit = normalizeUnit(item.unit || lookupDishPortion(name)?.unit);
+      const qty = getNumericQuantity(item);
+      const maxQty = getMaxPerMeal({ dish: name, unit });
+
+      if (qty > maxQty + 0.001) {
+        changed = true;
+        return scalePlanItem(item, maxQty);
+      }
+      return item;
+    });
+
+    if (hasTargetCap && working.length > 0) {
+      const share = MEAL_MAX_SHARE[mealType] ?? 0.40;
+      const mealCap = Math.round(dailyTargetKcal * share);
+      let guard = 0;
+
+      while (sumMealTotals(working).kcal > mealCap && guard < 24) {
+        guard += 1;
+        const idx = selectOverCapReducerIndex(working);
+        if (idx < 0) break;
+        const target = working[idx];
+        const name = getDishName(target);
+        const unit = normalizeUnit(target.unit || lookupDishPortion(name)?.unit);
+        const qty = getNumericQuantity(target);
+        const step = getStepUnit(unit);
+        working[idx] = scalePlanItem(target, round1(qty - step));
+        changed = true;
+      }
+
+      if (sumMealTotals(working).kcal > mealCap) {
+        needsRegenerate = true;
+      }
+    }
+
+    nextMeals[mealType] = working;
+    const mTotals = sumMealTotals(working);
+    nextMealTotals[mealType] = mTotals;
+    totalKcal += mTotals.kcal;
+    totalProtein += mTotals.protein;
+    totalCarbs += mTotals.carbs;
+    totalFat += mTotals.fat;
+  }
+
+  if (!changed) {
+    return { plan, changed: false, needsRegenerate: false };
+  }
+
+  return {
+    plan: {
+      ...plan,
+      meals: nextMeals,
+      mealTotals: nextMealTotals,
+      totals: {
+        kcal: Math.round(totalKcal),
+        protein: Math.round(totalProtein),
+        carbs: Math.round(totalCarbs),
+        fat: Math.round(totalFat)
+      }
+    },
+    changed: true,
+    needsRegenerate
+  };
 }
 
 /**
@@ -198,7 +361,7 @@ export function buildMealSentence({
     const tKcal = Math.round(Number(tomorrowTotals?.kcal ?? mealTotals.kcal) || 0);
     const tProtein = Math.round(Number(tomorrowTotals?.protein ?? mealTotals.protein) || 0);
     if (tKcal > 0 || tProtein > 0) {
-      return `Tomorrow comes to ${formatNumber(tKcal)} kcal and ${formatNumber(tProtein)} g protein.`;
+      return `Tomorrow comes to ${formatNumberUnit(formatNumber(tKcal), "kcal")} and ${formatNumberUnit(formatNumber(tProtein), "g")} protein.`;
     }
     return "Plan tomorrow when you are ready.";
   }
@@ -216,26 +379,26 @@ export function buildMealSentence({
     if (targetProtein > 0) {
       const remaining = Math.max(0, targetProtein - loggedProtein);
       if (remaining === 0) {
-        return `${formatNumber(mealProtein)} g protein logged. That finishes today’s target.`;
+        return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein logged. That finishes today’s target.`;
       }
-      return `${formatNumber(mealProtein)} g protein logged. ${formatNumber(remaining)} g left for today.`;
+      return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein logged. ${formatNumberUnit(formatNumber(remaining), "g")} left for today.`;
     }
-    return `${formatNumber(mealProtein)} g protein, ${formatNumber(mealKcal)} kcal logged.`;
+    return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein, ${formatNumberUnit(formatNumber(mealKcal), "kcal")} logged.`;
   }
 
   if (targetProtein > 0) {
     const remainingBefore = Math.max(0, targetProtein - loggedProtein);
     const remainingAfter = Math.max(0, remainingBefore - mealProtein);
     if (remainingBefore > 0 && remainingAfter === 0) {
-      return `${formatNumber(mealProtein)} g protein. That finishes today’s target.`;
+      return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein. That finishes today’s target.`;
     }
     if (remainingAfter > 0) {
-      return `${formatNumber(mealProtein)} g protein. ${formatNumber(remainingAfter)} g left for today.`;
+      return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein. ${formatNumberUnit(formatNumber(remainingAfter), "g")} left for today.`;
     }
   }
 
   if (mealKcal > 0) {
-    return `${formatNumber(mealProtein)} g protein, ${formatNumber(mealKcal)} kcal.`;
+    return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein, ${formatNumberUnit(formatNumber(mealKcal), "kcal")}.`;
   }
   return `${getMealLabel(mealType)} is ready when you are.`;
 }
@@ -251,17 +414,17 @@ export function buildDoneSummary({ dayTotals = { kcal: 0, protein: 0 }, targets 
   const targetProtein = Math.round(Number(targets?.protein) || 0);
   const targetKcal = Math.round(Number(targets?.kcal) || 0);
 
-  let proteinPart = `${formatNumber(protein)} g protein`;
+  let proteinPart = `${formatNumberUnit(formatNumber(protein), "g")} protein`;
   if (targetProtein > 0) {
     if (protein >= targetProtein) {
-      proteinPart = `${formatNumber(protein)} g protein, over your ${formatNumber(targetProtein)}`;
+      proteinPart = `${formatNumberUnit(formatNumber(protein), "g")} protein, over your ${formatNumber(targetProtein)}`;
     } else {
-      proteinPart = `${formatNumber(protein)} g protein of ${formatNumber(targetProtein)}`;
+      proteinPart = `${formatNumberUnit(formatNumber(protein), "g")} protein of ${formatNumber(targetProtein)}`;
     }
   }
 
   if (targetKcal <= 0) {
-    return `${proteinPart}, ${formatNumber(kcal)} kcal logged.`;
+    return `${proteinPart}, ${formatNumberUnit(formatNumber(kcal), "kcal")} logged.`;
   }
 
   const diff = kcal - targetKcal;
@@ -275,8 +438,10 @@ export function buildDoneSummary({ dayTotals = { kcal: 0, protein: 0 }, targets 
 }
 
 function getShortLowerDish(name) {
-  const cleaned = String(name || "").trim().toLowerCase();
-  if (!cleaned) return "it";
+  const raw = String(name || "").trim();
+  if (!raw) return "it";
+  if (DEVANAGARI_RE.test(raw)) return raw;
+  const cleaned = raw.toLowerCase();
   if (cleaned === "steamed rice" || cleaned === "plain rice" || cleaned === "white rice" || cleaned === "boiled rice") {
     return "rice";
   }
@@ -291,9 +456,8 @@ function buildSwapExplanation(addedName, addedUnit, addedQty, reductions) {
   if (reductions.length === 0) {
     const qtyText = isWholeUnit(addedUnit)
       ? `${Math.round(addedQty)}`
-      : formatFractionNumber(addedQty);
-    const unitText = isWholeUnit(addedUnit) ? "" : ` ${addedUnit}`;
-    return `Added ${qtyText}${unitText} of ${addedShort}.`;
+      : formatNumberUnit(formatFractionNumber(addedQty), addedUnit);
+    return `Added ${qtyText} of ${addedShort}.`;
   }
 
   const first = reductions[0];
@@ -307,7 +471,7 @@ function buildSwapExplanation(addedName, addedUnit, addedQty, reductions) {
     return `${Math.round(delta)} ${rName} off to make room for ${addedShort}.`;
   }
   const frac = formatFractionNumber(delta);
-  const unitWord = delta === 0.5 ? `half a ${first.unit}` : `${frac} ${first.unit}`;
+  const unitWord = delta === 0.5 ? `half a ${first.unit}` : formatNumberUnit(frac, first.unit);
   const text = `${unitWord} of ${rName} off to make room for ${addedShort}.`;
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
@@ -333,7 +497,7 @@ export function rebalanceMealWithAddedDish({
 } = {}) {
   const safeCurrent = Array.isArray(currentItems) ? currentItems : [];
   const addedNameRaw = getDishName(addedDish);
-  const addedName = capitalizeFoodName(addedNameRaw || "Dish");
+  const addedName = formatDishName(addedNameRaw || "Dish");
   const addedClean = cleanDishName(addedName);
 
   const oldQuantities = {};
@@ -486,8 +650,8 @@ export function rebalanceMealWithAddedDish({
 
   const sentence = buildSwapExplanation(addedName, addedUnit, addedQty, reductions);
   const changedSummary = reductions.length > 0
-    ? `${reductions.map((r) => `${r.dish} ${formatFractionNumber(r.newQty)}, was ${formatFractionNumber(r.oldQty)}`).join("; ")}; ${addedName} ${formatStoryPortion(addedItem)}`
-    : `${addedName} ${formatStoryPortion(addedItem)} added`;
+    ? `${reductions.map((r) => `${formatDishName(r.dish)} ${formatFractionNumber(r.newQty)}, was ${formatFractionNumber(r.oldQty)}`).join("; ")}; ${addedName} ${applyNbspToUnits(formatStoryPortion(addedItem))}`
+    : `${addedName} ${applyNbspToUnits(formatStoryPortion(addedItem))} added`;
 
   return {
     items: working,
@@ -512,7 +676,7 @@ export function formatDiffPortion(item, { oldQty, isAdded = false, asTake = fals
   const newQty = getNumericQuantity(item);
 
   if (isAdded) {
-    return `${formatStoryPortion({ ...item, unit, quantity: newQty })}, added`;
+    return `${applyNbspToUnits(formatStoryPortion({ ...item, unit, quantity: newQty }))}, added`;
   }
 
   if (typeof oldQty === "number" && Number.isFinite(oldQty) && Math.abs(oldQty - newQty) > 0.01) {
@@ -522,7 +686,7 @@ export function formatDiffPortion(item, { oldQty, isAdded = false, asTake = fals
     return `${formatFractionNumber(newQty)}, was ${formatFractionNumber(oldQty)}`;
   }
 
-  return formatStoryPortion({ ...item, unit, quantity: newQty });
+  return applyNbspToUnits(formatStoryPortion({ ...item, unit, quantity: newQty }));
 }
 
 /**
@@ -568,22 +732,23 @@ export function classifyAllergyMenuDishes(menuDishes = [], plannedItems = [], al
   for (const group of containsByAllergen.values()) {
     const names = group.names;
     const label = names
-      .map((n, i) => (i === 0 ? capitalizeFoodName(n) : n.toLowerCase()))
+      .map((n, i) => formatAllergenNameForList(n, i === 0))
       .join(", ");
     const allergenWords = group.allergens
-      .map((id) => getAllergenLabel(id).toLowerCase())
+      .map((id) => formatAllergenModifier(id || getAllergenLabel(id)).toLowerCase())
       .join(", ");
     const verb = names.length > 1 ? "Contain" : "Contains";
     containsRows.push({
       label,
-      reason: `${verb} ${allergenWords}`
+      reason: `${verb} ${allergenWords}`,
+      dishesLabel: formatAllergenDishesLabel(group.allergens[0])
     });
   }
 
   const unknownRows = [];
   if (unknownNames.length > 0) {
     const label = unknownNames
-      .map((n, i) => (i === 0 ? capitalizeFoodName(n) : n.toLowerCase()))
+      .map((n, i) => formatAllergenNameForList(n, i === 0))
       .join(", ");
     unknownRows.push({
       label,
@@ -607,7 +772,7 @@ export function formatWaterToast(waterToast) {
   }
   const formatLitres = (ml) => {
     const litres = Math.round((Number(ml) || 0) / 100) / 10;
-    return litres === 1 ? "1 litre" : `${litres} litres`;
+    return formatNumberUnit(litres, litres === 1 ? "litre" : "litres");
   };
   const added = Number(waterToast.addedMl) || 0;
   const total = Number(waterToast.totalMl) || 0;

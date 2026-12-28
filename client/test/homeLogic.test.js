@@ -4,6 +4,7 @@ import {
   buildDoneSummary,
   buildMealSentence,
   classifyAllergyMenuDishes,
+  enforcePlanLimits,
   formatDiffPortion,
   formatWaterToast,
   getShortDishButtonLabel,
@@ -78,7 +79,7 @@ test("buildMealSentence produces calm deterministic copy with zero guilt or body
     targets: { kcal: 2400, protein: 82 },
     hasMenu: true
   });
-  assert.match(finishesTarget, /38 g protein\. That finishes today’s target\./);
+  assert.match(finishesTarget, /38\u00A0g protein\. That finishes today’s target\./);
   assert.doesNotMatch(finishesTarget, BANNED_GUILT_OR_BODY_RE);
 
   const remaining = buildMealSentence({
@@ -89,7 +90,7 @@ test("buildMealSentence produces calm deterministic copy with zero guilt or body
     targets: { kcal: 2200, protein: 80 },
     hasMenu: true
   });
-  assert.equal(remaining, "9 g protein. 56 g left for today.");
+  assert.equal(remaining, "9\u00A0g protein. 56\u00A0g left for today.");
   assert.doesNotMatch(remaining, BANNED_GUILT_OR_BODY_RE);
 
   const logged = buildMealSentence({
@@ -100,7 +101,7 @@ test("buildMealSentence produces calm deterministic copy with zero guilt or body
     targets: { kcal: 2200, protein: 80 },
     hasMenu: true
   });
-  assert.equal(logged, "6 g protein logged. 74 g left for today.");
+  assert.equal(logged, "6\u00A0g protein logged. 74\u00A0g left for today.");
   assert.doesNotMatch(logged, BANNED_GUILT_OR_BODY_RE);
 
   const adjust = buildMealSentence({
@@ -120,7 +121,7 @@ test("buildMealSentence produces calm deterministic copy with zero guilt or body
     tomorrowTotals: { kcal: 2590, protein: 88 },
     hasMenu: true
   });
-  assert.equal(tomorrow, "Tomorrow comes to 2,590 kcal and 88 g protein.");
+  assert.equal(tomorrow, "Tomorrow comes to 2,590\u00A0kcal and 88\u00A0g protein.");
   assert.doesNotMatch(tomorrow, BANNED_GUILT_OR_BODY_RE);
 
   const noMenu = buildMealSentence({ hasMenu: false });
@@ -135,7 +136,7 @@ test("buildDoneSummary is kind and free of guilt or body words", () => {
   });
   assert.equal(
     over,
-    "107 g protein, over your 82. Calories went 220 over, which doesn’t matter for one day."
+    "107\u00A0g protein, over your 82. Calories went 220 over, which doesn’t matter for one day."
   );
   assert.doesNotMatch(over, BANNED_GUILT_OR_BODY_RE);
 
@@ -145,7 +146,7 @@ test("buildDoneSummary is kind and free of guilt or body words", () => {
   });
   assert.equal(
     under,
-    "70 g protein of 82. Calories ended 500 under, which doesn’t matter for one day."
+    "70\u00A0g protein of 82. Calories ended 500 under, which doesn’t matter for one day."
   );
   assert.doesNotMatch(under, BANNED_GUILT_OR_BODY_RE);
 });
@@ -166,7 +167,7 @@ test("rebalanceMealWithAddedDish swaps rice for one chapati cleanly", () => {
   });
 
   const chapati = result.items.find((i) => i.dish === "Chapati");
-  const rice = result.items.find((i) => i.dish === "Steamed Rice");
+  const rice = result.items.find((i) => i.dish === "Steamed rice");
   assert.equal(chapati.quantity, 2);
   assert.equal(rice.quantity, 0.5);
   assert.equal(rice.unit, "katori");
@@ -174,7 +175,7 @@ test("rebalanceMealWithAddedDish swaps rice for one chapati cleanly", () => {
   assert.equal(result.sentence, "One chapati off to make room for rice.");
 
   assert.equal(formatDiffPortion(chapati, { oldQty: result.oldQuantities.chapati }), "2, was 3");
-  assert.equal(formatDiffPortion(rice, { isAdded: true }), "½ katori, added");
+  assert.equal(formatDiffPortion(rice, { isAdded: true }), "½\u00A0katori, added");
 
   const totalKcal = result.items.reduce((s, i) => s + i.kcal, 0);
   const cap = Math.round(2400 * MEAL_MAX_SHARE.dinner);
@@ -226,18 +227,107 @@ test("sortDishesProteinFirst, classifyAllergyMenuDishes, formatWaterToast, and l
     ["milk"]
   );
   assert.equal(allergyGroups.containsRows.length, 1);
-  assert.equal(allergyGroups.containsRows[0].label, "Paneer Butter Masala, curd");
+  assert.equal(allergyGroups.containsRows[0].label, "Paneer butter masala, curd");
   assert.equal(allergyGroups.containsRows[0].reason, "Contain milk");
+  assert.equal(allergyGroups.containsRows[0].dishesLabel, "Milk dishes");
   assert.equal(allergyGroups.unknownRows.length, 1);
-  assert.equal(allergyGroups.unknownRows[0].label, "Mystery Gravy");
+  assert.equal(allergyGroups.unknownRows[0].label, "Mystery gravy");
   assert.equal(allergyGroups.unknownRows[0].reason, "Not sure what’s in it");
+
+  // Peanut / Tree nut singular grammar + Hindi untouched
+  const nutGroups = classifyAllergyMenuDishes(
+    ["Poha", "पनीर करी", "Badam halwa"],
+    [],
+    ["peanut", "tree_nuts"]
+  );
+  const peanutRow = nutGroups.containsRows.find((r) => r.dishesLabel === "Peanut dishes");
+  assert.ok(peanutRow);
+  assert.equal(peanutRow.reason, "Contains peanut");
+  assert.ok(nutGroups.unknownRows.some((r) => r.label.includes("पनीर करी")));
 
   assert.equal(
     formatWaterToast({ addedMl: 1000, totalMl: 2000 }),
-    "1 litre added. 2 litres today."
+    "1\u00A0litre added. 2\u00A0litres today."
   );
   assert.equal(formatDiffPortion({ dish: "Paneer curry", unit: "katori", quantity: 1.5 }, { oldQty: 1 }), "1½, was 1");
   assert.equal(formatDiffPortion({ dish: "Boiled egg", unit: "pieces", quantity: 2 }, { asTake: true }), "take 2");
   assert.equal(getShortDishButtonLabel("Boiled egg"), "I took the eggs");
   assert.equal(getShortDishButtonLabel("Yellow dal"), "I took the dal");
+});
+
+test("enforcePlanLimits clamps rice 2.5 katori to 2 katori and enforces per-dish and meal caps", () => {
+  // Null / empty safety
+  assert.deepEqual(enforcePlanLimits(null, 2400), {
+    plan: null,
+    changed: false,
+    needsRegenerate: false
+  });
+
+  // Rice at 2.5 katori -> clamped to 2 katori, recomputed totals
+  const oldPlan = {
+    meals: {
+      breakfast: [
+        { dish: "Poha", unit: "katori", quantity: 1, grams: 150, kcal: 240, protein: 4.5, carbs: 42, fat: 6 }
+      ],
+      lunch: [
+        { dish: "Steamed Rice", unit: "katori", quantity: 2.5, grams: 375, kcal: 488, protein: 10.1, carbs: 105, fat: 1.1 },
+        { dish: "Yellow Dal", unit: "katori", quantity: 1, grams: 150, kcal: 165, protein: 9, carbs: 24, fat: 3.6 }
+      ],
+      snacks: [],
+      dinner: [
+        { dish: "Chapati", unit: "pieces", quantity: 6, grams: 240, kcal: 720, protein: 24, carbs: 120, fat: 12 },
+        { dish: "Egg Curry", unit: "katori", quantity: 3, grams: 450, kcal: 698, protein: 42.8, carbs: 18, fat: 49.5 }
+      ]
+    }
+  };
+
+  const res = enforcePlanLimits(oldPlan, 2400);
+  assert.equal(res.changed, true);
+
+  const rice = res.plan.meals.lunch.find((i) => i.dish === "Steamed Rice");
+  assert.equal(rice.quantity, 2);
+  assert.equal(rice.grams, 300);
+
+  const chapati = res.plan.meals.dinner.find((i) => i.dish === "Chapati");
+  assert.ok(chapati.quantity <= getMaxPerMeal(chapati));
+
+  const eggCurry = res.plan.meals.dinner.find((i) => i.dish === "Egg Curry");
+  assert.ok(eggCurry.quantity <= getMaxPerMeal(eggCurry));
+
+  // Verify dinner cap (40% of 2400 = 960 kcal)
+  const dinnerCap = Math.round(2400 * MEAL_MAX_SHARE.dinner);
+  assert.ok(res.plan.mealTotals.dinner.kcal <= dinnerCap, `expected ${res.plan.mealTotals.dinner.kcal} <= ${dinnerCap}`);
+
+  // Verify overall totals equal sum of mealTotals
+  const expectedKcal =
+    res.plan.mealTotals.breakfast.kcal +
+    res.plan.mealTotals.lunch.kcal +
+    res.plan.mealTotals.snacks.kcal +
+    res.plan.mealTotals.dinner.kcal;
+  assert.equal(res.plan.totals.kcal, expectedKcal);
+  assert.equal(res.needsRegenerate, false);
+
+  // Re-running on already clamped plan returns changed: false
+  const second = enforcePlanLimits(res.plan, 2400);
+  assert.equal(second.changed, false);
+  assert.equal(second.needsRegenerate, false);
+});
+
+test("enforcePlanLimits sets needsRegenerate when a meal cannot fit inside its calorie cap at minimums", () => {
+  const impossible = {
+    meals: {
+      breakfast: [],
+      lunch: [],
+      snacks: [
+        { dish: "Paneer Butter Masala", unit: "katori", quantity: 1, grams: 150, kcal: 323, protein: 11.3 },
+        { dish: "Chapati", unit: "pieces", quantity: 2, grams: 80, kcal: 240, protein: 8 },
+        { dish: "Curd", unit: "katori", quantity: 1, grams: 150, kcal: 90, protein: 5.3 }
+      ],
+      dinner: []
+    }
+  };
+  // Snacks cap for 1500 kcal target = 300 kcal; even at minimum servings this exceeds 300
+  const res = enforcePlanLimits(impossible, 1500);
+  assert.equal(res.changed, true);
+  assert.equal(res.needsRegenerate, true);
 });

@@ -80,6 +80,16 @@
   color: #FFFFFF;
 }
 
+.pc-camera-fallback-title:focus {
+  outline: none;
+}
+
+.pc-camera-fallback-title:focus-visible {
+  outline: 3px solid #FFFFFF;
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+
 .pc-camera-fallback-copy {
   margin: 0;
   max-width: 260px;
@@ -87,19 +97,6 @@
   line-height: 1.42;
   font-weight: 500;
   color: #DCE1DE;
-}
-
-.pc-camera-fallback-btn {
-  min-height: 54px;
-  padding: 0 24px;
-  border: 0;
-  border-radius: 14px;
-  background: #FFFFFF;
-  color: var(--ink);
-  font-family: var(--font-sans);
-  font-size: 17px;
-  font-weight: 700;
-  cursor: pointer;
 }
 
 .pc-camera-error-banner {
@@ -136,11 +133,18 @@
   font-size: 17px;
   font-weight: 700;
   min-height: 48px;
-  width: 76px;
-  padding: 0;
+  min-width: 76px;
+  padding: 0 4px;
   display: flex;
   align-items: center;
   cursor: pointer;
+  border-radius: 8px;
+}
+
+.pc-camera-side-btn:focus-visible,
+.pc-camera-shutter-ring:focus-visible {
+  outline: 3px solid #FFFFFF;
+  outline-offset: 3px;
 }
 
 .pc-camera-side-btn--right {
@@ -253,6 +257,29 @@
 
 button.pc-photo-label {
   cursor: pointer;
+  overflow: visible;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pc-photo-label-text {
+  display: block;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.pc-photo-label::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}
+
+button.pc-photo-label:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
 }
 
 /* Reading body */
@@ -293,6 +320,30 @@ button.pc-photo-label {
   text-wrap: balance;
 }
 
+.pc-photo-result-title:focus {
+  outline: none;
+}
+
+.pc-photo-result-title:focus-visible,
+.pc-heading:focus-visible,
+.pc-photo-fix-title:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+.pc-photo-fix-title {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.2;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.pc-photo-fix-title:focus {
+  outline: none;
+}
+
 .pc-photo-result-undo {
   margin-top: -6px;
   flex: none;
@@ -326,6 +377,16 @@ button.pc-photo-label {
   opacity: 0.65;
 }
 
+.pc-photo-result-row:focus-visible,
+.pc-photo-fix-row:focus-visible,
+.pc-photo-fix-step-btn:focus-visible,
+.pc-photo-fix-remove:focus-visible,
+.pc-photo-fix-hint:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
 .pc-photo-result-unsure {
   font-weight: 500;
   color: var(--muted);
@@ -350,7 +411,7 @@ button.pc-photo-label {
   }
 
   .pc-photo-result-row {
-    min-height: 38px;
+    min-height: 44px;
     font-size: 17px;
   }
 }
@@ -495,8 +556,9 @@ button.pc-photo-label {
 .pc-photo-fix-remove {
   border: 0;
   background: transparent;
+  min-width: 44px;
   min-height: 44px;
-  padding: 0;
+  padding: 0 4px;
   font-family: var(--font-sans);
   font-size: 15px;
   font-weight: 700;
@@ -507,7 +569,8 @@ button.pc-photo-label {
 
 .pc-photo-fix-hint {
   margin: 0;
-  padding: 0;
+  padding: 4px 0;
+  min-height: 44px;
   border: 0;
   background: transparent;
   text-align: left;

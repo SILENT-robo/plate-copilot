@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ALLERGY_BANNER_TEXT,
   cleanDishName,
@@ -11,7 +11,7 @@ import {
   MEAL_TYPES
 } from "../lib/dayBoundary.js";
 import { formatMenuDate, isMenuStale } from "../lib/dietFilter.js";
-import { capitalizeFoodName } from "../lib/nutrition.js";
+import { formatDishName } from "../lib/dishFormat.js";
 import { TrayView } from "../tray/index.js";
 import {
   Button,
@@ -26,6 +26,7 @@ import {
   buildDoneSummary,
   buildMealSentence,
   classifyAllergyMenuDishes,
+  enforcePlanLimits,
   formatDiffPortion,
   formatWaterToast,
   getShortDishButtonLabel,
@@ -33,6 +34,8 @@ import {
   sortDishesProteinFirst
 } from "./homeLogic.js";
 import "./home.css";
+
+const DEVANAGARI_RE = /[\u0900-\u097F]/;
 
 function getEntryName(entry) {
   if (!entry) return "";
@@ -50,7 +53,7 @@ function getNormalizedMenuList(menuDay, mealType) {
     const key = cleanDishName(name);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    list.push(capitalizeFoodName(name));
+    list.push(formatDishName(name));
   }
   return list;
 }
@@ -112,10 +115,37 @@ export function HomeView({
   const [trayAnim, setTrayAnim] = useState("load");
   const [manualSlotView, setManualSlotView] = useState(false);
   const swipeRef = useRef(null);
+  const autoPlannedDaysRef = useRef(new Set());
 
   const isTomorrow = Boolean(tomorrowKey && selectedDayKey === tomorrowKey);
   const normalizedAllergies = useMemo(() => normalizeAllergies(allergies), [allergies]);
   const hasAllergies = normalizedAllergies.length > 0;
+  const dailyTargetKcal = Number(targets?.kcal) || 0;
+
+  const effectivePlan = useMemo(() => {
+    if (!activePlan) return null;
+    return enforcePlanLimits(activePlan, dailyTargetKcal).plan;
+  }, [activePlan, dailyTargetKcal]);
+
+  const dayKeyForPlan = selectedDayKey || todayKey || "";
+  const hasPlanError = Boolean(planError);
+  const shouldAutoPlan = Boolean(
+    hasMenu &&
+    hasTargets &&
+    !effectivePlan &&
+    !isOffline &&
+    !isGeneratingPlan &&
+    !hasPlanError &&
+    dayKeyForPlan &&
+    typeof onGeneratePlan === "function" &&
+    !autoPlannedDaysRef.current.has(dayKeyForPlan)
+  );
+
+  useEffect(() => {
+    if (!shouldAutoPlan) return;
+    autoPlannedDaysRef.current.add(dayKeyForPlan);
+    onGeneratePlan();
+  }, [shouldAutoPlan, dayKeyForPlan, onGeneratePlan]);
 
   const loggedSlotSet = useMemo(() => {
     const set = new Set();
@@ -146,8 +176,8 @@ export function HomeView({
   }, [activeMealLogs]);
 
   const rawPlannedItems = useMemo(
-    () => (Array.isArray(activePlan?.meals?.[activeMealType]) ? activePlan.meals[activeMealType] : []),
-    [activePlan, activeMealType]
+    () => (Array.isArray(effectivePlan?.meals?.[activeMealType]) ? effectivePlan.meals[activeMealType] : []),
+    [effectivePlan, activeMealType]
   );
 
   const safePlannedItems = useMemo(() => {
@@ -210,25 +240,58 @@ export function HomeView({
     return map;
   }, [showAdjust, activeAdjust, activeMealType]);
 
+  const isAutoPlanning = Boolean(
+    hasMenu &&
+    hasTargets &&
+    !effectivePlan &&
+    !isOffline &&
+    !hasPlanError &&
+    (isGeneratingPlan || !autoPlannedDaysRef.current.has(dayKeyForPlan))
+  );
+  const showWorkingOutPlan = Boolean(
+    hasMenu &&
+    hasTargets &&
+    !effectivePlan &&
+    !isMealLogged &&
+    !showAdd &&
+    !showAdjust &&
+    !showSwap &&
+    !showDone &&
+    (isGeneratingPlan || isAutoPlanning)
+  );
+  const showRetryPlanButton = Boolean(
+    hasMenu &&
+    hasTargets &&
+    !effectivePlan &&
+    !isMealLogged &&
+    !showAdd &&
+    !showAdjust &&
+    !showSwap &&
+    !showDone &&
+    !isGeneratingPlan &&
+    !isAutoPlanning &&
+    (hasPlanError || isOffline)
+  );
+
   const tomorrowTotals = useMemo(() => {
-    if (!isTomorrow || !activePlan) return null;
-    if (activePlan.totals && (activePlan.totals.kcal > 0 || activePlan.totals.protein > 0)) {
-      return activePlan.totals;
+    if (!isTomorrow || !effectivePlan) return null;
+    if (effectivePlan.totals && (effectivePlan.totals.kcal > 0 || effectivePlan.totals.protein > 0)) {
+      return effectivePlan.totals;
     }
     let kcal = 0;
     let protein = 0;
     for (const type of MEAL_TYPES) {
-      for (const it of activePlan?.meals?.[type] || []) {
+      for (const it of effectivePlan?.meals?.[type] || []) {
         kcal += Number(it?.kcal) || 0;
         protein += Number(it?.protein) || 0;
       }
     }
     return { kcal: Math.round(kcal), protein: Math.round(protein) };
-  }, [isTomorrow, activePlan]);
+  }, [isTomorrow, effectivePlan]);
 
   // Determine active tray items & animation trigger
   const trayItems = useMemo(() => {
-    if (showDone) return [];
+    if (showDone || showWorkingOutPlan) return [];
     if (showAdd) {
       const mealItems = Array.isArray(activeAddBite?.loggedItems)
         ? activeAddBite.loggedItems
@@ -250,6 +313,7 @@ export function HomeView({
     return safePlannedItems;
   }, [
     showDone,
+    showWorkingOutPlan,
     showAdd,
     showSwap,
     showAdjust,
@@ -505,6 +569,7 @@ export function HomeView({
               items={trayItems}
               suggestedDish={showAdd ? activeAddBite.dish : ""}
               animationTrigger={trayAnim}
+              forceStill={showWorkingOutPlan}
               width="var(--pc-home-tray-w)"
               height="var(--pc-home-tray-h)"
               onTapTray={onOpenTray}
@@ -524,24 +589,36 @@ export function HomeView({
                 {(Array.isArray(activeAddBite?.loggedItems) ? activeAddBite.loggedItems : activeLoggedItems).map((item, idx) => (
                   <DishRow
                     key={`add-logged-${idx}-${getEntryName(item)}`}
-                    name={capitalizeFoodName(getEntryName(item))}
+                    name={formatDishName(getEntryName(item))}
                     portion={formatDiffPortion(item)}
                     marked={false}
                     muted={false}
                     onClick={
                       onOpenFixDish
-                        ? () => onOpenFixDish(getEntryName(item), item._mealRecord || latestActiveMeal, idx)
+                        ? () =>
+                            onOpenFixDish(
+                              getEntryName(item),
+                              item._mealRecord || latestActiveMeal || { mealType: activeMealType },
+                              idx,
+                              activeMealType
+                            )
                         : undefined
                     }
                   />
                 ))}
                 <DishRow
-                  name={capitalizeFoodName(activeAddBite.dish)}
+                  name={formatDishName(activeAddBite.dish)}
                   portion={formatDiffPortion(activeAddBite, { asTake: true })}
                   marked
                   onClick={
                     onOpenFixDish
-                      ? () => onOpenFixDish(activeAddBite.dish, latestActiveMeal, -1)
+                      ? () =>
+                          onOpenFixDish(
+                            activeAddBite.dish,
+                            latestActiveMeal || { mealType: activeMealType },
+                            -1,
+                            activeMealType
+                          )
                       : undefined
                   }
                 />
@@ -559,12 +636,18 @@ export function HomeView({
                   return (
                     <DishRow
                       key={`adj-${idx}-${name}`}
-                      name={capitalizeFoodName(name)}
+                      name={formatDishName(name)}
                       portion={formatDiffPortion(item, { oldQty: diff?.oldQuantity })}
                       marked
                       onClick={
                         onOpenFixDish
-                          ? () => onOpenFixDish(name, activeAdjust?.nextPlan || activePlan, idx)
+                          ? () =>
+                              onOpenFixDish(
+                                name,
+                                activeAdjust?.nextPlan || effectivePlan,
+                                idx,
+                                activeMealType
+                              )
                           : undefined
                       }
                     />
@@ -584,12 +667,18 @@ export function HomeView({
                   return (
                     <DishRow
                       key={`swap-${idx}-${name}`}
-                      name={capitalizeFoodName(name)}
+                      name={formatDishName(name)}
                       portion={formatDiffPortion(item, { oldQty, isAdded })}
                       marked
                       onClick={
                         onOpenFixDish
-                          ? () => onOpenFixDish(name, { mealType: activeMealType, items: swapState.items }, idx)
+                          ? () =>
+                              onOpenFixDish(
+                                name,
+                                { mealType: activeMealType, items: swapState.items },
+                                idx,
+                                activeMealType
+                              )
                           : undefined
                       }
                     />
@@ -604,12 +693,18 @@ export function HomeView({
                 {activeLoggedItems.map((item, idx) => (
                   <DishRow
                     key={`logged-${idx}-${getEntryName(item)}`}
-                    name={capitalizeFoodName(getEntryName(item))}
+                    name={formatDishName(getEntryName(item))}
                     portion={formatDiffPortion(item)}
                     marked={false}
                     onClick={
                       onOpenFixDish
-                        ? () => onOpenFixDish(getEntryName(item), item._mealRecord || latestActiveMeal, idx)
+                        ? () =>
+                            onOpenFixDish(
+                              getEntryName(item),
+                              item._mealRecord || latestActiveMeal || { mealType: activeMealType },
+                              idx,
+                              activeMealType
+                            )
                         : undefined
                     }
                   />
@@ -629,10 +724,21 @@ export function HomeView({
                 </p>
               ) : null}
             </div>
+          ) : showWorkingOutPlan ? (
+            <div className="pc-home-empty">
+              <p className="pc-home-sentence pc-home-sentence--lg" role="status">
+                {isTomorrow ? "Working out tomorrow's plan" : "Working out today's plan"}
+              </p>
+            </div>
           ) : safePlannedItems.length === 0 ? (
             <div className="pc-home-empty">
               <p className="pc-home-sentence">
-                {planError || (hasTargets ? `No ${getMealLabel(activeMealType).toLowerCase()} plan yet.` : "Set your daily target to get portion picks.")}
+                {planError ||
+                  (isOffline && !effectivePlan
+                    ? "You're offline. Connect to work out a plan, or tap a dish below."
+                    : hasTargets
+                      ? `No ${getMealLabel(activeMealType).toLowerCase()} plan yet.`
+                      : "Set your daily target to get portion picks.")}
               </p>
               {menuDishes.length > 0 ? (
                 <div className="pc-home-dishes">
@@ -643,7 +749,9 @@ export function HomeView({
                       className="pc-home-dish-row"
                       onClick={() => handleTapAlsoDish(dishName)}
                     >
-                      <span className="pc-home-dish-name pc-home-dish-name--unmarked">{dishName}</span>
+                      <span className="pc-home-dish-name pc-home-dish-name--unmarked">
+                        {formatDishName(dishName)}
+                      </span>
                       <span className="pc-home-dish-portion pc-home-dish-portion--muted">Add</span>
                     </button>
                   ))}
@@ -658,12 +766,12 @@ export function HomeView({
                   return (
                     <DishRow
                       key={`plan-${idx}-${name}`}
-                      name={capitalizeFoodName(name)}
+                      name={formatDishName(name)}
                       portion={formatDiffPortion(item)}
                       marked
                       onClick={
                         onOpenFixDish
-                          ? () => onOpenFixDish(name, activePlan, idx)
+                          ? () => onOpenFixDish(name, effectivePlan, idx, activeMealType)
                           : undefined
                       }
                     />
@@ -673,7 +781,11 @@ export function HomeView({
                 {hasAllergies && !isTomorrow ? (
                   <>
                     {allergyGroups.containsRows.map((row) => (
-                      <div key={`alg-${row.label}`} className="pc-home-dish-row">
+                      <div
+                        key={`alg-${row.label}`}
+                        className="pc-home-dish-row"
+                        aria-label={row.dishesLabel ? `${row.dishesLabel}: ${row.label}` : undefined}
+                      >
                         <span className="pc-home-dish-name pc-home-dish-name--muted">{row.label}</span>
                         <span className="pc-home-dish-portion pc-home-dish-portion--danger">{row.reason}</span>
                       </div>
@@ -688,17 +800,20 @@ export function HomeView({
                 ) : alsoOnMenuDishes.length > 0 && !showOldMenu && !waterToast ? (
                   <div className="pc-home-also">
                     <span>Also on the menu:</span>
-                    {alsoOnMenuDishes.map((dishName, idx) => (
-                      <button
-                        key={`also-${dishName}`}
-                        type="button"
-                        className="pc-home-also-btn"
-                        onClick={() => handleTapAlsoDish(dishName)}
-                      >
-                        {dishName.toLowerCase()}
-                        {idx < alsoOnMenuDishes.length - 1 ? "," : ""}
-                      </button>
-                    ))}
+                    {alsoOnMenuDishes.map((dishName, idx) => {
+                      const display = DEVANAGARI_RE.test(dishName) ? dishName : dishName.toLowerCase();
+                      return (
+                        <button
+                          key={`also-${dishName}`}
+                          type="button"
+                          className="pc-home-also-btn"
+                          onClick={() => handleTapAlsoDish(dishName)}
+                        >
+                          {display}
+                          {idx < alsoOnMenuDishes.length - 1 ? "," : ""}
+                        </button>
+                      );
+                    })}
                   </div>
                 ) : null}
               </div>
@@ -798,18 +913,33 @@ export function HomeView({
             </Button>
           </ButtonRow>
         ) : isTomorrow ? (
-          <ButtonRow className="pc-home-actions">
-            <Button
-              variant="secondary"
-              disabled={isGeneratingPlan}
-              onClick={onGeneratePlan}
-            >
-              {isGeneratingPlan ? "Planning…" : "Plan it again"}
-            </Button>
-            <Button variant="secondary" onClick={handleBackToToday}>
-              Back to today
-            </Button>
-          </ButtonRow>
+          showWorkingOutPlan ? null : showRetryPlanButton ? (
+            <ButtonRow className="pc-home-actions">
+              <Button
+                variant="primary"
+                disabled={isGeneratingPlan}
+                onClick={onGeneratePlan}
+              >
+                Plan tomorrow
+              </Button>
+              <Button variant="secondary" onClick={handleBackToToday}>
+                Back to today
+              </Button>
+            </ButtonRow>
+          ) : (
+            <ButtonRow className="pc-home-actions">
+              <Button
+                variant="secondary"
+                disabled={isGeneratingPlan}
+                onClick={onGeneratePlan}
+              >
+                {isGeneratingPlan ? "Planning…" : "Plan it again"}
+              </Button>
+              <Button variant="secondary" onClick={handleBackToToday}>
+                Back to today
+              </Button>
+            </ButtonRow>
+          )
         ) : !hasMenu ? (
           <ButtonRow className="pc-home-actions">
             <Button variant="primary" onClick={onOpenMenuUpload}>
@@ -822,14 +952,14 @@ export function HomeView({
               I ate this
             </Button>
           </ButtonRow>
-        ) : !isMealLogged && safePlannedItems.length === 0 && hasTargets && !waterToast ? (
+        ) : showRetryPlanButton && !waterToast ? (
           <ButtonRow className="pc-home-actions">
             <Button
               variant="primary"
               disabled={isGeneratingPlan}
               onClick={onGeneratePlan}
             >
-              {isGeneratingPlan ? "Planning…" : "Plan today"}
+              Plan today
             </Button>
           </ButtonRow>
         ) : null}
@@ -842,9 +972,9 @@ export function HomeView({
           placeholder={isOffline ? "Offline" : "Say or type anything"}
           busy={isCommandBusy}
           busyLabel={commandBusyLabel || "Working…"}
-          onOpenAsk={onOpenAsk}
-          onMic={onStartListening}
-          onCamera={onOpenCamera}
+          onOpenAsk={onOpenAsk ? () => onOpenAsk(activeMealType) : undefined}
+          onMic={onStartListening ? () => onStartListening(activeMealType) : undefined}
+          onCamera={onOpenCamera ? () => onOpenCamera(activeMealType) : undefined}
         />
       </footer>
     </div>

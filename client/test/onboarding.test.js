@@ -1,0 +1,271 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  BMI_LOSE_WARNING,
+  checkSampleMenuAvailable,
+  countDayDishes,
+  DEFAULT_ONBOARDING_PROFILE,
+  evaluateProfile,
+  fetchSampleMenuFile,
+  formatActivityLabel,
+  formatAllergiesLabel,
+  formatDayName,
+  formatDietLabel,
+  formatDishCountLabel,
+  formatElapsedReading,
+  formatGoalLabel,
+  formatHeightLabel,
+  formatSexLabel,
+  formatWeightLabel,
+  getAllergenChoices,
+  getReadingStageLabel,
+  normalizeOnboardingProfile,
+  SAMPLE_MENU_URL,
+  summarizeMenuDays,
+  validateProfileField,
+  WELCOME_TRAY_ITEMS
+} from "../src/onboarding/onboardingHelpers.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ONBOARDING_DIR = path.resolve(__dirname, "../src/onboarding");
+
+test("sentence label formatters match storyboard wording and use non-breaking spaces", () => {
+  assert.equal(formatSexLabel("male"), "male");
+  assert.equal(formatSexLabel("female"), "female");
+  assert.equal(formatSexLabel("prefer_not_to_say"), "prefer not to say");
+
+  assert.equal(formatActivityLabel("sitting"), "mostly sit");
+  assert.equal(formatActivityLabel("walking"), "walk a lot");
+  assert.equal(formatActivityLabel("sport"), "play sport or lift");
+
+  assert.equal(formatGoalLabel("lose"), "lose weight");
+  assert.equal(formatGoalLabel("maintain"), "stay the same");
+  assert.equal(formatGoalLabel("gain"), "gain muscle");
+
+  assert.equal(formatDietLabel("veg"), "veg");
+  assert.equal(formatDietLabel("egg"), "veg and egg");
+  assert.equal(formatDietLabel("nonveg"), "non-veg");
+
+  assert.equal(formatWeightLabel(68), "68\u00A0kg");
+  assert.equal(formatWeightLabel(68.5), "68.5\u00A0kg");
+  assert.equal(formatHeightLabel(174), "174\u00A0cm");
+});
+
+test("formatAllergiesLabel handles empty, single, pair, multiple, and unknown values", () => {
+  assert.equal(formatAllergiesLabel([]), "no allergies");
+  assert.equal(formatAllergiesLabel(null), "no allergies");
+  assert.equal(formatAllergiesLabel(["peanut"]), "peanut allergy");
+  assert.equal(formatAllergiesLabel(["milk", "peanut"]), "milk and peanut allergies");
+  assert.equal(
+    formatAllergiesLabel(["milk", "egg", "peanut"]),
+    "milk, egg and peanut allergies"
+  );
+  assert.equal(formatAllergiesLabel(["unknown_item"]), "no allergies");
+  assert.ok(getAllergenChoices().length >= 8);
+});
+
+test("normalizeOnboardingProfile fills missing or invalid fields with storyboard defaults", () => {
+  assert.deepEqual(normalizeOnboardingProfile(null), DEFAULT_ONBOARDING_PROFILE);
+  assert.deepEqual(
+    normalizeOnboardingProfile({ age: 23, sex: "female", weightKg: 58.24, heightCm: 162.7, activity: "sport", goal: "gain", diet: "veg" }),
+    { age: 23, sex: "female", weightKg: 58.2, heightCm: 163, activity: "sport", goal: "gain", diet: "veg" }
+  );
+  const partial = normalizeOnboardingProfile({ age: -5, sex: "invalid", weightKg: 70 });
+  assert.equal(partial.age, 20);
+  assert.equal(partial.sex, "male");
+  assert.equal(partial.weightKg, 70);
+});
+
+test("validateProfileField enforces age >= 18 integer, weight 20-300, height 120-230", () => {
+  assert.equal(validateProfileField("age", 17).valid, false);
+  assert.equal(validateProfileField("age", 18.5).valid, false);
+  assert.equal(validateProfileField("age", "").valid, false);
+  assert.equal(validateProfileField("age", 18).valid, true);
+  assert.equal(validateProfileField("age", 101).valid, false);
+
+  assert.equal(validateProfileField("weightKg", 19).valid, false);
+  assert.equal(validateProfileField("weightKg", 20).valid, true);
+  assert.equal(validateProfileField("weightKg", 300).valid, true);
+  assert.equal(validateProfileField("weightKg", 301).valid, false);
+
+  assert.equal(validateProfileField("heightCm", 119).valid, false);
+  assert.equal(validateProfileField("heightCm", 120).valid, true);
+  assert.equal(validateProfileField("heightCm", 230).valid, true);
+  assert.equal(validateProfileField("heightCm", 231).valid, false);
+
+  assert.equal(validateProfileField("sex", "other").valid, false);
+  assert.equal(validateProfileField("activity", "flying").valid, false);
+  assert.equal(validateProfileField("goal", "bulk").valid, false);
+  assert.equal(validateProfileField("diet", "keto").valid, false);
+});
+
+test("evaluateProfile enforces BMI < 18.5 lose guardrail and 1500 kcal floor", () => {
+  const defaultEval = evaluateProfile(DEFAULT_ONBOARDING_PROFILE);
+  assert.equal(defaultEval.valid, true);
+  assert.equal(defaultEval.isUnderweight, false);
+  assert.equal(defaultEval.loseBlocked, false);
+  assert.ok(defaultEval.targets.kcal >= 1500);
+  assert.ok(defaultEval.targetSummary.includes("\u00A0kcal"));
+  assert.ok(defaultEval.targetSummary.includes("\u00A0g protein"));
+
+  const underweightLose = evaluateProfile({
+    ...DEFAULT_ONBOARDING_PROFILE,
+    weightKg: 48,
+    heightCm: 175,
+    goal: "lose"
+  });
+  assert.equal(underweightLose.valid, false);
+  assert.equal(underweightLose.isUnderweight, true);
+  assert.equal(underweightLose.loseBlocked, true);
+  assert.equal(underweightLose.error, BMI_LOSE_WARNING);
+
+  const underweightMaintain = evaluateProfile({
+    ...DEFAULT_ONBOARDING_PROFILE,
+    weightKg: 48,
+    heightCm: 175,
+    goal: "maintain"
+  });
+  assert.equal(underweightMaintain.valid, true);
+  assert.equal(underweightMaintain.loseBlocked, true);
+
+  const floorEval = evaluateProfile({
+    age: 55,
+    sex: "female",
+    weightKg: 46,
+    heightCm: 150,
+    activity: "sitting",
+    goal: "lose",
+    diet: "veg"
+  });
+  assert.equal(floorEval.valid, true);
+  assert.ok(floorEval.targets.kcal >= 1500);
+
+  const lowWeightBounds = evaluateProfile({
+    ...DEFAULT_ONBOARDING_PROFILE,
+    weightKg: 22
+  });
+  assert.equal(lowWeightBounds.valid, false);
+  assert.match(lowWeightBounds.error, /25/);
+});
+
+test("menu day count formatting and ordering match storyboard", () => {
+  assert.equal(formatDayName("monday"), "Monday");
+  assert.equal(formatDayName("SUNDAY"), "Sunday");
+  assert.equal(formatDayName("any"), "Any day");
+
+  assert.equal(formatDishCountLabel(0), "No dishes");
+  assert.equal(formatDishCountLabel(1), "1\u00A0dish");
+  assert.equal(formatDishCountLabel(24), "24\u00A0dishes");
+
+  const sampleDay = {
+    day: "monday",
+    meals: {
+      breakfast: [{ dish: "Poha" }, { dish: "Tea" }],
+      lunch: [{ dish: "Chapati" }],
+      snacks: [],
+      dinner: [{ dish: "Dal" }, { dish: "Rice" }]
+    }
+  };
+  assert.equal(countDayDishes(sampleDay), 5);
+
+  const summarized = summarizeMenuDays({
+    days: [
+      { day: "wednesday", meals: { lunch: [{ dish: "Dal" }] } },
+      { day: "any", meals: { snacks: [{ dish: "Tea" }] } },
+      { day: "monday", meals: { breakfast: [{ dish: "Idli" }, { dish: "Sambar" }] } }
+    ]
+  });
+  assert.deepEqual(
+    summarized.map((d) => [d.label, d.countLabel]),
+    [
+      ["Monday", "2\u00A0dishes"],
+      ["Wednesday", "1\u00A0dish"],
+      ["Any day", "1\u00A0dish"]
+    ]
+  );
+  assert.deepEqual(summarizeMenuDays(null), []);
+});
+
+test("honest reading status helpers never emit fake day names or counts", () => {
+  assert.equal(formatElapsedReading(0), "Starting");
+  assert.equal(formatElapsedReading(12), "12\u00A0s");
+  for (const s of [0, 2, 5, 19, 35]) {
+    const label = getReadingStageLabel(s);
+    assert.ok(label.length > 0);
+    assert.doesNotMatch(label, /monday|tuesday|wednesday|thursday|friday|saturday|sunday/i);
+    assert.doesNotMatch(label, /\d+\s*dish/i);
+  }
+});
+
+test("checkSampleMenuAvailable requires 200 and image/* content-type", async () => {
+  const seen = [];
+  const makeFetch = (status, contentType) => async (url, opts) => {
+    seen.push({ url, method: opts?.method });
+    return {
+      status,
+      headers: { get: (name) => (name.toLowerCase() === "content-type" ? contentType : null) }
+    };
+  };
+
+  assert.equal(await checkSampleMenuAvailable(makeFetch(200, "image/png")), true);
+  assert.equal(seen[0].url, SAMPLE_MENU_URL);
+  assert.equal(seen[0].method, "HEAD");
+
+  assert.equal(await checkSampleMenuAvailable(makeFetch(200, "image/webp; charset=binary")), true);
+  assert.equal(await checkSampleMenuAvailable(makeFetch(200, "text/html; charset=utf-8")), false);
+  assert.equal(await checkSampleMenuAvailable(makeFetch(404, "image/png")), false);
+  assert.equal(await checkSampleMenuAvailable(makeFetch(204, "image/png")), false);
+  assert.equal(
+    await checkSampleMenuAvailable(async () => {
+      throw new Error("offline");
+    }),
+    false
+  );
+  assert.equal(await checkSampleMenuAvailable(null), false);
+});
+
+test("fetchSampleMenuFile returns blob/file only for real 200 image response", async () => {
+  const okFetch = async () => ({
+    status: 200,
+    headers: { get: () => "image/png" },
+    blob: async () => new Blob(["fake-png-bytes"], { type: "image/png" })
+  });
+  const file = await fetchSampleMenuFile(okFetch);
+  assert.ok(file);
+  assert.equal(file.type, "image/png");
+
+  const htmlFetch = async () => ({
+    status: 200,
+    headers: { get: () => "text/html" },
+    blob: async () => new Blob(["<html></html>"], { type: "text/html" })
+  });
+  await assert.rejects(() => fetchSampleMenuFile(htmlFetch), /not a valid image/i);
+
+  const missingFetch = async () => ({
+    status: 404,
+    headers: { get: () => "text/plain" },
+    blob: async () => new Blob(["missing"])
+  });
+  await assert.rejects(() => fetchSampleMenuFile(missingFetch), /not available/i);
+});
+
+test("Welcome tray matches storyboard items and onboarding assets stay clean", () => {
+  assert.deepEqual(
+    WELCOME_TRAY_ITEMS.map((item) => item.dish),
+    ["Chapati", "Paneer curry", "Yellow dal", "Curd"]
+  );
+  assert.equal(WELCOME_TRAY_ITEMS[0].count, 3);
+
+  const css = readFileSync(path.join(ONBOARDING_DIR, "onboarding.css"), "utf8");
+  assert.doesNotMatch(css, /https?:\/\//i);
+  assert.doesNotMatch(css, /box-shadow\s*:/i);
+  assert.doesNotMatch(css, /gradient\(/i);
+  assert.doesNotMatch(css, /border-radius\s*:\s*999/i);
+
+  const readSrc = readFileSync(path.join(ONBOARDING_DIR, "MenuReadScreen.jsx"), "utf8");
+  assert.doesNotMatch(readSrc, /Monday.*24/);
+  assert.doesNotMatch(readSrc, /Thursday.*Reading/);
+});

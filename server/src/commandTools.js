@@ -23,20 +23,212 @@ export const PLAN_STYLE_ENUM = [
   'rebalance',
   'custom',
 ];
-export const SAFE_PAGE_ENUM = [
+export const CANONICAL_PAGE_IDS = [
   'home',
-  'week',
-  'menu',
-  'canteen',
-  'favourites',
-  'workouts',
-  'progress',
-  'settings',
-  'you',
   'tray',
+  'week',
+  'day',
+  'report',
+  'numbers',
+  'more',
+  'menu',
+  'menu-upload',
+  'you',
+  'allergies',
+  'favourites',
+  'canteen',
+  'weight',
+  'sources',
+  'account',
+  'wipe',
+  'gym',
+  'machine',
+  'hevy',
+  'workouts',
   'camera',
-  'report_card',
+  'ask',
 ];
+
+export const SAFE_PAGE_ENUM = [...CANONICAL_PAGE_IDS];
+
+const CANONICAL_PAGE_SET = new Set(CANONICAL_PAGE_IDS);
+
+export const PAGE_ALIASES = Object.freeze({
+  today: 'home',
+  this_week: 'week',
+  'this-week': 'week',
+  report_card: 'report',
+  'report-card': 'report',
+  progress: 'numbers',
+  stats: 'numbers',
+  settings: 'more',
+  mess_menu: 'menu',
+  'mess-menu': 'menu',
+  menu_upload: 'menu-upload',
+  upload_menu: 'menu-upload',
+  scan_menu: 'menu-upload',
+  profile: 'you',
+  targets: 'you',
+  allergy: 'allergies',
+  dislikes: 'allergies',
+  favorites: 'favourites',
+  saved: 'favourites',
+  canteen_prices: 'canteen',
+  'canteen-prices': 'canteen',
+  body_weight: 'weight',
+  where_numbers_come_from: 'sources',
+  how_it_works: 'sources',
+  sign_in: 'account',
+  login: 'account',
+  sync: 'account',
+  delete_all: 'wipe',
+  reset: 'wipe',
+  machines: 'machine',
+  gym_machine: 'machine',
+  hevy_import: 'hevy',
+  'hevy-import': 'hevy',
+  workout: 'workouts',
+  past_workouts: 'workouts',
+  photo: 'camera',
+  command: 'ask',
+  bar: 'ask',
+});
+
+/**
+ * Resolve a raw page name or alias to a canonical Round 2 page ID.
+ * Never allows sensitive-only tokens like delete_all_data, clear_menu, or hevy_key.
+ * @param {unknown} rawPage
+ * @returns {string | null}
+ */
+export function resolveCanonicalPage(rawPage) {
+  if (typeof rawPage !== 'string') return null;
+  const normalized = rawPage.trim().toLowerCase();
+  if (!normalized) return null;
+  if (CANONICAL_PAGE_SET.has(normalized)) return normalized;
+  if (Object.hasOwn(PAGE_ALIASES, normalized)) {
+    return PAGE_ALIASES[normalized];
+  }
+  return null;
+}
+
+export const CANT_DO_CATEGORY_ENUM = [
+  'order_food',
+  'medical_advice',
+  'delete_all_data',
+  'account_action',
+  'clear_menu',
+  'external_app',
+  'web_search',
+  'reminder',
+  'payments',
+  'unsupported',
+];
+
+export const CANT_DO_TEMPLATES = Object.freeze({
+  order_food: Object.freeze({
+    heading: 'I can’t order food.',
+    message: 'I can show what fits from the mess or canteen instead.',
+    nearest: Object.freeze({ label: 'Check canteen', page: 'canteen', actionType: 'open_page' }),
+  }),
+  medical_advice: Object.freeze({
+    heading: 'I can’t diagnose medical conditions.',
+    message:
+      'Plate Copilot gives general meal planning estimates, not medical advice. Talk to a doctor for health concerns.',
+    nearest: Object.freeze({
+      label: 'See where numbers come from',
+      page: 'sources',
+      actionType: 'open_page',
+    }),
+  }),
+  delete_all_data: Object.freeze({
+    heading: 'I can’t delete all your data from the bar.',
+    message: 'You can review and clear everything on the Wipe data page.',
+    nearest: Object.freeze({ label: 'Open wipe data', page: 'wipe', actionType: 'open_page' }),
+  }),
+  account_action: Object.freeze({
+    heading: 'I can’t change account settings from the bar.',
+    message: 'Open Account to sign in, sign out, or manage sync.',
+    nearest: Object.freeze({ label: 'Open account', page: 'account', actionType: 'open_page' }),
+  }),
+  clear_menu: Object.freeze({
+    heading: 'I can’t clear the menu from the bar.',
+    message: 'You can replace or clear it on the Mess menu page.',
+    nearest: Object.freeze({ label: 'Open mess menu', page: 'menu', actionType: 'open_page' }),
+  }),
+  external_app: Object.freeze({
+    heading: 'I can’t control other apps.',
+    message: 'I only work with your meals, mess menu, and workouts inside Plate Copilot.',
+    nearest: Object.freeze({ label: 'Back to home', page: 'home', actionType: 'open_page' }),
+  }),
+  web_search: Object.freeze({
+    heading: 'I can’t search the web.',
+    message: 'Ask about your meals, mess menu, targets, or this week instead.',
+    nearest: Object.freeze({ label: 'Show my week', page: 'week', actionType: 'open_page' }),
+  }),
+  reminder: Object.freeze({
+    heading: 'I can’t set reminders or timers.',
+    message: 'I can plan your meals for today or tomorrow instead.',
+    nearest: Object.freeze({ label: 'Back to home', page: 'home', actionType: 'open_page' }),
+  }),
+  payments: Object.freeze({
+    heading: 'I can’t handle payments or delivery.',
+    message: 'You can check saved canteen prices to plan a budget.',
+    nearest: Object.freeze({ label: 'Open canteen prices', page: 'canteen', actionType: 'open_page' }),
+  }),
+  unsupported: Object.freeze({
+    heading: 'I can’t do that.',
+    message: 'Try logging what you ate, swapping a dish, or checking what’s left today.',
+    nearest: Object.freeze({ label: 'Back to home', page: 'home', actionType: 'open_page' }),
+  }),
+});
+
+const CANT_DO_CATEGORY_SET = new Set(CANT_DO_CATEGORY_ENUM);
+
+export function inferCantDoCategory(rawText = '') {
+  const s = String(rawText || '').toLowerCase();
+  if (/\b(order|pizza|burger|swiggy|zomato|ubereats|deliver|delivery|book\s+food|buy\s+food|mangwa|mangwao)\b/.test(s)) {
+    return 'order_food';
+  }
+  if (/\b(diagnos|doctor|medical|medicine|tablet|pill|prescription|disease|illness|symptom|diabetes|thyroid|injury|fever|cure|treat|sick)\b/.test(s)) {
+    return 'medical_advice';
+  }
+  if (/\b(delete\s+all|wipe|erase\s+everything|clear\s+all\s+data|factory\s+reset)\b/.test(s)) {
+    return 'delete_all_data';
+  }
+  if (/\b(clear\s+menu|delete\s+menu|remove\s+menu)\b/.test(s)) {
+    return 'clear_menu';
+  }
+  if (/\b(password|login|log\s+in|sign\s+in|sign\s+out|logout|delete\s+account|email\s+change|sync\s+account)\b/.test(s)) {
+    return 'account_action';
+  }
+  if (/\b(remind|reminder|alarm|timer|schedule\s+notification|notify\s+me)\b/.test(s)) {
+    return 'reminder';
+  }
+  if (/\b(pay|payment|upi|refund|money|bank|wallet|checkout)\b/.test(s)) {
+    return 'payments';
+  }
+  if (/\b(google|search\s+the\s+web|weather|news|score|stock|internet|browse)\b/.test(s)) {
+    return 'web_search';
+  }
+  if (/\b(whatsapp|instagram|youtube|spotify|uber|ola|call\s+|text\s+|send\s+message|open\s+app)\b/.test(s)) {
+    return 'external_app';
+  }
+  return 'unsupported';
+}
+
+export function getHardcodedCantDo(category, textHint = '') {
+  const normalized =
+    typeof category === 'string' && CANT_DO_CATEGORY_SET.has(category.trim().toLowerCase())
+      ? category.trim().toLowerCase()
+      : inferCantDoCategory(textHint);
+  const template = CANT_DO_TEMPLATES[normalized] || CANT_DO_TEMPLATES.unsupported;
+  return {
+    category: normalized,
+    heading: template.heading,
+    message: template.message,
+    nearest: { ...template.nearest },
+  };
+}
 export const SENSITIVE_PAGE_ENUM = ['delete_all_data', 'clear_menu', 'account', 'hevy_key'];
 export const EXPLAIN_TOPIC_ENUM = [
   'calories',
@@ -133,7 +325,11 @@ const LOG_ITEM_SCHEMA = {
     },
     quantity: {
       type: Type.NUMBER,
-      description: 'Optional portion quantity in the specified unit (e.g. 1.5 katori, 2 pieces).',
+      description: 'Portion quantity in the specified unit. If the user stated no amount for this food, MUST be 1.',
+    },
+    explicitAmount: {
+      type: Type.BOOLEAN,
+      description: 'True only if the user explicitly stated a number, fraction, or size modifier for this specific dish (e.g. "2 roti" -> true, "dal" in "2 roti and dal" -> false).',
     },
     grams: {
       type: Type.INTEGER,
@@ -657,15 +853,21 @@ export const FUNCTION_DECLARATIONS = [
   {
     name: 'cant_do',
     description:
-      'Politely decline when the request cannot be done in Plate Copilot, optionally offering the nearest supported action.',
+      'Decline a request Plate Copilot cannot perform by picking its category. The app supplies its own wording.',
     parameters: {
       type: Type.OBJECT,
       properties: {
+        category: {
+          type: Type.STRING,
+          format: 'enum',
+          enum: CANT_DO_CATEGORY_ENUM,
+          description: 'Category of unsupported request.',
+        },
         message: { type: Type.STRING },
         nearestLabel: { type: Type.STRING },
         nearestActionType: { type: Type.STRING },
       },
-      required: ['message'],
+      required: ['category'],
     },
   },
 ];
@@ -702,6 +904,7 @@ function sanitizeStringList(rawList, maxItems, maxLen) {
  *  - targets ({ kcal, protein })
  *  - day (<= 32 chars)
  *  - time (<= 16 chars)
+ *  - activeMealType ("breakfast" | "lunch" | "snacks" | "dinner")
  *
  * Silently DROPS everything else (weight, height, age, sex, allergies, notes,
  * email, passwords, tokens, keys, etc.).
@@ -713,7 +916,8 @@ function sanitizeStringList(rawList, maxItems, maxLen) {
  *   todayMeals?: Array<{ mealType: string, kcal: number, protein: number }>,
  *   targets?: { kcal: number, protein: number },
  *   day?: string,
- *   time?: string
+ *   time?: string,
+ *   activeMealType?: "breakfast" | "lunch" | "snacks" | "dinner"
  * }}
  */
 export function sanitizeCommandContext(rawContext) {
@@ -805,6 +1009,13 @@ export function sanitizeCommandContext(rawContext) {
     }
   }
 
+  if (Object.hasOwn(rawContext, 'activeMealType') && typeof rawContext.activeMealType === 'string') {
+    const activeMealType = rawContext.activeMealType.trim().toLowerCase();
+    if (MEAL_TYPE_SET.has(activeMealType)) {
+      sanitized.activeMealType = activeMealType;
+    }
+  }
+
   return sanitized;
 }
 
@@ -841,12 +1052,14 @@ export function buildCommandSystemInstruction() {
     'Rules:',
     '1. Understand English, Hindi, Hinglish, and Devanagari. Always use English dish names in tool arguments (e.g. "Chapati", "Yellow Dal", "Curd", "Steamed Rice"). Apply self-corrections (later words replace or cancel earlier ones).',
     '2. Emit between 1 and 3 tool calls in the exact order requested by the user (for example: "had 2 roti and dal, plan a light dinner" -> call log_meal first, then plan_day). Never emit more than 3 tool calls.',
-    '3. For meals eaten, call log_meal with realistic cooked-and-served grams (1..2000), low <= grams <= high, and per-100g nutrition estimates. For countable foods (roti/chapati/egg/idli/samosa/gulab jamun), set count to the piece count.',
-    '4. For deleting all data, clearing the menu, account/login/password, or Hevy API key, ALWAYS call open_sensitive_page and stop.',
-    '5. Never call a tool to store or echo sensitive personal details (allergies, weight, height, age, sex, emails, passwords, API keys). Those are handled locally on the device.',
-    '6. For questions about numbers/suggestions (suggest_meal, what_is_left, explain_number, canteen_options, week_summary), simply call the tool; the app computes all numbers in plain code.',
-    '7. If the dish, day, or amount is genuinely ambiguous, call ask_clarification with one short question and 2 to 5 tappable options.',
-    '8. If the request is outside what the app can do, call cant_do with a brief polite message and optional nearest supported action.',
-    '9. When audio is attached, also return a short plain text part containing only the verbatim transcript of what was spoken.',
+    '3. For meals eaten, call log_meal with realistic cooked-and-served grams (1..2000), low <= grams <= high, and per-100g nutrition estimates. For countable foods (roti/chapati/egg/idli/samosa/gulab jamun), set count to the piece count. CRITICAL AMOUNT RULE: When a food is mentioned WITHOUT an explicit amount, quantity, or size modifier (e.g. "2 roti and dal" -> 2 chapati + 1 katori dal, NOT 1.5 katori dal), ALWAYS default to exactly 1 normal serving (quantity = 1 in its normal unit: 1 katori = 150g for dal/curry/sabzi/rice/curd, 1 cup = 150g for tea/coffee/milk, 1 glass = 200g for lassi/juice/shake, 1 piece for countable items) and set explicitAmount = false.',
+    '4. MEAL SLOT RULE: If the user names no meal slot (e.g. "2 roti and dal", "had poha"), ALWAYS default mealType to <untrusted_context_json>.activeMealType (the meal currently open on Home), NOT wall-clock time. Only pick a different mealType when the user explicitly names one.',
+    '5. For deleting all data, clearing the menu, account/login/password, or Hevy API key, ALWAYS call open_sensitive_page and stop.',
+    '6. Never call a tool to store or echo sensitive personal details (allergies, weight, height, age, sex, emails, passwords, API keys). Those are handled locally on the device.',
+    '7. For questions about numbers/suggestions (suggest_meal, what_is_left, explain_number, canteen_options, week_summary), simply call the tool; the app computes all numbers in plain code.',
+    '8. For navigation requests (e.g. "show my week" -> open_page("week"), "open gym" -> open_page("gym"), "open canteen" -> open_page("canteen"), "report card" -> open_page("report"), "open numbers" -> open_page("numbers")), call open_page with the matching canonical page ID.',
+    '9. If the dish, day, or amount is genuinely ambiguous, call ask_clarification with one short question and 2 to 5 tappable options.',
+    '10. If the request is outside what the app can do (e.g. ordering food, diagnosing medical conditions, deleting all data from the bar), call cant_do with the matching category. Never say "sorry".',
+    '11. When audio is attached, also return a short plain text part containing only the verbatim transcript of what was spoken.',
   ].join('\n');
 }

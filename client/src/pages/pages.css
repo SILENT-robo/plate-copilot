@@ -1,0 +1,443 @@
+/* Flat storyboard styles for client/src/pages/* — zero cards, shadows, gradients, pills, or external fonts */
+
+.pc-pages-heading-sm {
+  font-size: 30px;
+  line-height: 1.12;
+  font-weight: 800;
+  letter-spacing: -0.9px;
+  margin: 0;
+  color: var(--ink);
+  text-wrap: balance;
+}
+
+.pc-pages-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.pc-pages-section-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
+.pc-pages-meta {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.42;
+  font-weight: 500;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.pc-pages-error {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 600;
+  color: var(--danger);
+}
+
+.pc-pages-success {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pc-pages-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* MessMenuScreen 7-day grid */
+.pc-menu-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  flex: none;
+}
+
+.pc-menu-day-btn {
+  border: 0;
+  height: 44px;
+  min-width: 0;
+  border-radius: 10px;
+  padding: 0;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 500;
+  background: var(--page);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.pc-menu-day-btn[aria-selected="true"] {
+  background: var(--soft);
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.pc-menu-meal {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pc-menu-meal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.pc-menu-meal-label {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.pc-menu-add-btn {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 4px;
+  margin: -10px -4px -10px 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.pc-menu-add-btn:hover {
+  color: var(--ink);
+}
+
+.pc-menu-dishes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0;
+  row-gap: 0;
+  font-size: 20px;
+  line-height: 1.38;
+  font-weight: 600;
+  letter-spacing: -0.2px;
+  color: var(--ink);
+}
+
+.pc-menu-dish-btn {
+  border: 0;
+  background: transparent;
+  padding: 8px 0;
+  margin: -8px 0;
+  min-height: 44px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: baseline;
+}
+
+.pc-menu-dish-btn:hover,
+.pc-menu-dish-btn[aria-expanded="true"] {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-thickness: 2px;
+}
+
+.pc-menu-comma {
+  margin-right: 0.28em;
+  color: var(--ink);
+  pointer-events: none;
+}
+
+.pc-menu-dish-empty {
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.pc-menu-allergy-flag {
+  margin-left: 4px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--danger);
+}
+
+/* Inline flat editor (used in MessMenu, Canteen, Favourites) */
+.pc-inline-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.pc-type-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pc-type-btn {
+  min-height: 44px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--soft);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pc-type-btn[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--page);
+  font-weight: 700;
+}
+
+.pc-inline-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pc-inline-actions .pc-btn {
+  min-height: 46px;
+  font-size: 15px;
+}
+
+/* Allergies & Dislikes */
+.pc-allergy-row {
+  width: 100%;
+  min-height: 54px;
+  padding: 8px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+}
+
+.pc-allergy-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.pc-allergy-row[aria-pressed="true"] .pc-allergy-state {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.pc-add-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.pc-add-row .pc-input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.pc-add-row .pc-btn {
+  flex: 0 0 auto;
+  min-width: 78px;
+  min-height: 52px;
+}
+
+.pc-row-action-btn {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--soft);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+
+.pc-row-action-btn--primary {
+  background: var(--ink);
+  color: var(--page);
+}
+
+.pc-row-action-btn--danger {
+  background: transparent;
+  color: var(--danger);
+}
+
+/* Favourites & Canteen rows */
+.pc-fav-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.pc-fav-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pc-fav-info {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pc-fav-title {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.pc-fav-sub {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.pc-fav-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pc-canteen-price-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 104px;
+  gap: 8px;
+}
+
+.pc-canteen-row-btn {
+  width: 100%;
+  min-height: 58px;
+  padding: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+}
+
+.pc-canteen-right {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-canteen-price {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+/* Sources list */
+.pc-sources-list {
+  margin: 0;
+  padding: 0 0 0 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 15px;
+  line-height: 1.42;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+/* Live target readout inside YouTargetsScreen */
+.pc-targets-readout {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.pc-targets-kcal {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.7px;
+  line-height: 1.15;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-targets-macros {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-quiet-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  min-height: 44px;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  cursor: pointer;
+  align-self: flex-start;
+}

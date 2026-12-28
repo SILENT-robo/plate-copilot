@@ -3,7 +3,13 @@
  */
 
 import { calculateMealNutrition } from './calculate.js';
-import { parseModelJson, validateFindOutput, validatePortionOutput } from './validate.js';
+import {
+  isKatoriDishName,
+  normalizePhotoUnit,
+  parseModelJson,
+  validateFindOutput,
+  validatePortionOutput,
+} from './validate.js';
 
 /**
  * Runs the full meal analysis pipeline on an in-memory image buffer.
@@ -66,5 +72,21 @@ export async function analyzeTrayPhoto({
   const portionParsed = parseModelJson(portionRawText);
   const portionItems = validatePortionOutput(portionParsed);
 
-  return calculateMealNutrition(portionItems, findItems, { dishCatalog });
+  const calculated = calculateMealNutrition(portionItems, findItems, { dishCatalog });
+  const normalizedItems = calculated.items.map((entry) => {
+    if (!isKatoriDishName(entry.item)) {
+      return entry;
+    }
+    return {
+      ...entry,
+      count: 1,
+      unit: normalizePhotoUnit(entry.item, entry.unit),
+      portionType: 'katori',
+    };
+  });
+
+  return {
+    ...calculated,
+    items: normalizedItems,
+  };
 }

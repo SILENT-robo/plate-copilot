@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { Button, ButtonRow, Disclaimer, ScreenFrame, Sentence } from "../ui/index.js";
 import { filterValidLabelBoxes, formatPhotoLabelText } from "./labelBoxes.js";
 import "./photo.css";
@@ -10,9 +10,14 @@ export function ReadingScreen({
   onCancel,
   onRetry
 }) {
+  const headingRef = useRef(null);
   const safeFoundItems = Array.isArray(foundItems) ? foundItems : [];
   const validLabelItems = filterValidLabelBoxes(safeFoundItems);
   const foundCount = safeFoundItems.length;
+
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, [Boolean(errorMessage)]);
 
   return (
     <ScreenFrame>
@@ -39,7 +44,7 @@ export function ReadingScreen({
       </div>
 
       <div className="pc-photo-reading-body">
-        <h1 className="pc-heading">
+        <h1 ref={headingRef} tabIndex={-1} className="pc-heading">
           {errorMessage ? "Couldn’t read that photo" : "Finding the food"}
         </h1>
 

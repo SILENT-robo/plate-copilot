@@ -6,6 +6,7 @@ import {
 } from "./allergens.js";
 import { getLogicalDayKey, MEAL_TYPES, shiftDayKey } from "./dayBoundary.js";
 import { isDishAllowedForDiet } from "./dietFilter.js";
+import { formatAllergenDishesLabel, formatDishName, formatNumberUnit } from "./dishFormat.js";
 import { lookupTypicalDish } from "./nextBestBite.js";
 import {
   classifyPortionType,
@@ -18,6 +19,267 @@ import {
   lookupDishPortion,
   round1
 } from "./portions.js";
+import { findDishSpec } from "../../../data/dishesTable.js";
+
+export const CANONICAL_PAGE_IDS = Object.freeze([
+  "home",
+  "tray",
+  "week",
+  "day",
+  "report",
+  "numbers",
+  "more",
+  "menu",
+  "menu-upload",
+  "you",
+  "allergies",
+  "favourites",
+  "canteen",
+  "weight",
+  "sources",
+  "account",
+  "wipe",
+  "gym",
+  "machine",
+  "hevy",
+  "workouts",
+  "camera",
+  "ask"
+]);
+
+const CANONICAL_PAGE_SET = new Set(CANONICAL_PAGE_IDS);
+
+export const PAGE_ALIASES = Object.freeze({
+  today: "home",
+  this_week: "week",
+  "this-week": "week",
+  report_card: "report",
+  "report-card": "report",
+  progress: "numbers",
+  stats: "numbers",
+  settings: "more",
+  mess_menu: "menu",
+  "mess-menu": "menu",
+  menu_upload: "menu-upload",
+  upload_menu: "menu-upload",
+  scan_menu: "menu-upload",
+  profile: "you",
+  targets: "you",
+  allergy: "allergies",
+  dislikes: "allergies",
+  favorites: "favourites",
+  saved: "favourites",
+  canteen_prices: "canteen",
+  "canteen-prices": "canteen",
+  body_weight: "weight",
+  where_numbers_come_from: "sources",
+  how_it_works: "sources",
+  sign_in: "account",
+  login: "account",
+  sync: "account",
+  delete_all: "wipe",
+  reset: "wipe",
+  machines: "machine",
+  gym_machine: "machine",
+  hevy_import: "hevy",
+  "hevy-import": "hevy",
+  workout: "workouts",
+  past_workouts: "workouts",
+  photo: "camera",
+  command: "ask",
+  bar: "ask"
+});
+
+/**
+ * Resolve a raw page name or alias to a canonical Round 2 page ID.
+ * Rejects sensitive-only tokens like delete_all_data, clear_menu, and hevy_key.
+ * @param {unknown} rawPage
+ * @returns {string | null}
+ */
+export function resolveCanonicalPage(rawPage) {
+  if (typeof rawPage !== "string") return null;
+  const normalized = rawPage.trim().toLowerCase();
+  if (!normalized) return null;
+  if (CANONICAL_PAGE_SET.has(normalized)) return normalized;
+  if (Object.hasOwn(PAGE_ALIASES, normalized)) return PAGE_ALIASES[normalized];
+  return null;
+}
+
+const CLAUSE_SPLIT_RE = /[,+&;]|\b(?:and|aur|with|plus|saath|sath)\b/i;
+const EXPLICIT_AMOUNT_TOKEN_RE =
+  /(?:\b\d+(?:\.\d+)?(?:\s*\/\s*\d+)?\b|[½¼¾]|(?:\b(?:one|two|three|four|five|six|seven|eight|half|quarter|double|triple|ek|do|teen|char|paanch|aadha|aadhi|dedh|dhai|thoda|thodi|kam|jyada|zyada|extra|more|big|large|small|bada|chota|chhoti|badi|full)\b))/i;
+const DEFAULT_UNIT_GRAMS = Object.freeze({
+  pieces: 40,
+  slice: 35,
+  katori: KATORI_GRAMS,
+  cup: CUP_GRAMS,
+  glass: GLASS_GRAMS,
+  tablespoon: 15,
+  serving: KATORI_GRAMS
+});
+
+/**
+ * Return true if a user utterance explicitly names a meal slot.
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function hasExplicitMealType(text) {
+  return Boolean(detectMealType(String(text || "")));
+}
+
+function getSearchTermsForDish(itemName) {
+  const lower = String(itemName || "").toLowerCase().trim();
+  const terms = new Set();
+  if (lower) {
+    terms.add(lower);
+    for (const w of lower.split(/\s+/)) {
+      if (w.length >= 3) terms.add(w);
+    }
+  }
+  const spec = findDishSpec(itemName);
+  if (spec) {
+    if (spec.dish) terms.add(spec.dish.toLowerCase());
+    for (const alias of spec.otherNames || []) {
+      const a = String(alias || "").toLowerCase().trim();
+      if (a.length >= 2) terms.add(a);
+    }
+  }
+  return [...terms].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Check whether the clause mentioning `itemName` in `transcript` includes
+ * an explicit amount/count/size modifier. Returns null if dish is not found in transcript.
+ * Example: in "2 roti and dal", Chapati -> true, Yellow Dal -> false.
+ */
+export function hasExplicitAmountForItem(itemName, transcript) {
+  if (typeof transcript !== "string" || !transcript.trim()) return null;
+  const clauses = transcript
+    .split(CLAUSE_SPLIT_RE)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  const terms = getSearchTermsForDish(itemName);
+  if (terms.length === 0) return null;
+
+  for (const clause of clauses) {
+    const matchedTerm = terms.find((term) => {
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(`(?:^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`, "i").test(clause);
+    });
+    if (!matchedTerm) continue;
+
+    const escaped = matchedTerm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = new RegExp(`(^|[^a-z0-9])(${escaped})(?=$|[^a-z0-9])`, "i").exec(clause);
+    if (match) {
+      const termStart = match.index + match[1].length;
+      const termEnd = termStart + match[2].length;
+      const beforeWords = clause.slice(0, termStart).trim().split(/\s+/).filter(Boolean);
+      const afterWords = clause.slice(termEnd).trim().split(/\s+/).filter(Boolean);
+      const immediateBefore = beforeWords.slice(-2).join(" ");
+      if (EXPLICIT_AMOUNT_TOKEN_RE.test(immediateBefore)) return true;
+      if (afterWords[0] && /^(?:\d+(?:\.\d+)?|[½¼¾])$/.test(afterWords[0])) return true;
+      return false;
+    }
+  }
+  return null;
+}
+
+/**
+ * Enforce Round 2 rule 0.5: any food mentioned without an explicit amount defaults
+ * to exactly 1 normal serving in its table unit (e.g. "2 roti and dal" -> 2 chapati + 1 katori dal).
+ */
+export function normalizeUnquantifiedMealItems(items, transcript = "") {
+  if (!Array.isArray(items)) return [];
+  return items.map((raw) => {
+    if (!raw || typeof raw !== "object") return raw;
+    const name = String(raw.item || raw.dish || raw.name || "").trim();
+    const spec = lookupDishPortion(name);
+    const resolvedUnit = spec?.unit || (typeof raw.unit === "string" ? raw.unit.toLowerCase() : "") || "katori";
+    const isCountable = resolvedUnit === "pieces" || resolvedUnit === "slice";
+
+    const explicit =
+      raw.explicitAmount === false
+        ? false
+        : raw.explicitAmount === true
+          ? true
+          : hasExplicitAmountForItem(name, transcript);
+
+    if (explicit === false) {
+      const unitGrams = spec?.gramsPerUnit || DEFAULT_UNIT_GRAMS[resolvedUnit] || KATORI_GRAMS;
+      const computed = computeDishNutrition(name, 1, resolvedUnit, raw.per100g || null);
+      const out = {
+        ...raw,
+        item: name,
+        dish: name,
+        unit: resolvedUnit,
+        quantity: 1,
+        count: 1,
+        grams: Math.round(unitGrams)
+      };
+      if (computed.per100g) {
+        out.kcal = computed.kcal;
+        out.protein = computed.protein;
+        out.carbs = computed.carbs;
+        out.fat = computed.fat;
+        out.per100g = computed.per100g;
+      }
+      return out;
+    }
+
+    const out = { ...raw };
+    if (!out.unit && spec?.unit) {
+      out.unit = spec.unit;
+    }
+    if (out.quantity === undefined && out.count === undefined) {
+      out.quantity = 1;
+      if (isCountable) out.count = 1;
+    }
+    return out;
+  });
+}
+
+const OPEN_PAGE_PATTERNS = [
+  { page: "week", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+|this\s+)?week\b|^my\s+week$|^this\s+week$|^week\s+view$/i },
+  { page: "report", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to|share)\s+(?:my\s+)?(?:mess\s+)?report(?:\s+card)?\b|^report\s+card$/i },
+  { page: "numbers", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?(?:numbers|progress|stats|charts)\b|^my\s+numbers$/i },
+  { page: "menu-upload", re: /^(?:please\s+)?(?:upload|replace|scan|add|new)\s+(?:the\s+|my\s+)?(?:mess\s+)?menu\b|^menu\s+upload$/i },
+  { page: "menu", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:the\s+|my\s+)?(?:mess\s+)?menu\b|^mess\s+menu$/i },
+  { page: "allergies", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?(?:allergies|dislikes)(?:\s+and\s+dislikes)?\b/i },
+  { page: "favourites", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?(?:favourites|favorites|saved\s+meals)\b/i },
+  { page: "canteen", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:the\s+|my\s+)?canteen(?:\s+prices|\s+menu|\s+board)?\b/i },
+  { page: "weight", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?weight(?:\s+chart|\s+log)?\b/i },
+  { page: "sources", re: /^(?:please\s+)?(?:show|open|view|see)\s+(?:the\s+)?(?:sources|data\s+sources)\b|where\s+do\s+(?:the\s+)?numbers\s+come\s+from/i },
+  { page: "account", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?account\b/i },
+  { page: "wipe", re: /^(?:please\s+)?(?:open|show|go\s+to)\s+(?:the\s+)?wipe(?:\s+data)?\s+page\b/i },
+  { page: "hevy", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?hevy(?:\s+import|\s+key)?\b/i },
+  { page: "machine", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:the\s+)?(?:gym\s+)?machine\b/i },
+  { page: "workouts", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?(?:past\s+)?workouts?\b/i },
+  { page: "gym", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:the\s+|my\s+)?gym\b/i },
+  { page: "camera", re: /^(?:please\s+)?(?:open|launch|start)\s+(?:the\s+)?camera\b|^take\s+a\s+photo$|^scan\s+(?:my\s+)?plate$/i },
+  { page: "tray", re: /^(?:please\s+)?(?:show|open|view)\s+(?:the\s+|my\s+)?(?:3d\s+)?tray\b/i },
+  { page: "you", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?(?:profile|targets|you(?:\s+page)?)\b/i },
+  { page: "more", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:the\s+)?(?:more|settings)(?:\s+page)?\b/i },
+  { page: "day", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:this\s+|the\s+)?day(?:\s+view)?\b/i },
+  { page: "home", re: /^(?:please\s+)?(?:go\s+to|go|open|show|back\s+to)\s+(?:the\s+)?home(?:\s+page)?\b/i },
+  { page: "ask", re: /^(?:please\s+)?(?:open|show)\s+(?:the\s+)?(?:ask|command(?:\s+bar)?)\b/i }
+];
+
+/**
+ * Detect natural English navigation phrases and map to a canonical page ID.
+ * Returns null if the sentence is not a page-navigation command.
+ * @param {string} text
+ * @returns {string | null}
+ */
+export function detectOpenPageIntent(text) {
+  const cleaned = String(text || "").replace(/[.!?]+$/g, "").trim();
+  if (!cleaned || cleaned.length > 64) return null;
+  for (const entry of OPEN_PAGE_PATTERNS) {
+    if (entry.re.test(cleaned)) {
+      return entry.page;
+    }
+  }
+  return null;
+}
 
 const CUP_DRINK_RE = /\b(tea|chai|coffee|milk|black\s+tea|black\s+coffee|filter\s+coffee)\b/i;
 const GLASS_DRINK_RE = /\b(lassi|buttermilk|chaas|chaach|mattha|shake|milkshake|juice|lemonade|nimbu\s+pani|shikanji|cold\s+coffee|sharbat|smoothie|soda|cola)\b/i;
@@ -112,7 +374,7 @@ export function formatCleanPortion(item) {
         : grams !== null && grams > 0
           ? Math.max(0.5, Math.round((grams / CUP_GRAMS) * 2) / 2)
           : 1;
-    const label = `${formatFractionNumber(ratio)} ${ratio <= 1 ? "cup" : "cups"}`;
+    const label = formatNumberUnit(formatFractionNumber(ratio), ratio <= 1 ? "cup" : "cups");
     return `${prefix}${label}`;
   }
 
@@ -123,25 +385,26 @@ export function formatCleanPortion(item) {
         : grams !== null && grams > 0
           ? Math.max(0.5, Math.round((grams / GLASS_GRAMS) * 2) / 2)
           : 1;
-    const label = `${formatFractionNumber(ratio)} ${ratio <= 1 ? "glass" : "glasses"}`;
+    const label = formatNumberUnit(formatFractionNumber(ratio), ratio <= 1 ? "glass" : "glasses");
     return `${prefix}${label}`;
   }
 
   // Katori foods
   if (unit === "katori" || (!unit && (KATORI_FOOD_RE.test(name) || classifyPortionType({ ...item, item: name }) === "katori"))) {
-    if (grams === 0 && qty === null) return "0 katori";
+    if (grams === 0 && qty === null) return formatNumberUnit(0, "katori");
     if (qty !== null) {
       const ratio = Math.max(0.5, Math.round(qty * 2) / 2);
-      return `${prefix}${formatFractionNumber(ratio)} katori`;
+      return `${prefix}${formatNumberUnit(formatFractionNumber(ratio), "katori")}`;
     }
     if (grams !== null && grams > 0) {
       const ratio = Math.max(0.5, Math.round((grams / KATORI_GRAMS) * 2) / 2);
-      return `${prefix}${formatFractionNumber(ratio)} katori`;
+      return `${prefix}${formatNumberUnit(formatFractionNumber(ratio), "katori")}`;
     }
-    return `${prefix}1 katori`;
+    return `${prefix}${formatNumberUnit(1, "katori")}`;
   }
 
-  return stripLeadingAbout(formatPortionAmount({ ...item, item: name }));
+  const rawFormatted = stripLeadingAbout(formatPortionAmount({ ...item, item: name }));
+  return rawFormatted.replace(/(\d(?:[.,½¼¾\d]*))\s+(katori|cups?|glass(?:es)?|tbsp|tablespoons?|slices?|g|grams?|ml)\b/gi, "$1\u00A0$2");
 }
 
 function detectMealType(text) {
@@ -245,6 +508,20 @@ export function parseLocalCommand(text) {
     }
   }
 
+  // Check open_page navigation commands (e.g. "Show my week", "open gym")
+  const openPage = detectOpenPageIntent(trimmedNoPunct);
+  if (openPage) {
+    return {
+      intent: "open_page",
+      page: openPage,
+      day: null,
+      mealType: null,
+      fromDish: null,
+      toDish: null,
+      transcript
+    };
+  }
+
   // Check delete intent (English + Hinglish)
   if (DELETE_VERB_RE.test(trimmedNoPunct)) {
     const looksLikeMealDelete =
@@ -283,14 +560,14 @@ function getMealDayKey(meal) {
 }
 
 /**
- * Find the newest logged meal matching day and optional mealType.
- * Returns null if day === "tomorrow" (cannot delete tomorrow's logged meal).
+ * Find ALL logged meals matching day and optional mealType, sorted newest first.
+ * Returns empty array if day === "tomorrow" (cannot delete tomorrow's logged meal).
  * @param {{ meals?: Array<object>, todayKey: string, day?: string | null, mealType?: string | null }} params
- * @returns {object | null}
+ * @returns {Array<object>}
  */
-export function findMealToDelete({ meals = [], todayKey, day = "today", mealType = null } = {}) {
-  if (day === "tomorrow") return null;
-  if (!Array.isArray(meals) || meals.length === 0 || !todayKey) return null;
+export function findMealsToDelete({ meals = [], todayKey, day = "today", mealType = null } = {}) {
+  if (day === "tomorrow") return [];
+  if (!Array.isArray(meals) || meals.length === 0 || !todayKey) return [];
 
   const targetDayKey = day === "yesterday" ? shiftDayKey(todayKey, -1) : todayKey;
 
@@ -303,8 +580,6 @@ export function findMealToDelete({ meals = [], todayKey, day = "today", mealType
       return true;
     });
 
-  if (candidates.length === 0) return null;
-
   candidates.sort((a, b) => {
     const ta = typeof a.meal.timestamp === "number" ? a.meal.timestamp : 0;
     const tb = typeof b.meal.timestamp === "number" ? b.meal.timestamp : 0;
@@ -312,7 +587,18 @@ export function findMealToDelete({ meals = [], todayKey, day = "today", mealType
     return b.index - a.index;
   });
 
-  return candidates[0].meal;
+  return candidates.map((c) => c.meal);
+}
+
+/**
+ * Find the newest logged meal matching day and optional mealType.
+ * Returns null if day === "tomorrow" (cannot delete tomorrow's logged meal).
+ * @param {{ meals?: Array<object>, todayKey: string, day?: string | null, mealType?: string | null }} params
+ * @returns {object | null}
+ */
+export function findMealToDelete({ meals = [], todayKey, day = "today", mealType = null } = {}) {
+  const matches = findMealsToDelete({ meals, todayKey, day, mealType });
+  return matches.length > 0 ? matches[0] : null;
 }
 
 function computePlanSlotTotals(items) {
@@ -336,14 +622,55 @@ function computePlanSlotTotals(items) {
 }
 
 function capitalizeDishLabel(name) {
-  const trimmed = String(name || "").trim();
-  if (!trimmed) return "";
-  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  return formatDishName(name);
+}
+
+const WEEKDAY_NAMES_LOWER = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+
+function getMenuDishesForDayKey(menu, dayKey, { diet = "nonveg", allergies = [], dislikes = [], canteen = null } = {}) {
+  if (!menu || !Array.isArray(menu.days) || !dayKey) return null;
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
+  if (!parts) return null;
+  const dt = new Date(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]), 12, 0, 0);
+  const weekday = WEEKDAY_NAMES_LOWER[dt.getDay()];
+  const dayEntry = menu.days.find((d) => {
+    const dName = String(d?.day || d?.weekday || d?.name || "").trim().toLowerCase();
+    return dName === weekday || d?.dateKey === dayKey;
+  });
+  if (!dayEntry || !dayEntry.meals) return null;
+
+  const allDishes = [];
+  const allowedDishes = [];
+  const seenAll = new Set();
+  const seenAllowed = new Set();
+
+  for (const slot of MEAL_TYPES) {
+    const entries = Array.isArray(dayEntry.meals[slot]) ? dayEntry.meals[slot] : [];
+    for (const entry of entries) {
+      const rawName = typeof entry === "string" ? entry : entry?.dish || entry?.name || "";
+      const clean = cleanDishName(rawName);
+      if (!rawName || !clean) continue;
+      if (!seenAll.has(clean)) {
+        seenAll.add(clean);
+        allDishes.push(rawName.trim());
+      }
+      if (
+        !seenAllowed.has(clean) &&
+        !matchesUserAllergyOrDislike(rawName, allergies, dislikes) &&
+        isDishAllowedForDiet(rawName, diet, { menu, canteen })
+      ) {
+        seenAllowed.add(clean);
+        allowedDishes.push(rawName.trim());
+      }
+    }
+  }
+
+  return allDishes.length > 0 ? { allDishes, allowedDishes } : null;
 }
 
 /**
- * Resolve a plan swap deterministically, enforcing allergy, dislike, and diet filters.
- * Never mutates the input plansByDate or plan object.
+ * Resolve a plan swap deterministically, enforcing menu membership (when menu is provided),
+ * allergy, dislike, and diet filters. Never mutates the input plansByDate or plan object.
  */
 export function resolvePlanSwap({
   plansByDate = {},
@@ -358,7 +685,8 @@ export function resolvePlanSwap({
   toDish,
   day = "tomorrow",
   mealType = null,
-  resolvedFood = null
+  resolvedFood = null,
+  requireMenuMatch = true
 } = {}) {
   const safeFrom = String(fromDish || "").trim();
   const safeTo = String(toDish || "").trim();
@@ -412,11 +740,51 @@ export function resolvePlanSwap({
   }
 
   if (!foundSlot || foundIndex === -1) {
-    return { ok: false, reason: `Couldn't find "${safeFrom}" in ${dayLabel} plan.` };
+    const fallbackSlot = mealType && MEAL_TYPES.includes(mealType) ? mealType : slotsOrder[0];
+    const planDishes = (Array.isArray(plan.meals[fallbackSlot]) ? plan.meals[fallbackSlot] : [])
+      .map((it) => String(it?.dish || it?.name || "").trim())
+      .filter(Boolean);
+    return {
+      ok: false,
+      missing: "fromDish",
+      mealType: fallbackSlot,
+      planDishes,
+      reason: `Couldn't find "${formatDishName(safeFrom)}" in ${dayLabel} ${fallbackSlot} plan.`
+    };
+  }
+
+  // Enforce day menu membership when menu is provided and has dishes for that day
+  const candidateName = resolvedFood?.dish || safeTo;
+  if (requireMenuMatch && menu) {
+    const dayMenu = getMenuDishesForDayKey(menu, targetDayKey, { diet, allergies, dislikes, canteen });
+    if (dayMenu) {
+      const cleanedTo = cleanDishName(candidateName);
+      const cleanedRawTo = cleanDishName(safeTo);
+      const onMenu = dayMenu.allDishes.some((dishName) => {
+        const cleanedMenuDish = cleanDishName(dishName);
+        if (!cleanedMenuDish) return false;
+        return (
+          cleanedMenuDish === cleanedTo ||
+          cleanedMenuDish === cleanedRawTo ||
+          cleanedMenuDish.includes(cleanedTo) ||
+          (cleanedMenuDish.length >= 3 && cleanedTo.includes(cleanedMenuDish)) ||
+          cleanedMenuDish.includes(cleanedRawTo) ||
+          (cleanedMenuDish.length >= 3 && cleanedRawTo.includes(cleanedMenuDish))
+        );
+      });
+      if (!onMenu) {
+        return {
+          ok: false,
+          missing: "toDish",
+          mealType: foundSlot,
+          menuDishes: dayMenu.allowedDishes.slice(0, 6),
+          reason: `${formatDishName(safeTo)} isn't on ${dayLabel} menu.`
+        };
+      }
+    }
   }
 
   // Enforce dislikes and allergies
-  const candidateName = resolvedFood?.dish || safeTo;
   if (matchesUserDislike(candidateName, dislikes) || matchesUserDislike(safeTo, dislikes)) {
     return { ok: false, reason: `${capitalizeDishLabel(candidateName)} is on your dislike list.` };
   }
@@ -429,9 +797,12 @@ export function resolvePlanSwap({
       Array.isArray(resolvedFood?.allergens) &&
       resolvedFood.allergens.some((a) => allergies.includes(a)))
   ) {
-    const reason = allergenInfo.badgeText
-      ? `${capitalizeDishLabel(candidateName)}: ${allergenInfo.badgeText}.`
-      : `${capitalizeDishLabel(candidateName)} conflicts with your saved allergies.`;
+    const matched = allergenInfo.matchedAllergens?.[0];
+    const reason = matched
+      ? `${formatAllergenDishesLabel(matched)} are on your allergy list.`
+      : allergenInfo.badgeText
+        ? `${capitalizeDishLabel(candidateName)}: ${allergenInfo.badgeText}.`
+        : `${capitalizeDishLabel(candidateName)} conflicts with your saved allergies.`;
     return { ok: false, reason };
   }
 

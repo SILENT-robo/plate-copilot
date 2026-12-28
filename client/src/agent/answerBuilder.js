@@ -1,6 +1,7 @@
 import { getDishAllergenInfo, matchesUserDislike } from "../lib/allergens.js";
 import { getLogicalDayKey, getMealLabel } from "../lib/dayBoundary.js";
 import { isDishAllowedForDiet } from "../lib/dietFilter.js";
+import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import { calculateMealTotals, formatNumber } from "../lib/nutrition.js";
 import { round1 } from "../lib/portions.js";
 import { formatWaterTotal } from "../lib/water.js";
@@ -16,16 +17,16 @@ function getDisplayPortion(item) {
     const rounded = Math.round(qty * 2) / 2;
     const label = formatHalf(rounded);
     if (unit === "pieces" || unit === "piece") return `${label}`;
-    if (unit === "katori") return `${label} katori`;
-    if (unit === "cup" || unit === "cups") return `${label} ${rounded <= 1 ? "cup" : "cups"}`;
-    if (unit === "glass" || unit === "glasses") return `${label} ${rounded <= 1 ? "glass" : "glasses"}`;
-    if (unit === "slice" || unit === "slices") return `${label} ${rounded <= 1 ? "slice" : "slices"}`;
-    if (unit === "tablespoon" || unit === "tbsp") return `${label} tbsp`;
+    if (unit === "katori") return formatNumberUnit(label, "katori");
+    if (unit === "cup" || unit === "cups") return formatNumberUnit(label, rounded <= 1 ? "cup" : "cups");
+    if (unit === "glass" || unit === "glasses") return formatNumberUnit(label, rounded <= 1 ? "glass" : "glasses");
+    if (unit === "slice" || unit === "slices") return formatNumberUnit(label, rounded <= 1 ? "slice" : "slices");
+    if (unit === "tablespoon" || unit === "tbsp") return formatNumberUnit(label, "tbsp");
     return `${label}`;
   }
   if (count !== null && count > 0) return `${Math.round(count)}`;
   if (typeof item.grams === "number" && Number.isFinite(item.grams) && item.grams > 0) {
-    return `${Math.round(item.grams)} g`;
+    return formatNumberUnit(Math.round(item.grams), "g");
   }
   return "1";
 }
@@ -41,7 +42,7 @@ function formatHalf(num) {
 }
 
 function getItemName(item) {
-  return String(item?.dish || item?.item || item?.name || "").trim();
+  return formatDishName(String(item?.dish || item?.item || item?.name || "").trim());
 }
 
 function isAllowedFood(name, { diet, allergies, dislikes, menu, canteen }) {
@@ -103,7 +104,7 @@ export function buildCodeAnswer(action, appContext = {}) {
         type,
         heading: "No daily target set yet.",
         sections: [],
-        copy: `You\u2019ve logged ${formatNumber(eatenTotals.kcal)} kcal and ${Math.round(eatenTotals.protein)} g protein today. Set your target on the You page to see what\u2019s left.`,
+        copy: `You\u2019ve logged ${formatNumberUnit(formatNumber(eatenTotals.kcal), "kcal")} and ${formatNumberUnit(Math.round(eatenTotals.protein), "g")} protein today. Set your target on the You page to see what\u2019s left.`,
         primaryButton: { label: "Open You", actionType: "open_you" },
         secondaryButton: { label: "Back" }
       };
@@ -133,14 +134,14 @@ export function buildCodeAnswer(action, appContext = {}) {
 
     const heading =
       leftKcal > 0
-        ? `About ${formatNumber(leftKcal)} kcal and ${leftProtein} g protein left.`
-        : `You\u2019ve reached today\u2019s ${formatNumber(targets.kcal)} kcal estimate.`;
+        ? `About ${formatNumberUnit(formatNumber(leftKcal), "kcal")} and ${formatNumberUnit(leftProtein, "g")} protein left.`
+        : `You\u2019ve reached today\u2019s ${formatNumberUnit(formatNumber(targets.kcal), "kcal")} estimate.`;
 
     return {
       type,
       heading,
       sections,
-      copy: `${formatNumber(eatenTotals.kcal)} kcal and ${Math.round(eatenTotals.protein)} g protein logged so far.`,
+      copy: `${formatNumberUnit(formatNumber(eatenTotals.kcal), "kcal")} and ${formatNumberUnit(Math.round(eatenTotals.protein), "g")} protein logged so far.`,
       primaryButton: null,
       secondaryButton: { label: "Back" }
     };
@@ -161,12 +162,12 @@ export function buildCodeAnswer(action, appContext = {}) {
     const metric = String(args.metric || "target").toLowerCase();
     const isProtein = metric.includes("protein");
     const heading = isProtein
-      ? `${Math.round(targets.protein)} g protein a day.`
-      : `${formatNumber(targets.kcal)} kcal a day.`;
+      ? `${formatNumberUnit(Math.round(targets.protein), "g")} protein a day.`
+      : `${formatNumberUnit(formatNumber(targets.kcal), "kcal")} a day.`;
 
     const lines = [];
     if (Number.isFinite(targets.maintenanceKcal) && targets.maintenanceKcal > 0) {
-      lines.push(`Maintenance is roughly ${formatNumber(targets.maintenanceKcal)} kcal.`);
+      lines.push(`Maintenance is roughly ${formatNumberUnit(formatNumber(targets.maintenanceKcal), "kcal")}.`);
     }
     if (targets.effectiveGoal === "gain") {
       lines.push("Your target adds a small surplus for steady weight gain.");
@@ -176,7 +177,7 @@ export function buildCodeAnswer(action, appContext = {}) {
       lines.push("Your target matches maintenance.");
     }
     if (Number.isFinite(targets.protein) && targets.protein > 0) {
-      lines.push(`Protein target is ${Math.round(targets.protein)} g across the day.`);
+      lines.push(`Protein target is ${formatNumberUnit(Math.round(targets.protein), "g")} across the day.`);
     }
     if (targets.goalAdjustedNote) {
       lines.push(targets.goalAdjustedNote);
@@ -189,10 +190,10 @@ export function buildCodeAnswer(action, appContext = {}) {
         {
           title: "Daily breakdown",
           items: [
-            { name: "Calories", right: `${formatNumber(targets.kcal)} kcal`, marked: !isProtein },
-            { name: "Protein", right: `${Math.round(targets.protein || 0)} g`, marked: isProtein },
-            ...(Number.isFinite(targets.carbs) ? [{ name: "Carbs", right: `${Math.round(targets.carbs)} g`, muted: true }] : []),
-            ...(Number.isFinite(targets.fat) ? [{ name: "Fat", right: `${Math.round(targets.fat)} g`, muted: true }] : [])
+            { name: "Calories", right: formatNumberUnit(formatNumber(targets.kcal), "kcal"), marked: !isProtein },
+            { name: "Protein", right: formatNumberUnit(Math.round(targets.protein || 0), "g"), marked: isProtein },
+            ...(Number.isFinite(targets.carbs) ? [{ name: "Carbs", right: formatNumberUnit(Math.round(targets.carbs), "g"), muted: true }] : []),
+            ...(Number.isFinite(targets.fat) ? [{ name: "Fat", right: formatNumberUnit(Math.round(targets.fat), "g"), muted: true }] : [])
           ]
         }
       ],
@@ -234,7 +235,7 @@ export function buildCodeAnswer(action, appContext = {}) {
         {
           title: `Fits your budget`,
           items: allowed.slice(0, 6).map((item, idx) => ({
-            name: String(item.name || item.dish).trim(),
+            name: formatDishName(String(item.name || item.dish).trim()),
             right: `\u20B9${Math.round(item.priceRupees)}`,
             marked: idx < 2,
             muted: idx >= 2
@@ -268,8 +269,8 @@ export function buildCodeAnswer(action, appContext = {}) {
 
     const avgItems = [
       { name: "Days logged", right: `${summary.loggedDaysCount} of 7`, marked: false },
-      { name: "Daily average", right: `${formatNumber(summary.avgKcal)} kcal`, marked: true },
-      { name: "Protein average", right: `${Math.round(summary.avgProtein)} g`, marked: true }
+      { name: "Daily average", right: formatNumberUnit(formatNumber(summary.avgKcal), "kcal"), marked: true },
+      { name: "Protein average", right: formatNumberUnit(Math.round(summary.avgProtein), "g"), marked: true }
     ];
     if (summary.avgWaterMl !== null && summary.avgWaterMl !== undefined) {
       avgItems.push({ name: "Water average", right: formatWaterTotal(summary.avgWaterMl), muted: true });
@@ -279,7 +280,7 @@ export function buildCodeAnswer(action, appContext = {}) {
       type,
       heading: summary.needsMoreDays
         ? `${summary.loggedDaysCount} ${summary.loggedDaysCount === 1 ? "day" : "days"} logged so far.`
-        : `${formatNumber(summary.avgKcal)} kcal a day on average.`,
+        : `${formatNumberUnit(formatNumber(summary.avgKcal), "kcal")} a day on average.`,
       sections: [{ title: summary.rangeLabel || "Last 7 days", items: avgItems }],
       copy: summary.encouragement || summary.shortfallMessage || "Keep logging what you eat for a clearer picture.",
       primaryButton: { label: "See full week", actionType: "open_week" },
@@ -328,7 +329,7 @@ export function buildCodeAnswer(action, appContext = {}) {
       sections,
       copy:
         combinedTotals.kcal > 0
-          ? `Together that\u2019s about ${formatNumber(combinedTotals.kcal)} kcal and ${Math.round(round1(combinedTotals.protein))} g protein.`
+          ? `Together that\u2019s about ${formatNumberUnit(formatNumber(combinedTotals.kcal), "kcal")} and ${formatNumberUnit(Math.round(round1(combinedTotals.protein)), "g")} protein.`
           : "",
       primaryButton: { label: "Use this plan", actionType: "use_plan" },
       secondaryButton: { label: "Leave it" }
@@ -350,7 +351,7 @@ export function buildCodeAnswer(action, appContext = {}) {
           }))
         }
       ],
-      copy: `About ${formatNumber(slotTotals.kcal)} kcal and ${Math.round(slotTotals.protein)} g protein.`,
+      copy: `About ${formatNumberUnit(formatNumber(slotTotals.kcal), "kcal")} and ${formatNumberUnit(Math.round(slotTotals.protein), "g")} protein.`,
       primaryButton: { label: "Back to home", actionType: "go_home" },
       secondaryButton: null
     };
@@ -370,7 +371,7 @@ export function buildCodeAnswer(action, appContext = {}) {
         {
           title: getMealLabel(requestedSlot),
           items: filteredMenu.slice(0, 5).map((name, idx) => ({
-            name,
+            name: formatDishName(name),
             right: "",
             marked: idx < 3
           }))

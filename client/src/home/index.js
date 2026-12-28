@@ -2,6 +2,7 @@ export { HomeView } from "./HomeView.jsx";
 export {
   buildMealSentence,
   rebalanceMealWithAddedDish,
+  enforcePlanLimits,
   pickInitialMealType,
   buildDoneSummary,
   sortDishesProteinFirst,

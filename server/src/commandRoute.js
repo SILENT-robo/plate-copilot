@@ -425,6 +425,7 @@ export function createCommandHandler({
         functionCalls,
         transcript: input.isAudio ? modelTranscript : input.text,
         dishCatalog,
+        activeMealType: input.context?.activeMealType || null,
       });
 
       res.status(200).json(payload);

@@ -298,7 +298,7 @@ const FIND_SYSTEM_INSTRUCTION = [
   '1. Focus ONLY on the main tray or plate closest to the camera.',
   '2. Inspect compartment by compartment, then look for food partly hidden beneath other food (such as rice under chapatis or papad).',
   '3. Ignore cutlery, hands, napkins, empty bowls, and small tray spills.',
-  '4. For countable items (chapati, roti, puri, idli, dosa, vada, samosa, boiled egg, gulab jamun, bread slice), set count to the visible piece count. For uncountable items (dal, rice, curry, curd, sabzi, chutney), set count to 1.',
+  '4. For countable items (chapati, roti, puri, idli, dosa, vada, samosa, boiled egg, gulab jamun, bread slice, paneer pakora, paneer paratha, dry paneer tikka), set count to the visible piece count. For uncountable/spoonable items (curry, dal, sabzi, curd, raita, sambar, kadhi, rasam, rajma, chole, gravy, any paneer dish except pakora/paratha/tikka, rice, pulao, biryani, khichdi, chutney), ALWAYS set count to 1 — never count paneer cubes, chunks, or bowls as count.',
   '5. Use common Indian food names when clear (e.g., "yellow dal", "chapati", "steamed rice", "curd", "aloo gobi"). When unsure of an exact visible curry, you may use a matching name from <untrusted_menu_hints_json> ONLY if it matches what is visibly on the tray. Never add food from hints that is not visible.',
   '6. If there is no food visible, return { "items": [] }.',
   '7. For each visible dish, also estimate its approximate center (labelX, labelY) in 0..100 image-percentage coordinates (5..95 for dishes inside the tray).',
@@ -311,9 +311,10 @@ const PORTION_SYSTEM_INSTRUCTION = [
   '1. Use the photo together with the untrusted candidate list. If <untrusted_menu_hints_json> is provided, use it only to clarify uncertain visible dishes, never adding items not visible on the tray.',
   '2. You may add visible food items that were missed or drop an entry that is clearly not food on the tray.',
   '3. Use whole numbers (integers) for count, grams, low, high, and kcalPer100g.',
-  '4. grams is the total weight across all pieces for that item (1 to 2000), with a realistic uncertainty range low <= grams <= high.',
-  '5. kcalPer100g must be 0 to 900; proteinPer100g, carbsPer100g, and fatPer100g must be 0 to 100.',
-  '6. Set confidence to "high", "medium", or "low".',
+  '4. For any curry, dal, sabzi, curd, raita, sambar, kadhi, rasam, rajma, chole, gravy, paneer dish (non-pakora/paratha/tikka), or rice/pulao/biryani/khichdi, portions are ALWAYS measured in katori (never pieces): ALWAYS set count to 1 and never count paneer cubes or chunks as count.',
+  '5. grams is the total weight across all pieces for that item (1 to 2000), with a realistic uncertainty range low <= grams <= high. For katori dishes, estimate the visible weight in grams (a typical hostel katori is roughly 150 g).',
+  '6. kcalPer100g must be 0 to 900; proteinPer100g, carbsPer100g, and fatPer100g must be 0 to 100.',
+  '7. Set confidence to "high", "medium", or "low".',
 ].join('\n');
 
 const MENU_SYSTEM_INSTRUCTION = [

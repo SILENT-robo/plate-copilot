@@ -313,3 +313,82 @@ Screens (open BOTH `.png` and `.html`): `Ask`, `Listening`, `Logged`, `Advice`, 
 - On `Listening`: `"Your voice goes to Gemini to be read, and isn't kept"`
 - On `Private`: confirms private details stay on the phone and were not sent to Gemini.
 - Numbers in `Advice` (`suggest_meal`, `what_is_left`, `explain_number`, `canteen_options`, `week_summary`) come strictly from plain app code, never Gemini.
+
+---
+
+## Round 2 Module Contracts
+
+Coordinator-owned additions for Round 2 storyboard build (`docs/briefs/ui-2-rest.md`).
+
+### Canonical Page IDs
+Used by `App.jsx` navigation stack and Agent `open_page` tool:
+```
+"home" | "tray" | "week" | "day" | "report" | "numbers" | "more" |
+"menu" | "menu-upload" | "you" | "allergies" | "favourites" | "canteen" |
+"weight" | "sources" | "account" | "wipe" | "gym" | "machine" | "hevy" |
+"workouts" | "camera" | "ask"
+```
+`"weight"` navigates to `"numbers"` focused on the weight section (or inline weight entry).
+
+### Shared Formatting Helpers (`client/src/lib/dishFormat.js`)
+- `formatDishName(name)` — sentence-cases English dish names (`"Paneer Curry"` -> `"Paneer curry"`), leaves Devanagari/Hindi (`[\u0900-\u097F]`) names untouched.
+- `formatNumberUnit(value, unit)` — joins number and unit with non-breaking space `\u00A0` (`"82\u00A0g"`, `"2,680\u00A0kcal"`).
+- `formatAllergenModifier(allergenIdOrName)` — singular modifier (`"peanuts"` -> `"Peanut"`, `"tree_nuts"` -> `"Tree nut"`).
+- `formatAllergenDishesLabel(allergenIdOrName)` — e.g. `"Peanut dishes"`, `"Tree nut dishes"`.
+
+### Command Context Addition (`activeMealType`)
+`POST /api/command` allowlisted `context` adds:
+- `activeMealType`: `"breakfast" | "lunch" | "snacks" | "dinner"` (the meal currently shown on Home, used when the user does not name a meal). Still strictly zero PII.
+
+### New Round 2 Module Exports
+
+- **`client/src/tray/index.js`** (adds):
+  - `BreadStackView({ count, breadName, width, height, className, style })` — live 3D stack of up to 20 breads matching `t-tower.webp` (with static/2D fallback when WebGL unavailable, data saver, or reduced motion).
+  - `renderBreadStackDataUrl({ count, breadName, width, height })` — returns `Promise<string | null>` data URL for `ReportScreen` shareable canvas PNG.
+- **`client/src/home/index.js`** (adds):
+  - `enforcePlanLimits(plan, dailyTargetKcal)` -> `{ plan, changed, needsRegenerate }`.
+- **`client/src/onboarding/index.js`**:
+  - `FirstTimeFlow`, `MenuUploadFlow`, `WelcomeScreen`, `Under18Screen`, `MenuAskScreen`, `MenuReadScreen`, `YouOnboardingScreen`, `SentenceProfileForm`.
+- **`client/src/week/index.js`**:
+  - `WeekScreen`, `DayScreen`, `ReportScreen`, `NumbersScreen`.
+- **`client/src/pages/index.js`**:
+  - `MoreScreen`, `MessMenuScreen`, `YouTargetsScreen`, `AllergiesDislikesScreen`, `FavouritesScreen`, `CanteenScreen`, `SourcesScreen`, `AccountScreen`, `WipeScreen`.
+- **`client/src/gym/index.js`**:
+  - `GymScreen`, `MachineScreen`, `HevyImportScreen`, `PastWorkoutsScreen`.
+
+---
+
+## Shipped Round 2 Additions, Models & Privacy Boundary
+
+### Behavioral Guarantees
+- **Unquantified food (`POST /api/command`, `commandRouter.js`):** food without an explicit amount defaults to `1` normal serving in its table unit (e.g. `"2 roti and dal"` -> 2 chapati + 1 katori dal).
+- **Spoonable dishes in photo (`POST /api/analyze`, `server/src/validate.js`, `client/src/photo/*`):** curry, dal, sabzi, curd, raita, sambar, kadhi, rasam, rajma, chole, gravy, non-fried/paratha/tikka paneer dishes, and rice/pulao/biryani/khichdi always use unit `"katori"` (never `"pieces"`), including inside `"Likely ..."` text, while preserving Gemini's estimated grams.
+- **Active meal slot:** photo logging, `"I ate this"`, and unnamed commands default to `context.activeMealType` currently shown on Home rather than wall-clock time.
+- **Hardcoded `cant_do`:** rendered from hardcoded plain-English templates (`client/src/agent/cantDoTemplates.js` and `server/src/commandTools.js`), never Gemini free text and never `"sorry"`.
+- **Single-shutter camera fallback:** when live `getUserMedia` preview is unavailable, `CameraScreen` renders only one round shutter button wired to `<input type="file" accept="image/*" capture="environment" />`.
+- **Plan clamping on load:** saved plans for today and later pass through `enforcePlanLimits(plan, dailyTargetKcal)`.
+- **Data storage:** `localStorage` key `plate_copilot_state`, `STORAGE_VERSION = 4` (v1, v2, and v3 migrate cleanly without deleting user data).
+- **Retained unused server routes (untouched):** `POST /api/gym/scan`, `POST /api/workout/plan`, `POST /api/workout/coach-cue`, `POST /api/workout/form-review`, `POST /api/workout/recommend`.
+
+### Current Model Defaults (`server/src/config.js`)
+- `GEMINI_FIND_MODEL`, `GEMINI_PORTION_MODEL`, `GEMINI_MENU_MODEL`, `GEMINI_PLAN_MODEL`, `GEMINI_TEXT_MODEL`, `GEMINI_WORKOUT_MODEL`: `gemini-3.1-flash-lite`
+- `GEMINI_TTS_MODEL`: `gemini-3.8-flash-lite-tts`
+- `GEMINI_VIDEO_MODEL`: `veo-3.1-fast-generate-001` (`GEMINI_VIDEO_LOCATION` default `us-central1`)
+- `GEMINI_FALLBACK_VIDEO_MODEL`: `veo-3.0-fast-generate-001`
+
+### Privacy Table (What Goes to Gemini vs. Never Leaves the Phone)
+
+| Data | Leaves Phone? | Sent to Gemini? | Stored on Server / Logged? |
+|---|---|---|---|
+| Weight, height, age, sex, BMI, weight log | Never | Never | Never |
+| Allergies and dislikes (`preferences`) | Never | Never | Never |
+| Logged meals, favourites, water, notes, plans, menus | Opt-in Account sync only (`/api/account/state`) | Never | Account store only when signed in; never logged |
+| Email & password | Only to `/api/auth/*` | Never | Password hashed; session cookie |
+| Hevy Pro API key | Only to `/api/hevy/sync` | Never | Never stored or logged |
+| Tray photo (`/api/analyze`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
+| Menu / canteen files (`/api/menu`, `/api/canteen`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
+| Day plan targets & filtered dish lists (`/api/plan`) | Yes (in memory) | Yes (in memory) | Client-filtered first; never stored or logged |
+| Text / 16 kHz mono WAV (`/api/command`, `/api/describe`, `/api/log-text`) | Yes (in memory) | Yes (in memory) | Max 500 chars or 30 s / 2 MB WAV; never stored or logged |
+| Command `context` (`/api/command`) | Yes (in memory) | Yes (in memory) | Allowlist only: `menuDishes`, `favourites`, `todayMeals` (mealType/kcal/protein), `targets` (kcal/protein), `day`, `time`, `activeMealType` |
+| Dish lookup (`/api/foods`, `/api/foods/resolve`) | Server only | **Never** | Deterministic `data/dishes.csv` lookup (172 dishes) |
+| Gym machine photo (`/api/machine/identify`, `/api/machine/demo-video`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |

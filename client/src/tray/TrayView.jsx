@@ -33,8 +33,9 @@ export function TrayView({
   items = [],
   suggestedDish = "",
   animationTrigger = "load",
-  height = "var(--pc-tray-h, 229px)",
-  width = "var(--pc-tray-w, 306px)",
+  forceStill = false,
+  height = "var(--pc-tray-h, 234px)",
+  width = "var(--pc-tray-w, 342px)",
   onTapTray,
   interactive = true,
   allowVerticalDrag = false,
@@ -48,6 +49,7 @@ export function TrayView({
 
   const [ready, setReady] = useState(false);
   const [fallback, setFallback] = useState(() => isSaveDataEnabled() || !hasWebGLSupport());
+  const useStillOnly = forceStill || fallback;
 
   const ariaLabel = useMemo(() => buildTrayAriaLabel(items), [items]);
   const itemsKey = useMemo(() => buildItemsKey(items, suggestedDish), [items, suggestedDish]);
@@ -56,7 +58,7 @@ export function TrayView({
 
   // Lazy-load Three.js controller after first paint so `three` splits into its own async chunk
   useEffect(() => {
-    if (fallback) return undefined;
+    if (useStillOnly) return undefined;
     let cancelled = false;
     let rafId = 0;
 
@@ -101,7 +103,7 @@ export function TrayView({
       }
       setReady(false);
     };
-  }, [fallback, interactive, allowVerticalDrag]);
+  }, [useStillOnly, interactive, allowVerticalDrag]);
 
   // Update tray food only when items, suggestedDish, or animationTrigger genuinely changes
   useEffect(() => {
@@ -140,10 +142,10 @@ export function TrayView({
         src="/tray/empty.webp"
         alt=""
         aria-hidden="true"
-        className={`pc-tray-fallback ${ready && !fallback ? "pc-tray-fallback--hidden" : ""}`.trim()}
+        className={`pc-tray-fallback ${ready && !useStillOnly ? "pc-tray-fallback--hidden" : ""}`.trim()}
         draggable={false}
       />
-      {!fallback && (
+      {!useStillOnly && (
         <canvas
           ref={canvasRef}
           className={`pc-tray-canvas ${touchClass} ${interactive ? "pc-tray-canvas--interactive" : ""}`.trim()}

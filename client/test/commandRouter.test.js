@@ -1,9 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  findMealsToDelete,
   findMealToDelete,
   formatCleanPortion,
+  hasExplicitAmountForItem,
+  normalizeUnquantifiedMealItems,
   parseLocalCommand,
+  resolveCanonicalPage,
   resolvePlanSwap
 } from "../src/lib/commandRouter.js";
 
@@ -16,15 +20,15 @@ test("formatCleanPortion formats countable items concisely and supports isSugges
   assert.equal(formatCleanPortion({ item: "Boiled Egg", count: 1, isSuggestion: true }), "take 1");
 });
 
-test("formatCleanPortion formats drinks as cup/glass and curries/staples as katori", () => {
-  assert.equal(formatCleanPortion({ item: "Tea", grams: 150 }), "1 cup");
-  assert.equal(formatCleanPortion({ item: "Chai", grams: 225 }), "1½ cups");
-  assert.equal(formatCleanPortion({ item: "Lassi", grams: 200 }), "1 glass");
-  assert.equal(formatCleanPortion({ item: "Yellow Dal", grams: 150 }), "1 katori");
-  assert.equal(formatCleanPortion({ item: "Curd", grams: 75 }), "½ katori");
-  assert.equal(formatCleanPortion({ item: "Steamed Rice", grams: 225 }), "1½ katori");
-  assert.equal(formatCleanPortion({ item: "Poha", grams: 300 }), "2 katori");
-  assert.equal(formatCleanPortion({ item: "Mixed Nuts", grams: 40 }), "40 g");
+test("formatCleanPortion formats drinks as cup/glass and curries/staples as katori with non-breaking space", () => {
+  assert.equal(formatCleanPortion({ item: "Tea", grams: 150 }), "1\u00A0cup");
+  assert.equal(formatCleanPortion({ item: "Chai", grams: 225 }), "1½\u00A0cups");
+  assert.equal(formatCleanPortion({ item: "Lassi", grams: 200 }), "1\u00A0glass");
+  assert.equal(formatCleanPortion({ item: "Yellow Dal", grams: 150 }), "1\u00A0katori");
+  assert.equal(formatCleanPortion({ item: "Curd", grams: 75 }), "½\u00A0katori");
+  assert.equal(formatCleanPortion({ item: "Steamed Rice", grams: 225 }), "1½\u00A0katori");
+  assert.equal(formatCleanPortion({ item: "Poha", grams: 300 }), "2\u00A0katori");
+  assert.equal(formatCleanPortion({ item: "Mixed Nuts", grams: 40 }), "40\u00A0g");
 });
 
 test("parseLocalCommand handles English and Hinglish delete intents", () => {
@@ -144,7 +148,7 @@ test("resolvePlanSwap swaps item immutably, recalculates deltas/totals, and enfo
   assert.equal(ok.ok, true);
   assert.equal(ok.mealType, "dinner");
   assert.equal(ok.dayLabel, "tomorrow's");
-  assert.equal(ok.newItem.dish, "Egg Curry");
+  assert.equal(ok.newItem.dish, "Egg curry");
   assert.equal(ok.newItem.kcal, 233);
   assert.equal(ok.newItem.protein, 14.3);
   assert.equal(ok.proteinDeltaG, 3);
@@ -214,4 +218,56 @@ test("resolvePlanSwap swaps item immutably, recalculates deltas/totals, and enfo
     day: "tomorrow"
   });
   assert.equal(missing.ok, false);
+  assert.equal(missing.missing, "fromDish");
+  assert.ok(Array.isArray(missing.planDishes));
+});
+
+test("Round 2 (0.5): unquantified food detection defaults dal to 1 katori in '2 roti and dal'", () => {
+  assert.equal(hasExplicitAmountForItem("Chapati", "2 roti and dal"), true);
+  assert.equal(hasExplicitAmountForItem("Yellow Dal", "2 roti and dal"), false);
+  assert.equal(hasExplicitAmountForItem("Yellow Dal", "2 roti and 1.5 katori dal"), true);
+
+  const normalized = normalizeUnquantifiedMealItems(
+    [
+      { item: "Chapati", count: 2, quantity: 2, unit: "pieces", grams: 80 },
+      { item: "Yellow Dal", count: 1, quantity: 1.5, unit: "katori", grams: 225 }
+    ],
+    "2 roti and dal"
+  );
+  assert.equal(normalized[0].quantity, 2);
+  assert.equal(normalized[1].quantity, 1);
+  assert.equal(normalized[1].grams, 150);
+  assert.equal(normalized[1].unit, "katori");
+});
+
+test("Round 2 (0.11 & Point 4): 'Show my week' and other phrases resolve to open_page canonical IDs", () => {
+  assert.equal(parseLocalCommand("Show my week").intent, "open_page");
+  assert.equal(parseLocalCommand("Show my week").page, "week");
+  assert.equal(parseLocalCommand("open gym").page, "gym");
+  assert.equal(parseLocalCommand("show my numbers").page, "numbers");
+  assert.equal(parseLocalCommand("open report card").page, "report");
+  assert.equal(parseLocalCommand("open canteen prices").page, "canteen");
+  assert.equal(parseLocalCommand("upload menu").page, "menu-upload");
+  assert.equal(parseLocalCommand("open allergies").page, "allergies");
+  assert.equal(parseLocalCommand("open favourites").page, "favourites");
+  assert.equal(parseLocalCommand("open account").page, "account");
+  assert.equal(parseLocalCommand("open wipe data page").page, "wipe");
+  assert.equal(resolveCanonicalPage("report_card"), "report");
+  assert.equal(resolveCanonicalPage("progress"), "numbers");
+  assert.equal(resolveCanonicalPage("settings"), "more");
+
+  // Food questions must NOT trigger open_page
+  assert.equal(parseLocalCommand("gym at 6, what should I eat?").intent, "log_meal");
+  assert.equal(parseLocalCommand("do roti, dal aur thoda dahi").intent, "log_meal");
+});
+
+test("Round 2 (0.7): findMealsToDelete returns all matching lunches newest first", () => {
+  const meals = [
+    { id: "l1", dayKey: "2026-12-28", mealType: "lunch", timestamp: 100 },
+    { id: "l2", dayKey: "2026-12-28", mealType: "lunch", timestamp: 300 },
+    { id: "d1", dayKey: "2026-12-28", mealType: "dinner", timestamp: 500 }
+  ];
+  const found = findMealsToDelete({ meals, todayKey: "2026-12-28", day: "today", mealType: "lunch" });
+  assert.deepEqual(found.map((m) => m.id), ["l2", "l1"]);
+  assert.deepEqual(findMealsToDelete({ meals, todayKey: "2026-12-28", day: "tomorrow", mealType: "lunch" }), []);
 });

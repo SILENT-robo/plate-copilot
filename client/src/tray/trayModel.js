@@ -1344,6 +1344,42 @@ function disposeStudioScene(sc) {
   });
 }
 
+export const TRAY_DEFAULT_RY = -0.16;
+
+/**
+ * Pure camera framing helper for the steel mess tray.
+ * Ensures the steel tray spans ~306 px edge-to-edge inside a 342 px wide box
+ * (390 px viewport minus 24 px side padding) with clean margin for the cast shadow
+ * and unclipped steel glass beside the tray when present.
+ * @param {number} width
+ * @param {number} height
+ * @param {{ hasGlass?: boolean }} [opts]
+ */
+export function computeTrayCameraParams(width = 342, height = 234, { hasGlass = false } = {}) {
+  const aspect = Math.max(0.1, width / Math.max(1, height));
+  const fov = 33;
+
+  // Target exact framing so at 342x234 (aspect ~1.46) tray rim spans ~306 px (~89.5% of box width).
+  // Keep vertical margin comfortable on narrower/taller boxes (e.g. 306x229).
+  const baseScale = aspect < 1.38 ? 1.04 : 1.0;
+
+  if (hasGlass) {
+    return {
+      fov,
+      aspect,
+      position: [0.58, 9.25 * baseScale, 7.45 * baseScale],
+      target: [0.52, -0.22, 0.1]
+    };
+  }
+
+  return {
+    fov,
+    aspect,
+    position: [-0.22, 7.98 * baseScale, 6.32 * baseScale],
+    target: [-0.22, -0.2, 0.02]
+  };
+}
+
 export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
   const renderer = new WebGLRenderer({
     canvas,
@@ -1388,19 +1424,22 @@ export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
   floor.receiveShadow = true;
   scene.add(floor);
 
-  const camera = new PerspectiveCamera(33, Math.max(0.1, width / Math.max(1, height)), 0.1, 100);
-  camera.position.set(0, 10.6, 8.4);
-  camera.lookAt(0, -0.3, 0.12);
+  let currentHasGlass = false;
+  const initCam = computeTrayCameraParams(width, height, { hasGlass: false });
+  const camera = new PerspectiveCamera(initCam.fov, initCam.aspect, 0.1, 100);
+  camera.position.set(...initCam.position);
+  camera.lookAt(...initCam.target);
   camera.updateProjectionMatrix();
 
   const updateCameraForGlass = (hasGlass) => {
-    if (hasGlass) {
-      camera.position.set(0.55, 11.4, 9.2);
-      camera.lookAt(0.45, -0.25, 0.15);
-    } else {
-      camera.position.set(0, 10.6, 8.4);
-      camera.lookAt(0, -0.3, 0.12);
-    }
+    currentHasGlass = Boolean(hasGlass);
+    const params = computeTrayCameraParams(
+      Math.max(1, camera.aspect * 100),
+      100,
+      { hasGlass: currentHasGlass }
+    );
+    camera.position.set(...params.position);
+    camera.lookAt(...params.target);
     camera.updateProjectionMatrix();
   };
 
@@ -1411,7 +1450,10 @@ export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
   const resize = (w, h, nextDpr) => {
     renderer.setPixelRatio(Math.min(2, nextDpr));
     renderer.setSize(w, h, false);
-    camera.aspect = Math.max(0.1, w / Math.max(1, h));
+    const params = computeTrayCameraParams(w, h, { hasGlass: currentHasGlass });
+    camera.aspect = params.aspect;
+    camera.position.set(...params.position);
+    camera.lookAt(...params.target);
     camera.updateProjectionMatrix();
   };
 

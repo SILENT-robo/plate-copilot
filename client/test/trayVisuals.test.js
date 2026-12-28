@@ -4,6 +4,14 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  MAX_STACK_BREADS,
+  buildBreadStackAriaLabel,
+  buildBreadStackSlices,
+  clampBreadCount,
+  drawBreadStack2D,
+  getBreadStackStyle
+} from "../src/tray/breadStackConfig.js";
+import {
   BIG,
   GLASS_POS,
   MAX_BREAD_COUNT,
@@ -267,4 +275,153 @@ test("3D tray triangle budget stays strictly under 60,000 triangles even for hea
   } finally {
     globalThis.document = prevDoc;
   }
+});
+
+test("3D tray camera framing puts steel tray at ~306px width at 342x234 with shadow & glass unclipped", async () => {
+  const { PerspectiveCamera, Vector3 } = await import("three");
+  const { TRAY_DEFAULT_RY, computeTrayCameraParams } = await import("../src/tray/trayModel.js");
+
+  const projectBounds = (w, h, hasGlass) => {
+    const camParams = computeTrayCameraParams(w, h, { hasGlass });
+    const cam = new PerspectiveCamera(camParams.fov, camParams.aspect, 0.1, 100);
+    cam.position.set(...camParams.position);
+    cam.lookAt(...camParams.target);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+
+    const cosR = Math.cos(TRAY_DEFAULT_RY);
+    const sinR = Math.sin(TRAY_DEFAULT_RY);
+    const rotateY = (x, y, z) =>
+      new Vector3(x * cosR + z * sinR, y, -x * sinR + z * cosR);
+
+    const trayCorners = [];
+    for (const x of [-3.41, 3.41]) {
+      for (const z of [-2.31, 2.31]) {
+        for (const y of [-0.46, 0.2]) {
+          trayCorners.push(rotateY(x, y, z));
+        }
+      }
+    }
+
+    const toPx = (v) => {
+      const p = v.clone().project(cam);
+      return { x: (p.x * 0.5 + 0.5) * w, y: (-p.y * 0.5 + 0.5) * h };
+    };
+
+    const trayPx = trayCorners.map(toPx);
+    const minX = Math.min(...trayPx.map((p) => p.x));
+    const maxX = Math.max(...trayPx.map((p) => p.x));
+    const minY = Math.min(...trayPx.map((p) => p.y));
+    const maxY = Math.max(...trayPx.map((p) => p.y));
+
+    let glassMaxX = maxX;
+    let glassMinY = minY;
+    let glassMaxY = maxY;
+    if (hasGlass) {
+      const [gx, gz] = GLASS_POS;
+      const glassPts = [];
+      for (const dx of [-0.56, 0.56]) {
+        for (const dz of [-0.56, 0.56]) {
+          for (const y of [-0.5, 0.9]) {
+            glassPts.push(rotateY(gx + dx, y, gz + dz));
+          }
+        }
+      }
+      const gPx = glassPts.map(toPx);
+      glassMaxX = Math.max(...gPx.map((p) => p.x));
+      glassMinY = Math.min(...gPx.map((p) => p.y));
+      glassMaxY = Math.max(...gPx.map((p) => p.y));
+    }
+
+    return {
+      width: maxX - minX,
+      minX,
+      maxX,
+      minY,
+      maxY,
+      glassMaxX,
+      glassMinY,
+      glassMaxY
+    };
+  };
+
+  const main = projectBounds(342, 234, false);
+  console.log(`  [tray framing] Main 342x234: width=${main.width.toFixed(1)}px, x=[${main.minX.toFixed(1)}, ${main.maxX.toFixed(1)}], y=[${main.minY.toFixed(1)}, ${main.maxY.toFixed(1)}]`);
+  assert.ok(main.width >= 294 && main.width <= 318, `expected tray width ~306px, got ${main.width.toFixed(1)}px`);
+  assert.ok(main.minX >= 8 && main.maxX <= 334, `tray horizontal margin too tight: [${main.minX}, ${main.maxX}]`);
+  assert.ok(main.minY >= 6 && main.maxY <= 228, `tray vertical margin too tight: [${main.minY}, ${main.maxY}]`);
+
+  const withGlass = projectBounds(342, 234, true);
+  console.log(`  [tray framing] With glass 342x234: trayW=${withGlass.width.toFixed(1)}px, x=[${withGlass.minX.toFixed(1)}, ${withGlass.glassMaxX.toFixed(1)}], y=[${Math.min(withGlass.minY, withGlass.glassMinY).toFixed(1)}, ${Math.max(withGlass.maxY, withGlass.glassMaxY).toFixed(1)}]`);
+  assert.ok(withGlass.minX >= 4 && withGlass.glassMaxX <= 338, `glass or tray clipped horizontally: [${withGlass.minX}, ${withGlass.glassMaxX}]`);
+  assert.ok(withGlass.minY >= 4 && withGlass.glassMinY >= 4 && withGlass.maxY <= 230 && withGlass.glassMaxY <= 230, "glass or tray clipped vertically");
+});
+
+test("BreadStack helpers clamp count to 20, style each bread type, and draw clean 2D fallback", () => {
+  assert.equal(clampBreadCount(0), 0);
+  assert.equal(clampBreadCount(-5), 0);
+  assert.equal(clampBreadCount(NaN), 0);
+  assert.equal(clampBreadCount(1), 1);
+  assert.equal(clampBreadCount(17), 17);
+  assert.equal(clampBreadCount(42), MAX_STACK_BREADS);
+  assert.equal(MAX_STACK_BREADS, 20);
+
+  const chapatiStyle = getBreadStackStyle("Chapati");
+  const parathaStyle = getBreadStackStyle("Aloo Paratha");
+  const naanStyle = getBreadStackStyle("Butter Naan");
+  const puriStyle = getBreadStackStyle("Puri");
+  const idliStyle = getBreadStackStyle("Idli");
+  const breadStyle = getBreadStackStyle("Bread Slice");
+  assert.equal(chapatiStyle.kind, "chapati");
+  assert.equal(parathaStyle.kind, "paratha");
+  assert.equal(naanStyle.kind, "naan");
+  assert.equal(puriStyle.kind, "puri");
+  assert.equal(idliStyle.shape, "idli");
+  assert.equal(breadStyle.shape, "slice");
+
+  const stack17 = buildBreadStackSlices(17, "chapati");
+  assert.equal(stack17.count, 17);
+  assert.equal(stack17.slices.length, 17);
+  assert.ok(stack17.totalHeight > 0);
+  assert.ok(stack17.slices[16].y > stack17.slices[0].y);
+
+  const stackCapped = buildBreadStackSlices(35, "paratha");
+  assert.equal(stackCapped.count, 20);
+  assert.equal(stackCapped.slices.length, 20);
+
+  assert.equal(buildBreadStackAriaLabel(17, "chapati"), "A stack of 17 chapati");
+  assert.equal(buildBreadStackAriaLabel(25, "paratha"), "A stack of 20 paratha");
+  assert.equal(buildBreadStackAriaLabel(0, "chapati"), "No bread stack");
+
+  const mockCtx = {
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    setTransform() {},
+    clearRect() {},
+    save() {},
+    restore() {},
+    translate() {},
+    scale() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    closePath() {},
+    arc() {},
+    roundRect() {},
+    fill() {},
+    stroke() {},
+    clip() {},
+    fillRect() {},
+    createRadialGradient() {
+      return { addColorStop() {} };
+    },
+    createLinearGradient() {
+      return { addColorStop() {} };
+    }
+  };
+  const mockCanvas = { width: 0, height: 0, getContext: () => mockCtx };
+  assert.equal(drawBreadStack2D(mockCanvas, { count: 17, breadName: "chapati", width: 342, height: 242 }), true);
+  assert.ok(mockCanvas.width >= 342 && mockCanvas.height >= 242);
+  assert.equal(drawBreadStack2D(mockCanvas, { count: 0, breadName: "chapati" }), false);
 });

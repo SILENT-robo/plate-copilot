@@ -4,7 +4,14 @@ import {
   filterValidLabelBoxes,
   hasValidLabelBox,
   formatPhotoLabelText,
-  formatMealTypeLabel
+  formatMealTypeLabel,
+  isKatoriDishName,
+  resolvePhotoPortionType,
+  normalizePhotoItemForDisplay,
+  stepPhotoItemPortion,
+  formatQuarterFraction,
+  formatPhotoPortion,
+  formatPhotoLikelyRangeText
 } from "../src/photo/labelBoxes.js";
 import { analyzePlatePhoto } from "../src/lib/analyzeClient.js";
 import { analyzeTrayPhoto } from "../../server/src/analyze.js";
@@ -57,25 +64,33 @@ test("filterValidLabelBoxes drops missing, NaN, Infinity, non-numeric, and out-o
   assert.deepEqual(filterValidLabelBoxes(undefined), []);
 });
 
-test("formatPhotoLabelText handles counts and low-confidence question marks", () => {
+test("formatPhotoLabelText sentence-cases English, leaves Hindi untouched, uses NBSP, and suppresses counts on katori dishes", () => {
   assert.equal(
     formatPhotoLabelText({ item: "Chapati", count: 3, confidence: "high" }, { isCountable: true }),
-    "3 chapati"
+    "3\u00A0chapati"
   );
   assert.equal(
     formatPhotoLabelText({ item: "Chapati", count: 3, confidence: "high" }, { showCount: false, isCountable: true }),
     "Chapati"
   );
   assert.equal(
-    formatPhotoLabelText({ item: "Paneer curry", count: 1, confidence: "high" }, { isCountable: false }),
+    formatPhotoLabelText({ item: "Paneer Curry", count: 2, confidence: "high" }, { isCountable: true }),
     "Paneer curry"
   );
   assert.equal(
-    formatPhotoLabelText({ item: "Mixed veg", count: 1, confidence: "low" }, { isCountable: false }),
+    formatPhotoLabelText({ item: "YELLOW DAL", count: 1, confidence: "high" }, { isCountable: false }),
+    "Yellow dal"
+  );
+  assert.equal(
+    formatPhotoLabelText({ item: "पनीर करी", count: 2, confidence: "high" }, { isCountable: true }),
+    "पनीर करी"
+  );
+  assert.equal(
+    formatPhotoLabelText({ item: "Mixed Veg", count: 1, confidence: "low" }, { isCountable: false }),
     "Mixed veg?"
   );
   assert.equal(
-    formatPhotoLabelText({ item: "Mixed veg?", count: 1, confidence: "low" }, { isCountable: false }),
+    formatPhotoLabelText({ item: "Mixed Veg?", count: 1, confidence: "low" }, { isCountable: false }),
     "Mixed veg?"
   );
   assert.equal(formatMealTypeLabel("dinner"), "Dinner");
@@ -83,14 +98,117 @@ test("formatPhotoLabelText handles counts and low-confidence question marks", ()
   assert.equal(formatMealTypeLabel(""), "Meal");
 });
 
-test("server/src/analyze.js emits foundItems with labelPos on the estimating stage", async () => {
+test("isKatoriDishName classifies spoonable dishes and excludes non-katori exceptions", () => {
+  const mustBeKatori = [
+    "Paneer Curry",
+    "Paneer Butter Masala",
+    "Palak Paneer",
+    "Paneer Bhurji",
+    "Paneer Tikka Masala",
+    "Yellow Dal",
+    "Dal Makhani",
+    "Mix Veg",
+    "Aloo Gobi",
+    "Curd",
+    "Boondi Raita",
+    "Sambar",
+    "Kadhi",
+    "Kadhi Pakora",
+    "Rasam",
+    "Rajma",
+    "Chole",
+    "Chicken Gravy",
+    "Steamed Rice",
+    "Veg Pulao",
+    "Veg Biryani",
+    "Khichdi",
+    "पनीर करी",
+    "कढ़ी पकोड़ा",
+    "पीली दाल",
+    "चावल"
+  ];
+  for (const dish of mustBeKatori) {
+    assert.equal(isKatoriDishName(dish), true, `Expected katori for "${dish}"`);
+  }
+
+  const mustNotBeKatori = [
+    "Paneer Pakora",
+    "Paneer Paratha",
+    "Paneer Tikka",
+    "Paneer Tikka Roll",
+    "Dal Kachori",
+    "Curry Puff",
+    "Chapati",
+    "Boiled Egg",
+    "Idli",
+    "Tea",
+    "Lassi",
+    "Green Chutney",
+    "पनीर पराठा",
+    "पनीर टिक्का",
+    "पनीर पकोड़ा"
+  ];
+  for (const dish of mustNotBeKatori) {
+    assert.equal(isKatoriDishName(dish), false, `Expected non-katori for "${dish}"`);
+  }
+});
+
+test("photo display, likely range, and stepper ALWAYS use katori for spoonable dishes even on bad/stale payloads", () => {
+  assert.equal(formatQuarterFraction(0.75), "¾");
+  assert.equal(formatQuarterFraction(1.25), "1¼");
+  assert.equal(formatQuarterFraction(1.5), "1½");
+  assert.equal(formatQuarterFraction(2), "2");
+
+  const stalePaneer = {
+    item: "Paneer Curry",
+    count: 2,
+    unit: "pieces",
+    portionType: "countable",
+    grams: 150,
+    low: 112,
+    high: 188,
+    baseGrams: 150,
+    baseLow: 112,
+    baseHigh: 188,
+    kcal: 323,
+    protein: 11.3,
+    per100g: { kcal: 215, protein: 7.5, carbs: 8.2, fat: 17 },
+    nutritionSource: "typical-value"
+  };
+
+  assert.equal(resolvePhotoPortionType(stalePaneer), "katori");
+  assert.equal(formatPhotoPortion(stalePaneer), "1\u00A0katori");
+  assert.equal(
+    formatPhotoLikelyRangeText(stalePaneer, "Typical value"),
+    "Likely ¾ to 1¼\u00A0katori. Typical value."
+  );
+
+  const normalized = normalizePhotoItemForDisplay(stalePaneer);
+  assert.equal(normalized.count, 1);
+  assert.equal(normalized.unit, "katori");
+  assert.equal(normalized.portionType, "katori");
+  assert.equal(normalized.grams, 150);
+
+  const steppedUp = stepPhotoItemPortion(stalePaneer, 1);
+  assert.equal(steppedUp.grams, 225);
+  assert.equal(steppedUp.count, 1);
+  assert.equal(formatPhotoPortion(steppedUp), "1½\u00A0katori");
+
+  const steppedDown = stepPhotoItemPortion(stalePaneer, -1);
+  assert.equal(steppedDown.grams, 75);
+  assert.equal(steppedDown.count, 1);
+  assert.equal(formatPhotoPortion(steppedDown), "½\u00A0katori");
+});
+
+test("server/src/analyze.js emits foundItems with labelPos, normalizes katori dishes, and preserves Gemini grams", async () => {
   const stageEvents = [];
   const fakeAnalyzer = {
     async findFood() {
       return JSON.stringify({
         items: [
           { item: "Chapati", count: 3, confidence: "high", labelX: 56, labelY: 36 },
-          { item: "Yellow Dal", count: 1, confidence: "medium", labelX: 20, labelY: 46 },
+          { item: "Paneer Curry", count: 4, confidence: "high", labelX: 18, labelY: 22 },
+          { item: "Yellow Dal", count: 2, confidence: "medium", labelX: 20, labelY: 46 },
           { item: "Curd", count: 1, confidence: "high", labelX: 2, labelY: 70 }
         ]
       });
@@ -111,11 +229,23 @@ test("server/src/analyze.js emits foundItems with labelPos on the estimating sta
             confidence: "high"
           },
           {
+            item: "Paneer Curry",
+            count: 4,
+            grams: 180,
+            low: 140,
+            high: 220,
+            kcalPer100g: 210,
+            proteinPer100g: 8,
+            carbsPer100g: 9,
+            fatPer100g: 16,
+            confidence: "high"
+          },
+          {
             item: "Yellow Dal",
-            count: 1,
-            grams: 150,
-            low: 120,
-            high: 180,
+            count: 2,
+            grams: 135,
+            low: 110,
+            high: 160,
             kcalPer100g: 105,
             proteinPer100g: 5.5,
             carbsPer100g: 14,
@@ -138,14 +268,31 @@ test("server/src/analyze.js emits foundItems with labelPos on the estimating sta
   assert.equal(stageEvents[0].stage, "finding");
   assert.equal(stageEvents[1].stage, "estimating");
   assert.ok(Array.isArray(stageEvents[1].foundItems));
-  assert.equal(stageEvents[1].foundItems.length, 3);
+  assert.equal(stageEvents[1].foundItems.length, 4);
   assert.deepEqual(stageEvents[1].foundItems[0].labelPos, { x: 56, y: 36 });
-  assert.deepEqual(stageEvents[1].foundItems[1].labelPos, { x: 20, y: 46 });
+  assert.deepEqual(stageEvents[1].foundItems[1].labelPos, { x: 18, y: 22 });
+  // Spoonable items had count normalized to 1 in FIND stage
+  assert.equal(stageEvents[1].foundItems[1].count, 1);
+  assert.equal(stageEvents[1].foundItems[2].count, 1);
   // Curd had labelX: 2 (< 5), so validateFindOutput dropped its labelPos
-  assert.equal(Object.hasOwn(stageEvents[1].foundItems[2], "labelPos"), false);
-  // filterValidLabelBoxes only keeps the 2 valid labels for the overlay
-  assert.equal(filterValidLabelBoxes(stageEvents[1].foundItems).length, 2);
-  assert.equal(result.items.length, 2);
+  assert.equal(Object.hasOwn(stageEvents[1].foundItems[3], "labelPos"), false);
+  // filterValidLabelBoxes only keeps the 3 valid labels for the overlay
+  assert.equal(filterValidLabelBoxes(stageEvents[1].foundItems).length, 3);
+
+  assert.equal(result.items.length, 3);
+  const paneer = result.items.find((entry) => entry.item === "Paneer Curry");
+  const dal = result.items.find((entry) => entry.item === "Yellow Dal");
+  const chapati = result.items.find((entry) => entry.item === "Chapati");
+
+  assert.equal(chapati.count, 3);
+  assert.equal(paneer.count, 1);
+  assert.equal(paneer.unit, "katori");
+  assert.equal(paneer.portionType, "katori");
+  assert.equal(paneer.grams, 180); // preserved Gemini estimate
+  assert.equal(dal.count, 1);
+  assert.equal(dal.unit, "katori");
+  assert.equal(dal.portionType, "katori");
+  assert.equal(dal.grams, 135); // preserved Gemini estimate
 });
 
 test("analyzePlatePhoto forwards foundItems on stage events cleanly", async () => {

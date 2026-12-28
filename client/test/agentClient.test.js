@@ -13,6 +13,14 @@ import {
 } from "../src/agent/actionExecutor.js";
 import { buildTimeAwareSuggestions } from "../src/agent/suggestions.js";
 import { buildCodeAnswer } from "../src/agent/answerBuilder.js";
+import { resolveCantDoTemplate, CANT_DO_TEMPLATES } from "../src/agent/cantDoTemplates.js";
+import {
+  buildProfileChangePreview,
+  buildSwapPreview,
+  formatProteinDelta
+} from "../src/agent/changePreview.js";
+import { buildDeletePreview, formatMealTimeLabel } from "../src/agent/deletePreview.js";
+import { formatAllergenDishesLabel, formatDishName } from "../src/lib/dishFormat.js";
 import { sendVoiceOrTextCommand } from "../src/lib/commandClient.js";
 
 test("interceptPrivateCommand catches English and Hinglish allergies and removes", () => {
@@ -315,12 +323,12 @@ test("buildCodeAnswer computes all answer numbers strictly from app code", () =>
   };
 
   const left = buildCodeAnswer({ type: "what_is_left", args: {} }, ctx);
-  assert.match(left.heading, /1,950 kcal/);
-  assert.match(left.heading, /88 g protein/);
+  assert.match(left.heading, /1,950\u00A0kcal/);
+  assert.match(left.heading, /88\u00A0g protein/);
 
   const explain = buildCodeAnswer({ type: "explain_number", args: { topic: "calories" } }, ctx);
-  assert.match(explain.heading, /2,200 kcal/);
-  assert.match(explain.copy, /2,000 kcal/);
+  assert.match(explain.heading, /2,200\u00A0kcal/);
+  assert.match(explain.copy, /2,000\u00A0kcal/);
 
   const canteen = buildCodeAnswer({ type: "canteen_options", args: { budgetRupees: 60 } }, ctx);
   assert.equal(canteen.sections[0].items.length, 2);
@@ -396,4 +404,257 @@ test("sendVoiceOrTextCommand forwards strictly allowlisted context in JSON and m
 
 test("VOICE_PRIVACY_NOTICE matches mandatory copy", () => {
   assert.match(VOICE_PRIVACY_NOTICE, /Your voice goes to Gemini to be read, and isn\u2019t kept/i);
+});
+
+test("Round 2 (0.5 & 0.6): client validator defaults unquantified food to 1 serving and uses activeMealType", () => {
+  const ctxWithActiveMeal = buildCommandContext(
+    { menuDishes: ["Chapati"], activeMealType: "snacks", weightKg: 70, allergies: ["peanut"] },
+    { kcal: 2400, protein: 100 },
+    new Date(2026, 11, 28, 17, 0)
+  );
+  assert.equal(ctxWithActiveMeal.activeMealType, "snacks");
+  assert.equal("weightKg" in ctxWithActiveMeal, false);
+  assert.equal("allergies" in ctxWithActiveMeal, false);
+
+  const res = validateProposedAction(
+    {
+      type: "log_meal",
+      tier: "do",
+      args: {
+        mealType: "dinner",
+        items: [
+          { item: "Chapati", count: 2, quantity: 2, unit: "pieces", grams: 80 },
+          { item: "Yellow Dal", quantity: 1.5, unit: "katori", grams: 225 }
+        ]
+      }
+    },
+    { todayKey: "2026-12-28", activeMealType: "lunch", transcript: "2 roti and dal" }
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.action.args.mealType, "lunch");
+  assert.equal(res.action.args.items[0].quantity, 2);
+  assert.equal(res.action.args.items[1].quantity, 1);
+  assert.equal(res.action.args.items[1].grams, 150);
+  assert.equal(res.action.args.items[1].unit, "katori");
+});
+
+test("Round 2 (0.7): buildDeletePreview matches Delete.html and disambiguates 2+ same-type meals", () => {
+  const t1 = new Date(2026, 11, 28, 13, 15).getTime();
+  const t2 = new Date(2026, 11, 28, 14, 5).getTime();
+  assert.equal(formatMealTimeLabel(t1), "1:15 PM");
+
+  const lunch1 = {
+    id: "l1",
+    dayKey: "2026-12-28",
+    mealType: "lunch",
+    timestamp: t1,
+    items: [
+      { item: "Chapati", count: 2, unit: "pieces", grams: 80, kcal: 240 },
+      { item: "Rajma Masala", quantity: 1, unit: "katori", grams: 150, kcal: 203 }
+    ]
+  };
+  const lunch2 = {
+    id: "l2",
+    dayKey: "2026-12-28",
+    mealType: "lunch",
+    timestamp: t2,
+    items: [{ item: "Curd", quantity: 1, unit: "katori", grams: 150, kcal: 90 }]
+  };
+
+  // Single meal
+  const single = buildDeletePreview({
+    action: { type: "delete_meal", args: { day: "today", mealType: "lunch" } },
+    meals: [lunch1],
+    todayKey: "2026-12-28"
+  });
+  assert.equal(single.kind, "single");
+  assert.equal(single.title, "Delete this lunch?");
+  assert.equal(single.items[1].item, "Rajma masala"); // sentence-cased
+  assert.match(single.copy, /1:15 PM/);
+  assert.match(single.copy, /443\u00A0kcal/);
+
+  // Two lunches -> disambiguate with "Both lunches"
+  const multi = buildDeletePreview({
+    action: { type: "delete_meal", args: { day: "today", mealType: "lunch" } },
+    meals: [lunch1, lunch2],
+    todayKey: "2026-12-28"
+  });
+  assert.equal(multi.kind, "disambiguate");
+  assert.equal(multi.options.length, 2);
+  assert.equal(multi.bothOption.shortLabel, "Both lunches");
+  assert.deepEqual(multi.bothOption.mealIds, ["l2", "l1"]);
+
+  // Confirming both lunches returns both IDs and combined kcal
+  const confirmBoth = buildDeletePreview({
+    action: { type: "delete_meal", args: { day: "today", mealType: "lunch" } },
+    meals: [lunch1, lunch2],
+    todayKey: "2026-12-28",
+    selectedMealIds: ["l2", "l1"]
+  });
+  assert.equal(confirmBoth.kind, "multi");
+  assert.deepEqual(confirmBoth.mealIds, ["l2", "l1"]);
+  assert.match(confirmBoth.copy, /533\u00A0kcal/);
+});
+
+test("Round 2 (0.8): buildSwapPreview validates plan & menu, returns live trayItems and exact protein diff", () => {
+  const todayKey = "2026-12-28"; // Monday
+  const tomorrowKey = "2026-12-29"; // Tuesday
+  const plansByDate = {
+    [tomorrowKey]: {
+      dateKey: tomorrowKey,
+      meals: {
+        breakfast: [],
+        lunch: [],
+        snacks: [],
+        dinner: [
+          { dish: "Chapati", quantity: 3, unit: "pieces", grams: 120, kcal: 360, protein: 12, carbs: 64, fat: 5.3 },
+          { dish: "Paneer Butter Masala", quantity: 1, unit: "katori", grams: 150, kcal: 323, protein: 11.3, carbs: 12.3, fat: 25.5 }
+        ]
+      }
+    }
+  };
+  const menu = {
+    days: [
+      {
+        day: "Tuesday",
+        meals: {
+          dinner: [{ dish: "Egg Curry" }, { dish: "Yellow Dal" }, { dish: "Chapati" }]
+        }
+      }
+    ]
+  };
+
+  assert.equal(formatProteinDelta(14), "+14\u00A0g protein");
+  assert.equal(formatProteinDelta(-6), "\u22126\u00A0g protein");
+
+  // Valid swap
+  const ok = buildSwapPreview({
+    action: { type: "swap_dish", args: { fromDish: "Paneer Butter Masala", toDish: "Egg Curry", day: "tomorrow", mealType: "dinner" } },
+    plansByDate,
+    menu,
+    todayKey,
+    tomorrowKey,
+    diet: "nonveg"
+  });
+  assert.equal(ok.status, "ok");
+  assert.equal(ok.canConfirm, true);
+  assert.equal(ok.title, "Change tomorrow\u2019s dinner?");
+  assert.equal(ok.oldLabel, "Paneer butter masala");
+  assert.equal(ok.newLabel, "Egg curry");
+  assert.equal(ok.trayItems.some((it) => it.dish === "Egg curry"), true);
+  assert.match(ok.proteinDeltaText, /^\+\d+\u00A0g protein$/);
+
+  // Missing fromDish -> offers plan dishes, cannot confirm
+  const missFrom = buildSwapPreview({
+    action: { type: "swap_dish", args: { fromDish: "Biryani", toDish: "Egg Curry", day: "tomorrow", mealType: "dinner" } },
+    plansByDate,
+    menu,
+    todayKey,
+    tomorrowKey,
+    diet: "nonveg"
+  });
+  assert.equal(missFrom.status, "missing_from");
+  assert.equal(missFrom.canConfirm, false);
+  assert.equal(missFrom.options.some((o) => o.label === "Paneer butter masala"), true);
+
+  // Missing toDish (not on Tuesday menu) -> offers menu dishes, cannot confirm
+  const missTo = buildSwapPreview({
+    action: { type: "swap_dish", args: { fromDish: "Paneer Butter Masala", toDish: "Chole", day: "tomorrow", mealType: "dinner" } },
+    plansByDate,
+    menu,
+    todayKey,
+    tomorrowKey,
+    diet: "nonveg"
+  });
+  assert.equal(missTo.status, "missing_to");
+  assert.equal(missTo.canConfirm, false);
+  assert.equal(missTo.options.some((o) => o.label === "Yellow dal"), true);
+});
+
+test("Round 2 (0.9): buildProfileChangePreview shows old -> new labels, computeTargets diff, and enforces BMI < 18.5 no-lose", () => {
+  const profile = {
+    weightKg: 70,
+    heightCm: 175,
+    age: 21,
+    sex: "male",
+    activity: "walking",
+    goal: "maintain",
+    diet: "veg"
+  };
+
+  const goalUp = buildProfileChangePreview({
+    action: { type: "set_goal", args: { goal: "gain" } },
+    profile
+  });
+  assert.equal(goalUp.canConfirm, true);
+  assert.equal(goalUp.transitionLabel, "Maintain \u2192 Gain");
+  assert.match(goalUp.targetsText, /\u2192.*\u00A0kcal/);
+  assert.match(goalUp.targetsText, /\u2192.*\u00A0g protein/);
+
+  const dietChange = buildProfileChangePreview({
+    action: { type: "set_diet", args: { diet: "egg" } },
+    profile
+  });
+  assert.equal(dietChange.transitionLabel, "Vegetarian \u2192 Eggetarian");
+
+  const actChange = buildProfileChangePreview({
+    action: { type: "set_activity", args: { activity: "sport" } },
+    profile
+  });
+  assert.equal(actChange.transitionLabel, "Walk a lot \u2192 Regular sport");
+  assert.match(actChange.targetsText, /\u00A0kcal/);
+
+  // Underweight BMI < 18.5 cannot switch to Lose
+  const underweightProfile = { ...profile, weightKg: 48, heightCm: 175 };
+  const blocked = buildProfileChangePreview({
+    action: { type: "set_goal", args: { goal: "lose" } },
+    profile: underweightProfile
+  });
+  assert.equal(blocked.canConfirm, false);
+  assert.equal(blocked.status, "blocked");
+  assert.match(blocked.copy, /18\.5/);
+});
+
+test("Round 2 (0.10 & 0.11): CantDo uses hardcoded templates with no 'sorry', formatting helpers preserve Hindi and grammar", () => {
+  const tpl = resolveCantDoTemplate(
+    { category: "order_food", message: "Sorry I cannot order food!" },
+    "order me a pizza",
+    { canteenItems: [{ name: "Boiled eggs, 2", priceRupees: 20 }, { name: "Banana", priceRupees: 8 }] }
+  );
+  assert.equal(tpl.heading, "I can\u2019t order food.");
+  assert.equal(tpl.message.toLowerCase().includes("sorry"), false);
+  assert.equal(tpl.items.length, 2);
+  assert.equal(tpl.nearest.page, "canteen");
+
+  for (const key of Object.keys(CANT_DO_TEMPLATES)) {
+    assert.equal(CANT_DO_TEMPLATES[key].heading.toLowerCase().includes("sorry"), false);
+    assert.equal(CANT_DO_TEMPLATES[key].message.toLowerCase().includes("sorry"), false);
+  }
+
+  assert.equal(formatAllergenDishesLabel("peanuts"), "Peanut dishes");
+  assert.equal(formatAllergenDishesLabel("tree_nuts"), "Tree nut dishes");
+  assert.equal(formatDishName("पनीर टिक्का"), "पनीर टिक्का");
+  assert.equal(formatDishName("Paneer Curry"), "Paneer curry");
+});
+
+test("Round 2 (Point 4): client validateProposedAction accepts all 23 canonical Round 2 page IDs", () => {
+  const canonical = [
+    "home", "tray", "week", "day", "report", "numbers", "more",
+    "menu", "menu-upload", "you", "allergies", "favourites", "canteen",
+    "weight", "sources", "account", "wipe", "gym", "machine", "hevy",
+    "workouts", "camera", "ask"
+  ];
+  for (const page of canonical) {
+    const res = validateProposedAction({ type: "open_page", tier: "do", args: { page } });
+    assert.equal(res.ok, true, `Must accept page "${page}"`);
+    assert.equal(res.action.args.page, page);
+  }
+  assert.equal(
+    validateProposedAction({ type: "open_page", tier: "do", args: { page: "report_card" } }).action.args.page,
+    "report"
+  );
+  assert.equal(
+    validateProposedAction({ type: "open_page", tier: "do", args: { page: "delete_all_data" } }).ok,
+    false
+  );
 });

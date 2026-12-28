@@ -1,4 +1,10 @@
+import {
+  hasExplicitMealType,
+  normalizeUnquantifiedMealItems,
+  resolveCanonicalPage
+} from "../lib/commandRouter.js";
 import { getLogicalDayKey, getWeekdayName, MEAL_TYPES, parseDayKey, shiftDayKey } from "../lib/dayBoundary.js";
+import { lookupDishPortion } from "../lib/portions.js";
 
 /**
  * Canonical allowlist of agent action names mapped to their required tier.
@@ -71,27 +77,6 @@ const VALID_ACTIVITIES = new Set([
   "very_active"
 ]);
 const VALID_SENSITIVE_PAGES = new Set(["delete_all_data", "clear_menu", "account", "hevy_key"]);
-const VALID_OPEN_PAGES = new Set([
-  "home",
-  "today",
-  "week",
-  "this_week",
-  "report_card",
-  "menu",
-  "canteen",
-  "workout",
-  "workouts",
-  "progress",
-  "settings",
-  "you",
-  "more",
-  "tray",
-  "camera",
-  "favourites",
-  "notes",
-  "water",
-  "ask"
-]);
 const VALID_UNITS = new Set([
   "pieces",
   "piece",
@@ -248,19 +233,32 @@ export function validateProposedAction(action, stateContext = {}) {
 
   const args = action.args && typeof action.args === "object" ? action.args : {};
   const todayKey = stateContext?.todayKey || getLogicalDayKey(new Date());
+  const transcript = cleanText(stateContext?.transcript || action.transcript || "", 500);
+  const activeMealType =
+    typeof stateContext?.activeMealType === "string" && VALID_MEAL_TYPES.has(stateContext.activeMealType.trim().toLowerCase())
+      ? stateContext.activeMealType.trim().toLowerCase()
+      : null;
+  const mealExplicitInText = hasExplicitMealType(transcript);
+  const resolveMealSlot = (rawSlot) => {
+    const cleaned = rawSlot ? cleanText(String(rawSlot), 20).toLowerCase() : null;
+    if (cleaned && !VALID_MEAL_TYPES.has(cleaned)) return { invalid: true, value: null };
+    if (activeMealType && !mealExplicitInText) return { invalid: false, value: activeMealType };
+    return { invalid: false, value: cleaned || activeMealType };
+  };
   const normalizedArgs = {};
 
   switch (type) {
     case "log_meal": {
-      const mealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
-      if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
+      const slotRes = resolveMealSlot(args.mealType);
+      if (slotRes.invalid) {
         return { ok: false, reason: "Invalid mealType for log_meal." };
       }
       const resolvedDayKey = resolveDayToken(args.day, todayKey);
       if (!resolvedDayKey) return { ok: false, reason: "Invalid day for log_meal." };
-      const items = validateLogItems(args.items || action.nutrition?.items || action.items);
-      if (!items) return { ok: false, reason: "Invalid or empty items for log_meal." };
-      normalizedArgs.mealType = mealType;
+      const rawValidatedItems = validateLogItems(args.items || action.nutrition?.items || action.items);
+      if (!rawValidatedItems) return { ok: false, reason: "Invalid or empty items for log_meal." };
+      const items = normalizeUnquantifiedMealItems(rawValidatedItems, transcript);
+      normalizedArgs.mealType = slotRes.value;
       normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "today";
       normalizedArgs.resolvedDayKey = resolvedDayKey;
       normalizedArgs.items = items;
@@ -269,8 +267,8 @@ export function validateProposedAction(action, stateContext = {}) {
 
     case "log_planned_meal":
     case "repeat_meal": {
-      const mealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
-      if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
+      const slotRes = resolveMealSlot(args.mealType);
+      if (slotRes.invalid) {
         return { ok: false, reason: `Invalid mealType for ${type}.` };
       }
       const dayToken =
@@ -279,7 +277,7 @@ export function validateProposedAction(action, stateContext = {}) {
           : args.day || "today";
       const resolvedDayKey = resolveDayToken(dayToken, todayKey);
       if (!resolvedDayKey) return { ok: false, reason: `Invalid day for ${type}.` };
-      normalizedArgs.mealType = mealType;
+      normalizedArgs.mealType = slotRes.value;
       normalizedArgs.day = cleanText(String(dayToken), 32);
       normalizedArgs.resolvedDayKey = resolvedDayKey;
       if (type === "repeat_meal") {
@@ -293,12 +291,12 @@ export function validateProposedAction(action, stateContext = {}) {
     case "log_favourite": {
       const name = cleanText(args.name || args.favouriteName || "", 80);
       if (!name) return { ok: false, reason: "Missing favourite name." };
-      const mealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
-      if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
+      const slotRes = resolveMealSlot(args.mealType);
+      if (slotRes.invalid) {
         return { ok: false, reason: "Invalid mealType for log_favourite." };
       }
       normalizedArgs.name = name;
-      normalizedArgs.mealType = mealType;
+      normalizedArgs.mealType = slotRes.value;
       break;
     }
 
@@ -397,9 +395,10 @@ export function validateProposedAction(action, stateContext = {}) {
     }
 
     case "open_page": {
-      const page = cleanText(String(args.page || ""), 40).toLowerCase();
-      if (!VALID_OPEN_PAGES.has(page)) {
-        return { ok: false, reason: `Unknown page "${page}".` };
+      const rawPage = cleanText(String(args.page || ""), 40).toLowerCase();
+      const page = resolveCanonicalPage(rawPage);
+      if (!page) {
+        return { ok: false, reason: `Unknown page "${rawPage}".` };
       }
       normalizedArgs.page = page;
       break;
@@ -430,23 +429,29 @@ export function validateProposedAction(action, stateContext = {}) {
     case "remove_dish_from_plan": {
       const dish = cleanText(args.dish || "", 80);
       if (!dish) return { ok: false, reason: `Missing dish for ${type}.` };
-      const mealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
-      if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
+      const slotRes = resolveMealSlot(args.mealType);
+      if (slotRes.invalid) {
         return { ok: false, reason: `Invalid mealType for ${type}.` };
       }
       const dayToken = args.day || "today";
       const resolvedDayKey = resolveDayToken(dayToken, todayKey);
       if (!resolvedDayKey) return { ok: false, reason: `Invalid day for ${type}.` };
       normalizedArgs.dish = dish;
-      normalizedArgs.mealType = mealType;
+      normalizedArgs.mealType = slotRes.value;
       normalizedArgs.day = cleanText(String(dayToken), 32);
       normalizedArgs.resolvedDayKey = resolvedDayKey;
-      if (type === "add_dish_to_plan" && args.quantity !== undefined) {
-        const q = Number(args.quantity);
-        if (!isFiniteInRange(q, 0.5, 4)) {
-          return { ok: false, reason: "Quantity out of range for add_dish_to_plan." };
+      if (type === "add_dish_to_plan") {
+        const spec = lookupDishPortion(dish);
+        if (args.quantity !== undefined) {
+          const q = Number(args.quantity);
+          if (!isFiniteInRange(q, 0.5, 4)) {
+            return { ok: false, reason: "Quantity out of range for add_dish_to_plan." };
+          }
+          normalizedArgs.quantity = q;
+        } else {
+          normalizedArgs.quantity = 1;
         }
-        normalizedArgs.quantity = q;
+        normalizedArgs.unit = args.unit ? cleanText(String(args.unit), 20).toLowerCase() : spec?.unit || "katori";
       }
       break;
     }
@@ -560,16 +565,28 @@ export function validateProposedAction(action, stateContext = {}) {
     }
 
     case "delete_meal": {
-      const mealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
-      if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
+      const slotRes = resolveMealSlot(args.mealType);
+      if (slotRes.invalid) {
         return { ok: false, reason: "Invalid mealType for delete_meal." };
       }
       const dayToken = args.day || "today";
       const resolvedDayKey = resolveDayToken(dayToken, todayKey);
       if (!resolvedDayKey) return { ok: false, reason: "Invalid day for delete_meal." };
-      normalizedArgs.mealType = mealType;
+      normalizedArgs.mealType = slotRes.value;
       normalizedArgs.day = cleanText(String(dayToken), 32);
       normalizedArgs.resolvedDayKey = resolvedDayKey;
+      if (typeof args.mealId === "string" && args.mealId.trim()) {
+        normalizedArgs.mealId = cleanText(args.mealId, 80);
+      }
+      if (Array.isArray(args.mealIds)) {
+        const ids = args.mealIds
+          .map((id) => cleanText(String(id || ""), 80))
+          .filter(Boolean)
+          .slice(0, 10);
+        if (ids.length > 0) {
+          normalizedArgs.mealIds = ids;
+        }
+      }
       break;
     }
 

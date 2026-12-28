@@ -1,0 +1,499 @@
+/* Onboarding screens — exact storyboard flat look, zero cards/shadows/gradients/pills */
+
+:root {
+  --pc-onb-welcome-w: 342px;
+  --pc-onb-welcome-h: 256px;
+  --pc-onb-ask-w: 330px;
+  --pc-onb-ask-h: 247px;
+}
+
+@media (max-height: 760px) {
+  :root {
+    --pc-onb-welcome-w: 270px;
+    --pc-onb-welcome-h: 202px;
+    --pc-onb-ask-w: 258px;
+    --pc-onb-ask-h: 194px;
+  }
+}
+
+@media (max-height: 660px) {
+  :root {
+    --pc-onb-welcome-w: 224px;
+    --pc-onb-welcome-h: 168px;
+    --pc-onb-ask-w: 212px;
+    --pc-onb-ask-h: 159px;
+  }
+}
+
+/* Shared onboarding main column */
+.pc-onb-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.pc-onb-body--scroll {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Headings sized precisely to storyboard */
+.pc-onb-h1-welcome {
+  font-size: 34px;
+  line-height: 1.12;
+  font-weight: 800;
+  letter-spacing: -0.9px;
+  margin: 0;
+  text-wrap: balance;
+}
+
+.pc-onb-h1-ask {
+  font-size: 36px;
+  line-height: 1.12;
+  font-weight: 800;
+  letter-spacing: -0.9px;
+  margin: 0;
+  text-wrap: balance;
+}
+
+.pc-onb-h1-under18,
+.pc-onb-h1-read {
+  font-size: 32px;
+  line-height: 1.12;
+  font-weight: 800;
+  letter-spacing: -0.9px;
+  margin: 0;
+  text-wrap: balance;
+}
+
+.pc-onb-h1-you {
+  font-size: 30px;
+  line-height: 1.12;
+  font-weight: 800;
+  letter-spacing: -0.9px;
+  margin: 0;
+  text-wrap: balance;
+}
+
+.pc-onb-h2 {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.3;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.pc-onb-note {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.42;
+  font-weight: 500;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.pc-onb-error {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 600;
+  color: var(--danger);
+  text-wrap: pretty;
+}
+
+.pc-onb-hidden-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.pc-onb-skip-wrap {
+  display: flex;
+  justify-content: center;
+  margin-top: -2px;
+}
+
+.pc-onb-skip-link {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.pc-onb-skip-link:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.pc-onb-btn-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  flex: none;
+}
+
+/* MenuRead list matching MenuRead.html */
+.pc-onb-day-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pc-onb-day-row {
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.pc-onb-day-name {
+  font-size: 27px;
+  line-height: 1.12;
+  font-weight: 600;
+  letter-spacing: -0.5px;
+  color: var(--ink);
+}
+
+.pc-onb-day-name--muted {
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.pc-onb-day-count {
+  flex: none;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-onb-status-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.pc-onb-status-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pc-onb-status-label {
+  font-size: 21px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.3px;
+  color: var(--ink);
+}
+
+.pc-onb-status-elapsed {
+  flex: none;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* You interactive sentence form matching You.html & You.png */
+.pc-onb-sentence-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pc-onb-sentence {
+  margin: 0;
+  font-size: 25px;
+  line-height: 1.62;
+  font-weight: 500;
+  letter-spacing: -0.3px;
+  color: var(--ink);
+}
+
+.pc-onb-sent-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin: -5px 0;
+  padding: 4px 2px;
+  border: 0;
+  background: none;
+  font: inherit;
+  line-height: 1.25;
+  font-weight: 800;
+  color: var(--ink);
+  cursor: pointer;
+  vertical-align: baseline;
+  box-sizing: border-box;
+}
+
+.pc-onb-sent-btn-text {
+  display: inline-block;
+  border-bottom: 3px solid var(--ink);
+  padding: 0 1px 1px;
+  line-height: 1.15;
+}
+
+.pc-onb-sent-btn--active .pc-onb-sent-btn-text {
+  background: var(--marker);
+  padding: 1px 6px 2px;
+  margin: 0 -4px;
+  border-radius: 3px 8px 4px 7px;
+  border-bottom: 3px solid var(--ink);
+}
+
+.pc-onb-sent-btn--invalid .pc-onb-sent-btn-text {
+  color: var(--danger);
+  border-bottom-color: var(--danger);
+}
+
+/* Inline picker panel directly below sentence — flat, no card/shadow */
+.pc-onb-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 0 16px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.pc-onb-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pc-onb-picker-label {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.3;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.pc-onb-picker-done {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.pc-onb-choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pc-onb-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pc-onb-choice-btn {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 14px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.25;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+
+.pc-onb-choice-btn--center {
+  text-align: center;
+  align-items: center;
+}
+
+.pc-onb-choice-btn--selected {
+  background: var(--ink);
+  color: #FFFFFF;
+}
+
+.pc-onb-choice-btn--disabled,
+.pc-onb-choice-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.pc-onb-choice-sub {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.pc-onb-choice-btn--selected .pc-onb-choice-sub {
+  color: #E2E7E4;
+}
+
+.pc-onb-num-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pc-onb-step-btn {
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 22px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.pc-onb-step-btn:active {
+  opacity: 0.7;
+}
+
+.pc-onb-num-field {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+  padding: 0 14px;
+  min-height: 52px;
+  box-sizing: border-box;
+  background: var(--page);
+}
+
+.pc-onb-num-input {
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 22px;
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  padding: 0;
+}
+
+.pc-onb-num-input:focus {
+  outline: none;
+}
+
+.pc-onb-num-unit {
+  flex: none;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.pc-onb-target-summary {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 500;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Short viewport adjustments */
+@media (max-height: 760px) {
+  .pc-onb-body {
+    gap: 14px;
+  }
+
+  .pc-onb-h1-welcome {
+    font-size: 28px;
+  }
+
+  .pc-onb-h1-ask {
+    font-size: 30px;
+  }
+
+  .pc-onb-h1-under18,
+  .pc-onb-h1-read,
+  .pc-onb-h1-you {
+    font-size: 26px;
+  }
+
+  .pc-onb-sentence {
+    font-size: 22px;
+    line-height: 1.56;
+  }
+
+  .pc-onb-day-name {
+    font-size: 23px;
+  }
+}
+
+@media (max-height: 660px) {
+  .pc-onb-h1-welcome {
+    font-size: 25px;
+  }
+
+  .pc-onb-h1-ask {
+    font-size: 26px;
+  }
+
+  .pc-onb-h1-under18,
+  .pc-onb-h1-read,
+  .pc-onb-h1-you {
+    font-size: 24px;
+  }
+
+  .pc-onb-sentence {
+    font-size: 20px;
+    line-height: 1.52;
+  }
+}

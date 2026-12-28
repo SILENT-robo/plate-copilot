@@ -18,3 +18,22 @@ export {
 } from "./actionExecutor.js";
 export { buildTimeAwareSuggestions } from "./suggestions.js";
 export { buildCodeAnswer } from "./answerBuilder.js";
+export {
+  CANT_DO_TEMPLATES,
+  inferCantDoCategory,
+  resolveCantDoTemplate
+} from "./cantDoTemplates.js";
+export {
+  buildDeleteMealsConfirm,
+  buildDeletePreview,
+  formatMealTimeLabel
+} from "./deletePreview.js";
+export {
+  ACTIVITY_LABELS,
+  buildProfileChangePreview,
+  buildSwapPreview,
+  DIET_LABELS,
+  formatProteinDelta,
+  formatTargetsTransition,
+  GOAL_LABELS
+} from "./changePreview.js";

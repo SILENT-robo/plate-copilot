@@ -1,0 +1,471 @@
+import { ALLERGEN_OPTIONS, getAllergenLabel, normalizeAllergies } from "../lib/allergens.js";
+import { formatNumberUnit } from "../lib/dishFormat.js";
+import {
+  AGE_MAX,
+  AGE_MIN,
+  computeBmiStatus,
+  computeTargets,
+  HEIGHT_MAX_CM,
+  HEIGHT_MIN_CM,
+  WEIGHT_MAX_KG,
+  WEIGHT_MIN_KG
+} from "../lib/targets.js";
+
+export const SAMPLE_MENU_URL = "/sample-menu.png";
+
+export const ONBOARDING_WEIGHT_MIN_KG = 20;
+export const ONBOARDING_WEIGHT_MAX_KG = 300;
+export const ONBOARDING_HEIGHT_MIN_CM = 120;
+export const ONBOARDING_HEIGHT_MAX_CM = 230;
+
+export const DEFAULT_ONBOARDING_PROFILE = Object.freeze({
+  age: 20,
+  sex: "male",
+  weightKg: 68,
+  heightCm: 174,
+  activity: "walking",
+  goal: "maintain",
+  diet: "egg"
+});
+
+export const WELCOME_TRAY_ITEMS = Object.freeze([
+  Object.freeze({ dish: "Chapati", count: 3, unit: "pieces" }),
+  Object.freeze({ dish: "Paneer curry", count: 1, unit: "katori" }),
+  Object.freeze({ dish: "Yellow dal", count: 1, unit: "katori" }),
+  Object.freeze({ dish: "Curd", count: 1, unit: "katori" })
+]);
+
+export const SEX_CHOICES = Object.freeze([
+  Object.freeze({ value: "male", label: "male" }),
+  Object.freeze({ value: "female", label: "female" }),
+  Object.freeze({ value: "prefer_not_to_say", label: "prefer not to say" })
+]);
+
+export const ACTIVITY_CHOICES = Object.freeze([
+  Object.freeze({ value: "sitting", label: "mostly sit", description: "Desk or study most of the day" }),
+  Object.freeze({ value: "walking", label: "walk a lot", description: "Walk across campus most days" }),
+  Object.freeze({ value: "sport", label: "play sport or lift", description: "Regular sport, running or gym" })
+]);
+
+export const GOAL_CHOICES = Object.freeze([
+  Object.freeze({ value: "lose", label: "lose weight" }),
+  Object.freeze({ value: "maintain", label: "stay the same" }),
+  Object.freeze({ value: "gain", label: "gain muscle" })
+]);
+
+export const DIET_CHOICES = Object.freeze([
+  Object.freeze({ value: "veg", label: "veg" }),
+  Object.freeze({ value: "egg", label: "veg and egg" }),
+  Object.freeze({ value: "nonveg", label: "non-veg" })
+]);
+
+export const WEEK_DAY_ORDER = Object.freeze([
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+  "sunday"
+]);
+
+const DAY_LABELS = Object.freeze({
+  monday: "Monday",
+  tuesday: "Tuesday",
+  wednesday: "Wednesday",
+  thursday: "Thursday",
+  friday: "Friday",
+  saturday: "Saturday",
+  sunday: "Sunday",
+  any: "Any day"
+});
+
+const MEAL_KEYS = ["breakfast", "lunch", "snacks", "dinner"];
+
+export const BMI_LOSE_WARNING =
+  "Your BMI is under 18.5, so we can’t set a weight-loss plan. Pick stay the same or gain muscle.";
+
+function findChoiceLabel(choices, value, fallback) {
+  const match = choices.find((opt) => opt.value === value);
+  return match ? match.label : fallback;
+}
+
+export function formatSexLabel(sex) {
+  return findChoiceLabel(SEX_CHOICES, sex, "male");
+}
+
+export function formatActivityLabel(activity) {
+  return findChoiceLabel(ACTIVITY_CHOICES, activity, "walk a lot");
+}
+
+export function formatGoalLabel(goal) {
+  return findChoiceLabel(GOAL_CHOICES, goal, "stay the same");
+}
+
+export function formatDietLabel(diet) {
+  return findChoiceLabel(DIET_CHOICES, diet, "veg and egg");
+}
+
+export function formatWeightLabel(weightKg) {
+  const n = Number(weightKg);
+  if (!Number.isFinite(n)) return "—";
+  const rounded = Math.round(n * 10) / 10;
+  return formatNumberUnit(rounded, "kg");
+}
+
+export function formatHeightLabel(heightCm) {
+  const n = Number(heightCm);
+  if (!Number.isFinite(n)) return "—";
+  const rounded = Math.round(n);
+  return formatNumberUnit(rounded, "cm");
+}
+
+export function formatAllergiesLabel(allergies) {
+  const normalized = normalizeAllergies(allergies);
+  if (normalized.length === 0) return "no allergies";
+  const names = normalized.map((id) => getAllergenLabel(id).toLowerCase());
+  if (names.length === 1) return `${names[0]} allergy`;
+  if (names.length === 2) return `${names[0]} and ${names[1]} allergies`;
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} allergies`;
+}
+
+export function getAllergenChoices() {
+  return ALLERGEN_OPTIONS.map((opt) => ({
+    id: opt.id,
+    label: opt.buttonLabel || opt.label
+  }));
+}
+
+export function normalizeOnboardingProfile(input) {
+  const src = input && typeof input === "object" ? input : {};
+  const validSex = SEX_CHOICES.some((o) => o.value === src.sex);
+  const validActivity = ACTIVITY_CHOICES.some((o) => o.value === src.activity);
+  const validGoal = GOAL_CHOICES.some((o) => o.value === src.goal);
+  const validDiet = DIET_CHOICES.some((o) => o.value === src.diet);
+
+  const age = Number(src.age);
+  const weightKg = Number(src.weightKg);
+  const heightCm = Number(src.heightCm);
+
+  return {
+    age: Number.isFinite(age) && age > 0 ? Math.round(age) : DEFAULT_ONBOARDING_PROFILE.age,
+    sex: validSex ? src.sex : DEFAULT_ONBOARDING_PROFILE.sex,
+    weightKg:
+      Number.isFinite(weightKg) && weightKg > 0
+        ? Math.round(weightKg * 10) / 10
+        : DEFAULT_ONBOARDING_PROFILE.weightKg,
+    heightCm:
+      Number.isFinite(heightCm) && heightCm > 0
+        ? Math.round(heightCm)
+        : DEFAULT_ONBOARDING_PROFILE.heightCm,
+    activity: validActivity ? src.activity : DEFAULT_ONBOARDING_PROFILE.activity,
+    goal: validGoal ? src.goal : DEFAULT_ONBOARDING_PROFILE.goal,
+    diet: validDiet ? src.diet : DEFAULT_ONBOARDING_PROFILE.diet
+  };
+}
+
+export function validateProfileField(field, rawValue) {
+  if (field === "age") {
+    const n = Number(rawValue);
+    if (rawValue === "" || rawValue === null || rawValue === undefined || !Number.isFinite(n)) {
+      return { valid: false, value: null, error: "Enter your age in whole years." };
+    }
+    if (!Number.isInteger(n)) {
+      return { valid: false, value: null, error: "Use a whole number for age." };
+    }
+    if (n < AGE_MIN) {
+      return { valid: false, value: null, error: "Plate Copilot is only for adults aged 18 or older." };
+    }
+    if (n > AGE_MAX) {
+      return { valid: false, value: null, error: `Enter an age between ${AGE_MIN} and ${AGE_MAX}.` };
+    }
+    return { valid: true, value: n, error: null };
+  }
+
+  if (field === "weightKg") {
+    const n = Number(rawValue);
+    if (rawValue === "" || rawValue === null || rawValue === undefined || !Number.isFinite(n)) {
+      return { valid: false, value: null, error: "Enter your weight in kg." };
+    }
+    if (n < ONBOARDING_WEIGHT_MIN_KG || n > ONBOARDING_WEIGHT_MAX_KG) {
+      return {
+        valid: false,
+        value: null,
+        error: `Enter a weight between ${ONBOARDING_WEIGHT_MIN_KG} and ${formatNumberUnit(ONBOARDING_WEIGHT_MAX_KG, "kg")}.`
+      };
+    }
+    return { valid: true, value: Math.round(n * 10) / 10, error: null };
+  }
+
+  if (field === "heightCm") {
+    const n = Number(rawValue);
+    if (rawValue === "" || rawValue === null || rawValue === undefined || !Number.isFinite(n)) {
+      return { valid: false, value: null, error: "Enter your height in cm." };
+    }
+    if (n < ONBOARDING_HEIGHT_MIN_CM || n > ONBOARDING_HEIGHT_MAX_CM) {
+      return {
+        valid: false,
+        value: null,
+        error: `Enter a height between ${ONBOARDING_HEIGHT_MIN_CM} and ${formatNumberUnit(ONBOARDING_HEIGHT_MAX_CM, "cm")}.`
+      };
+    }
+    return { valid: true, value: Math.round(n), error: null };
+  }
+
+  if (field === "sex") {
+    if (!SEX_CHOICES.some((o) => o.value === rawValue)) {
+      return { valid: false, value: null, error: "Pick male, female or prefer not to say." };
+    }
+    return { valid: true, value: rawValue, error: null };
+  }
+
+  if (field === "activity") {
+    if (!ACTIVITY_CHOICES.some((o) => o.value === rawValue)) {
+      return { valid: false, value: null, error: "Pick how active you are." };
+    }
+    return { valid: true, value: rawValue, error: null };
+  }
+
+  if (field === "goal") {
+    if (!GOAL_CHOICES.some((o) => o.value === rawValue)) {
+      return { valid: false, value: null, error: "Pick a goal." };
+    }
+    return { valid: true, value: rawValue, error: null };
+  }
+
+  if (field === "diet") {
+    if (!DIET_CHOICES.some((o) => o.value === rawValue)) {
+      return { valid: false, value: null, error: "Pick what you eat." };
+    }
+    return { valid: true, value: rawValue, error: null };
+  }
+
+  return { valid: true, value: rawValue, error: null };
+}
+
+export function evaluateProfile(profile) {
+  const safe = profile && typeof profile === "object" ? profile : DEFAULT_ONBOARDING_PROFILE;
+  const ageCheck = validateProfileField("age", safe.age);
+  const weightCheck = validateProfileField("weightKg", safe.weightKg);
+  const heightCheck = validateProfileField("heightCm", safe.heightCm);
+
+  const bmiStatus = computeBmiStatus(Number(safe.weightKg), Number(safe.heightCm));
+  const bmi = bmiStatus.bmi;
+  const isUnderweight = bmiStatus.isUnderweight;
+  const loseBlocked = isUnderweight;
+
+  if (!ageCheck.valid) {
+    return {
+      valid: false,
+      error: ageCheck.error,
+      bmi,
+      isUnderweight,
+      loseBlocked,
+      targets: null,
+      targetSummary: ""
+    };
+  }
+  if (!weightCheck.valid) {
+    return {
+      valid: false,
+      error: weightCheck.error,
+      bmi,
+      isUnderweight,
+      loseBlocked,
+      targets: null,
+      targetSummary: ""
+    };
+  }
+  if (!heightCheck.valid) {
+    return {
+      valid: false,
+      error: heightCheck.error,
+      bmi,
+      isUnderweight,
+      loseBlocked,
+      targets: null,
+      targetSummary: ""
+    };
+  }
+
+  if (isUnderweight && safe.goal === "lose") {
+    return {
+      valid: false,
+      error: BMI_LOSE_WARNING,
+      bmi,
+      isUnderweight: true,
+      loseBlocked: true,
+      targets: null,
+      targetSummary: ""
+    };
+  }
+
+  // Clamp check for targets.js narrower bounds (25-250 kg, 100-250 cm)
+  if (weightCheck.value < WEIGHT_MIN_KG || weightCheck.value > WEIGHT_MAX_KG) {
+    return {
+      valid: false,
+      error: `Enter a weight between ${WEIGHT_MIN_KG} and ${formatNumberUnit(WEIGHT_MAX_KG, "kg")} to work out targets.`,
+      bmi,
+      isUnderweight,
+      loseBlocked,
+      targets: null,
+      targetSummary: ""
+    };
+  }
+  if (heightCheck.value < HEIGHT_MIN_CM || heightCheck.value > HEIGHT_MAX_CM) {
+    return {
+      valid: false,
+      error: `Enter a height between ${HEIGHT_MIN_CM} and ${formatNumberUnit(HEIGHT_MAX_CM, "cm")} to work out targets.`,
+      bmi,
+      isUnderweight,
+      loseBlocked,
+      targets: null,
+      targetSummary: ""
+    };
+  }
+
+  const normalized = {
+    age: ageCheck.value,
+    sex: safe.sex,
+    weightKg: weightCheck.value,
+    heightCm: heightCheck.value,
+    activity: safe.activity,
+    goal: safe.goal,
+    diet: safe.diet
+  };
+
+  const targets = computeTargets(normalized);
+  if (!targets.valid) {
+    return {
+      valid: false,
+      error: targets.isUnderweight && safe.goal === "lose" ? BMI_LOSE_WARNING : targets.error,
+      bmi: targets.bmi,
+      isUnderweight: targets.isUnderweight,
+      loseBlocked: targets.isUnderweight,
+      targets,
+      targetSummary: ""
+    };
+  }
+
+  const kcalText = formatNumberUnit(targets.kcal.toLocaleString("en-IN"), "kcal");
+  const proteinText = formatNumberUnit(targets.protein, "g");
+  return {
+    valid: true,
+    error: null,
+    bmi: targets.bmi,
+    isUnderweight: targets.isUnderweight,
+    loseBlocked: targets.isUnderweight,
+    targets,
+    targetSummary: `About ${kcalText} and ${proteinText} protein a day.`
+  };
+}
+
+export function formatDayName(dayKey) {
+  if (typeof dayKey !== "string") return "";
+  const lower = dayKey.trim().toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(DAY_LABELS, lower)) {
+    return DAY_LABELS[lower];
+  }
+  return lower ? lower.charAt(0).toUpperCase() + lower.slice(1) : "";
+}
+
+export function countDayDishes(dayEntry) {
+  const meals = dayEntry?.meals;
+  if (!meals || typeof meals !== "object") return 0;
+  let total = 0;
+  for (const key of MEAL_KEYS) {
+    if (Array.isArray(meals[key])) {
+      total += meals[key].length;
+    }
+  }
+  return total;
+}
+
+export function formatDishCountLabel(count) {
+  const safeCount = Number.isFinite(count) && count > 0 ? Math.round(count) : 0;
+  if (safeCount === 0) return "No dishes";
+  return formatNumberUnit(safeCount, safeCount === 1 ? "dish" : "dishes");
+}
+
+export function summarizeMenuDays(menu) {
+  const rawDays = Array.isArray(menu?.days) ? menu.days : [];
+  const orderMap = new Map(WEEK_DAY_ORDER.map((day, idx) => [day, idx]));
+  const items = rawDays
+    .filter((entry) => entry && typeof entry.day === "string" && entry.day.trim())
+    .map((entry) => {
+      const dayKey = entry.day.trim().toLowerCase();
+      const dishCount = countDayDishes(entry);
+      return {
+        day: dayKey,
+        label: formatDayName(dayKey),
+        dishCount,
+        countLabel: formatDishCountLabel(dishCount)
+      };
+    });
+
+  items.sort((a, b) => {
+    const ai = orderMap.has(a.day) ? orderMap.get(a.day) : 99;
+    const bi = orderMap.has(b.day) ? orderMap.get(b.day) : 99;
+    if (ai !== bi) return ai - bi;
+    return a.label.localeCompare(b.label);
+  });
+
+  return items;
+}
+
+export function getReadingStageLabel(elapsedSeconds) {
+  const s = Number.isFinite(elapsedSeconds) && elapsedSeconds >= 0 ? Math.floor(elapsedSeconds) : 0;
+  if (s < 3) return "Uploading menu";
+  if (s < 18) return "Reading days and dishes";
+  return "Still reading — dense menus take a little longer";
+}
+
+export function formatElapsedReading(elapsedSeconds) {
+  const s = Number.isFinite(elapsedSeconds) && elapsedSeconds >= 0 ? Math.floor(elapsedSeconds) : 0;
+  if (s === 0) return "Starting";
+  return formatNumberUnit(s, "s");
+}
+
+/**
+ * Check whether `/sample-menu.png` exists and is actually an image (never a 200 HTML SPA fallback).
+ * @param {Function} [fetchImpl]
+ * @param {string} [url]
+ * @returns {Promise<boolean>}
+ */
+export async function checkSampleMenuAvailable(fetchImpl = globalThis.fetch, url = SAMPLE_MENU_URL) {
+  if (typeof fetchImpl !== "function") return false;
+  try {
+    const response = await fetchImpl(url, { method: "HEAD" });
+    if (!response || response.status !== 200) return false;
+    const contentType = response.headers?.get?.("content-type") || "";
+    return contentType.toLowerCase().trim().startsWith("image/");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fetch `/sample-menu.png` as a real File (or named Blob) to pass through `/api/menu`.
+ * @param {Function} [fetchImpl]
+ * @param {string} [url]
+ * @returns {Promise<File | Blob>}
+ */
+export async function fetchSampleMenuFile(fetchImpl = globalThis.fetch, url = SAMPLE_MENU_URL) {
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Could not load the sample menu.");
+  }
+  const response = await fetchImpl(url, { method: "GET" });
+  if (!response || response.status !== 200) {
+    throw new Error("Sample menu is not available right now.");
+  }
+  const contentType = (response.headers?.get?.("content-type") || "").toLowerCase().trim();
+  if (!contentType.startsWith("image/")) {
+    throw new Error("Sample menu file is not a valid image.");
+  }
+  const blob = await response.blob();
+  const mime = blob.type || contentType.split(";")[0].trim() || "image/png";
+  if (typeof File === "function") {
+    return new File([blob], "sample-menu.png", { type: mime });
+  }
+  return blob;
+}

@@ -1,11 +1,13 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
+import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import { calculateMealTotals, formatNumber, formatUncountedNotice } from "../lib/nutrition.js";
-import { classifyPortionType, formatStoryPortion } from "../lib/portions.js";
 import { Button, Disclaimer, ScreenFrame, Sentence } from "../ui/index.js";
 import {
   filterValidLabelBoxes,
   formatMealTypeLabel,
-  formatPhotoLabelText
+  formatPhotoLabelText,
+  formatPhotoPortion,
+  resolvePhotoPortionType
 } from "./labelBoxes.js";
 import "./photo.css";
 
@@ -13,7 +15,9 @@ function buildResultSummary({ mealTotals, dayTotals, targets }) {
   const parts = [];
   const protein = Math.round(Number(mealTotals?.protein) || 0);
   const kcal = Number(mealTotals?.kcal) || 0;
-  parts.push(`${protein} g protein, ${formatNumber(kcal)} kcal.`);
+  parts.push(
+    `${formatNumberUnit(protein, "g")} protein, ${formatNumberUnit(formatNumber(kcal), "kcal")}.`
+  );
 
   const targetProtein = Number(targets?.protein) || 0;
   const totalProtein = Number(dayTotals?.protein) || 0;
@@ -38,6 +42,7 @@ export function ResultScreen({
   onUndo,
   onSelectItem
 }) {
+  const headingRef = useRef(null);
   const items = Array.isArray(loggedMeal?.items) ? loggedMeal.items : [];
   const mealTotals = loggedMeal?.totals || calculateMealTotals(items);
   const labelItems = filterValidLabelBoxes(
@@ -45,6 +50,10 @@ export function ResultScreen({
   );
   const mealLabel = formatMealTypeLabel(mealType || loggedMeal?.mealType);
   const summaryText = buildResultSummary({ mealTotals, dayTotals, targets });
+
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, [loggedMeal?.id]);
 
   return (
     <ScreenFrame>
@@ -57,7 +66,7 @@ export function ResultScreen({
           />
           {labelItems.map((item, i) => {
             const isUncertain = item.confidence === "low";
-            const isCountable = classifyPortionType(item) === "countable";
+            const isCountable = resolvePhotoPortionType(item) === "countable";
             const labelText = formatPhotoLabelText(item, {
               showCount: true,
               isCountable
@@ -75,7 +84,7 @@ export function ResultScreen({
                 onClick={() => onSelectItem?.(item.__idx)}
                 aria-label={isUncertain ? `Check ${labelText}` : `Edit ${labelText}`}
               >
-                {labelText}
+                <span className="pc-photo-label-text">{labelText}</span>
               </button>
             );
           })}
@@ -84,7 +93,9 @@ export function ResultScreen({
 
       <div className="pc-photo-result-body">
         <div className="pc-photo-result-head">
-          <h1 className="pc-photo-result-title">{mealLabel} logged</h1>
+          <h1 ref={headingRef} tabIndex={-1} className="pc-photo-result-title">
+            {mealLabel} logged
+          </h1>
           {onUndo && (
             <Button
               variant="text"
@@ -100,8 +111,8 @@ export function ResultScreen({
 
         <div className="pc-photo-result-list">
           {items.map((item, idx) => {
-            const displayName = item.item || item.dish || item.name || "Item";
-            const portionText = formatStoryPortion(item);
+            const displayName = formatDishName(item.item || item.dish || item.name || "Item") || "Item";
+            const portionText = formatPhotoPortion(item);
             const isLow = item.confidence === "low";
 
             return (
