@@ -27,8 +27,8 @@ The app follows a flat, high-contrast storyboard design (self-hosted `Schibsted 
   - **Reading** — progressive FIND labels overlaid on the in-memory photo. If no food is found, shows `"No food found. Try again closer."` and logs nothing.
   - **Check & Log** — edit amounts (`−` / `+`), tap any dish name to rename it with live nutrition update, `+ Add an item` (lists this meal's menu first, warns before manually adding an allergen), remove last dish (deletes meal with Undo), save favourite (**Saved** once added, no duplicates), dish-edit Undo vs separate confirming **Delete meal**, and one **Log** / **Save changes** button.
 - **Agentic command bar (`client/src/agent/`, `data/actionRegistry.js`):**
-  - Single action registry (`data/actionRegistry.js`) shared by app buttons and bar tools (59 actions, 54 bar-exposed, 5 local-only private actions, 5 sensitive exclusions redirected to their page).
-  - Multi-step loop (up to 5 rounds / 20 s) calling phone-local read tools (`get_day_meals`, `get_week_totals`, `get_day_plan`, `get_day_menu`, `get_favourites`, `get_water`, `get_canteen_items`, `get_targets_left`, `get_dish_nutrition`) with live **Working on it** steps and **Cancel**.
+  - **Single action registry (`data/actionRegistry.js`)** shared by app buttons and bar tools (59 actions, 54 bar-exposed, 5 local-only private actions, 5 sensitive exclusions redirected to their page).
+  - Multi-step loop (up to 5 rounds / 20 s) calling phone-local read tools (`get_day_meals`, `get_week_totals`, `get_day_plan`, `get_day_menu`, `get_favourites`, `get_water`, `get_canteen_items`, `get_targets_left`, `get_dish_nutrition`, `get_saved_products`) with live **Working on it** steps and **Cancel**.
   - Up to 8 sequential actions per sentence, batch confirmation on one **Change** screen, whole-request Undo, and 4-turn in-memory follow-up history (`"no, dinner"`, `"make it 3"`, `"the other one"`, `"undo that"`, `"do the same tomorrow"`).
   - Primary model: `gemini-3.1-flash-lite` (`ThinkingLevel.MINIMAL`); single strong-model escalation to `gemini-4-hydrogen` (`ThinkingLevel.LOW`, `GEMINI_COMMAND_STRONG_MODEL`) when empty, invalid twice, `cant_do` mismatch, or complex multi-step data + >2 actions, falling back cleanly if unavailable or out of quota.
   - Compound requests strip private parts (weight, allergies) locally before calling Gemini so both parts succeed without leaking PII.
@@ -61,7 +61,7 @@ All untrusted text read from photos, PDFs, speech, menus, dish names, tool resul
 
 - `client/` — React + Vite mobile-first PWA (`app/`, `ui/`, `tray/`, `water/`, `home/`, `photo/`, `agent/`, `onboarding/`, `week/`, `pages/`, `lib/`, `styles/`).
 - `server/` — Node 22 + Express API server (`@google/genai`, `express`, `multer`).
-- `data/` — Single sources of truth: `dishes.csv`, `dishesTable.js`, `dishMatch.js`, and `actionRegistry.js`.
+- `data/` — Single sources of truth: `dishes.csv`, `dishesTable.js`, `dishMatch.js`, `actionRegistry.js`, `foodShapeRecipes.js` (29 handmade 3D recipes + 25-shape schema validator), and read-only `products.sqlite.gz` (Open Food Facts, ODbL 1.0).
 - `scripts/` — Windows-safe Node runners (`dev.js`, `build.js`, `test.js`).
 - `docs/` — Project rules (`PROJECT.md`), briefs, API/module contract (`api-contract.md`), architecture (`ARCHITECTURE.md`), and approved storyboard screens (`storyboard/`).
 - `Dockerfile` — Multi-stage production build running as non-root `node` on `0.0.0.0:$PORT`.
@@ -116,3 +116,12 @@ Defaults match `server/src/config.js`:
 ## Container Build (Cloud Run Ready)
 
 Multi-stage `Dockerfile`: builds `client/dist/` in `node:22-slim`, copies `server/`, `data/`, and `client/dist/` with production deps only into runtime `node:22-slim`, switches to non-root user `node`, and runs `node server/src/index.js` on `0.0.0.0:$PORT`.
+
+## Round 6: Track Any Food & Procedural 3D Models
+
+- **Packaged product database (`data/products.sqlite.gz`):** 162,883 Open Food Facts packaged foods (14,553 sold in India), opened read-only via Node 22 built-in `node:sqlite` FTS5 (decompressed once to `os.tmpdir()`). Sub-50 ms spelling-tolerant search ranking Indian & much-scanned products first, merging near-duplicates into `packSizesG`. Gracefully degrades if missing.
+- **Fallback chain & trust labels:** *From the packet* (printed nutrition table or GS1-validated barcode) → *Typical value* (mess dish table or "Not sure") → *Open Food Facts* (local SQLite, then `search.openfoodfacts.org` with generic `User-Agent`, 3 s timeout, 8 calls/min cap, 24 h memory cache, food words only) → *Gemini estimate* (`gemini-3.1-flash-lite`, single combined nutrition+shape call, zero Google Search grounding, plausibility check rejecting `> 900 kcal/100g` or `> 25%` macro mismatch).
+- **Asking which brand & Ate outside:** Generic packaged foods (`"ate 3 biscuits"`) open the check screen with one inline `"Which ones?"` line (up to 6 choices, user's remembered products first, `"Type a brand"`, `"Photograph the packet"`, `"Not sure"`). Never blocks `Log`. Unplanned meals and `+ Add an item` offer `"Ate outside"` with recent items first plus 12 defaults.
+- **3D recipe models (`data/foodShapeRecipes.js`, `client/src/tray/recipeGeometry.js`):** 29 handmade recipes (0 Gemini calls) plus validated JSON recipes across 25 base shapes, 5 surfaces, and 7 toppings rendered at real scale in Three.js with plain solid/banded packs (zero logos/text) and saved on the phone with the meal.
+- **Licence:** Contains data from [Open Food Facts](https://world.openfoodfacts.org), made available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/) and [Database Contents License (DbCL) 1.0](https://opendatacommons.org/licenses/dbcl/1-0/).
+- **Evaluation:** `server/test/anyFood60.test.js` (60 student sayings with fake models) and `server/scripts/try-foods.mjs` (25 real foods).

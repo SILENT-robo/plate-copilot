@@ -23,6 +23,13 @@ export function PhotoFlow({
   dislikes = [],
   diet = "nonveg",
   favourites = [],
+  rememberedProducts = [],
+  recentOutsideFoods = [],
+  productCandidatesByItem = null,
+  onRememberProduct,
+  onRecordOutsideFood,
+  onResolveProduct,
+  onPacketPhoto,
   isFavouriteSaved = false,
   noFoodFound = false,
   isWrongFile = false,
@@ -144,6 +151,13 @@ export function PhotoFlow({
         dislikes={dislikes}
         diet={diet}
         favourites={favourites}
+        rememberedProducts={rememberedProducts}
+        recentOutsideFoods={recentOutsideFoods}
+        productCandidatesByItem={productCandidatesByItem}
+        onRememberProduct={onRememberProduct}
+        onRecordOutsideFood={onRecordOutsideFood}
+        onResolveProduct={onResolveProduct}
+        onPacketPhoto={onPacketPhoto}
         isFavouriteSaved={isFavouriteSaved}
         canSaveFavourite={canSaveFavourite}
         dayTotals={dayTotals || { kcal: 0, protein: 0 }}

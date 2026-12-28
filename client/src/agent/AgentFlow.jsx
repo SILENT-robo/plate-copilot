@@ -15,6 +15,7 @@ import {
   ScreenFrame,
   TopBar
 } from "../ui/index.js";
+import { formatTrustSourceLabel } from "./answerBuilder.js";
 import { resolveCantDoTemplate } from "./cantDoTemplates.js";
 import { buildBatchChangePreview, buildConfirmActionPreview } from "./changePreview.js";
 import { buildDeletePreview } from "./deletePreview.js";
@@ -36,7 +37,34 @@ function getDisplayDishName(item) {
 function getSafePortion(item) {
   if (!item || typeof item !== "object") return "";
   if (typeof item.portion === "string" && item.portion.trim()) return item.portion.trim();
+  const unit = String(item.unit || "").toLowerCase();
+  const qty = typeof item.quantity === "number" && Number.isFinite(item.quantity) ? item.quantity : null;
+  if (qty !== null && ["packet", "small_packet", "bottle", "can", "scoop", "bar", "bowl", "handful", "grams", "ml"].includes(unit)) {
+    if (unit === "grams") return `${Math.round(qty)} g`;
+    if (unit === "ml") return `${Math.round(qty)} ml`;
+    const label = unit === "small_packet" ? "small packet" : unit;
+    return `${qty} ${label}${qty > 1 ? "s" : ""}`;
+  }
   return formatCleanPortion(item);
+}
+
+const EXPLICIT_META_SOURCES = new Set([
+  "from-packet",
+  "open-food-facts",
+  "gemini-estimate",
+  "user-entry"
+]);
+
+function getItemMetaNote(item) {
+  if (!item || typeof item !== "object") return "";
+  const parts = [];
+  if (typeof item.nutritionSource === "string" && EXPLICIT_META_SOURCES.has(item.nutritionSource)) {
+    parts.push(formatTrustSourceLabel(item.nutritionSource));
+  }
+  if (item.allergensKnown === false) {
+    parts.push("Allergens unknown");
+  }
+  return parts.join(" \u00B7 ");
 }
 
 function QuoteHeader({ quote, onClose }) {
@@ -541,17 +569,22 @@ export function AgentFlow({
           ) : null}
 
           <div className="pc-agent-list-plain">
-            {items.map((item, idx) => (
-              <button
-                key={`${getDisplayDishName(item)}-${idx}`}
-                type="button"
-                className="pc-agent-logged-row"
-                onClick={() => onFixDish?.(item, meal, idx)}
-              >
-                <span className="pc-agent-logged-name">{getDisplayDishName(item)}</span>
-                <span className="pc-agent-logged-qty">{getSafePortion(item)}</span>
-              </button>
-            ))}
+            {items.map((item, idx) => {
+              const metaNote = getItemMetaNote(item);
+              return (
+                <div key={`${getDisplayDishName(item)}-${idx}`} className="pc-agent-logged-row-wrap">
+                  <button
+                    type="button"
+                    className="pc-agent-logged-row"
+                    onClick={() => onFixDish?.(item, meal, idx)}
+                  >
+                    <span className="pc-agent-logged-name">{getDisplayDishName(item)}</span>
+                    <span className="pc-agent-logged-qty">{getSafePortion(item)}</span>
+                  </button>
+                  {metaNote ? <p className="pc-agent-muted">{metaNote}</p> : null}
+                </div>
+              );
+            })}
           </div>
 
           {totals && typeof totals.kcal === "number" ? (
@@ -676,7 +709,7 @@ export function AgentFlow({
           ))}
 
           {answer.copy ? <p className="pc-agent-copy pc-agent-copy--logged">{answer.copy}</p> : null}
-          {answer.isEstimate ? <p className="pc-agent-muted">Estimate only.</p> : null}
+          {answer.isEstimate && !answer.trustLabel ? <p className="pc-agent-muted">Estimate only.</p> : null}
           <PartialSummaryBlock partialSummary={resultData?.partialSummary} />
 
           <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} />
@@ -1014,6 +1047,76 @@ export function AgentFlow({
         <CommandBar
           mode="idle"
           placeholder="Say or type anything"
+          onOpenAsk={handleIdleBarOpen}
+          onMic={onStartListening}
+          onCamera={onOpenCamera}
+          busy={isBusy}
+        />
+      </ScreenFrame>
+    );
+  }
+
+  /* ── 7b. CHECK (fallback for ambiguous packaged foods when host doesn't mount CheckLogScreen) ── */
+  if (mode === "check") {
+    const draftItems = Array.isArray(resultData?.draftItems) ? resultData.draftItems : [];
+    const totals = draftItems.length > 0 ? calculateMealTotals(draftItems) : null;
+    return (
+      <ScreenFrame gap={22} screenKey="agent-check">
+        <QuoteHeader quote={quote} onClose={onClose} />
+        <div className="pc-agent-body">
+          <h1 className="pc-agent-title">Check amounts</h1>
+          <div className="pc-agent-list-plain">
+            {draftItems.map((item, idx) => {
+              const candidates = Array.isArray(item?.brandCandidates) ? item.brandCandidates.slice(0, 6) : [];
+              const metaNote = getItemMetaNote(item);
+              return (
+                <div key={`${getDisplayDishName(item)}-${idx}`} className="pc-agent-logged-row-wrap">
+                  <div className="pc-agent-logged-row">
+                    <span className="pc-agent-logged-name">{getDisplayDishName(item)}</span>
+                    <span className="pc-agent-logged-qty">{getSafePortion(item)}</span>
+                  </div>
+                  {metaNote ? <p className="pc-agent-muted">{metaNote}</p> : null}
+                  {item?.needsBrandChoice && candidates.length > 0 ? (
+                    <div className="pc-agent-muted">
+                      <span>Which ones? </span>
+                      {candidates.map((cand) => (
+                        <button
+                          key={cand.id || cand.displayName || cand.name}
+                          type="button"
+                          className="pc-agent-choice-row"
+                          onClick={() => onPickClarifyOption?.({ itemIndex: idx, product: cand, label: cand.displayName || cand.name })}
+                        >
+                          {cand.displayName || cand.name}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+          {totals ? (
+            <p className="pc-agent-copy">
+              {formatNumberUnit(formatNumber(totals.kcal), "kcal")} and {formatNumberUnit(Math.round(totals.protein || 0), "g")} protein.
+            </p>
+          ) : null}
+          <div className="pc-agent-spacer" />
+          <ButtonRow>
+            <Button
+              variant="primary"
+              disabled={isBusy || draftItems.length === 0}
+              onClick={() => onConfirmAction?.({ type: "log_meal", items: draftItems, mealType: resultData?.mealType || null })}
+            >
+              Log
+            </Button>
+            <Button variant="secondary" onClick={onClose}>
+              Cancel
+            </Button>
+          </ButtonRow>
+        </div>
+        <CommandBar
+          mode="idle"
+          placeholder="Change something?"
           onOpenAsk={handleIdleBarOpen}
           onMic={onStartListening}
           onCamera={onOpenCamera}

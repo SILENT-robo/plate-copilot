@@ -14,9 +14,21 @@ import {
   Sentence
 } from "../ui/index.js";
 import {
+  detectBarcodeInImageFile,
+  lookupBarcode,
+  resolveProduct,
+  searchProductsTypeahead,
+  uploadPacketPhoto
+} from "../lib/productsClient.js";
+import {
+  BRAND_ACTION_LABELS,
   MEAL_TYPE_OPTIONS,
+  applyProductToItem,
   buildCheckLogSummary,
+  buildPacketProductFromResponse,
+  buildTypicalProductForFood,
   createItemFromCatalogEntry,
+  createItemFromProduct,
   filterCatalogForPreferences,
   findCloseDishMatches,
   formatCheckLogPortion,
@@ -24,14 +36,21 @@ import {
   formatMealHeaderLabel,
   formatRemovedNotice,
   formatSecondaryButtonLabel,
+  formatTrustSourceLabel,
   getAllergenAddWarning,
+  getAteOutsideChoices,
+  getBrandAskKey,
+  getBrandChoicesForFood,
   getMealMenuDishesForSlot,
+  getPackSizeChoices,
+  getProductAllergenInfo,
   isFavouriteDuplicate,
   renameItemToCatalogEntry,
   resolveUnknownDishAddition,
   restoreRemovedItem,
   sanitizeCheckLogItems,
   searchDishes,
+  shouldAskWhichBrand,
   stepCheckLogItem
 } from "./checkLogLogic.js";
 import {
@@ -79,13 +98,23 @@ export function CheckLogScreen({
   onBack,
   onSubmitCommand,
   isCommandBusy = false,
-  commandNotice = ""
+  commandNotice = "",
+  rememberedProducts = [],
+  recentOutsideFoods = [],
+  productCandidatesByItem = null,
+  onRememberProduct,
+  onRecordOutsideFood,
+  onResolveProduct,
+  onPacketPhoto
 }) {
   const headingRef = useRef(null);
   const heroRef = useRef(null);
   const imgRef = useRef(null);
   const labelRefs = useRef(new Map());
   const addAbortRef = useRef(null);
+  const productSearchAbortRef = useRef(null);
+  const packetFileInputRef = useRef(null);
+  const packetTargetIndexRef = useRef(null);
 
   const [draftMealType, setDraftMealType] = useState(mealType || "dinner");
   const [draftItems, setDraftItems] = useState(() =>
@@ -101,6 +130,16 @@ export function CheckLogScreen({
   const [editHistory, setEditHistory] = useState([]);
   const [confirmDeleteMeal, setConfirmDeleteMeal] = useState(false);
   const [pendingAllergenAdd, setPendingAllergenAdd] = useState(null);
+  const [pendingBrandAllergen, setPendingBrandAllergen] = useState(null);
+  const [pendingPacketConfirm, setPendingPacketConfirm] = useState(null);
+  const [askedBrandKeys, setAskedBrandKeys] = useState(() => new Set());
+  const [typingBrandIndex, setTypingBrandIndex] = useState(null);
+  const [typedBrandText, setTypedBrandText] = useState("");
+  const [isResolvingBrand, setIsResolvingBrand] = useState(false);
+  const [packetStatus, setPacketStatus] = useState("");
+  const [brandNotice, setBrandNotice] = useState("");
+  const [localProductResults, setLocalProductResults] = useState([]);
+  const [isSearchingProducts, setIsSearchingProducts] = useState(false);
   const [justSavedFav, setJustSavedFav] = useState(false);
   const [barDraft, setBarDraft] = useState("");
 
@@ -123,8 +162,53 @@ export function CheckLogScreen({
   useEffect(() => {
     return () => {
       addAbortRef.current?.abort();
+      productSearchAbortRef.current?.abort();
     };
   }, []);
+
+  // Debounced LOCAL product typeahead (strictly remote=0 — NEVER remote=1 during live typing!)
+  useEffect(() => {
+    const q = addQuery.trim();
+    if (!addOpen || q.length < 2 || isOffline) {
+      productSearchAbortRef.current?.abort();
+      setLocalProductResults([]);
+      setIsSearchingProducts(false);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    productSearchAbortRef.current?.abort();
+    productSearchAbortRef.current = controller;
+
+    const timer = setTimeout(async () => {
+      setIsSearchingProducts(true);
+      try {
+        const res = await searchProductsTypeahead({
+          query: q,
+          limit: 6,
+          deviceId,
+          signal: controller.signal
+        });
+        if (!controller.signal.aborted) {
+          setLocalProductResults(Array.isArray(res?.items) ? res.items : []);
+        }
+      } catch (err) {
+        if (err?.name !== "AbortError" && !controller.signal.aborted) {
+          setLocalProductResults([]);
+        }
+      } finally {
+        if (productSearchAbortRef.current === controller) {
+          productSearchAbortRef.current = null;
+          setIsSearchingProducts(false);
+        }
+      }
+    }, 180);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [addOpen, addQuery, isOffline, deviceId]);
 
   useEffect(() => {
     const el = heroRef.current;
@@ -306,6 +390,290 @@ export function CheckLogScreen({
     setAddQuery("");
   };
 
+  const markFoodAsked = (item) => {
+    const key = getBrandAskKey(item);
+    if (!key) return;
+    setAskedBrandKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  };
+
+  const applyBrandProductToIndex = (index, product, opts = {}) => {
+    const current = draftItems[index];
+    if (!current || !product) return;
+    pushEditHistory();
+    const updated = normalizePhotoItemForDisplay(applyProductToItem(current, product, opts));
+    const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
+    setDraftItems(nextItems);
+    markFoodAsked(current);
+    setTypingBrandIndex(null);
+    setTypedBrandText("");
+    setPendingBrandAllergen(null);
+    setPendingPacketConfirm(null);
+    setBrandNotice("");
+    if (product.nutritionSource !== "typical-value") {
+      onRememberProduct?.(product);
+    }
+    emitDraftChange(draftMealType, nextItems);
+  };
+
+  const handleChooseBrand = (index, product) => {
+    if (!product) return;
+    const warnInfo = getProductAllergenInfo(product, allergies);
+    if (warnInfo.warn) {
+      setPendingBrandAllergen({
+        index,
+        product,
+        message: warnInfo.message
+      });
+      return;
+    }
+    applyBrandProductToIndex(index, product);
+  };
+
+  const handleDismissBrandQuestion = (index) => {
+    const current = draftItems[index];
+    if (!current) return;
+    markFoodAsked(current);
+    setTypingBrandIndex(null);
+    setTypedBrandText("");
+    setPendingBrandAllergen(null);
+    const typical = buildTypicalProductForFood(current.item || current.dish || current.name || "");
+    if (typical && (current.kcal === null || current.kcal === undefined)) {
+      applyBrandProductToIndex(index, typical);
+    }
+  };
+
+  const handleSelectPackSize = (index, grams) => {
+    const current = draftItems[index];
+    if (!current || !Number.isFinite(grams) || grams <= 0) return;
+    pushEditHistory();
+    const updated = normalizePhotoItemForDisplay(
+      applyProductToItem(
+        current,
+        {
+          id: current.productId,
+          name: current.item,
+          displayName: current.item,
+          brand: current.brand || "",
+          per100g: current.per100g,
+          unit: current.unit || "packet",
+          gramsPerUnit: grams,
+          packGrams: grams,
+          packSizesG: current.packSizesG || [],
+          allergens: current.allergens || [],
+          allergensKnown: current.allergensKnown,
+          nutritionSource: current.nutritionSource,
+          category: current.category || "",
+          barcode: current.barcode || null,
+          shapeRecipe: current.shapeRecipe || null
+        },
+        { packGrams: grams, unit: current.unit || "packet" }
+      )
+    );
+    const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
+    setDraftItems(nextItems);
+    emitDraftChange(draftMealType, nextItems);
+  };
+
+  const resolveProductViaHandlerOrClient = async (query, itemContext = null) => {
+    const trimmed = String(query || "").trim();
+    if (!trimmed) return null;
+    if (typeof onResolveProduct === "function") {
+      return onResolveProduct({
+        query: trimmed,
+        quantity: itemContext?.count || 1,
+        unit: itemContext?.unit || undefined,
+        includeShape: true,
+        allowGemini: !isOffline
+      });
+    }
+    if (isOffline) return null;
+    return resolveProduct({
+      query: trimmed,
+      quantity: itemContext?.count || 1,
+      unit: itemContext?.unit || undefined,
+      includeShape: true,
+      allowGemini: true,
+      deviceId
+    });
+  };
+
+  const handleSubmitTypedBrand = async (index) => {
+    const trimmed = typedBrandText.trim();
+    const current = draftItems[index];
+    if (!trimmed || !current || isResolvingBrand) return;
+    setIsResolvingBrand(true);
+    setBrandNotice("");
+    try {
+      const res = await resolveProductViaHandlerOrClient(trimmed, current);
+      const product = res?.product || null;
+      if (product) {
+        const enriched = res?.shapeRecipe && !product.shapeRecipe
+          ? { ...product, shapeRecipe: res.shapeRecipe }
+          : product;
+        handleChooseBrand(index, enriched);
+      } else {
+        setBrandNotice("Couldn’t find that brand. You can still log as is.");
+      }
+    } catch {
+      setBrandNotice("Couldn’t look up that brand right now. You can still log as is.");
+    } finally {
+      setIsResolvingBrand(false);
+    }
+  };
+
+  const triggerPacketPhotoPicker = (itemIndex = null) => {
+    packetTargetIndexRef.current = itemIndex;
+    setPacketStatus("");
+    const input = packetFileInputRef.current;
+    if (input) {
+      input.value = "";
+      input.click();
+    }
+  };
+
+  const handlePacketFileChange = async (e) => {
+    const file = e.target?.files?.[0];
+    if (e.target) e.target.value = "";
+    if (!file) return;
+
+    const targetIndex = packetTargetIndexRef.current;
+    packetTargetIndexRef.current = null;
+    const existingItem = typeof targetIndex === "number" ? draftItems[targetIndex] : null;
+
+    setPacketStatus("Reading packet…");
+    setBrandNotice("");
+    try {
+      const detectedBarcode = await detectBarcodeInImageFile(file);
+      let packetRes = null;
+
+      if (detectedBarcode && typeof onPacketPhoto !== "function" && !isOffline) {
+        try {
+          const bcRes = await lookupBarcode({ code: detectedBarcode, deviceId });
+          if (bcRes?.found && bcRes?.product) {
+            packetRes = {
+              product: { ...bcRes.product, nutritionSource: "from-packet" },
+              barcode: detectedBarcode,
+              needsConfirm: false,
+              plausibilityWarning: "",
+              nutritionSource: "from-packet"
+            };
+          }
+        } catch {
+          // fall through to packet photo endpoint
+        }
+      }
+
+      if (!packetRes) {
+        if (typeof onPacketPhoto === "function") {
+          packetRes = await onPacketPhoto({ file, barcode: detectedBarcode });
+        } else if (!isOffline) {
+          packetRes = await uploadPacketPhoto({
+            file,
+            barcode: detectedBarcode,
+            deviceId
+          });
+        } else {
+          setPacketStatus("Reading a packet needs internet.");
+          return;
+        }
+      }
+
+      const product = buildPacketProductFromResponse(packetRes, existingItem);
+      if (!product) {
+        setPacketStatus("Could not read values from that packet photo.");
+        return;
+      }
+
+      if (packetRes?.needsConfirm) {
+        setPacketStatus("");
+        setPendingPacketConfirm({
+          targetIndex,
+          product,
+          warning:
+            packetRes.plausibilityWarning ||
+            "These packet numbers look unusual. Use them anyway?"
+        });
+        return;
+      }
+
+      setPacketStatus("");
+      if (typeof targetIndex === "number" && existingItem) {
+        handleChooseBrand(targetIndex, product);
+      } else {
+        commitProductAdd(product);
+      }
+    } catch {
+      setPacketStatus("Could not read that packet photo. You can still log as is.");
+    }
+  };
+
+  const handleConfirmPacketValues = () => {
+    if (!pendingPacketConfirm) return;
+    const { targetIndex, product } = pendingPacketConfirm;
+    setPendingPacketConfirm(null);
+    if (typeof targetIndex === "number" && draftItems[targetIndex]) {
+      applyBrandProductToIndex(targetIndex, product);
+    } else {
+      commitProductAddDirect(product);
+    }
+  };
+
+  const commitProductAddDirect = (product) => {
+    if (!product) return;
+    pushEditHistory();
+    const newItem = createItemFromProduct(product, generateUuidV4());
+    const nextItems = [...draftItems, newItem];
+    setDraftItems(nextItems);
+    setAddOpen(false);
+    setAddQuery("");
+    setLocalProductResults([]);
+    setPendingAllergenAdd(null);
+    setRemovedUndo(null);
+    if (product.nutritionSource !== "typical-value") {
+      onRememberProduct?.(product);
+    }
+    emitDraftChange(draftMealType, nextItems);
+  };
+
+  const commitProductAdd = (product) => {
+    if (!product) return;
+    const warning = getAllergenAddWarning(product, allergies);
+    if (warning.warn) {
+      setPendingAllergenAdd({
+        kind: "product",
+        product,
+        message: warning.message
+      });
+      return;
+    }
+    commitProductAddDirect(product);
+  };
+
+  const handlePickOutsideChoice = async (choiceName) => {
+    const label = String(choiceName || "").trim();
+    if (!label || isResolvingAdd) return;
+    onRecordOutsideFood?.(label);
+    const spec = findDishSpec(label);
+    if (spec) {
+      handlePickKnownAdd({ dish: spec.dish, displayName: label, spec });
+      return;
+    }
+    const warning = getAllergenAddWarning(label, allergies);
+    if (warning.warn) {
+      setPendingAllergenAdd({
+        kind: "unknown",
+        text: label,
+        message: warning.message
+      });
+      return;
+    }
+    await commitUnknownAdd(label);
+  };
+
   const commitKnownAdd = (catalogEntry) => {
     pushEditHistory();
     const newItem = createItemFromCatalogEntry(catalogEntry, generateUuidV4());
@@ -390,6 +758,8 @@ export function CheckLogScreen({
     setPendingAllergenAdd(null);
     if (pending.kind === "catalog") {
       commitKnownAdd(pending.entry);
+    } else if (pending.kind === "product") {
+      commitProductAddDirect(pending.product);
     } else {
       await commitUnknownAdd(pending.text);
     }
@@ -479,6 +849,13 @@ export function CheckLogScreen({
     });
   }, [addOpen, addQuery, menuDishes, activeMealDishes, filterPrefs]);
 
+  const outsideChoices = useMemo(() => {
+    const all = getAteOutsideChoices(recentOutsideFoods);
+    const q = addQuery.trim().toLowerCase();
+    if (!q) return all;
+    return all.filter((label) => label.toLowerCase().includes(q));
+  }, [recentOutsideFoods, addQuery]);
+
   const trimmedAddQuery = addQuery.trim();
   const showAddUnknownOption = Boolean(trimmedAddQuery) && !findDishSpec(trimmedAddQuery);
   const trimmedRenameQuery = renameQuery.trim();
@@ -490,6 +867,15 @@ export function CheckLogScreen({
 
   return (
     <ScreenFrame className="pc-check-screen" screenKey={`${mode}-${source}`}>
+      <input
+        ref={packetFileInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="pc-hidden-file-input"
+        aria-label="Photograph the packet"
+        onChange={handlePacketFileChange}
+      />
       {photoUrl ? (
         <div
           ref={heroRef}
@@ -607,6 +993,40 @@ export function CheckLogScreen({
       ) : null}
 
       <div className="pc-check-list-scroll">
+        {packetStatus ? (
+          <p className="pc-check-status-note" role="status" aria-live="polite">
+            {packetStatus}
+          </p>
+        ) : null}
+
+        {brandNotice ? (
+          <p className="pc-check-status-note" role="status" aria-live="polite">
+            {brandNotice}
+          </p>
+        ) : null}
+
+        {pendingPacketConfirm ? (
+          <div className="pc-check-packet-confirm" role="alertdialog" aria-label={pendingPacketConfirm.warning}>
+            <span className="pc-check-packet-confirm-title">
+              Check packet values
+            </span>
+            <span className="pc-check-packet-confirm-meta">
+              {pendingPacketConfirm.warning}
+              {pendingPacketConfirm.product?.per100g
+                ? ` (${pendingPacketConfirm.product.per100g.kcal} kcal, ${pendingPacketConfirm.product.per100g.protein} g protein per 100 g)`
+                : ""}
+            </span>
+            <div className="pc-check-allergen-actions">
+              <Button variant="primary" onClick={handleConfirmPacketValues}>
+                Use these values
+              </Button>
+              <Button variant="secondary" onClick={() => setPendingPacketConfirm(null)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
         <div className="pc-check-list">
           {draftItems.map((item, idx) => {
             const displayName =
@@ -615,6 +1035,38 @@ export function CheckLogScreen({
             const isLow = item.confidence === "low";
             const isRenaming = renamingIndex === idx;
             const rowKey = item.id || `${displayName}-${idx}`;
+            const trustLabel = formatTrustSourceLabel(item.nutritionSource);
+            const itemCandidates =
+              (productCandidatesByItem &&
+                (productCandidatesByItem[item.id] || productCandidatesByItem[item.item])) ||
+              item.brandCandidates ||
+              [];
+            const askBrand = shouldAskWhichBrand(
+              item,
+              rememberedProducts,
+              itemCandidates,
+              askedBrandKeys
+            );
+            const brandOptions = askBrand
+              ? getBrandChoicesForFood(
+                  item.item || item.dish || item.name || "",
+                  rememberedProducts,
+                  itemCandidates
+                )
+              : null;
+            const packSizeOptions = getPackSizeChoices(item);
+            const shouldShowProductAllergen =
+              item.brandResolved ||
+              item.allergensKnown === false ||
+              Boolean(item.productId) ||
+              ["open-food-facts", "from-packet", "gemini-estimate"].includes(
+                item.nutritionSource
+              );
+            const rowAllergenInfo =
+              allergies.length > 0 && shouldShowProductAllergen
+                ? getProductAllergenInfo(item, allergies)
+                : null;
+            const isTypingBrand = typingBrandIndex === idx;
 
             return (
               <div key={rowKey} className="pc-check-item-wrap">
@@ -625,14 +1077,24 @@ export function CheckLogScreen({
                     aria-expanded={isRenaming}
                     onClick={() => handleToggleRename(idx)}
                   >
-                    <span className="pc-check-row-name">
-                      {displayName}
-                      {isLow ? (
-                        <>
-                          {" "}
-                          <span className="pc-photo-result-unsure">not sure</span>
-                        </>
-                      ) : null}
+                    <span className="pc-check-row-text">
+                      <span className="pc-check-row-name">
+                        {displayName}
+                        {isLow ? (
+                          <>
+                            {" "}
+                            <span className="pc-photo-result-unsure">not sure</span>
+                          </>
+                        ) : null}
+                      </span>
+                      <span className="pc-check-row-meta">
+                        <span>{trustLabel}</span>
+                        {rowAllergenInfo?.badgeText ? (
+                          <span className="pc-check-row-allergen">
+                            {rowAllergenInfo.badgeText}
+                          </span>
+                        ) : null}
+                      </span>
                     </span>
                   </button>
 
@@ -656,6 +1118,122 @@ export function CheckLogScreen({
                     </button>
                   </div>
                 </div>
+
+                {askBrand && brandOptions ? (
+                  <div className="pc-check-which" role="group" aria-label={`Which ones for ${displayName}?`}>
+                    <div className="pc-check-which-line">
+                      <span className="pc-check-which-prompt">Which ones?</span>
+                      {brandOptions.choices.map((prod) => (
+                        <button
+                          key={prod.id || prod.displayName || prod.name}
+                          type="button"
+                          className="pc-check-which-btn"
+                          disabled={isResolvingBrand}
+                          onClick={() => handleChooseBrand(idx, prod)}
+                        >
+                          {prod.displayName || prod.name}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className="pc-check-which-link"
+                        disabled={isResolvingBrand}
+                        onClick={() => {
+                          setTypingBrandIndex(isTypingBrand ? null : idx);
+                          setTypedBrandText("");
+                        }}
+                      >
+                        {BRAND_ACTION_LABELS.typeBrand}
+                      </button>
+                      <button
+                        type="button"
+                        className="pc-check-which-link"
+                        disabled={isResolvingBrand}
+                        onClick={() => triggerPacketPhotoPicker(idx)}
+                      >
+                        {BRAND_ACTION_LABELS.photoPacket}
+                      </button>
+                      <button
+                        type="button"
+                        className="pc-check-which-link"
+                        disabled={isResolvingBrand}
+                        onClick={() => handleDismissBrandQuestion(idx)}
+                      >
+                        {BRAND_ACTION_LABELS.notSure}
+                      </button>
+                    </div>
+
+                    {isTypingBrand ? (
+                      <div className="pc-check-which-type-row">
+                        <input
+                          type="text"
+                          className="pc-check-search-input"
+                          value={typedBrandText}
+                          onChange={(e) => setTypedBrandText(e.target.value)}
+                          placeholder="Type brand name"
+                          aria-label={`Type brand for ${displayName}`}
+                          autoFocus
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              handleSubmitTypedBrand(idx);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="pc-check-which-submit"
+                          disabled={isResolvingBrand || !typedBrandText.trim()}
+                          onClick={() => handleSubmitTypedBrand(idx)}
+                        >
+                          {isResolvingBrand ? "…" : "Use"}
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {pendingBrandAllergen && pendingBrandAllergen.index === idx ? (
+                  <div className="pc-check-allergen-confirm" role="alertdialog" aria-label={pendingBrandAllergen.message}>
+                    <span className="pc-check-allergen-msg">{pendingBrandAllergen.message}</span>
+                    <div className="pc-check-allergen-actions">
+                      <Button
+                        variant="danger"
+                        onClick={() =>
+                          applyBrandProductToIndex(idx, pendingBrandAllergen.product)
+                        }
+                      >
+                        Add anyway
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        onClick={() => setPendingBrandAllergen(null)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+
+                {packSizeOptions.length > 1 && item.brandResolved ? (
+                  <div className="pc-check-pack-row" role="group" aria-label={`Pack size for ${displayName}`}>
+                    <span className="pc-check-pack-label">Pack size:</span>
+                    {packSizeOptions.map((opt) => {
+                      const active = Math.abs((Number(item.packGrams) || 0) - opt.grams) < 0.5;
+                      return (
+                        <button
+                          key={opt.grams}
+                          type="button"
+                          aria-pressed={active}
+                          className={`pc-check-which-btn${active ? " pc-check-which-btn--active" : ""}`}
+                          onClick={() => handleSelectPackSize(idx, opt.grams)}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
 
                 {isRenaming ? (
                   <div className="pc-check-inline-panel" role="region" aria-label={`Rename ${displayName}`}>
@@ -777,6 +1355,60 @@ export function CheckLogScreen({
                     ) : null}
                   </button>
                 ))}
+
+                {localProductResults.length > 0 ? (
+                  <>
+                    <div className="pc-check-add-section-head">Packaged foods</div>
+                    {localProductResults.map((prod) => (
+                      <button
+                        key={prod.id || prod.displayName || prod.name}
+                        type="button"
+                        className="pc-check-match-row"
+                        disabled={isResolvingAdd}
+                        onClick={() => commitProductAdd(prod)}
+                      >
+                        <span className="pc-check-match-name">
+                          {prod.displayName || prod.name}
+                        </span>
+                        <span className="pc-check-match-tag">
+                          {formatTrustSourceLabel(prod.nutritionSource)}
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                ) : isSearchingProducts ? (
+                  <div className="pc-check-add-section-head">Searching packaged foods…</div>
+                ) : null}
+
+                {outsideChoices.length > 0 ? (
+                  <>
+                    <div className="pc-check-add-section-head">Ate outside</div>
+                    <div className="pc-check-outside-grid">
+                      {outsideChoices.map((choice) => (
+                        <button
+                          key={`out-${choice}`}
+                          type="button"
+                          className="pc-check-which-btn"
+                          disabled={isResolvingAdd}
+                          onClick={() => handlePickOutsideChoice(choice)}
+                        >
+                          {choice}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                ) : null}
+
+                <button
+                  type="button"
+                  className="pc-check-add-packet-btn"
+                  disabled={isResolvingAdd}
+                  onClick={() => triggerPacketPhotoPicker(null)}
+                >
+                  <span>Photograph the packet</span>
+                  <span className="pc-check-match-tag">Barcode or label</span>
+                </button>
+
                 {showAddUnknownOption ? (
                   <button
                     type="button"

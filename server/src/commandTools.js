@@ -25,7 +25,25 @@ export const MEAL_TYPE_ENUM = ['breakfast', 'lunch', 'snacks', 'dinner'];
 export const DIET_ENUM = ['veg', 'egg', 'nonveg'];
 export const MENU_ITEM_TYPE_ENUM = ['veg', 'egg', 'nonveg', 'unknown'];
 export const ACTIVITY_ENUM = ['sedentary', 'light', 'moderate', 'active', 'very_active'];
-export const UNIT_ENUM = ['pieces', 'katori', 'cup', 'glass', 'slice', 'tablespoon', 'serving'];
+export const UNIT_ENUM = [
+  'pieces',
+  'packet',
+  'small_packet',
+  'bottle',
+  'can',
+  'scoop',
+  'slice',
+  'bar',
+  'cup',
+  'glass',
+  'bowl',
+  'katori',
+  'tablespoon',
+  'handful',
+  'grams',
+  'ml',
+  'serving',
+];
 export const CONFIDENCE_ENUM = ['high', 'medium', 'low'];
 export const GOAL_TYPE_ENUM = ['cut', 'maintain', 'gain', 'lean_bulk', 'recomp'];
 export const PLAN_STYLE_ENUM = [
@@ -294,7 +312,7 @@ export const READ_TOOL_SET = new Set(READ_TOOL_NAMES);
  * @returns {boolean}
  */
 export function isReadTool(name) {
-  return typeof name === 'string' && READ_TOOL_SET.has(name);
+  return typeof name === 'string' && (READ_TOOL_SET.has(name) || name === 'get_saved_products');
 }
 
 /**
@@ -314,17 +332,25 @@ const LOG_ITEM_SCHEMA = {
   properties: {
     item: {
       type: Type.STRING,
-      description: 'Common English / Indian-English dish name (e.g. "Chapati", "Yellow Dal", "Curd").',
+      description: 'Common English / Indian-English dish or packaged product name (e.g. "Chapati", "Yellow Dal", "Biscuits", "Parle-G", "Maggi"). For generic packaged foods with no brand stated, keep it generic (e.g. "Biscuits", "Chips", "Chocolate") so the app can ask which brand.',
+    },
+    brand: {
+      type: Type.STRING,
+      description: 'Brand name ONLY if the user explicitly stated one (e.g. "Parle-G", "Maggi", "Good Day", "Oreo", "Dairy Milk", "Lay\'s"). Omit for generic foods like "biscuits" or "chips".',
+    },
+    isPackaged: {
+      type: Type.BOOLEAN,
+      description: 'True for packaged, branded, bottled, canned, bar, scoop, or outside fast/street foods.',
     },
     count: {
       type: Type.INTEGER,
-      description: 'Piece count for countable foods (e.g. roti, egg, idli, samosa), otherwise 1.',
+      description: 'Piece count for countable foods (e.g. roti, egg, idli, samosa, biscuit), otherwise 1.',
     },
     unit: {
       type: Type.STRING,
       format: 'enum',
       enum: UNIT_ENUM,
-      description: 'Optional portion unit.',
+      description: 'Natural portion unit (pieces, packet, small_packet, bottle, can, scoop, slice, bar, cup, glass, bowl, katori, tablespoon, handful, grams, ml, serving). Use "packet" for a standard pack (e.g. Maggi 70 g dry).',
     },
     quantity: {
       type: Type.NUMBER,
@@ -492,6 +518,24 @@ export const FUNCTION_DECLARATIONS = [
     },
   },
 
+  ...(READ_TOOL_SET.has('get_saved_products')
+    ? [
+        {
+          name: 'get_saved_products',
+          description:
+            'Read non-PII remembered packaged food products (names, brands, units, pack sizes) saved on this phone. Use before resolving or disambiguating packaged foods.',
+          parameters: {
+            type: Type.OBJECT,
+            properties: {
+              query: {
+                type: Type.STRING,
+                description: 'Optional food category or brand filter (e.g. "biscuits", "Parle-G").',
+              },
+            },
+          },
+        },
+      ]
+    : []),
   // ── Draft check-screen actions (tier: do) ──
   {
     name: 'draft_step_item',
@@ -512,11 +556,13 @@ export const FUNCTION_DECLARATIONS = [
   },
   {
     name: 'draft_add_item',
-    description: 'Add a dish to the current unsaved meal draft.',
+    description: 'Add a dish or packaged food to the current unsaved meal draft.',
     parameters: {
       type: Type.OBJECT,
       properties: {
-        item: { type: Type.STRING, description: 'English dish name to add to the draft.' },
+        item: { type: Type.STRING, description: 'English dish or product name to add to the draft.' },
+        brand: { type: Type.STRING, description: 'Brand name ONLY if explicitly stated by the user.' },
+        isPackaged: { type: Type.BOOLEAN },
         quantity: { type: Type.NUMBER },
         count: { type: Type.INTEGER },
         unit: { type: Type.STRING, format: 'enum', enum: UNIT_ENUM },
@@ -644,7 +690,9 @@ export const FUNCTION_DECLARATIONS = [
     parameters: {
       type: Type.OBJECT,
       properties: {
-        item: { type: Type.STRING, description: 'Dish name to edit.' },
+        item: { type: Type.STRING, description: 'Dish or product name to edit.' },
+        brand: { type: Type.STRING, description: 'Brand name ONLY if explicitly stated.' },
+        isPackaged: { type: Type.BOOLEAN },
         count: { type: Type.INTEGER, description: 'New piece count if countable.' },
         quantity: { type: Type.NUMBER, description: 'New quantity in the given unit.' },
         unit: { type: Type.STRING, format: 'enum', enum: UNIT_ENUM },
@@ -1142,11 +1190,12 @@ export const FUNCTION_DECLARATIONS = [
   },
   {
     name: 'dish_nutrition',
-    description: 'Look up estimated calories, protein, carbs, and fat for a dish (e.g. "calories in 2 samosa").',
+    description: 'Look up estimated calories, protein, carbs, and fat for a mess dish, outside food, or packaged product (e.g. "calories in 2 samosa", "calories in 3 Oreo").',
     parameters: {
       type: Type.OBJECT,
       properties: {
         dish: { type: Type.STRING },
+        brand: { type: Type.STRING, description: 'Brand name if stated (e.g. "Oreo", "Parle-G", "Maggi").' },
         quantity: { type: Type.NUMBER },
         unit: { type: Type.STRING, format: 'enum', enum: UNIT_ENUM },
       },
@@ -1567,6 +1616,11 @@ export function buildCommandSystemInstruction() {
     '   - "lunch on Wednesday" -> open_page(page="day", day="wednesday", mealType="lunch").',
     '   - "compare with last week" -> get_week_totals(includePreviousWeek=true) or compare_weeks().',
     '   - "calories in 2 samosa" -> get_dish_nutrition(dish="Samosa", quantity=2) or dish_nutrition(dish="Samosa", quantity=2).',
+    '   - "calories in 3 Oreo" -> dish_nutrition(dish="Oreo", brand="Oreo", quantity=3, unit="pieces") so the server resolves the product and computes calories in plain code.',
+    '   - "ate 3 biscuits" / "had chips" / "ate chocolate" (generic packaged food with NO brand) -> log_meal keeping the item generic (e.g. item="Biscuits", brand omitted, isPackaged=true, unit="pieces", count=3) so the app can ask "Which ones?". Never invent a brand when the user did not say one.',
+    '   - "3 Parle-G" / "ek Maggi" / "2 Good Day" / "a packet of Maggi" (explicit brand) -> log_meal WITH brand set (e.g. brand="Maggi", item="Maggi", unit="packet", quantity=1, grams=70, isPackaged=true). "a packet of Maggi" is 70 g dry.',
+    '   - Natural units supported: pieces, packet, small_packet, bottle, can, scoop, slice, bar, cup, glass, bowl, katori, tablespoon, handful, grams, ml. Always pick the most natural unit.',
+    '   - Use get_saved_products if you need to check remembered packaged products on the phone before disambiguating.',
     '   - "undo that" -> undo_last_action().',
     '   - "gym at 6, what should I eat?" -> suggest_meal(constraint="before gym at 6").',
     '   - Draft check-screen edits: use draft_step_item, draft_add_item, draft_remove_item, draft_rename_item, finish_draft, discard_draft. When context.hasDraft is true and context.currentPage is "check", prefer draft tools (draft_step_item, draft_add_item, draft_remove_item, draft_rename_item, move_meal, finish_draft, discard_draft).',

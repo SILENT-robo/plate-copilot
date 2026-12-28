@@ -387,6 +387,59 @@ export function createAgentHandlers({
   const getLatest = () => stateRef.current || {};
 
   return {
+    async open_draft_check(action) {
+      const rawItems = action.nutrition?.items || action.args?.items || [];
+      if (!Array.isArray(rawItems) || rawItems.length === 0) {
+        return {
+          ok: false,
+          showLogged: false,
+          heading: "Nothing logged.",
+          reason: "No food items were found to log."
+        };
+      }
+      const normalized = normalizeUnquantifiedMealItems(rawItems, action.transcript || "");
+      const items = normalized
+        .filter((it) => it && typeof it === "object" && String(it.item || it.dish || it.name || "").trim())
+        .map((it) => normalizeAnalyzedItem(it, generateUuidV4()));
+      if (items.length === 0) {
+        return {
+          ok: false,
+          showLogged: false,
+          heading: "Nothing logged.",
+          reason: "No valid food items were found to log."
+        };
+      }
+      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const mealType =
+        action.args?.mealType ||
+        inferMealTypeFromClockAndText(action.transcript || "", new Date()) ||
+        activeMealType ||
+        getDefaultMealType(new Date());
+      if (typeof onOpenMealDraft === "function") {
+        onOpenMealDraft({
+          mealType,
+          dayKey,
+          source: "text",
+          items
+        });
+        return {
+          ok: true,
+          showLogged: false,
+          openedDraft: true,
+          dismiss: true,
+          mealType,
+          dayKey,
+          items
+        };
+      }
+      return {
+        ok: false,
+        showLogged: false,
+        heading: "Could not open check screen.",
+        reason: "Try adding the item manually."
+      };
+    },
+
     async log_meal(action) {
       const rawItems = action.nutrition?.items || action.args?.items || [];
       if (!Array.isArray(rawItems) || rawItems.length === 0) {

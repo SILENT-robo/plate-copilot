@@ -19,6 +19,8 @@ Built for Gemini 4 Sprints. Deployed on Google Cloud Run. These rules win over a
 ## Engineering rules
 - React with Vite in `client/`, Node 22 with Express in `server/`, JavaScript ES modules, one container listening on `PORT` (default 8080) at 0.0.0.0.
 - Gemini through the official `@google/genai` SDK. Read its installed type definitions for option names; do not guess.
+- Never use Gemini's Google Search tool for nutrition values.
+- Packaged product data lives in read-only `data/products.sqlite.gz` (Open Food Facts, ODbL 1.0); never modify it. Remote Open Food Facts fallback sends only food words or validated barcodes, never personal details.
 - Plain code, never a model, works out totals, targets and nutrition sums.
 - No mock mode, sample results or hardcoded meals in the app. Fakes only inside automated tests.
 - No external fonts, images, CDNs or heavy UI libraries.

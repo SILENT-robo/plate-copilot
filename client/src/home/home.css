@@ -789,3 +789,39 @@
     display: inline;
   }
 }
+
+/* Round 6: Calm inline Ate Outside picker */
+.pc-home-outside-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line, #DCE1DE);
+}
+
+.pc-home-outside-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pc-home-outside-btn {
+  appearance: none;
+  border: 0;
+  border-radius: 10px;
+  background: var(--soft, #F0F3F1);
+  color: var(--ink, #17201C);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.2;
+  font-weight: 600;
+  min-height: 44px;
+  padding: 0 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pc-home-outside-btn:active {
+  opacity: 0.7;
+}

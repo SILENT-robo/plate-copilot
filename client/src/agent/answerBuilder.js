@@ -10,6 +10,22 @@ import { shiftDayKey } from "../lib/dayBoundary.js";
 import { EXACT_MEDICAL_REFUSAL } from "./cantDoTemplates.js";
 import { executeReadTool } from "./readTools.js";
 
+export function formatTrustSourceLabel(nutritionSource) {
+  switch (nutritionSource) {
+    case "from-packet":
+      return "From the packet";
+    case "typical-value":
+      return "Typical value";
+    case "open-food-facts":
+      return "Open Food Facts";
+    case "user-entry":
+      return "Added by you";
+    case "gemini-estimate":
+    default:
+      return "Gemini estimate";
+  }
+}
+
 function getDisplayPortion(item) {
   if (!item || typeof item !== "object") return "";
   const unit = String(item.unit || "").toLowerCase();
@@ -17,9 +33,19 @@ function getDisplayPortion(item) {
   const count = typeof item.count === "number" && Number.isFinite(item.count) ? item.count : null;
 
   if (qty !== null) {
+    if (unit === "grams" || unit === "g") return formatNumberUnit(Math.round(qty), "g");
+    if (unit === "ml") return formatNumberUnit(Math.round(qty), "ml");
     const rounded = Math.round(qty * 2) / 2;
     const label = formatHalf(rounded);
     if (unit === "pieces" || unit === "piece") return `${label}`;
+    if (unit === "packet" || unit === "pack") return formatNumberUnit(label, rounded <= 1 ? "packet" : "packets");
+    if (unit === "small_packet") return formatNumberUnit(label, rounded <= 1 ? "small packet" : "small packets");
+    if (unit === "bottle") return formatNumberUnit(label, rounded <= 1 ? "bottle" : "bottles");
+    if (unit === "can") return formatNumberUnit(label, rounded <= 1 ? "can" : "cans");
+    if (unit === "scoop") return formatNumberUnit(label, rounded <= 1 ? "scoop" : "scoops");
+    if (unit === "bar") return formatNumberUnit(label, rounded <= 1 ? "bar" : "bars");
+    if (unit === "bowl") return formatNumberUnit(label, rounded <= 1 ? "bowl" : "bowls");
+    if (unit === "handful") return formatNumberUnit(label, rounded <= 1 ? "handful" : "handfuls");
     if (unit === "katori") return formatNumberUnit(label, "katori");
     if (unit === "cup" || unit === "cups") return formatNumberUnit(label, rounded <= 1 ? "cup" : "cups");
     if (unit === "glass" || unit === "glasses") return formatNumberUnit(label, rounded <= 1 ? "glass" : "glasses");
@@ -393,6 +419,50 @@ export function buildCodeAnswer(action, appContext = {}) {
   }
 
   if (type === "dish_nutrition") {
+    const serverNutrition = action?.nutrition && typeof action.nutrition === "object" ? action.nutrition : null;
+    if (serverNutrition && typeof serverNutrition.kcal === "number") {
+      const trustLabel = formatTrustSourceLabel(serverNutrition.nutritionSource);
+      const qtyNum = Number.isFinite(serverNutrition.quantity)
+        ? serverNutrition.quantity
+        : Number.isFinite(args.quantity)
+          ? args.quantity
+          : 1;
+      const qtyText = qtyNum !== 1 ? `${qtyNum} ` : "";
+      const dishLabel = formatDishName(serverNutrition.item || serverNutrition.dish || args.dish || "that food");
+      const allergenNote =
+        serverNutrition.allergensKnown === false
+          ? "Allergens unknown."
+          : Array.isArray(serverNutrition.allergens) && serverNutrition.allergens.length > 0
+            ? `Contains: ${serverNutrition.allergens.join(", ")}.`
+            : "";
+      const copyParts = [trustLabel, allergenNote].filter(Boolean);
+      return {
+        type,
+        kind: "data",
+        nutritionSource: serverNutrition.nutritionSource || "gemini-estimate",
+        trustLabel,
+        allergenNote,
+        isEstimate:
+          serverNutrition.nutritionSource === "gemini-estimate" ||
+          serverNutrition.nutritionSource === "typical-value",
+        heading: `${formatNumberUnit(formatNumber(serverNutrition.kcal), "kcal")} in ${qtyText}${dishLabel}.`,
+        sections: [
+          {
+            title: `${trustLabel} (${formatNumberUnit(Math.round(serverNutrition.grams || 0), "g")})`,
+            items: [
+              { name: "Calories", right: formatNumberUnit(formatNumber(serverNutrition.kcal), "kcal"), marked: true },
+              { name: "Protein", right: formatNumberUnit(round1(serverNutrition.protein || 0), "g"), marked: true },
+              { name: "Carbs", right: formatNumberUnit(round1(serverNutrition.carbs || 0), "g"), muted: true },
+              { name: "Fat", right: formatNumberUnit(round1(serverNutrition.fat || 0), "g"), muted: true }
+            ]
+          }
+        ],
+        copy: copyParts.join(" "),
+        primaryButton: null,
+        secondaryButton: { label: "Back" }
+      };
+    }
+
     const info = executeReadTool(
       "get_dish_nutrition",
       { dish: args.dish, quantity: args.quantity || 1, unit: args.unit },
@@ -414,11 +484,13 @@ export function buildCodeAnswer(action, appContext = {}) {
     return {
       type,
       kind: "data",
+      nutritionSource: "typical-value",
+      trustLabel: "Typical value",
       isEstimate: true,
       heading: `${formatNumberUnit(formatNumber(info.kcal), "kcal")} in ${qtyText}${info.dish}.`,
       sections: [
         {
-          title: `Estimate (${formatNumberUnit(info.grams, "g")})`,
+          title: `Typical value (${formatNumberUnit(info.grams, "g")})`,
           items: [
             { name: "Calories", right: formatNumberUnit(formatNumber(info.kcal), "kcal"), marked: true },
             { name: "Protein", right: formatNumberUnit(info.protein, "g"), marked: true },
@@ -427,7 +499,7 @@ export function buildCodeAnswer(action, appContext = {}) {
           ]
         }
       ],
-      copy: "Estimate only, from Plate Copilot\u2019s dish table.",
+      copy: "Typical value from Plate Copilot\u2019s dish table.",
       primaryButton: null,
       secondaryButton: { label: "Back" }
     };

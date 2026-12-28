@@ -196,7 +196,9 @@ export function AppRouter({
   handleAuthSuccess,
   handleSyncNow,
   handleLogout,
-  handleDeleteAllData
+  handleDeleteAllData,
+  recentOutsideFoods = [],
+  onStartOutsideLog
 }) {
   const currentPage = currentRoute?.page || "home";
   const isSignedIn = Boolean(accountUser);
@@ -576,6 +578,8 @@ export function AppRouter({
             setCommandError("");
             setAnalyzeError("");
           }}
+          recentOutsideFoods={recentOutsideFoods}
+          onStartOutsideLog={onStartOutsideLog}
         />
       );
   }

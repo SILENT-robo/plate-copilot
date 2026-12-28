@@ -423,3 +423,35 @@ Plain ES module (zero Node builtins), imported by both server and client:
 - Signed out: weight, height, age, sex and allergies **stay on this phone and never go to Gemini**.
 - Signed in (opt-in Account backup): weight, height, age, sex and allergies **never go to Gemini. A copy is in your private backup.**
 - Signing in on a device that already has data NEVER overwrites the backup silently; `SyncConflictPrompt` offers **"Use my backup"**, **"Use this phone"**, or **"Keep both"**.
+
+---
+
+## Round 6 Contract Additions (`docs/briefs/ui-6-any-food.md`)
+
+### Trust Source Labels (`formatNutritionSource`)
+- `'from-packet'` -> `'From the packet'` (printed packet nutrition table or GS1-validated barcode)
+- `'typical-value'` -> `'Typical value'` (mess dish table or `"Not sure"` fallback)
+- `'open-food-facts'` -> `'Open Food Facts'` (`data/products.sqlite.gz` or live OFF search)
+- `'gemini-estimate'` -> `'Gemini estimate'` (Gemini single-call fallback; never Google Search)
+- `'user-entry'` -> `'Added by you'`
+
+### New Server Endpoints
+- `GET /api/products/search?q=<q>&limit=<n>&remote=<0|1>` -> `{ items: ProductResult[], source: 'local'|'open-food-facts'|'none', elapsedMs }`. Live typing passes `remote=0` (local SQLite only, `< 50 ms`). `remote=1` hits `https://search.openfoodfacts.org/search` (generic `User-Agent`, 3 s timeout, 8 calls/min global cap, 24 h cache, food words only).
+- `GET /api/products/barcode/:code` -> `{ found, product, nutritionSource }` (400 when GS1 Mod-10 check digit fails).
+- `POST /api/products/resolve` `{ query, quantity?, unit?, includeShape?, allowGemini?, savedProducts? }` -> `{ product, item, nutritionSource, candidates, needsBrandChoice, shapeRecipe }`. Computes all kcal/macros strictly in plain code.
+- `POST /api/products/packet-photo` (multipart `photo` + optional `barcode`) -> `{ product, nutritionTable, barcode, needsConfirm, plausibilityWarning, nutritionSource, candidates }`. Photos stay in memory only and are never logged. Implausible printed values return `needsConfirm: true`.
+- `POST /api/food-shape` `{ name, category? }` -> `{ recipe: ShapeRecipe, cached: boolean }`. Uses `data/foodShapeRecipes.js` (29 handmade recipes, 0 Gemini calls) or 24 h cache or 1 `gemini-3.1-flash-lite` call (no Google Search tool) with fallback never brown curry.
+
+### Read Tool Addition (`data/actionRegistry.js`)
+- `get_saved_products` (10th phone-local read tool): returns non-PII remembered product names, brands, and units saved on the phone so the bar agent can prefer the user's usual brands.
+
+### `ShapeRecipe` Schema (`data/foodShapeRecipes.js`)
+- Exact 25 `BASE_SHAPES`, 5 `SURFACES` (`smooth`, `crumbly`, `glossy`, `fried`, `frosted`), 7 `TOPPING_KINDS` (`holes`, `seeds`, `chocolate_chips`, `cream_layer`, `drizzle`, `herbs`, `sugar`).
+- `{ baseShape, sizeCm: { width, height, depth }, colors: string[], surface, toppings, placement, source }`. Sizes clamped to `[0.5, 24]` cm; 1–3 `#RRGGBB` colors; 0–3 toppings; `placement` derived in code; all text/code/URLs/brand names/logos stripped.
+
+### Client Storage Additions (`client/src/lib/storage.js`)
+- `rememberedProducts` (max 80) and `recentOutsideFoods` (max 20) persisted on phone under `plate_copilot_state` v4 (backward-compatible with v1–v4 migrations).
+- Validated `shapeRecipe` objects are preserved inside `meals[].items[]` and `mealDraft.items[]` so each new food costs at most one shape call once.
+
+### Open Food Facts Licence
+Contains information from [Open Food Facts](https://world.openfoodfacts.org), made available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/) and [Database Contents License (DbCL) 1.0](https://opendatacommons.org/licenses/dbcl/1-0/).

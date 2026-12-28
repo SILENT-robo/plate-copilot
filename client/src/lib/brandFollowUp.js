@@ -1,0 +1,1323 @@
+/**
+ * Pure brand follow-up, natural units, Ate Outside defaults, pack sizes,
+ * trust-source labels, and packaged allergen helpers.
+ * Free of DOM/React/CSS imports so Node tests can import directly.
+ */
+
+import { cleanDishName, getAllergenLabel, normalizeAllergies } from "./allergens.js";
+import { findDishSpec } from "../../../data/dishesTable.js";
+
+export const MAGGI_PACKET_GRAMS = 70;
+export const BRAND_CALORIE_SPREAD_THRESHOLD = 0.1;
+
+export const ATE_OUTSIDE_CHOICES = Object.freeze([
+  "Maggi",
+  "Egg roll",
+  "Samosa",
+  "Vada pav",
+  "Dosa",
+  "Biryani",
+  "Momos",
+  "Pizza slice",
+  "Burger",
+  "Chai and biscuits",
+  "Cold drink",
+  "Ice cream"
+]);
+
+export const BRAND_ACTION_LABELS = Object.freeze({
+  typeBrand: "Type a brand",
+  photoPacket: "Photograph the packet",
+  notSure: "Not sure"
+});
+
+/**
+ * Trust source display labels aligned with docs/briefs/ui-6-any-food.md item 5.
+ * @param {string} nutritionSource
+ * @returns {string}
+ */
+export function formatTrustSourceLabel(nutritionSource) {
+  switch (nutritionSource) {
+    case "from-packet":
+      return "From the packet";
+    case "typical-value":
+      return "Typical value";
+    case "open-food-facts":
+      return "Open Food Facts";
+    case "user-entry":
+      return "Added by you";
+    case "gemini-estimate":
+    default:
+      return "Gemini estimate";
+  }
+}
+
+/**
+ * Return Ate Outside choices with user's recent outside items first,
+ * followed by the 12 default choices (deduplicated case-insensitively).
+ * @param {Array<string | { name?: string, label?: string, dish?: string }>} [recentOutsideFoods]
+ * @returns {string[]}
+ */
+export function getAteOutsideChoices(recentOutsideFoods = []) {
+  const seen = new Set();
+  const out = [];
+
+  const push = (raw) => {
+    const label =
+      typeof raw === "string"
+        ? raw.trim()
+        : String(raw?.label || raw?.name || raw?.dish || raw?.item || "").trim();
+    if (!label) return;
+    const key = cleanDishName(label);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(label);
+  };
+
+  if (Array.isArray(recentOutsideFoods)) {
+    for (const entry of recentOutsideFoods) push(entry);
+  }
+  for (const fallback of ATE_OUTSIDE_CHOICES) push(fallback);
+  return out;
+}
+
+const NATURAL_UNIT_DEFAULT_GRAMS = Object.freeze({
+  pieces: 10,
+  piece: 10,
+  packet: 70,
+  small_packet: 30,
+  full_packet: 70,
+  bottle: 250,
+  can: 330,
+  scoop: 30,
+  slice: 35,
+  bar: 40,
+  cup: 150,
+  glass: 200,
+  bowl: 180,
+  katori: 150,
+  grams: 1
+});
+
+function normalizeNaturalUnit(rawUnit) {
+  const u = String(rawUnit || "").trim().toLowerCase();
+  if (u === "piece") return "pieces";
+  if (u === "packets" || u === "pack" || u === "packs") return "packet";
+  if (u === "small pack" || u === "small packet") return "small_packet";
+  if (u === "full pack" || u === "full packet") return "full_packet";
+  if (u === "bottles") return "bottle";
+  if (u === "cans") return "can";
+  if (u === "scoops") return "scoop";
+  if (u === "slices") return "slice";
+  if (u === "bars") return "bar";
+  if (u === "cups") return "cup";
+  if (u === "glasses") return "glass";
+  if (u === "bowls") return "bowl";
+  if (u === "g" || u === "gram" || u === "grams") return "grams";
+  return u || "pieces";
+}
+
+/**
+ * Format a natural unit label (e.g. "1 packet", "3 pieces", "1 bottle").
+ * @param {string} unit
+ * @param {number} [quantity=1]
+ * @returns {string}
+ */
+export function formatNaturalUnitLabel(unit, quantity = 1) {
+  const u = normalizeNaturalUnit(unit);
+  const qty = typeof quantity === "number" && Number.isFinite(quantity) ? quantity : 1;
+  const isSingular = Math.abs(qty - 1) < 0.01;
+  switch (u) {
+    case "pieces":
+      return isSingular ? "piece" : "pieces";
+    case "small_packet":
+      return isSingular ? "small packet" : "small packets";
+    case "full_packet":
+      return isSingular ? "full packet" : "full packets";
+    case "packet":
+      return isSingular ? "packet" : "packets";
+    case "bottle":
+      return isSingular ? "bottle" : "bottles";
+    case "can":
+      return isSingular ? "can" : "cans";
+    case "scoop":
+      return isSingular ? "scoop" : "scoops";
+    case "slice":
+      return isSingular ? "slice" : "slices";
+    case "bar":
+      return isSingular ? "bar" : "bars";
+    case "cup":
+      return isSingular ? "cup" : "cups";
+    case "glass":
+      return isSingular ? "glass" : "glasses";
+    case "bowl":
+      return isSingular ? "bowl" : "bowls";
+    case "katori":
+      return "katori";
+    case "grams":
+      return "g";
+    default:
+      return u;
+  }
+}
+
+/**
+ * Resolve grams per single unit for a packaged or natural-unit product.
+ * "packet of Maggi" is strictly 70 g dry.
+ * @param {object | null} product
+ * @param {string} [unitOverride]
+ * @returns {number}
+ */
+export function getGramsPerNaturalUnit(product, unitOverride = "") {
+  const unit = normalizeNaturalUnit(unitOverride || product?.unit || "pieces");
+  const name = cleanDishName(product?.displayName || product?.name || product?.item || "");
+
+  if ((unit === "packet" || unit === "full_packet") && /\bmaggi\b/.test(name)) {
+    return MAGGI_PACKET_GRAMS;
+  }
+  if (unit === "grams") return 1;
+  if (unit === "small_packet") {
+    if (Array.isArray(product?.packSizesG) && product.packSizesG.length > 0) {
+      return Math.min(...product.packSizesG.filter((g) => Number.isFinite(g) && g > 0));
+    }
+    return NATURAL_UNIT_DEFAULT_GRAMS.small_packet;
+  }
+  if (unit === "full_packet" || unit === "packet") {
+    if (typeof product?.packGrams === "number" && product.packGrams > 0) {
+      return product.packGrams;
+    }
+    if (Array.isArray(product?.packSizesG) && product.packSizesG.length > 0) {
+      return Math.max(...product.packSizesG.filter((g) => Number.isFinite(g) && g > 0));
+    }
+    return NATURAL_UNIT_DEFAULT_GRAMS.packet;
+  }
+  if (typeof product?.gramsPerUnit === "number" && product.gramsPerUnit > 0) {
+    return product.gramsPerUnit;
+  }
+  if (typeof product?.packGrams === "number" && product.packGrams > 0 && unit !== "pieces") {
+    return product.packGrams;
+  }
+  return NATURAL_UNIT_DEFAULT_GRAMS[unit] || 30;
+}
+
+/**
+ * Compute total grams from a product, quantity, and natural unit.
+ * @param {object | null} product
+ * @param {number} [quantity=1]
+ * @param {string} [unitOverride]
+ * @returns {number}
+ */
+export function computeProductGrams(product, quantity = 1, unitOverride = "") {
+  const qty = typeof quantity === "number" && Number.isFinite(quantity) && quantity >= 0 ? quantity : 1;
+  return Math.round(qty * getGramsPerNaturalUnit(product, unitOverride) * 10) / 10;
+}
+
+/**
+ * Category presets for commonest Indian packaged foods so "Which ones?" works
+ * smoothly even before a network call completes, and offline.
+ * All nutrition values are realistic per-100g typical Indian packaged values.
+ */
+const CATEGORY_PRESETS = [
+  {
+    category: "biscuits",
+    matchRe: /\b(biscuits?|cookies?|biskut|biskit|cracker|crackers)\b/i,
+    typical: {
+      id: "typical:biscuits",
+      name: "Plain biscuits (typical)",
+      brand: "",
+      displayName: "Plain biscuits",
+      india: true,
+      per100g: { kcal: 460, protein: 7, carbs: 72, fat: 16 },
+      unit: "pieces",
+      gramsPerUnit: 7,
+      packGrams: 70,
+      packSizesG: [35, 70, 200],
+      allergens: ["wheat"],
+      allergensKnown: false,
+      nutritionSource: "typical-value",
+      category: "biscuits",
+      barcode: null,
+      shapeRecipe: null
+    },
+    brands: [
+      {
+        id: "preset:parle-g",
+        name: "Parle-G Original Gluco Biscuits",
+        brand: "Parle",
+        displayName: "Parle-G",
+        india: true,
+        per100g: { kcal: 451, protein: 6.7, carbs: 78.2, fat: 12.5 },
+        unit: "pieces",
+        gramsPerUnit: 5.5,
+        packGrams: 70,
+        packSizesG: [35, 70, 250],
+        allergens: ["wheat", "milk"],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "biscuits",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:marie-gold",
+        name: "Britannia Marie Gold",
+        brand: "Britannia",
+        displayName: "Marie Gold",
+        india: true,
+        per100g: { kcal: 441, protein: 7.5, carbs: 78.0, fat: 11.0 },
+        unit: "pieces",
+        gramsPerUnit: 5.5,
+        packGrams: 75,
+        packSizesG: [40, 75, 250],
+        allergens: ["wheat", "milk"],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "biscuits",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:good-day",
+        name: "Britannia Good Day Butter",
+        brand: "Britannia",
+        displayName: "Good Day",
+        india: true,
+        per100g: { kcal: 505, protein: 6.5, carbs: 66.5, fat: 23.5 },
+        unit: "pieces",
+        gramsPerUnit: 7.5,
+        packGrams: 60,
+        packSizesG: [30, 60, 200],
+        allergens: ["wheat", "milk"],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "biscuits",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:oreo",
+        name: "Cadbury Oreo Vanilla Creme",
+        brand: "Cadbury",
+        displayName: "Oreo",
+        india: true,
+        per100g: { kcal: 486, protein: 4.9, carbs: 72.8, fat: 19.4 },
+        unit: "pieces",
+        gramsPerUnit: 9.5,
+        packGrams: 46,
+        packSizesG: [46, 120, 300],
+        allergens: ["wheat", "soya"],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "biscuits",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:bourbon",
+        name: "Britannia Bourbon",
+        brand: "Britannia",
+        displayName: "Bourbon",
+        india: true,
+        per100g: { kcal: 492, protein: 5.5, carbs: 71.0, fat: 20.5 },
+        unit: "pieces",
+        gramsPerUnit: 11,
+        packGrams: 60,
+        packSizesG: [60, 120, 150],
+        allergens: ["wheat", "milk", "soya"],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "biscuits",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:hide-and-seek",
+        name: "Parle Hide & Seek Chocolate Chip",
+        brand: "Parle",
+        displayName: "Hide & Seek",
+        india: true,
+        per100g: { kcal: 497, protein: 6.2, carbs: 69.5, fat: 21.5 },
+        unit: "pieces",
+        gramsPerUnit: 6.7,
+        packGrams: 100,
+        packSizesG: [33, 100, 200],
+        allergens: ["wheat", "milk", "soya"],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "biscuits",
+        barcode: null,
+        shapeRecipe: null
+      }
+    ]
+  },
+  {
+    category: "chips",
+    matchRe: /\b(chips?|crisps?|wafer|wafers|namkeen)\b/i,
+    typical: {
+      id: "typical:chips",
+      name: "Potato chips (typical)",
+      brand: "",
+      displayName: "Potato chips",
+      india: true,
+      per100g: { kcal: 536, protein: 6.5, carbs: 52, fat: 33 },
+      unit: "packet",
+      gramsPerUnit: 26,
+      packGrams: 26,
+      packSizesG: [13, 26, 52, 90],
+      allergens: [],
+      allergensKnown: false,
+      nutritionSource: "typical-value",
+      category: "chips",
+      barcode: null,
+      shapeRecipe: null
+    },
+    brands: [
+      {
+        id: "preset:lays-salted",
+        name: "Lay's Classic Salted",
+        brand: "Lay's",
+        displayName: "Lay's Classic",
+        india: true,
+        per100g: { kcal: 547, protein: 6.7, carbs: 51.0, fat: 35.1 },
+        unit: "packet",
+        gramsPerUnit: 26,
+        packGrams: 26,
+        packSizesG: [13, 26, 50],
+        allergens: [],
+        allergensKnown: false,
+        nutritionSource: "open-food-facts",
+        category: "chips",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:kurkure",
+        name: "Kurkure Masala Munch",
+        brand: "Kurkure",
+        displayName: "Kurkure",
+        india: true,
+        per100g: { kcal: 551, protein: 6.3, carbs: 56.4, fat: 33.4 },
+        unit: "packet",
+        gramsPerUnit: 30,
+        packGrams: 30,
+        packSizesG: [18, 30, 75],
+        allergens: [],
+        allergensKnown: false,
+        nutritionSource: "open-food-facts",
+        category: "chips",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:bingo",
+        name: "Bingo Mad Angles",
+        brand: "Bingo",
+        displayName: "Bingo Mad Angles",
+        india: true,
+        per100g: { kcal: 530, protein: 6.0, carbs: 61.0, fat: 29.0 },
+        unit: "packet",
+        gramsPerUnit: 33,
+        packGrams: 33,
+        packSizesG: [18, 33, 66],
+        allergens: [],
+        allergensKnown: false,
+        nutritionSource: "open-food-facts",
+        category: "chips",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:bhujia",
+        name: "Haldiram's Aloo Bhujia",
+        brand: "Haldiram's",
+        displayName: "Aloo Bhujia",
+        india: true,
+        per100g: { kcal: 610, protein: 11.0, carbs: 43.0, fat: 44.0 },
+        unit: "packet",
+        gramsPerUnit: 40,
+        packGrams: 40,
+        packSizesG: [20, 40, 200],
+        allergens: [],
+        allergensKnown: false,
+        nutritionSource: "open-food-facts",
+        category: "chips",
+        barcode: null,
+        shapeRecipe: null
+      }
+    ]
+  },
+  {
+    category: "noodles",
+    matchRe: /\b(instant noodles?|cup noodles?|ramen|noodles?)\b/i,
+    typical: {
+      id: "typical:noodles",
+      name: "Instant noodles (typical)",
+      brand: "",
+      displayName: "Instant noodles",
+      india: true,
+      per100g: { kcal: 425, protein: 8.5, carbs: 62.0, fat: 15.5 },
+      unit: "packet",
+      gramsPerUnit: MAGGI_PACKET_GRAMS,
+      packGrams: MAGGI_PACKET_GRAMS,
+      packSizesG: [35, 70, 140],
+      allergens: ["wheat"],
+      allergensKnown: false,
+      nutritionSource: "typical-value",
+      category: "noodles",
+      barcode: null,
+      shapeRecipe: null
+    },
+    brands: [
+      {
+        id: "preset:maggi",
+        name: "Maggi 2-Minute Masala Noodles",
+        brand: "Maggi",
+        displayName: "Maggi",
+        india: true,
+        per100g: { kcal: 427, protein: 8.0, carbs: 63.5, fat: 15.7 },
+        unit: "packet",
+        gramsPerUnit: MAGGI_PACKET_GRAMS,
+        packGrams: MAGGI_PACKET_GRAMS,
+        packSizesG: [35, 70, 140],
+        allergens: ["wheat"],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "noodles",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:yippee",
+        name: "Sunfeast YiPPee! Magic Masala",
+        brand: "Sunfeast",
+        displayName: "YiPPee!",
+        india: true,
+        per100g: { kcal: 448, protein: 9.0, carbs: 63.0, fat: 17.8 },
+        unit: "packet",
+        gramsPerUnit: 67.5,
+        packGrams: 67.5,
+        packSizesG: [35, 67.5, 240],
+        allergens: ["wheat"],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "noodles",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:top-ramen",
+        name: "Top Ramen Curry",
+        brand: "Nissin",
+        displayName: "Top Ramen",
+        india: true,
+        per100g: { kcal: 432, protein: 8.5, carbs: 61.5, fat: 16.8 },
+        unit: "packet",
+        gramsPerUnit: 70,
+        packGrams: 70,
+        packSizesG: [70, 140],
+        allergens: ["wheat"],
+        allergensKnown: false,
+        nutritionSource: "open-food-facts",
+        category: "noodles",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:cup-noodles",
+        name: "Nissin Cup Noodles Masala",
+        brand: "Nissin",
+        displayName: "Cup Noodles",
+        india: true,
+        per100g: { kcal: 392, protein: 8.2, carbs: 58.0, fat: 14.0 },
+        unit: "cup",
+        gramsPerUnit: 70,
+        packGrams: 70,
+        packSizesG: [70],
+        allergens: ["wheat"],
+        allergensKnown: false,
+        nutritionSource: "open-food-facts",
+        category: "noodles",
+        barcode: null,
+        shapeRecipe: null
+      }
+    ]
+  },
+  {
+    category: "cold drink",
+    matchRe: /\b(cold\s*drink|soft\s*drink|soda|cola|pop|fizz)\b/i,
+    typical: {
+      id: "typical:cold-drink",
+      name: "Cold drink (typical)",
+      brand: "",
+      displayName: "Cold drink",
+      india: true,
+      per100g: { kcal: 42, protein: 0, carbs: 10.6, fat: 0 },
+      unit: "bottle",
+      gramsPerUnit: 250,
+      packGrams: 250,
+      packSizesG: [200, 250, 500, 750],
+      allergens: [],
+      allergensKnown: false,
+      nutritionSource: "typical-value",
+      category: "cold drink",
+      barcode: null,
+      shapeRecipe: null
+    },
+    brands: [
+      {
+        id: "preset:coke",
+        name: "Coca-Cola",
+        brand: "Coca-Cola",
+        displayName: "Coca-Cola",
+        india: true,
+        per100g: { kcal: 44, protein: 0, carbs: 10.9, fat: 0 },
+        unit: "bottle",
+        gramsPerUnit: 250,
+        packGrams: 250,
+        packSizesG: [250, 300, 750],
+        allergens: [],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "cold drink",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:coke-zero",
+        name: "Coca-Cola Zero Sugar",
+        brand: "Coca-Cola",
+        displayName: "Coke Zero",
+        india: true,
+        per100g: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+        unit: "can",
+        gramsPerUnit: 300,
+        packGrams: 300,
+        packSizesG: [300, 750],
+        allergens: [],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "cold drink",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:thums-up",
+        name: "Thums Up",
+        brand: "Thums Up",
+        displayName: "Thums Up",
+        india: true,
+        per100g: { kcal: 40, protein: 0, carbs: 10.0, fat: 0 },
+        unit: "bottle",
+        gramsPerUnit: 250,
+        packGrams: 250,
+        packSizesG: [250, 750],
+        allergens: [],
+        allergensKnown: false,
+        nutritionSource: "open-food-facts",
+        category: "cold drink",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:sprite",
+        name: "Sprite",
+        brand: "Sprite",
+        displayName: "Sprite",
+        india: true,
+        per100g: { kcal: 40, protein: 0, carbs: 10.0, fat: 0 },
+        unit: "bottle",
+        gramsPerUnit: 250,
+        packGrams: 250,
+        packSizesG: [250, 750],
+        allergens: [],
+        allergensKnown: false,
+        nutritionSource: "open-food-facts",
+        category: "cold drink",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:maaza",
+        name: "Maaza Mango Drink",
+        brand: "Maaza",
+        displayName: "Maaza",
+        india: true,
+        per100g: { kcal: 54, protein: 0, carbs: 13.5, fat: 0 },
+        unit: "bottle",
+        gramsPerUnit: 250,
+        packGrams: 250,
+        packSizesG: [150, 250, 600],
+        allergens: [],
+        allergensKnown: false,
+        nutritionSource: "open-food-facts",
+        category: "cold drink",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:frooti",
+        name: "Frooti Mango Drink",
+        brand: "Frooti",
+        displayName: "Frooti",
+        india: true,
+        per100g: { kcal: 56, protein: 0, carbs: 14.0, fat: 0 },
+        unit: "packet",
+        gramsPerUnit: 125,
+        packGrams: 125,
+        packSizesG: [125, 250, 600],
+        allergens: [],
+        allergensKnown: false,
+        nutritionSource: "open-food-facts",
+        category: "cold drink",
+        barcode: null,
+        shapeRecipe: null
+      }
+    ]
+  },
+  {
+    category: "chocolate",
+    matchRe: /\b(chocolate|chocolate\s*bar|choclate)\b/i,
+    typical: {
+      id: "typical:chocolate",
+      name: "Chocolate bar (typical)",
+      brand: "",
+      displayName: "Chocolate bar",
+      india: true,
+      per100g: { kcal: 530, protein: 7, carbs: 58, fat: 30 },
+      unit: "bar",
+      gramsPerUnit: 24,
+      packGrams: 24,
+      packSizesG: [13, 24, 52],
+      allergens: ["milk"],
+      allergensKnown: false,
+      nutritionSource: "typical-value",
+      category: "chocolate",
+      barcode: null,
+      shapeRecipe: null
+    },
+    brands: [
+      {
+        id: "preset:dairy-milk",
+        name: "Cadbury Dairy Milk",
+        brand: "Cadbury",
+        displayName: "Dairy Milk",
+        india: true,
+        per100g: { kcal: 532, protein: 7.7, carbs: 59.0, fat: 29.4 },
+        unit: "bar",
+        gramsPerUnit: 24,
+        packGrams: 24,
+        packSizesG: [13, 24, 52],
+        allergens: ["milk", "soya"],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "chocolate",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:kitkat",
+        name: "Nestle KitKat",
+        brand: "Nestle",
+        displayName: "KitKat",
+        india: true,
+        per100g: { kcal: 518, protein: 6.5, carbs: 63.0, fat: 26.5 },
+        unit: "bar",
+        gramsPerUnit: 28,
+        packGrams: 28,
+        packSizesG: [13, 28, 38.5],
+        allergens: ["milk", "wheat", "soya"],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "chocolate",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:5-star",
+        name: "Cadbury 5 Star",
+        brand: "Cadbury",
+        displayName: "5 Star",
+        india: true,
+        per100g: { kcal: 462, protein: 4.5, carbs: 71.0, fat: 18.0 },
+        unit: "bar",
+        gramsPerUnit: 22,
+        packGrams: 22,
+        packSizesG: [10, 22, 40],
+        allergens: ["milk", "soya"],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "chocolate",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:munch",
+        name: "Nestle Munch",
+        brand: "Nestle",
+        displayName: "Munch",
+        india: true,
+        per100g: { kcal: 525, protein: 5.5, carbs: 65.0, fat: 27.0 },
+        unit: "bar",
+        gramsPerUnit: 20,
+        packGrams: 20,
+        packSizesG: [10, 20, 42],
+        allergens: ["milk", "wheat", "soya"],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "chocolate",
+        barcode: null,
+        shapeRecipe: null
+      }
+    ]
+  },
+  {
+    category: "protein bar",
+    matchRe: /\b(protein\s*bars?|energy\s*bars?)\b/i,
+    typical: {
+      id: "typical:protein-bar",
+      name: "Protein bar (typical)",
+      brand: "",
+      displayName: "Protein bar",
+      india: true,
+      per100g: { kcal: 380, protein: 25, carbs: 42, fat: 12 },
+      unit: "bar",
+      gramsPerUnit: 50,
+      packGrams: 50,
+      packSizesG: [50, 60],
+      allergens: ["milk"],
+      allergensKnown: false,
+      nutritionSource: "typical-value",
+      category: "protein bar",
+      barcode: null,
+      shapeRecipe: null
+    },
+    brands: [
+      {
+        id: "preset:yoga-bar",
+        name: "Yoga Bar Protein Bar",
+        brand: "Yoga Bar",
+        displayName: "Yoga Bar",
+        india: true,
+        per100g: { kcal: 392, protein: 20, carbs: 44, fat: 15 },
+        unit: "bar",
+        gramsPerUnit: 50,
+        packGrams: 50,
+        packSizesG: [50, 60],
+        allergens: ["milk", "soya", "tree_nuts"],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "protein bar",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:max-protein",
+        name: "RiteBite Max Protein Bar",
+        brand: "RiteBite",
+        displayName: "Max Protein",
+        india: true,
+        per100g: { kcal: 375, protein: 20, carbs: 48, fat: 11 },
+        unit: "bar",
+        gramsPerUnit: 50,
+        packGrams: 50,
+        packSizesG: [50, 100],
+        allergens: ["milk", "soya"],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "protein bar",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:the-whole-truth",
+        name: "The Whole Truth Protein Bar",
+        brand: "The Whole Truth",
+        displayName: "The Whole Truth",
+        india: true,
+        per100g: { kcal: 425, protein: 26, carbs: 35, fat: 20 },
+        unit: "bar",
+        gramsPerUnit: 52,
+        packGrams: 52,
+        packSizesG: [52],
+        allergens: ["milk", "tree_nuts"],
+        allergensKnown: true,
+        nutritionSource: "open-food-facts",
+        category: "protein bar",
+        barcode: null,
+        shapeRecipe: null
+      }
+    ]
+  }
+];
+
+const KNOWN_BRAND_PATTERNS = [
+  /\bparle[\s-]*g\b/i,
+  /\bparle\b/i,
+  /\bmarie(?:\s+gold)?\b/i,
+  /\bgood\s*day\b/i,
+  /\boreo\b/i,
+  /\bbourbon\b/i,
+  /\bhide\s*(?:&|and)\s*seek\b/i,
+  /\bbritannia\b/i,
+  /\bsunfeast\b/i,
+  /\bdark\s*fantasy\b/i,
+  /\bkrackjack\b/i,
+  /\bmonaco\b/i,
+  /\b50[\s-]*50\b/i,
+  /\btiger\b/i,
+  /\bmaggi\b/i,
+  /\byippee\b/i,
+  /\btop\s*ramen\b/i,
+  /\bwai\s*wai\b/i,
+  /\bnissin\b/i,
+  /\bching'?s\b/i,
+  /\blay'?s\b/i,
+  /\bkurkure\b/i,
+  /\bbingo\b/i,
+  /\bhaldiram'?s?\b/i,
+  /\btoo\s*yumm\b/i,
+  /\bbalaji\b/i,
+  /\bcoca[\s-]*cola\b/i,
+  /\bcoke\b/i,
+  /\bpepsi\b/i,
+  /\bthums?\s*up\b/i,
+  /\bsprite\b/i,
+  /\bmaaza\b/i,
+  /\bfrooti\b/i,
+  /\bmountain\s*dew\b/i,
+  /\b7\s*up\b/i,
+  /\bSlice\b/i,
+  /\bdairy\s*milk\b/i,
+  /\bcadbury\b/i,
+  /\bkit[\s-]*kat\b/i,
+  /\b5\s*star\b/i,
+  /\bmunch\b/i,
+  /\bperk\b/i,
+  /\bsnickers\b/i,
+  /\byoga\s*bar\b/i,
+  /\britebite\b/i,
+  /\bmax\s*protein\b/i,
+  /\bwhole\s*truth\b/i,
+  /\bamul\b/i,
+  /\bepigamia\b/i,
+  /\bmother\s*dairy\b/i,
+  /\bpaper\s*boat\b/i,
+  /\bappy\s*fizz\b/i,
+  /\bsting\b/i,
+  /\bred\s*bull\b/i,
+  /\bmonster\b/i
+];
+
+function findCategoryPreset(foodName) {
+  const name = String(foodName || "").trim();
+  if (!name) return null;
+  for (const preset of CATEGORY_PRESETS) {
+    if (preset.matchRe.test(name)) return preset;
+  }
+  return null;
+}
+
+/**
+ * Return the normalized packaged category for a food name, or empty string.
+ * @param {string} foodName
+ * @returns {string}
+ */
+export function getCategoryForFood(foodName) {
+  return findCategoryPreset(foodName)?.category || "";
+}
+
+/**
+ * Check if a brand name is already explicitly specified in the food string
+ * (e.g. "3 Parle-G", "ek Maggi", "2 Good Day" -> true).
+ * @param {string} foodName
+ * @param {Array<object>} [rememberedProducts]
+ * @param {Array<object>} [candidates]
+ * @returns {boolean}
+ */
+export function isBrandAlreadySpecified(foodName, rememberedProducts = [], candidates = []) {
+  const raw = String(foodName || "").trim();
+  if (!raw) return false;
+
+  for (const re of KNOWN_BRAND_PATTERNS) {
+    if (re.test(raw)) return true;
+  }
+
+  const cleaned = cleanDishName(raw);
+  if (!cleaned) return false;
+
+  for (const list of [rememberedProducts, candidates]) {
+    if (!Array.isArray(list)) continue;
+    for (const prod of list) {
+      const brand = cleanDishName(prod?.brand || "");
+      const display = cleanDishName(prod?.displayName || "");
+      if (brand && brand.length >= 3 && new RegExp(`\\b${brand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(cleaned)) {
+        return true;
+      }
+      if (display && display.length >= 4 && cleaned === display) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Return true if `foodName` is a standard mess dish (and NOT a generic packaged food
+ * category like biscuits/chips/noodles/chocolate/cold drink).
+ * @param {string} foodName
+ * @returns {boolean}
+ */
+export function isMessDishName(foodName) {
+  const raw = String(foodName || "").trim();
+  if (!raw) return false;
+  if (findCategoryPreset(raw)) return false;
+  return Boolean(findDishSpec(raw));
+}
+
+/**
+ * Compute relative calorie spread `(max - min) / min` across products with valid per100g.kcal.
+ * When min is 0 and max > 0, returns Infinity (> 10%).
+ * @param {Array<object>} products
+ * @returns {number}
+ */
+export function getCalorieSpreadRatio(products = []) {
+  if (!Array.isArray(products)) return 0;
+  const values = [];
+  for (const p of products) {
+    const kcal = p?.per100g?.kcal;
+    if (typeof kcal === "number" && Number.isFinite(kcal) && kcal >= 0) {
+      values.push(kcal);
+    }
+  }
+  if (values.length < 2) return 0;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  if (max === min) return 0;
+  if (min <= 0) return Infinity;
+  return (max - min) / min;
+}
+
+/**
+ * Build a stable deduplication key for tracking whether a food has already been asked.
+ * @param {object | string} itemOrName
+ * @returns {string}
+ */
+export function getBrandAskKey(itemOrName) {
+  const raw =
+    typeof itemOrName === "string"
+      ? itemOrName
+      : itemOrName?.item || itemOrName?.dish || itemOrName?.name || "";
+  const category = getCategoryForFood(raw);
+  if (category) return `cat:${category}`;
+  return `food:${cleanDishName(raw)}`;
+}
+
+/**
+ * Decide whether to show the calm inline "Which ones?" prompt below an item.
+ * True ONLY when:
+ * - NOT a mess dish
+ * - brand NOT already specified ("3 Parle-G", "ek Maggi", "2 Good Day" -> false)
+ * - NOT already resolved or read from packet
+ * - NOT already asked for this food in the check session
+ * - calorie spread across candidate brands > ~10%
+ *
+ * @param {object} item
+ * @param {Array<object>} [rememberedProducts]
+ * @param {Array<object>} [candidates]
+ * @param {Set<string> | Array<string>} [askedFoods]
+ * @returns {boolean}
+ */
+export function shouldAskWhichBrand(item, rememberedProducts = [], candidates = [], askedFoods = null) {
+  if (!item || typeof item !== "object") return false;
+  if (item.brandResolved || item.nutritionSource === "from-packet") {
+    return false;
+  }
+  const explicitAsk = item.needsBrandChoice === true;
+  if (!explicitAsk && item.productId) {
+    return false;
+  }
+
+  const name = String(item.item || item.dish || item.name || "").trim();
+  if (!name) return false;
+
+  const askedSet = askedFoods instanceof Set ? askedFoods : new Set(Array.isArray(askedFoods) ? askedFoods : []);
+  const askKey = getBrandAskKey(item);
+  const cleanName = cleanDishName(name);
+  if (askedSet.has(askKey) || askedSet.has(cleanName)) {
+    return false;
+  }
+
+  if (isMessDishName(name)) return false;
+  if (!explicitAsk && item.brand && String(item.brand).trim()) return false;
+  if (isBrandAlreadySpecified(name, rememberedProducts, candidates)) return false;
+
+  const effective = getEffectiveCandidateList(name, rememberedProducts, candidates);
+  if (effective.length < 2) return false;
+
+  if (explicitAsk) return true;
+  return getCalorieSpreadRatio(effective) > BRAND_CALORIE_SPREAD_THRESHOLD;
+}
+
+function getEffectiveCandidateList(foodName, rememberedProducts = [], candidates = []) {
+  const category = getCategoryForFood(foodName);
+  const cleanName = cleanDishName(foodName);
+  const seen = new Set();
+  const out = [];
+
+  const pushProduct = (prod) => {
+    if (!prod || typeof prod !== "object") return;
+    const key = cleanDishName(prod.displayName || prod.name || prod.id || "");
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(prod);
+  };
+
+  // 1. User's own remembered products first (matching category or name tokens)
+  if (Array.isArray(rememberedProducts)) {
+    for (const prod of rememberedProducts) {
+      if (!prod || typeof prod !== "object") continue;
+      const prodCat = cleanDishName(prod.category || getCategoryForFood(prod.name || prod.displayName || ""));
+      const prodName = cleanDishName(`${prod.brand || ""} ${prod.displayName || ""} ${prod.name || ""}`);
+      if (
+        (category && prodCat && prodCat === cleanDishName(category)) ||
+        (cleanName && prodName.includes(cleanName)) ||
+        (prodCat && cleanName.includes(prodCat))
+      ) {
+        pushProduct(prod);
+      }
+    }
+  }
+
+  // 2. Passed candidates (local SQLite / OFF)
+  if (Array.isArray(candidates)) {
+    for (const prod of candidates) pushProduct(prod);
+  }
+
+  // 3. Commonest Indian brands for this food category
+  const preset = findCategoryPreset(foodName);
+  if (preset) {
+    for (const prod of preset.brands) pushProduct(prod);
+  }
+
+  return out;
+}
+
+/**
+ * Return up to 6 brand choices (user's own remembered first, then candidates/commonest Indian brands)
+ * plus the 3 standard actions ("Type a brand", "Photograph the packet", "Not sure").
+ * @param {string} foodName
+ * @param {Array<object>} [rememberedProducts]
+ * @param {Array<object>} [candidates]
+ * @returns {{
+ *   choices: Array<object>,
+ *   actions: string[],
+ *   typicalProduct: object | null
+ * }}
+ */
+export function getBrandChoicesForFood(foodName, rememberedProducts = [], candidates = []) {
+  const choices = getEffectiveCandidateList(foodName, rememberedProducts, candidates).slice(0, 6);
+  const typicalProduct = buildTypicalProductForFood(foodName);
+  return {
+    choices,
+    actions: [
+      BRAND_ACTION_LABELS.typeBrand,
+      BRAND_ACTION_LABELS.photoPacket,
+      BRAND_ACTION_LABELS.notSure
+    ],
+    typicalProduct
+  };
+}
+
+/**
+ * Build a typical-value fallback product for when the user taps "Not sure".
+ * @param {string} foodName
+ * @returns {object | null}
+ */
+export function buildTypicalProductForFood(foodName) {
+  const preset = findCategoryPreset(foodName);
+  if (preset?.typical) {
+    return { ...preset.typical, per100g: { ...preset.typical.per100g } };
+  }
+  return null;
+}
+
+/**
+ * Format multiple pack sizes (e.g. small / ₹5, regular / ₹10, family) when packSizesG.length > 1.
+ * @param {object | null} product
+ * @returns {Array<{ grams: number, label: string }>}
+ */
+export function getPackSizeChoices(product) {
+  const rawSizes = Array.isArray(product?.packSizesG) ? product.packSizesG : [];
+  const distinct = Array.from(
+    new Set(
+      rawSizes
+        .map((g) => Math.round(Number(g) * 10) / 10)
+        .filter((g) => Number.isFinite(g) && g > 0)
+    )
+  ).sort((a, b) => a - b);
+
+  if (distinct.length <= 1) return [];
+
+  const isLiquid =
+    product?.unit === "bottle" ||
+    product?.unit === "can" ||
+    product?.unit === "glass" ||
+    /\b(drink|cola|juice|milk|lassi)\b/i.test(product?.category || product?.name || "");
+  const unitSuffix = isLiquid ? "ml" : "g";
+
+  return distinct.map((grams, idx) => {
+    const sizeText = `${Number.isInteger(grams) ? grams : grams.toFixed(1)}\u00A0${unitSuffix}`;
+    let tier = "";
+    if (distinct.length === 2) {
+      tier = idx === 0 ? "Small" : "Regular";
+    } else if (distinct.length >= 3) {
+      if (idx === 0) tier = "Small";
+      else if (idx === distinct.length - 1) tier = "Family";
+      else tier = "Regular";
+    }
+    const label = tier ? `${tier} (${sizeText})` : sizeText;
+    return { grams, label };
+  });
+}
+
+/**
+ * Compute plain-code nutrition for applying a chosen product to a meal item.
+ * Never calls a model. Preserves id, box coordinates, and shapeRecipe.
+ * @param {object} item
+ * @param {object} product
+ * @param {{ packGrams?: number | null, unit?: string, quantity?: number }} [opts]
+ * @returns {object}
+ */
+export function applyProductToItem(item, product, { packGrams = null, unit = "", quantity = null } = {}) {
+  const base = item && typeof item === "object" ? item : {};
+  const prod = product && typeof product === "object" ? product : {};
+
+  const resolvedName = prod.displayName || prod.name || base.item || "Food item";
+  const resolvedUnit = normalizeNaturalUnit(unit || prod.unit || base.unit || "pieces");
+  const isPackUnit = resolvedUnit === "packet" || resolvedUnit === "small_packet" || resolvedUnit === "full_packet" || resolvedUnit === "bottle" || resolvedUnit === "can" || resolvedUnit === "bar";
+
+  const countFromItem =
+    typeof quantity === "number" && Number.isFinite(quantity) && quantity > 0
+      ? quantity
+      : typeof base.count === "number" && Number.isFinite(base.count) && base.count > 0
+        ? base.count
+        : 1;
+
+  let gramsPerUnit;
+  if (typeof packGrams === "number" && Number.isFinite(packGrams) && packGrams > 0) {
+    gramsPerUnit = packGrams;
+  } else {
+    gramsPerUnit = getGramsPerNaturalUnit(prod, resolvedUnit);
+  }
+
+  const nextCount = isPackUnit && !quantity ? Math.max(1, Math.round(base.count || 1)) : countFromItem;
+  const nextGrams = Math.round(
+    (typeof packGrams === "number" && packGrams > 0 && isPackUnit
+      ? packGrams * Math.max(1, Math.round(nextCount))
+      : nextCount * gramsPerUnit) * 10
+  ) / 10;
+
+  const per100g = prod.per100g ? { ...prod.per100g } : null;
+  const factor = nextGrams / 100;
+  const kcal = per100g && typeof per100g.kcal === "number" ? Math.round(per100g.kcal * factor) : base.kcal ?? null;
+  const protein = per100g && typeof per100g.protein === "number" ? Math.round(per100g.protein * factor * 10) / 10 : base.protein ?? null;
+  const carbs = per100g && typeof per100g.carbs === "number" ? Math.round(per100g.carbs * factor * 10) / 10 : base.carbs ?? null;
+  const fat = per100g && typeof per100g.fat === "number" ? Math.round(per100g.fat * factor * 10) / 10 : base.fat ?? null;
+
+  return {
+    ...base,
+    item: resolvedName,
+    brand: prod.brand || "",
+    productId: prod.id || null,
+    barcode: prod.barcode || base.barcode || null,
+    category: prod.category || base.category || "",
+    count: nextCount,
+    quantity: nextCount,
+    unit: resolvedUnit,
+    portionType: resolvedUnit === "katori" ? "katori" : resolvedUnit === "cup" ? "cup" : resolvedUnit === "glass" ? "glass" : "countable",
+    grams: nextGrams,
+    low: nextGrams,
+    high: nextGrams,
+    baseGrams: nextGrams,
+    baseLow: nextGrams,
+    baseHigh: nextGrams,
+    gramsPerPiece: gramsPerUnit,
+    packGrams: typeof packGrams === "number" && packGrams > 0 ? packGrams : prod.packGrams ?? null,
+    packSizesG: Array.isArray(prod.packSizesG) ? [...prod.packSizesG] : [],
+    per100g,
+    kcal,
+    protein,
+    carbs,
+    fat,
+    allergens: Array.isArray(prod.allergens) ? [...prod.allergens] : [],
+    allergensKnown: Boolean(prod.allergensKnown),
+    nutritionSource: prod.nutritionSource || base.nutritionSource || "open-food-facts",
+    confidence: "high",
+    brandResolved: true,
+    needsBrandChoice: false,
+    shapeRecipe: prod.shapeRecipe || base.shapeRecipe || null
+  };
+}
+
+/**
+ * Inspect a packaged/product item against the user's allergies.
+ * Explicitly labels "Allergens unknown" when !allergensKnown (never claims safe!).
+ * @param {object | null} productOrItem
+ * @param {Array<string>} [userAllergies]
+ * @returns {{
+ *   warn: boolean,
+ *   isUnknown: boolean,
+ *   matchedAllergens: string[],
+ *   badgeText: string | null,
+ *   message: string
+ * }}
+ */
+export function getProductAllergenInfo(productOrItem, userAllergies = []) {
+  const normalizedUser = normalizeAllergies(userAllergies);
+  if (!productOrItem || typeof productOrItem !== "object" || normalizedUser.length === 0) {
+    return {
+      warn: false,
+      isUnknown: false,
+      matchedAllergens: [],
+      badgeText: null,
+      message: ""
+    };
+  }
+
+  const name = productOrItem.displayName || productOrItem.name || productOrItem.item || "This food";
+  const allergensKnown = productOrItem.allergensKnown === true;
+
+  if (!allergensKnown) {
+    return {
+      warn: true,
+      isUnknown: true,
+      matchedAllergens: [],
+      badgeText: "Allergens unknown",
+      message: `Allergens unknown for ${name}. Check the packet before adding?`
+    };
+  }
+
+  const productAllergens = normalizeAllergies(productOrItem.allergens || []);
+  const userSet = new Set(normalizedUser);
+  const matchedAllergens = productAllergens.filter((id) => userSet.has(id));
+
+  if (matchedAllergens.length > 0) {
+    const labels = matchedAllergens.map((id) => getAllergenLabel(id).toLowerCase());
+    return {
+      warn: true,
+      isUnknown: false,
+      matchedAllergens,
+      badgeText: `Contains ${labels.join(", ")}`,
+      message: `${name} contains ${labels.join(", ")}. Add anyway?`
+    };
+  }
+
+  return {
+    warn: false,
+    isUnknown: false,
+    matchedAllergens: [],
+    badgeText: null,
+    message: ""
+  };
+}

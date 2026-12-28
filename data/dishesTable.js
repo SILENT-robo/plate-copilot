@@ -166,7 +166,7 @@ const RAW_ROWS = [
   ['Masala Maggi', 'maggi|instant noodles', 170, 4, 24, 6.5, 'wheat', 'katori', 150, 2],
   ['White Sauce Pasta', 'pasta|macaroni', 175, 5, 23, 7, 'milk|wheat', 'katori', 150, 2],
   ['Red Sauce Pasta', 'masala pasta', 145, 4.5, 23.5, 3.6, 'wheat', 'katori', 150, 2],
-  ['Veg Momos', 'steamed momos', 175, 5.5, 27, 5, 'wheat', 'pieces', 120, 2],
+  ['Veg Momos', 'steamed momos', 175, 5.5, 27, 5, 'wheat', 'pieces', 30, 6],
   ['French Fries', 'finger chips', 295, 3.5, 38, 14.5, '', 'katori', 100, 2],
   ['Dhokla', 'khaman dhokla', 155, 5.5, 24, 4, 'sesame|mustard', 'katori', 150, 2],
   ['Bhel Puri', 'bhelpuri|jhalmuri', 195, 4.5, 31, 6, 'peanut|wheat', 'katori', 150, 2],

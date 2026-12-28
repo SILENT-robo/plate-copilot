@@ -129,7 +129,7 @@ export function WeekScreen({
             </Button>
           </ButtonRow>
           {commandBar}
-          <Disclaimer />
+          {!commandBar && <Disclaimer />}
         </footer>
       </ScreenFrame>
     );
@@ -351,7 +351,7 @@ export function WeekScreen({
           </Button>
         </ButtonRow>
         {commandBar}
-        <Disclaimer />
+        {!commandBar && <Disclaimer />}
       </footer>
     </ScreenFrame>
   );

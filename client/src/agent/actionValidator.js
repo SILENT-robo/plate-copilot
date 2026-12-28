@@ -58,6 +58,19 @@ const VALID_SENSITIVE_PAGES = new Set([
 const VALID_UNITS = new Set([
   "pieces",
   "piece",
+  "packet",
+  "packets",
+  "pack",
+  "packs",
+  "small_packet",
+  "bottle",
+  "bottles",
+  "can",
+  "cans",
+  "scoop",
+  "scoops",
+  "bar",
+  "bars",
   "katori",
   "cup",
   "cups",
@@ -74,8 +87,47 @@ const VALID_UNITS = new Set([
   "serving",
   "servings",
   "plate",
-  "bowl"
+  "bowl",
+  "bowls"
 ]);
+
+const PRODUCT_META_KEYS = [
+  "nutritionSource",
+  "productId",
+  "brand",
+  "packGrams",
+  "packSizesG",
+  "allergens",
+  "allergensKnown",
+  "needsBrandChoice",
+  "brandCandidates",
+  "shapeRecipe",
+  "isPackaged"
+];
+
+function normalizeUnitAlias(rawUnit) {
+  if (!rawUnit) return null;
+  const u = cleanText(String(rawUnit), 24).toLowerCase();
+  if (u === "packets" || u === "pack" || u === "packs") return "packet";
+  if (u === "small pack" || u === "small packet") return "small_packet";
+  if (u === "bottles") return "bottle";
+  if (u === "cans") return "can";
+  if (u === "scoops") return "scoop";
+  if (u === "bars") return "bar";
+  if (u === "bowls") return "bowl";
+  if (u === "g") return "grams";
+  return u;
+}
+
+function copyProductMeta(src, target) {
+  if (!src || typeof src !== "object" || !target || typeof target !== "object") return target;
+  for (const key of PRODUCT_META_KEYS) {
+    if (src[key] !== undefined) {
+      target[key] = src[key];
+    }
+  }
+  return target;
+}
 const WEEKDAY_LIST = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const PLAN_STYLES = new Set([
   "light",
@@ -149,21 +201,24 @@ function validateLogItems(items) {
     if (!raw || typeof raw !== "object") return null;
     const name = cleanText(raw.item || raw.dish || raw.name || "", 80);
     if (!name) return null;
+    const unit = raw.unit !== undefined && raw.unit !== null ? normalizeUnitAlias(raw.unit) : null;
+    if (unit && !VALID_UNITS.has(unit)) return null;
+    const maxQty = unit === "grams" || unit === "ml" ? 2000 : 20;
     const quantity = raw.quantity ?? raw.count;
-    if (quantity !== undefined && !isFiniteInRange(Number(quantity), 0.25, 20)) return null;
+    if (quantity !== undefined && !isFiniteInRange(Number(quantity), 0.25, maxQty)) return null;
     const grams = raw.grams;
     if (grams !== undefined && grams !== null && !isFiniteInRange(Number(grams), 1, 2000)) return null;
-    const unit = raw.unit !== undefined && raw.unit !== null ? cleanText(String(raw.unit), 20).toLowerCase() : null;
-    if (unit && !VALID_UNITS.has(unit)) return null;
 
-    out.push({
+    const entry = {
       ...raw,
       item: name,
       dish: name,
       quantity: quantity !== undefined ? Number(quantity) : 1,
       unit: unit || undefined,
       grams: grams !== undefined && grams !== null ? Number(grams) : undefined
-    });
+    };
+    copyProductMeta(raw, entry);
+    out.push(entry);
   }
   return out;
 }
@@ -294,16 +349,18 @@ export function validateProposedAction(action, stateContext = {}) {
       const spec = lookupDishPortion(dish);
       normalizedArgs.dish = dish;
       normalizedArgs.item = dish;
+      const unit = args.unit ? normalizeUnitAlias(args.unit) : spec?.unit || "katori";
+      normalizedArgs.unit = VALID_UNITS.has(unit) ? unit : "katori";
+      const maxQty = normalizedArgs.unit === "grams" || normalizedArgs.unit === "ml" ? 2000 : 20;
       const qty = args.quantity ?? args.count;
-      normalizedArgs.quantity = qty !== undefined && isFiniteInRange(Number(qty), 0.25, 20) ? Number(qty) : 1;
+      normalizedArgs.quantity = qty !== undefined && isFiniteInRange(Number(qty), 0.25, maxQty) ? Number(qty) : 1;
       if (args.count !== undefined && isFiniteInRange(Number(args.count), 1, 50)) {
         normalizedArgs.count = Math.round(Number(args.count));
       }
-      const unit = args.unit ? cleanText(String(args.unit), 20).toLowerCase() : spec?.unit || "katori";
-      normalizedArgs.unit = VALID_UNITS.has(unit) ? unit : "katori";
       if (args.grams !== undefined && isFiniteInRange(Number(args.grams), 1, 2000)) {
         normalizedArgs.grams = Math.round(Number(args.grams));
       }
+      copyProductMeta(args, normalizedArgs);
       break;
     }
 
@@ -357,7 +414,22 @@ export function validateProposedAction(action, stateContext = {}) {
       if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       const rawValidatedItems = validateLogItems(args.items || action.nutrition?.items || action.items);
       if (!rawValidatedItems) return { ok: false, reason: "No food items were found to log." };
-      const items = normalizeUnquantifiedMealItems(rawValidatedItems, transcript);
+      const PACKAGED_UNITS_SET = new Set(["packet", "small_packet", "bottle", "can", "scoop", "bar", "grams", "ml"]);
+      const isPackagedEntry = (it) =>
+        Boolean(
+          it &&
+            (it.isPackaged === true ||
+              it.brand ||
+              it.productId ||
+              (it.nutritionSource && it.nutritionSource !== "typical-value") ||
+              (it.unit && PACKAGED_UNITS_SET.has(it.unit)) ||
+              it.needsBrandChoice === true)
+        );
+      const items = rawValidatedItems.map((entry) => {
+        if (isPackagedEntry(entry)) return entry;
+        const [normalized] = normalizeUnquantifiedMealItems([entry], transcript);
+        return normalized || entry;
+      });
       let resolvedSlot = slotRes.value;
       if (!resolvedSlot && transcript) {
         resolvedSlot = inferContextualMealType(transcript, stateContext?.now || new Date());
@@ -436,11 +508,13 @@ export function validateProposedAction(action, stateContext = {}) {
       const rawQty = args.quantity ?? args.count;
       let qty = rawQty !== undefined ? Number(rawQty) : undefined;
       let grams = args.grams !== undefined ? Number(args.grams) : undefined;
+      const unitAlias = args.unit ? normalizeUnitAlias(args.unit) : null;
       if (hasHalfServingForItem(dish, transcript)) {
         qty = 0.5;
         grams = undefined;
       }
-      if (qty !== undefined && !isFiniteInRange(qty, 0, 50)) {
+      const maxEditQty = unitAlias === "grams" || unitAlias === "ml" ? 2000 : 50;
+      if (qty !== undefined && !isFiniteInRange(qty, 0, maxEditQty)) {
         return { ok: false, reason: "Choose an amount between 1 and 50." };
       }
       if (grams !== undefined && !isFiniteInRange(grams, 0, 2000)) {
@@ -454,8 +528,9 @@ export function validateProposedAction(action, stateContext = {}) {
       normalizedArgs.mealType = mealType;
       if (qty !== undefined) normalizedArgs.quantity = qty;
       if (grams !== undefined) normalizedArgs.grams = grams;
-      if (args.unit) normalizedArgs.unit = cleanText(String(args.unit), 20).toLowerCase();
+      if (unitAlias) normalizedArgs.unit = unitAlias;
       if (args.replaceMeal === true) normalizedArgs.replaceMeal = true;
+      copyProductMeta(args, normalizedArgs);
       normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "today";
       normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
       break;
@@ -975,12 +1050,17 @@ export function validateProposedAction(action, stateContext = {}) {
       const dish = cleanText(args.dish || args.name || args.query || "", 80);
       if (!dish) return { ok: false, reason: "Say which dish to check." };
       normalizedArgs.dish = dish;
+      const unitAlias = args.unit ? normalizeUnitAlias(args.unit) : null;
+      const maxQty = unitAlias === "grams" || unitAlias === "ml" ? 2000 : 20;
       normalizedArgs.quantity =
-        args.quantity !== undefined && isFiniteInRange(Number(args.quantity), 0.25, 20)
+        args.quantity !== undefined && isFiniteInRange(Number(args.quantity), 0.25, maxQty)
           ? Number(args.quantity)
           : 1;
-      if (args.unit && VALID_UNITS.has(String(args.unit).toLowerCase())) {
-        normalizedArgs.unit = String(args.unit).toLowerCase();
+      if (unitAlias && VALID_UNITS.has(unitAlias)) {
+        normalizedArgs.unit = unitAlias;
+      }
+      if (args.brand) {
+        normalizedArgs.brand = cleanText(String(args.brand), 60);
       }
       break;
     }

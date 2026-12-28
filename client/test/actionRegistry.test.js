@@ -45,7 +45,7 @@ test("data/actionRegistry.js has zero Node builtins and exports complete registr
   assert.equal(typeof getScreenActions, "function");
   assert.equal(typeof getActionSpec, "function");
   assert.ok(Array.isArray(READ_TOOL_NAMES));
-  assert.equal(READ_TOOL_NAMES.length, 9);
+  assert.equal(READ_TOOL_NAMES.length, 10);
   assert.equal(MAX_ACTIONS, 8);
 });
 
@@ -112,7 +112,8 @@ test("every read tool has a real phone-local executor in readTools.js", () => {
     "get_water",
     "get_canteen_items",
     "get_targets_left",
-    "get_dish_nutrition"
+    "get_dish_nutrition",
+    "get_saved_products"
   ];
   assert.deepEqual([...READ_TOOL_NAMES].sort(), expectedReadTools.sort());
 

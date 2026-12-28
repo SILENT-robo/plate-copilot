@@ -696,6 +696,13 @@ export const READ_TOOLS = Object.freeze({
     localOnly: true,
     executorKind: "read",
     summary: "Look up dish nutrition from data/dishesTable.js and data/dishMatch.js."
+  }),
+  get_saved_products: Object.freeze({
+    id: "get_saved_products",
+    label: "Saved packaged products",
+    localOnly: true,
+    executorKind: "read",
+    summary: "Read the person's remembered packaged foods (names, brands, units) saved on this phone."
   })
 });
 

@@ -1154,3 +1154,103 @@ test("tray CSS keeps oversized canvas pointer-transparent and preserves vertical
 
   assert.match(agentCss, /\.pc-agent-quote-bar\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*2;/s);
 });
+
+test("Round 6: mixed mess + outside + packaged meals render together with recipe geometry and beside-tray placement", async () => {
+  const { Box3 } = await import("three");
+  const { getBesideTrayPosition, resolveItemShapeRecipe } = await import("../src/tray/dishMapper.js");
+  const { formatTrayAriaLabel } = await import("../src/tray/trayAria.js");
+  const { buildTraySceneGroup, createResourcePool, countGroupTriangles } = await import("../src/tray/trayModel.js");
+
+  // 1. Unknown non-mess / packaged items NEVER fall back to brown curry
+  const nonMessSamples = [
+    { dish: "Mystery Biscuit" },
+    { dish: "Zingy Chips" },
+    { dish: "Alpha Cola", category: "beverages" },
+    { dish: "Random Pack", nutritionSource: "open-food-facts" },
+    { dish: "Unknown Snack", nutritionSource: "gemini-estimate" }
+  ];
+  for (const item of nonMessSamples) {
+    const recipe = resolveItemShapeRecipe(item, item.dish, mapDishToVisual(item.dish));
+    assert.ok(recipe, `${item.dish} should resolve a non-brown-curry ShapeRecipe`);
+    assert.notEqual(recipe.colors[0].toLowerCase(), "#7c5b43", `${item.dish} must not use brown curry color`);
+    const lay = buildTrayLayout([item]);
+    const all = [...lay.wells, ...lay.bigArea, ...(lay.glass ? [lay.glass] : []), ...lay.besideTray];
+    assert.equal(all.length, 1);
+    assert.equal(all[0].kind, "recipe_shape", `${item.dish} should render via recipeGeometry`);
+  }
+
+  // 2. Handmade packaged foods (Parle-G, Oreo, Cold drink, Whey shake) resolve without brown curry
+  const mixedItems = [
+    { dish: "Chapati", count: 3 },
+    { dish: "Paneer Butter Masala" },
+    { dish: "Curd" },
+    { dish: "Parle-G", count: 3 },
+    { dish: "Whey shake" },
+    { dish: "Cold drink" },
+    {
+      dish: "Custom Protein Cookie",
+      count: 2,
+      shapeRecipe: {
+        baseShape: "round_biscuit",
+        sizeCm: { width: 7, height: 1.2, depth: 7 },
+        colors: ["#9C6B3B", "#3B2418"],
+        surface: "crumbly",
+        toppings: [{ kind: "chocolate_chips", color: "#2D1A10", amount: "medium" }],
+        brandName: "MUST_STRIP",
+        url: "https://example.com"
+      }
+    }
+  ];
+
+  const layout = buildTrayLayout(mixedItems, "Parle-G");
+  assert.ok(layout.wells.some((w) => w.kind === "butter_paneer"), "mess curry preserved");
+  assert.ok(layout.wells.some((w) => w.kind === "curd" && w.wellIndex === 4), "curd preserved in well 4");
+  assert.ok(layout.bigArea.some((b) => b.kind === "chapati" && b.count === 3), "chapati preserved");
+  assert.ok(layout.bigArea.some((b) => b.dish === "Parle-G" && b.count === 3 && b.recipe?.baseShape === "square_biscuit"));
+  assert.ok(layout.bigArea.some((b) => b.dish === "Custom Protein Cookie" && b.count === 2 && b.recipe?.source === "gemini"));
+  assert.ok(layout.glass && layout.glass.dish === "Whey shake" && layout.glass.recipe?.baseShape === "liquid");
+  assert.equal(layout.besideTray.length, 1);
+  assert.equal(layout.besideTray[0].dish, "Cold drink");
+  assert.equal(layout.besideTray[0].recipe?.baseShape, "bottle");
+
+  // Extra injected fields must be stripped by validation
+  const customEntry = layout.bigArea.find((b) => b.dish === "Custom Protein Cookie");
+  assert.equal(customEntry.recipe.brandName, undefined);
+  assert.equal(customEntry.recipe.url, undefined);
+
+  // Beside-tray bottle does NOT clip tray (x > 3.41) or glass ([4.18, 0.42])
+  const [bx, bz] = getBesideTrayPosition(0, true);
+  assert.ok(bx - 0.52 > 3.41, `bottle clips tray edge: x=${bx}`);
+  const distToGlass = Math.hypot(bx - GLASS_POS[0], bz - GLASS_POS[1]);
+  assert.ok(distToGlass >= 1.15, `bottle too close to steel glass: dist=${distToGlass.toFixed(2)}`);
+
+  // Aria labels describe mixed meals naturally
+  const aria = buildTrayAriaLabel(mixedItems);
+  const slimAria = formatTrayAriaLabel(mixedItems);
+  assert.match(aria, /3 chapati/i);
+  assert.match(aria, /3 parle-g/i);
+  assert.match(aria, /cold drink/i);
+  assert.match(slimAria, /3 chapati/i);
+  assert.match(slimAria, /3 parle-g/i);
+
+  // Full 3D scene builds cleanly, grounds bottle on y = -0.5, stays under 60k triangles
+  const pool = createResourcePool();
+  const group = buildTraySceneGroup(layout, pool);
+  assert.equal(group.userData.hasSideItem, true);
+  const bottleObj = group.userData.foodEntries.find((e) => e.userData.dish === "Cold drink");
+  assert.ok(bottleObj, "cold drink bottle should be in foodEntries");
+  const bottleBox = new Box3().setFromObject(bottleObj);
+  assert.ok(Math.abs(bottleBox.min.y - -0.5) < 0.05, `bottle not grounded on floor y=-0.5: ${bottleBox.min.y}`);
+  const tris = countGroupTriangles(group);
+  assert.ok(tris > 0 && tris < 60000, `mixed meal exceeded 60k triangles: ${tris}`);
+
+  // Bottle-only meal (no steel glass) still marks hasSideItem = true and uses glass floor spot
+  const bottleOnly = buildTrayLayout([{ dish: "Cold drink" }]);
+  assert.equal(bottleOnly.glass, null);
+  assert.equal(bottleOnly.besideTray.length, 1);
+  assert.deepEqual(bottleOnly.besideTray[0].position, GLASS_POS);
+  const bottleOnlyGroup = buildTraySceneGroup(bottleOnly, pool);
+  assert.equal(bottleOnlyGroup.userData.hasSideItem, true);
+
+  pool.dispose();
+});

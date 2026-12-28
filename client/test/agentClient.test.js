@@ -1982,3 +1982,168 @@ test("Round 5: 88 table-driven requests covering EVERY bar tool, EN/Hinglish/Hin
     }
   }
 });
+
+test("Round 6: preserves packaged product metadata, natural units, routes ambiguous items to check, and implements get_saved_products", async () => {
+  const todayKey = "2026-12-28";
+  const sampleShape = {
+    baseShape: "square_biscuit",
+    sizeCm: { width: 5.5, height: 0.7, depth: 3.8 },
+    colors: ["#D6A25E"],
+    surface: "crumbly",
+    toppings: [{ kind: "holes", color: "#9C6D34", amount: "light" }],
+    placement: "tray_main",
+    source: "table"
+  };
+
+  // 1. Natural units + product metadata preserved by actionValidator
+  const checkedLog = validateProposedAction(
+    {
+      type: "log_meal",
+      tier: "do",
+      args: {
+        mealType: "snacks",
+        day: "today",
+        items: [
+          {
+            item: "Biscuits",
+            quantity: 3,
+            unit: "pieces",
+            grams: 18,
+            kcal: 81,
+            protein: 1.2,
+            carbs: 14,
+            fat: 2.3,
+            nutritionSource: "open-food-facts",
+            productId: "local:42",
+            brand: null,
+            packGrams: 50,
+            packSizesG: [25, 50, 100],
+            allergens: ["wheat", "milk"],
+            allergensKnown: true,
+            needsBrandChoice: true,
+            brandCandidates: [{ id: "local:1", name: "Parle-G", brand: "Parle" }],
+            shapeRecipe: sampleShape
+          },
+          {
+            item: "Maggi",
+            quantity: 1,
+            unit: "packet",
+            grams: 70,
+            brand: "Maggi",
+            nutritionSource: "open-food-facts",
+            allergensKnown: false,
+            needsBrandChoice: false
+          }
+        ]
+      }
+    },
+    { todayKey, transcript: "3 biscuits and a packet of Maggi" }
+  );
+
+  assert.equal(checkedLog.ok, true);
+  assert.equal(checkedLog.action.args.items[0].needsBrandChoice, true);
+  assert.equal(checkedLog.action.args.items[0].nutritionSource, "open-food-facts");
+  assert.equal(checkedLog.action.args.items[0].productId, "local:42");
+  assert.deepEqual(checkedLog.action.args.items[0].packSizesG, [25, 50, 100]);
+  assert.deepEqual(checkedLog.action.args.items[0].shapeRecipe, sampleShape);
+  assert.equal(checkedLog.action.args.items[1].unit, "packet");
+  assert.equal(checkedLog.action.args.items[1].grams, 70);
+  assert.equal(checkedLog.action.args.items[1].allergensKnown, false);
+
+  // Grams / ml quantities > 20 are accepted
+  const checkedGrams = validateProposedAction(
+    {
+      type: "log_meal",
+      tier: "do",
+      args: {
+        mealType: "snacks",
+        items: [{ item: "Cold drink", quantity: 250, unit: "ml", grams: 250 }]
+      }
+    },
+    { todayKey }
+  );
+  assert.equal(checkedGrams.ok, true);
+  assert.equal(checkedGrams.action.args.items[0].quantity, 250);
+
+  // 2. Ambiguous packaged food routes to CheckLogScreen ("check"), never blocking Log
+  let draftCheckCalled = false;
+  const outcome = await executeAgentActions(
+    [checkedLog.action],
+    {
+      open_draft_check: async (action, meta) => {
+        draftCheckCalled = true;
+        assert.equal(meta.ambiguousItems.length, 1);
+        return {
+          ok: true,
+          showCheckDraft: true,
+          items: action.args.items,
+          mealType: action.args.mealType
+        };
+      },
+      log_meal: async () => ({ ok: true, showLogged: true })
+    },
+    { stateContext: { todayKey } }
+  );
+  assert.equal(draftCheckCalled, true);
+  const screen = resolveAgentOutcomeScreen(outcome);
+  assert.equal(screen.action, "show");
+  assert.equal(screen.mode, "check");
+  assert.equal(screen.ambiguousItems.length, 1);
+  assert.equal(screen.draftItems[0].shapeRecipe.baseShape, "square_biscuit");
+
+  // 3. answerBuilder renders packaged dish_nutrition with trust label & unknown allergens
+  const ans = buildCodeAnswer(
+    {
+      type: "dish_nutrition",
+      args: { dish: "Oreo", quantity: 3, unit: "pieces" },
+      nutrition: {
+        item: "Oreo",
+        quantity: 3,
+        unit: "pieces",
+        grams: 33,
+        kcal: 162,
+        protein: 1.5,
+        carbs: 23.1,
+        fat: 6.9,
+        nutritionSource: "open-food-facts",
+        allergensKnown: false
+      }
+    },
+    { todayKey }
+  );
+  assert.equal(ans.trustLabel, "Open Food Facts");
+  assert.match(ans.heading, /162/);
+  assert.match(ans.copy, /Open Food Facts/);
+  assert.match(ans.copy, /Allergens unknown/i);
+
+  // 4. get_saved_products returns only non-PII remembered products
+  const savedRes = executeReadTool(
+    "get_saved_products",
+    { query: "biscuit" },
+    {
+      rememberedProducts: [
+        {
+          id: "local:42",
+          name: "Parle-G",
+          brand: "Parle",
+          category: "biscuits",
+          unit: "pieces",
+          gramsPerUnit: 5.5,
+          packSizesG: [25, 50, 100],
+          nutritionSource: "open-food-facts",
+          allergensKnown: true,
+          email: "student@example.com" // must never leak
+        },
+        {
+          id: "local:99",
+          name: "Maggi Noodles",
+          brand: "Nestle",
+          category: "noodles"
+        }
+      ]
+    }
+  );
+  assert.equal(savedRes.count, 1);
+  assert.equal(savedRes.products[0].name, "Parle-G");
+  assert.equal("email" in savedRes.products[0], false);
+});

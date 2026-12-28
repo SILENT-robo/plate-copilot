@@ -504,3 +504,28 @@ test("Round 5: HomeView wiring, diet/allergy/dislike filtering, canteen extras, 
   // Item 25: wrapping for long dish names at 320px
   assert.match(homeCssSrc, /overflow-wrap:\s*anywhere/);
 });
+
+test("Round 6: HomeView Ate outside link, recent-first 12 defaults, and flat picker styles", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const homeLogic = await import("../src/home/homeLogic.js");
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const homeViewSrc = fs.readFileSync(path.resolve(__dirname, "../src/home/HomeView.jsx"), "utf8");
+  const homeCssSrc = fs.readFileSync(path.resolve(__dirname, "../src/home/home.css"), "utf8");
+
+  assert.equal(homeLogic.ATE_OUTSIDE_CHOICES.length, 12);
+  const choices = homeLogic.getAteOutsideChoices(["Paneer roll", "Dosa"]);
+  assert.equal(choices[0], "Paneer roll");
+  assert.equal(choices[1], "Dosa");
+  assert.equal(choices.filter((c) => c === "Dosa").length, 1);
+
+  assert.match(homeViewSrc, /recentOutsideFoods = \[\]/);
+  assert.match(homeViewSrc, /onStartOutsideLog/);
+  assert.match(homeViewSrc, /Ate outside/);
+  assert.match(homeViewSrc, /getAteOutsideChoices/);
+
+  assert.match(homeCssSrc, /\.pc-home-outside-btn\s*\{/);
+  assert.doesNotMatch(homeCssSrc, /linear-gradient|radial-gradient/i);
+  assert.doesNotMatch(homeCssSrc, /box-shadow\s*:(?!\s*none)/i);
+});

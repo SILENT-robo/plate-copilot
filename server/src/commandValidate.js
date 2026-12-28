@@ -7,6 +7,7 @@
  */
 
 import { findDishSpec } from '../../data/dishesTable.js';
+import { findHandmadeShapeRecipe } from '../../data/foodShapeRecipes.js';
 import { calculateMealNutrition } from './calculate.js';
 import { getDefaultDishCatalog } from './dishes.js';
 import {
@@ -379,13 +380,147 @@ const EXPLICIT_AMOUNT_TOKEN_RE =
 
 const DEFAULT_UNIT_GRAMS = Object.freeze({
   pieces: 40,
+  packet: 70,
+  small_packet: 25,
+  bottle: 250,
+  can: 300,
+  scoop: 30,
   slice: 35,
-  katori: 150,
+  bar: 40,
   cup: 150,
   glass: 200,
+  bowl: 200,
+  katori: 150,
   tablespoon: 15,
+  handful: 30,
+  grams: 1,
+  ml: 1,
   serving: 150,
 });
+
+const PACKAGED_UNITS = new Set(['packet', 'small_packet', 'bottle', 'can', 'scoop', 'bar']);
+
+const GENERIC_PACKAGED_RE =
+  /\b(biscuits?|cookies?|cream\s+biscuits?|chips|potato\s+chips|wafers?|chocolates?|chocolate\s+bars?|namkeen|bhujia|mixture|cup\s+noodles|instant\s+noodles|cold\s+drinks?|soft\s+drinks?|sodas?|protein\s+bars?|whey(?:\s+shake|\s+protein)?|rusks?|cakes?|cake\s+slices?|ice\s+cream\s+(?:cup|cone)|chikki|energy\s+drinks?|packaged\s+milk|packet\s+milk|tetra\s+pack\s+milk)\b/i;
+
+const EXPLICIT_BRAND_RE =
+  /\b(parle[\s-]*g|parle|marie\s*gold|marie|good\s*day|oreo|bourbon|hide\s*(?:&|and)\s*seek|britannia|sunfeast|dark\s*fantasy|jim\s*jam|monaco|krackjack|50[\s-]*50|tiger\s*biscuit|maggi|yippee|top\s*ramen|knorr|nissin|lay'?s|kurkure|bingo|haldiram'?s?|bikano|balaji|uncle\s*chipps|pringles|doritos|dairy\s*milk|cadbury|kit\s*kat|snickers|5\s*star|five\s*star|perk|munch|milkybar|ferrero|amul|mother\s*dairy|coca[\s-]*cola|coke|pepsi|sprite|thum(?:s|bs)\s*up|fanta|mirinda|limca|maaza|frooti|tropicana|paper\s*boat|sting|red\s*bull|monster|muscleblaze|optimum\s*nutrition|myprotein|yogabar|ritebite|max\s*protein|whole\s*truth|nescafe|bru|bournvita|horlicks|complan|milo|tang)\b/i;
+
+const PACKAGED_ONLY_DISH_RE =
+  /\b(biscuits?|cookies?|chips|kurkure|maggi|noodles|cup\s+noodles|chocolate|dairy\s*milk|oreo|parle[\s-]*g|good\s*day|bourbon|bhujia|namkeen|rusk|cold\s+drink|coke|pepsi|sprite|protein\s+bar|whey|chikki)\b/i;
+
+/**
+ * Normalize unit aliases to canonical UNIT_ENUM tokens.
+ * @param {unknown} rawUnit
+ * @returns {string | null}
+ */
+export function normalizeNaturalUnit(rawUnit) {
+  if (typeof rawUnit !== 'string') return null;
+  const u = rawUnit.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!u) return null;
+  if (u === 'piece') return 'pieces';
+  if (u === 'pack' || u === 'packs' || u === 'packets' || u === 'pouch') return 'packet';
+  if (u === 'small pack' || u === 'small packet' || u === 'mini pack') return 'small_packet';
+  if (u === 'bottles') return 'bottle';
+  if (u === 'cans') return 'can';
+  if (u === 'scoops') return 'scoop';
+  if (u === 'slices') return 'slice';
+  if (u === 'bars') return 'bar';
+  if (u === 'cups') return 'cup';
+  if (u === 'glasses') return 'glass';
+  if (u === 'bowls' || u === 'plate') return 'bowl';
+  if (u === 'tbsp' || u === 'tablespoons') return 'tablespoon';
+  if (u === 'handfuls') return 'handful';
+  if (u === 'g' || u === 'gram') return 'grams';
+  return UNIT_SET.has(u) ? u : null;
+}
+
+/**
+ * Plain-code nutrition computation strictly from per100g and grams.
+ * NEVER trusts calorie/macro totals returned by a model.
+ * @param {{ kcal: number, protein: number, carbs: number, fat: number }} per100g
+ * @param {number} grams
+ */
+export function computeItemFromPer100g(per100g, grams) {
+  const safeGrams = Math.max(0, Math.round(Number(grams) || 0));
+  const factor = safeGrams / 100;
+  return {
+    grams: safeGrams,
+    kcal: Math.round(factor * (Number(per100g?.kcal) || 0)),
+    protein: Math.round(factor * (Number(per100g?.protein) || 0) * 10) / 10,
+    carbs: Math.round(factor * (Number(per100g?.carbs) || 0) * 10) / 10,
+    fat: Math.round(factor * (Number(per100g?.fat) || 0) * 10) / 10,
+  };
+}
+
+/**
+ * Returns true if the food is a generic packaged category without an explicit brand.
+ * @param {string} name
+ * @param {string | null} [brand]
+ */
+export function isGenericPackagedFood(name, brand = null) {
+  if (brand && String(brand).trim().length > 0) return false;
+  const text = String(name || '').trim();
+  if (!text) return false;
+  if (EXPLICIT_BRAND_RE.test(text)) return false;
+  return GENERIC_PACKAGED_RE.test(text);
+}
+
+/**
+ * Returns true if an explicit packaged brand is present in name or brand.
+ * @param {string} name
+ * @param {string | null} [brand]
+ */
+export function hasExplicitBrand(name, brand = null) {
+  if (brand && String(brand).trim().length > 0) return true;
+  return EXPLICIT_BRAND_RE.test(String(name || ''));
+}
+
+/**
+ * Decide whether a food item should be resolved through productResolver
+ * (packaged foods, branded items, natural packaged units, or items missing from mess catalog).
+ * Genuine mess dishes with no brand and no packaged unit stay on the fast mess table.
+ * @param {object} item
+ * @param {object} [dishCatalog]
+ */
+export function shouldResolveWithProducts(item, dishCatalog = null) {
+  if (!item || typeof item !== 'object') return false;
+  const name = String(item.item || item.dish || item.name || '').trim();
+  if (!name) return false;
+  const brand = typeof item.brand === 'string' && item.brand.trim() ? item.brand.trim() : null;
+  const unit = normalizeNaturalUnit(item.unit);
+
+  if (item.isPackaged === true) return true;
+  if (brand) return true;
+  if (unit && PACKAGED_UNITS.has(unit)) return true;
+  if (EXPLICIT_BRAND_RE.test(name)) return true;
+  if (GENERIC_PACKAGED_RE.test(name)) return true;
+  if (PACKAGED_ONLY_DISH_RE.test(name)) return true;
+
+  const catalogMatch = dishCatalog?.findExact?.(name);
+  const specMatch = findDishSpec(name);
+  if (catalogMatch || specMatch) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Attach a handmade 3D shape recipe when none is already set.
+ * @param {object} item
+ */
+export function attachHandmadeShapeRecipe(item) {
+  if (!item || typeof item !== 'object') return item;
+  if (item.shapeRecipe) return item;
+  const candidates = [item.brand, item.item || item.dish || item.name].filter(Boolean);
+  for (const c of candidates) {
+    const recipe = findHandmadeShapeRecipe(c);
+    if (recipe) {
+      return { ...item, shapeRecipe: recipe };
+    }
+  }
+  return item;
+}
 
 function hasExplicitMealInTranscript(transcript) {
   if (typeof transcript !== 'string' || !transcript.trim()) return false;
@@ -493,6 +628,33 @@ function hasHalfAmountForItem(itemName, transcript, dishCatalog) {
 }
 
 function normalizeDefaultSingleServing(entry, { transcript, dishCatalog }) {
+  const normalizedUnit = normalizeNaturalUnit(entry.unit);
+  if (normalizedUnit) {
+    entry.unit = normalizedUnit;
+  }
+
+  // Packaged units / brands must NOT be coerced into mess-table katori servings.
+  if (
+    entry.isPackaged === true ||
+    entry.brand ||
+    (normalizedUnit && (PACKAGED_UNITS.has(normalizedUnit) || normalizedUnit === 'grams' || normalizedUnit === 'ml')) ||
+    EXPLICIT_BRAND_RE.test(entry.item || '') ||
+    GENERIC_PACKAGED_RE.test(entry.item || '')
+  ) {
+    if (normalizedUnit === 'packet' && /\bmaggi\b/i.test(`${entry.item || ''} ${entry.brand || ''}`)) {
+      const qty = typeof entry.quantity === 'number' && entry.quantity > 0 ? entry.quantity : 1;
+      const maggiGrams = Math.round(70 * qty);
+      entry.grams = maggiGrams;
+      entry.low = maggiGrams;
+      entry.high = maggiGrams;
+      entry.quantity = qty;
+    } else if (entry.unit && entry.quantity === undefined) {
+      entry.quantity = entry.unit === 'pieces' || entry.unit === 'slice' ? entry.count : 1;
+    }
+    delete entry._explicitAmount;
+    return entry;
+  }
+
   const spec = dishCatalog?.findExact?.(entry.item) ?? findDishSpec(entry.item);
   const resolvedUnit = spec?.unit || entry.unit || 'katori';
   const isCountable = resolvedUnit === 'pieces' || resolvedUnit === 'slice';
@@ -670,10 +832,14 @@ function validateLogItems(rawItems) {
       confidence,
     };
 
-    const unit = cleanEnum(raw.unit, UNIT_SET);
+    const unit = normalizeNaturalUnit(raw.unit);
     if (unit) entry.unit = unit;
-    const quantity = cleanNumInRange(raw.quantity, 0.1, 20, 2);
+    const maxQty = unit === 'grams' || unit === 'ml' ? 2000 : 20;
+    const quantity = cleanNumInRange(raw.quantity, 0.1, maxQty, 2);
     if (quantity !== null) entry.quantity = quantity;
+    const brand = cleanStr(raw.brand, 60);
+    if (brand) entry.brand = brand;
+    if (typeof raw.isPackaged === 'boolean') entry.isPackaged = raw.isPackaged;
     if (typeof raw.explicitAmount === 'boolean') {
       entry._explicitAmount = raw.explicitAmount;
     }
@@ -726,8 +892,14 @@ export function validateReadToolCall(name, rawArgs, id = '') {
       const dish = cleanStr(argsIn.dish ?? argsIn.item);
       if (!dish) return null;
       args.dish = dish;
-      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, 20, 2));
-      assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET));
+      const unit = normalizeNaturalUnit(argsIn.unit);
+      const maxQty = unit === 'grams' || unit === 'ml' ? 2000 : 20;
+      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, maxQty, 2));
+      assignIfPresent(args, 'unit', unit);
+      break;
+    }
+    case 'get_saved_products': {
+      assignIfPresent(args, 'query', cleanStr(argsIn.query, 60));
       break;
     }
     default:
@@ -787,11 +959,18 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     case 'draft_add_item': {
       const item = cleanStr(argsIn.item);
       if (!item) return null;
-      const spec = dishCatalog?.findExact?.(item) ?? findDishSpec(item);
+      const unit = normalizeNaturalUnit(argsIn.unit);
+      const spec =
+        unit && PACKAGED_UNITS.has(unit)
+          ? null
+          : dishCatalog?.findExact?.(item) ?? findDishSpec(item);
+      const maxQty = unit === 'grams' || unit === 'ml' ? 2000 : 20;
       const args = { item };
+      assignIfPresent(args, 'brand', cleanStr(argsIn.brand, 60));
+      if (typeof argsIn.isPackaged === 'boolean') args.isPackaged = argsIn.isPackaged;
       assignIfPresent(args, 'count', cleanIntInRange(argsIn.count, 1, 50));
-      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, 20, 2));
-      assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET) ?? spec?.unit);
+      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, maxQty, 2));
+      assignIfPresent(args, 'unit', unit ?? spec?.unit);
       assignIfPresent(args, 'grams', cleanIntInRange(argsIn.grams, MIN_GRAMS, MAX_GRAMS));
       return { type: name, tier, args };
     }
@@ -837,6 +1016,8 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
         const out = { ...item };
         if (src?.unit) out.unit = src.unit;
         if (typeof src?.quantity === 'number') out.quantity = src.quantity;
+        if (src?.brand) out.brand = src.brand;
+        if (typeof src?.isPackaged === 'boolean') out.isPackaged = src.isPackaged;
         if (src?.quantity === 0.5 && typeof src.grams === 'number' && src.grams > 0 && out.grams !== src.grams) {
           const factor = src.grams / 100;
           out.grams = src.grams;
@@ -901,10 +1082,14 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     case 'edit_logged_item': {
       const item = cleanStr(argsIn.item);
       if (!item) return null;
+      const unit = normalizeNaturalUnit(argsIn.unit);
+      const maxQty = unit === 'grams' || unit === 'ml' ? 2000 : 20;
       const args = { item };
+      assignIfPresent(args, 'brand', cleanStr(argsIn.brand, 60));
+      if (typeof argsIn.isPackaged === 'boolean') args.isPackaged = argsIn.isPackaged;
       assignIfPresent(args, 'count', cleanIntInRange(argsIn.count, 1, 50));
-      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, 20, 2));
-      assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET));
+      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, maxQty, 2));
+      assignIfPresent(args, 'unit', unit);
       assignIfPresent(args, 'grams', cleanIntInRange(argsIn.grams, MIN_GRAMS, MAX_GRAMS));
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
       const mealType = transcript && !mealExplicitInText ? null : cleanEnum(argsIn.mealType, MEAL_TYPE_SET);
@@ -1235,9 +1420,12 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     case 'dish_nutrition': {
       const dish = cleanStr(argsIn.dish ?? argsIn.item);
       if (!dish) return null;
+      const unit = normalizeNaturalUnit(argsIn.unit);
+      const maxQty = unit === 'grams' || unit === 'ml' ? 2000 : 20;
       const args = { dish };
-      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, 20, 2));
-      assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET));
+      assignIfPresent(args, 'brand', cleanStr(argsIn.brand, 60));
+      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, maxQty, 2));
+      assignIfPresent(args, 'unit', unit);
       return { type: name, tier: 'answer', args };
     }
 
@@ -1346,7 +1534,7 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
 }
 
 const SUPPORTED_REQUEST_RE =
-  /(?:\b(?:roti|chapati|dal|rice|chawal|curd|dahi|idli|dosa|sambar|poha|egg|eggs|paneer|chicken|samosa|chai|tea|coffee|milk|banana|bread|paratha|biryani|rajma|chole|bhindi|water|paani|pani|glass|bottle|skip|skipped|mess\s+closed|closed|plan|swap|replace|menu|canteen|rupees?|favourite|favorite|usual|repeat|again|yesterday|tomorrow|today|aaj|kal|monday|tuesday|wednesday|thursday|friday|saturday|sunday|protein|calories?|kcal|carbs?|fat|left|week|compare|undo|goal|diet|veg|nonveg|activity|dislike|onion|garlic|draft|finish|discard|open|show|progress|report|breakfast|lunch|snacks?|dinner|meal|eat|ate|had|khaya|piya|log|add|remove|change|rename|move|delete|clear|gym\s+at)\b|रोटी|दाल|चावल|दही|इडली|सांभर|पानी|खाया|पिया|नाश्ते|नाश्ता|दोपहर|रात|कल|आज)/i;
+  /(?:\b(?:roti|chapati|dal|rice|chawal|curd|dahi|idli|dosa|sambar|poha|egg|eggs|paneer|chicken|samosa|chai|tea|coffee|milk|banana|bread|paratha|biryani|rajma|chole|bhindi|biscuits?|cookies?|parle[\s-]*g?|oreo|good\s*day|bourbon|marie|rusk|maggi|noodles|chips|lay'?s|kurkure|bhujia|namkeen|chocolate|dairy\s*milk|kit\s*kat|cold\s+drink|coke|pepsi|sprite|protein\s+bar|whey|scoop|packet|chikki|momos?|burger|pizza|vada\s+pav|roll|ice\s+cream|lassi|water|paani|pani|glass|bottle|can|skip|skipped|mess\s+closed|closed|plan|swap|replace|menu|canteen|rupees?|favourite|favorite|usual|repeat|again|yesterday|tomorrow|today|aaj|kal|monday|tuesday|wednesday|thursday|friday|saturday|sunday|protein|calories?|kcal|carbs?|fat|left|week|compare|undo|goal|diet|veg|nonveg|activity|dislike|onion|garlic|draft|finish|discard|open|show|progress|report|breakfast|lunch|snacks?|dinner|meal|eat|ate|had|khaya|piya|log|add|remove|change|rename|move|delete|clear|gym\s+at)\b|रोटी|दाल|चावल|दही|इडली|सांभर|पानी|खाया|पिया|नाश्ते|नाश्ता|दोपहर|रात|कल|आज|बिस्कुट|मैगी|चिप्स|चॉकलेट)/i;
 
 /**
  * Heuristic check used by escalation trigger #3:

@@ -34,6 +34,7 @@ import {
 } from "./dishMapper.js";
 import { DRY_FOOD_KINDS, buildDryFoodMesh } from "./foodModelsDry.js";
 import { WET_FOOD_KINDS, buildWetFoodMesh } from "./foodModelsWet.js";
+import { buildRecipeFoodMesh } from "./recipeGeometry.js";
 
 // Deterministic PRNG matching storyboard tray-model.js
 function makeRng(initialSeed = 7) {
@@ -286,6 +287,18 @@ function buildWellFoodEntry(entry, wellRadius, pool, rnd) {
   const sub = getSharedWellSubPosition(wellRadius, subSlot, subTotal);
 
   let mesh = null;
+  if (entry.recipe) {
+    mesh = buildRecipeFoodMesh(pool, entry.recipe, {
+      count: entry.count,
+      itemName: entry.dish,
+      slotInfo: {
+        area: "well",
+        radius: isShared ? sub.radius * 0.92 : wellRadius * 0.88,
+        yBase: isShared ? -0.34 : -0.44
+      }
+    });
+    return { mesh, dx: sub.dx, dz: sub.dz };
+  }
   if (DRY_FOOD_KINDS.has(entry.kind)) {
     const drySlot = {
       area: "well",
@@ -328,6 +341,15 @@ function buildBigAreaFoodEntry(entry, totalSlots, pool, rnd) {
   };
 
   let mesh = null;
+  if (entry.recipe) {
+    mesh = buildRecipeFoodMesh(pool, entry.recipe, {
+      count: entry.count,
+      itemName: entry.dish,
+      slotInfo
+    });
+    mesh.position.set(bounds.cx, 0, bounds.cz);
+    return mesh;
+  }
   if (DRY_FOOD_KINDS.has(entry.kind)) {
     mesh = buildDryFoodMesh(pool, entry.visual, entry.count, slotInfo, rnd);
   }
@@ -381,19 +403,46 @@ function buildSteelGlass(entry, pool, rnd) {
   cup.receiveShadow = true;
   g.add(cup);
 
-  const drinkObj = buildWetFoodMesh(
-    pool,
-    entry.visual,
-    entry.count,
-    { area: "glass", radius: 0.46, yBase: 1.12 },
-    rnd
-  );
+  const drinkObj = entry.recipe
+    ? buildRecipeFoodMesh(pool, entry.recipe, {
+        count: entry.count,
+        itemName: entry.dish,
+        slotInfo: { area: "glass", radius: 0.46, yBase: 1.12 }
+      })
+    : buildWetFoodMesh(
+        pool,
+        entry.visual,
+        entry.count,
+        { area: "glass", radius: 0.46, yBase: 1.12 },
+        rnd
+      );
   if (drinkObj) {
     g.add(drinkObj);
   }
 
   g.position.set(GLASS_POS[0], -0.5, GLASS_POS[1]);
   return g;
+}
+
+function buildBesideTrayItem(entry, pool) {
+  const pos = Array.isArray(entry.position) ? entry.position : [GLASS_POS[0], GLASS_POS[1]];
+  const obj = buildRecipeFoodMesh(pool, entry.recipe, {
+    count: entry.count,
+    itemName: entry.dish,
+    slotInfo: { area: "beside_tray", radius: 0.5, yBase: -0.5 }
+  });
+  obj.position.set(pos[0], 0, pos[1]);
+  obj.userData.isBesideTray = true;
+  return obj;
+}
+
+function addBesideRing(pool, pos) {
+  const ringGeo = pool.getGeo("besideRing", () => new RingGeometry(0.54, 0.7, 32));
+  const ring = new Mesh(ringGeo, getYellowRingMaterial(pool));
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(pos[0], -0.492, pos[1]);
+  ring.userData.isRing = true;
+  return ring;
 }
 
 /**
@@ -447,6 +496,21 @@ export function buildTraySceneGroup(layout, pool) {
     }
   }
 
+  // Bottles / cans standing neatly beside the tray on floor plane y = -0.5
+  const besideList = Array.isArray(layout.besideTray) ? layout.besideTray : [];
+  for (const b of besideList) {
+    const besideObj = buildBesideTrayItem(b, pool);
+    registerFood(
+      besideObj,
+      `beside:${b.besideIndex}:${b.recipe?.baseShape || b.kind}:${b.dish.toLowerCase()}`,
+      b.dish
+    );
+    if (b.suggested) {
+      g.add(addBesideRing(pool, b.position));
+    }
+  }
+
+  g.userData.hasSideItem = Boolean(layout.glass || besideList.length > 0);
   g.userData.foodEntries = foodEntries;
   return g;
 }
@@ -852,6 +916,13 @@ export function createTrayStage(canvas, width, height, { dpr = 2, boxWidth, boxH
   glassShadow.visible = false;
   scene.add(glassShadow);
 
+  const sceneHasSideItem = () => {
+    for (const child of scene.children) {
+      if (child?.userData?.hasSideItem) return true;
+    }
+    return false;
+  };
+
   const updateShadows = (rx = 0, ry = TRAY_DEFAULT_RY, hasGlass = currentHasGlass) => {
     const tr = computeTrayShadowTransforms({ rx, ry, hasGlass });
     trayShadow.position.set(tr.tray.x, tr.tray.y, tr.tray.z);
@@ -880,7 +951,7 @@ export function createTrayStage(canvas, width, height, { dpr = 2, boxWidth, boxH
   applyCameraParams(camera, initCam);
 
   const updateCameraForGlass = (hasGlass) => {
-    currentHasGlass = Boolean(hasGlass);
+    currentHasGlass = Boolean(hasGlass || sceneHasSideItem());
     const params = computeTrayCameraParams(currentBoxW, currentBoxH, {
       hasGlass: currentHasGlass,
       canvasWidth: currentCanvasW,

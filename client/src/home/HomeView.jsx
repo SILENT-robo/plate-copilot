@@ -33,6 +33,7 @@ import {
   formatDiffPortion,
   formatSkipBadgeText,
   formatWaterToast,
+  getAteOutsideChoices,
   getShortDishButtonLabel,
   rebalanceMealWithAddedDish,
   resolveCanteenExtrasForMeal,
@@ -137,10 +138,13 @@ export function HomeView({
   isCommandBusy = false,
   commandBusyLabel = "",
   commandError = "",
-  onDismissCommandError
+  onDismissCommandError,
+  recentOutsideFoods = [],
+  onStartOutsideLog
 }) {
   const [swapState, setSwapState] = useState(null);
   const [oldMenuDismissed, setOldMenuDismissed] = useState(false);
+  const [outsidePickerOpen, setOutsidePickerOpen] = useState(false);
   const [trayAnim, setTrayAnim] = useState("load");
   const [manualSlotView, setManualSlotView] = useState(false);
   const swipeRef = useRef(null);
@@ -539,6 +543,17 @@ export function HomeView({
 
   const dateLabel = formatDayKey(selectedDayKey || todayKey);
   const waterBannerText = waterToast ? formatWaterToast(waterToast) : "";
+  const outsideChoices = useMemo(
+    () => getAteOutsideChoices(recentOutsideFoods),
+    [recentOutsideFoods]
+  );
+
+  const handleSelectOutside = (choice) => {
+    setOutsidePickerOpen(false);
+    if (typeof onStartOutsideLog === "function") {
+      onStartOutsideLog(choice, activeMealType);
+    }
+  };
 
   const displaySentence = showSwap
     ? swapState.sentence
@@ -842,6 +857,32 @@ export function HomeView({
                   {planError}
                 </p>
               ) : null}
+              {!isPastDay && !isFutureDay ? (
+                <button
+                  type="button"
+                  className="pc-home-quiet-link"
+                  aria-expanded={outsidePickerOpen}
+                  onClick={() => setOutsidePickerOpen((prev) => !prev)}
+                >
+                  Ate outside
+                </button>
+              ) : null}
+              {outsidePickerOpen && !isPastDay && !isFutureDay ? (
+                <div className="pc-home-outside-picker" role="group" aria-label="Ate outside choices">
+                  <div className="pc-home-outside-grid">
+                    {outsideChoices.map((choice) => (
+                      <button
+                        key={`home-out-nomenu-${choice}`}
+                        type="button"
+                        className="pc-home-outside-btn"
+                        onClick={() => handleSelectOutside(choice)}
+                      >
+                        {choice}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : showWorkingOutPlan ? (
             <div className="pc-home-empty">
@@ -881,6 +922,32 @@ export function HomeView({
                       <span className="pc-home-dish-portion pc-home-dish-portion--muted">Add</span>
                     </button>
                   ))}
+                </div>
+              ) : null}
+              {!isPastDay && !isFutureDay ? (
+                <button
+                  type="button"
+                  className="pc-home-quiet-link"
+                  aria-expanded={outsidePickerOpen}
+                  onClick={() => setOutsidePickerOpen((prev) => !prev)}
+                >
+                  Ate outside
+                </button>
+              ) : null}
+              {outsidePickerOpen && !isPastDay && !isFutureDay ? (
+                <div className="pc-home-outside-picker" role="group" aria-label="Ate outside choices">
+                  <div className="pc-home-outside-grid">
+                    {outsideChoices.map((choice) => (
+                      <button
+                        key={`home-out-noplan-${choice}`}
+                        type="button"
+                        className="pc-home-outside-btn"
+                        onClick={() => handleSelectOutside(choice)}
+                      >
+                        {choice}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               ) : null}
             </div>

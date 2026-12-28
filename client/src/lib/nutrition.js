@@ -65,8 +65,12 @@ export function formatNumber(value) {
  */
 export function formatNutritionSource(nutritionSource) {
   switch (nutritionSource) {
+    case "from-packet":
+      return "From the packet";
     case "typical-value":
       return "Typical value";
+    case "open-food-facts":
+      return "Open Food Facts";
     case "user-entry":
       return "Added by you";
     case "gemini-estimate":
@@ -122,7 +126,21 @@ export function normalizeAnalyzedItem(rawItem, id) {
     confidence: rawItem.confidence || "medium",
     nutritionSource: rawItem.nutritionSource || "gemini-estimate",
     portionType,
-    gramsPerPiece
+    gramsPerPiece,
+    ...(rawItem.productId ? { productId: rawItem.productId } : {}),
+    ...(rawItem.brand ? { brand: rawItem.brand } : {}),
+    ...(rawItem.displayName ? { displayName: rawItem.displayName } : {}),
+    ...(rawItem.category ? { category: rawItem.category } : {}),
+    ...(rawItem.barcode ? { barcode: rawItem.barcode } : {}),
+    ...(typeof rawItem.packGrams === "number" && Number.isFinite(rawItem.packGrams) ? { packGrams: rawItem.packGrams } : {}),
+    ...(Array.isArray(rawItem.packSizesG) ? { packSizesG: [...rawItem.packSizesG] } : {}),
+    ...(Array.isArray(rawItem.allergens) ? { allergens: [...rawItem.allergens] } : {}),
+    ...(typeof rawItem.allergensKnown === "boolean" ? { allergensKnown: rawItem.allergensKnown } : {}),
+    ...(typeof rawItem.isPackaged === "boolean" ? { isPackaged: rawItem.isPackaged } : {}),
+    ...(typeof rawItem.needsBrandChoice === "boolean" ? { needsBrandChoice: rawItem.needsBrandChoice } : {}),
+    ...(typeof rawItem.brandResolved === "boolean" ? { brandResolved: rawItem.brandResolved } : {}),
+    ...(Array.isArray(rawItem.brandCandidates) ? { brandCandidates: rawItem.brandCandidates } : {}),
+    ...(rawItem.shapeRecipe && typeof rawItem.shapeRecipe === "object" ? { shapeRecipe: rawItem.shapeRecipe } : {})
   };
 }
 

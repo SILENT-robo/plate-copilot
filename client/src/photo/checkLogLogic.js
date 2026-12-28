@@ -28,6 +28,20 @@ import {
   getPortionStepGrams
 } from "../lib/portions.js";
 import { logMealFromText } from "../lib/textLogClient.js";
+import {
+  ATE_OUTSIDE_CHOICES,
+  BRAND_ACTION_LABELS,
+  MAGGI_PACKET_GRAMS,
+  applyProductToItem,
+  buildTypicalProductForFood,
+  formatTrustSourceLabel,
+  getAteOutsideChoices,
+  getBrandAskKey,
+  getBrandChoicesForFood,
+  getPackSizeChoices,
+  getProductAllergenInfo,
+  shouldAskWhichBrand
+} from "../lib/brandFollowUp.js";
 import { generateUuidV4 } from "../lib/uuid.js";
 import {
   formatPhotoPortion,
@@ -50,11 +64,23 @@ import {
 } from "./photoMeta.js";
 
 export {
+  ATE_OUTSIDE_CHOICES,
+  BRAND_ACTION_LABELS,
+  MAGGI_PACKET_GRAMS,
+  applyProductToItem,
   buildFavouriteSignature,
+  buildTypicalProductForFood,
+  formatTrustSourceLabel,
+  getAteOutsideChoices,
+  getBrandAskKey,
+  getBrandChoicesForFood,
   getMealMenuDishesForSlot,
+  getPackSizeChoices,
+  getProductAllergenInfo,
   isFavouriteDuplicate,
   isWrongFileError,
-  normalizeMenuDishes
+  normalizeMenuDishes,
+  shouldAskWhichBrand
 };
 
 export const NO_FOOD_MESSAGE = "No food found. Try again closer.";
@@ -90,23 +116,37 @@ export function formatMealHeaderLabel(mealType, targetDayKey = "", todayKey = ""
 }
 
 /**
- * Check whether adding `dishName` manually triggers an allergen warning (item 13).
- * @param {string} dishName
+ * Check whether adding `dishOrProduct` manually triggers an allergen warning (item 13 / Round 6 item 11).
+ * For packaged product objects with `!allergensKnown`, explicitly warns "Allergens unknown".
+ * @param {string | object} dishOrProduct
  * @param {Array<string>} [allergies]
- * @returns {{ warn: boolean, matchedLabels: string[], message: string }}
+ * @returns {{ warn: boolean, isUnknown?: boolean, matchedLabels: string[], message: string }}
  */
-export function getAllergenAddWarning(dishName, allergies = []) {
+export function getAllergenAddWarning(dishOrProduct, allergies = []) {
   const normalizedAllergies = normalizeAllergies(allergies);
-  if (!dishName || normalizedAllergies.length === 0) {
-    return { warn: false, matchedLabels: [], message: "" };
+  if (!dishOrProduct || normalizedAllergies.length === 0) {
+    return { warn: false, isUnknown: false, matchedLabels: [], message: "" };
   }
-  const info = getDishAllergenInfo(dishName, normalizedAllergies);
+  if (typeof dishOrProduct === "object") {
+    const prodInfo = getProductAllergenInfo(dishOrProduct, normalizedAllergies);
+    if (!prodInfo.warn) {
+      return { warn: false, isUnknown: false, matchedLabels: [], message: "" };
+    }
+    return {
+      warn: true,
+      isUnknown: prodInfo.isUnknown,
+      matchedLabels: prodInfo.matchedAllergens.map((id) => getAllergenLabel(id).toLowerCase()),
+      message: prodInfo.message
+    };
+  }
+  const info = getDishAllergenInfo(dishOrProduct, normalizedAllergies);
   if (info.matchedAllergens.length === 0) {
-    return { warn: false, matchedLabels: [], message: "" };
+    return { warn: false, isUnknown: false, matchedLabels: [], message: "" };
   }
   const labels = info.matchedAllergens.map((id) => getAllergenLabel(id).toLowerCase());
   return {
     warn: true,
+    isUnknown: false,
     matchedLabels: labels,
     message: `Contains ${labels.join(", ")}. Add anyway?`
   };
@@ -925,4 +965,71 @@ export async function resolveUnknownDishAddition({
       offlineFallback: true
     };
   }
+}
+
+/**
+ * Create a new meal item from a packaged ProductResult (Open Food Facts, packet photo,
+ * barcode lookup, remembered product, or preset) using plain-code calculation.
+ * @param {object} product
+ * @param {string} [id]
+ * @param {{ packGrams?: number | null, unit?: string, quantity?: number }} [opts]
+ * @returns {object}
+ */
+export function createItemFromProduct(product, id = generateUuidV4(), opts = {}) {
+  const base = {
+    id,
+    item: product?.displayName || product?.name || "Packaged food",
+    count: typeof opts.quantity === "number" && opts.quantity > 0 ? opts.quantity : 1,
+    confidence: "high",
+    nutritionSource: product?.nutritionSource || "open-food-facts"
+  };
+  return normalizePhotoItemForDisplay(applyProductToItem(base, product, opts));
+}
+
+/**
+ * Build a candidate item from a `/api/products/packet-photo` response (including
+ * printed nutrition table values when present) while preserving existing box/id/shapeRecipe.
+ * @param {object} packetResult
+ * @param {object | null} [existingItem]
+ * @returns {object | null}
+ */
+export function buildPacketProductFromResponse(packetResult, existingItem = null) {
+  if (!packetResult || typeof packetResult !== "object") return null;
+  if (packetResult.product && typeof packetResult.product === "object") {
+    return {
+      ...packetResult.product,
+      nutritionSource: packetResult.nutritionSource || packetResult.product.nutritionSource || "from-packet",
+      barcode: packetResult.barcode || packetResult.product.barcode || null
+    };
+  }
+  const table = packetResult.nutritionTable;
+  if (table && typeof table === "object") {
+    const basis = table.basis === "per_serving" ? "per_serving" : "per_100g";
+    const servingG = Number(table.servingGrams) > 0 ? Number(table.servingGrams) : 100;
+    const scale = basis === "per_serving" ? 100 / servingG : 1;
+    return {
+      id: packetResult.barcode ? `packet:${packetResult.barcode}` : `packet:${generateUuidV4()}`,
+      name: table.productName || existingItem?.item || "Packet food",
+      brand: table.brand || "",
+      displayName: table.productName || existingItem?.item || "Packet food",
+      india: true,
+      per100g: {
+        kcal: Math.round((Number(table.kcal) || 0) * scale),
+        protein: Math.round((Number(table.protein) || 0) * scale * 10) / 10,
+        carbs: Math.round((Number(table.carbs) || 0) * scale * 10) / 10,
+        fat: Math.round((Number(table.fat) || 0) * scale * 10) / 10
+      },
+      unit: basis === "per_serving" ? "packet" : existingItem?.unit || "pieces",
+      gramsPerUnit: basis === "per_serving" ? servingG : existingItem?.gramsPerPiece || 30,
+      packGrams: basis === "per_serving" ? servingG : null,
+      packSizesG: basis === "per_serving" ? [servingG] : [],
+      allergens: Array.isArray(table.allergens) ? table.allergens : [],
+      allergensKnown: Boolean(table.allergensKnown),
+      nutritionSource: "from-packet",
+      category: existingItem?.category || "",
+      barcode: packetResult.barcode || null,
+      shapeRecipe: existingItem?.shapeRecipe || null
+    };
+  }
+  return null;
 }

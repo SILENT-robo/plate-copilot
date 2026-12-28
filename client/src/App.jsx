@@ -35,6 +35,7 @@ import {
   calculateMealTotals,
   normalizeAnalyzedItem
 } from "./lib/nutrition.js";
+import { computeDishNutrition } from "./lib/portions.js";
 import { splitPlanMealAndExtras } from "./lib/planSplit.js";
 import {
   findMenuDayForDate,
@@ -750,6 +751,123 @@ export function App() {
   );
   const handleUpdateCanteen = useCallback((canteen) => persistState((prev) => ({ ...prev, canteen })), [persistState]);
 
+  const requestedShapeKeysRef = useRef(new Set());
+
+  const handleRememberProduct = useCallback(
+    (product) => {
+      if (!product || typeof product !== "object") return;
+      const p100 = product.per100g;
+      if (!p100 || !Number.isFinite(Number(p100.kcal)) || Number(p100.kcal) < 0) return;
+      const displayName = String(product.displayName || product.name || product.item || "").trim();
+      const name = String(product.name || displayName).trim();
+      if (!name && !displayName) return;
+      const id = String(product.id || product.productId || `mem:${displayName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`);
+      const entry = {
+        id,
+        name: name || displayName,
+        displayName: displayName || name,
+        brand: String(product.brand || "").trim(),
+        india: Boolean(product.india),
+        per100g: {
+          kcal: Number(p100.kcal),
+          protein: Number(p100.protein) || 0,
+          carbs: Number(p100.carbs) || 0,
+          fat: Number(p100.fat) || 0
+        },
+        unit: product.unit || "pieces",
+        gramsPerUnit: Number(product.gramsPerUnit) > 0 ? Number(product.gramsPerUnit) : 10,
+        packGrams: Number(product.packGrams) > 0 ? Number(product.packGrams) : null,
+        packSizesG: Array.isArray(product.packSizesG) ? product.packSizesG.filter((g) => Number.isFinite(g) && g > 0) : [],
+        allergens: Array.isArray(product.allergens) ? product.allergens : [],
+        allergensKnown: Boolean(product.allergensKnown),
+        nutritionSource: product.nutritionSource || "open-food-facts",
+        category: String(product.category || ""),
+        barcode: product.barcode || null,
+        shapeRecipe: product.shapeRecipe || null,
+        lastUsedAt: Date.now()
+      };
+      persistState((prev) => {
+        const cur = Array.isArray(prev.rememberedProducts) ? prev.rememberedProducts : [];
+        const rest = cur.filter((p) => p && p.id !== id && String(p.displayName || p.name || "").toLowerCase() !== entry.displayName.toLowerCase());
+        return { ...prev, rememberedProducts: [entry, ...rest].slice(0, 80) };
+      });
+    },
+    [persistState]
+  );
+
+  const handleRecordOutsideFood = useCallback(
+    (label) => {
+      const clean = String(label || "").trim().slice(0, 60);
+      if (!clean) return;
+      persistState((prev) => {
+        const cur = Array.isArray(prev.recentOutsideFoods) ? prev.recentOutsideFoods : [];
+        const rest = cur.filter((x) => String(x || "").toLowerCase() !== clean.toLowerCase());
+        return { ...prev, recentOutsideFoods: [clean, ...rest].slice(0, 20) };
+      });
+    },
+    [persistState]
+  );
+
+  const hydrateMissingShapeRecipes = useCallback(
+    async (items, { mealId = null } = {}) => {
+      if (!mealId || !Array.isArray(items) || items.length === 0) return;
+      const deviceId = stateRef.current.deviceId || "";
+      const candidates = items.filter((it) => {
+        if (!it || it.shapeRecipe) return false;
+        const name = String(it.item || it.displayName || it.name || "").trim();
+        if (!name) return false;
+        return (
+          Boolean(it.isPackaged) ||
+          Boolean(it.brand) ||
+          Boolean(it.productId) ||
+          it.nutritionSource === "open-food-facts" ||
+          it.nutritionSource === "from-packet" ||
+          it.nutritionSource === "gemini-estimate"
+        );
+      });
+      if (candidates.length === 0) return;
+      let findHandmadeShapeRecipe;
+      let requestFoodShapeRecipe;
+      try {
+        const [recipesMod, shapeClientMod] = await Promise.all([
+          importWithReload(() => import("../../data/foodShapeRecipes.js")),
+          importWithReload(() => import("./lib/shapeClient.js"))
+        ]);
+        findHandmadeShapeRecipe = recipesMod.findHandmadeShapeRecipe;
+        requestFoodShapeRecipe = shapeClientMod.requestFoodShapeRecipe;
+      } catch {
+        return;
+      }
+      for (const it of candidates) {
+        const name = String(it.item || it.displayName || it.name || "").trim();
+        if (findHandmadeShapeRecipe(name)) continue;
+        const key = `${mealId}:${it.id || name.toLowerCase()}`;
+        if (requestedShapeKeysRef.current.has(key)) continue;
+        requestedShapeKeysRef.current.add(key);
+        requestFoodShapeRecipe({ name, category: it.category || "", deviceId })
+          .then((recipe) => {
+            if (!recipe) return;
+            persistState((prev) => ({
+              ...prev,
+              meals: prev.meals.map((m) => {
+                if (!m || m.id !== mealId) return m;
+                return {
+                  ...m,
+                  items: (m.items || []).map((entry) =>
+                    entry && ((it.id && entry.id === it.id) || entry.item === it.item)
+                      ? { ...entry, shapeRecipe: entry.shapeRecipe || recipe }
+                      : entry
+                  )
+                };
+              })
+            }));
+          })
+          .catch(() => {});
+      }
+    },
+    [persistState]
+  );
+
   // Meals, water, favourites
   const appendMealWithNotice = useCallback(
     (newMeal, { offerUndo = false } = {}) => {
@@ -761,8 +879,25 @@ export function App() {
       persistState((prev) => ({ ...prev, meals: [mealRecord, ...prev.meals] }));
       setSelectedDayKey(targetDayKey);
       if (offerUndo) showUndoToast({ kind: "added", meal: mealRecord, message: loggedNotice });
+      if (Array.isArray(mealRecord.items)) {
+        for (const it of mealRecord.items) {
+          if (
+            it &&
+            it.per100g &&
+            (it.productId || it.brand || it.nutritionSource === "open-food-facts" || it.nutritionSource === "from-packet")
+          ) {
+            handleRememberProduct({
+              ...it,
+              id: it.productId || it.id,
+              name: it.item || it.name,
+              displayName: it.displayName || it.item || it.name
+            });
+          }
+        }
+        hydrateMissingShapeRecipes(mealRecord.items, { mealId: mealRecord.id });
+      }
     },
-    [persistState, showUndoToast]
+    [persistState, showUndoToast, handleRememberProduct, hydrateMissingShapeRecipes]
   );
 
   const handleUpdateMeal = useCallback(
@@ -1398,6 +1533,82 @@ export function App() {
       });
     },
     [activeMealType, todayKey, persistState, revokePhotoFlowUrl]
+  );
+
+  const handleStartOutsideLog = useCallback(
+    async (choiceLabel, mealTypeOverride) => {
+      const clean = String(choiceLabel || "").trim();
+      if (!clean) return;
+      handleRecordOutsideFood(clean);
+      const resolvedMealType = mealTypeOverride || activeMealType || getDefaultMealType(new Date());
+      const targetDayKey = selectedDayKey || todayKey;
+      const lower = clean.toLowerCase();
+      const parts = lower === "chai and biscuits" ? ["Chai", "Biscuits"] : [clean];
+      const remembered = stateRef.current.rememberedProducts || [];
+      let applyProductToItem = null;
+      let buildTypicalProductForFood = null;
+      let findHandmadeShapeRecipe = null;
+      try {
+        const [brandMod, recipesMod] = await Promise.all([
+          importWithReload(() => import("./lib/brandFollowUp.js")),
+          importWithReload(() => import("../../data/foodShapeRecipes.js"))
+        ]);
+        applyProductToItem = brandMod.applyProductToItem;
+        buildTypicalProductForFood = brandMod.buildTypicalProductForFood;
+        findHandmadeShapeRecipe = recipesMod.findHandmadeShapeRecipe;
+      } catch {
+        // Fallback to plain mess/dish table calculation if dynamic chunk fails offline
+      }
+      const normalizedItems = parts.map((part) => {
+        const memHit = remembered.find(
+          (p) => p && String(p.displayName || p.name || "").toLowerCase() === part.toLowerCase()
+        );
+        const prod = memHit || (buildTypicalProductForFood ? buildTypicalProductForFood(part) : null);
+        const recipe = (findHandmadeShapeRecipe ? findHandmadeShapeRecipe(part) : null) || prod?.shapeRecipe || null;
+        if (prod && prod.per100g && applyProductToItem) {
+          const applied = applyProductToItem(
+            {
+              id: generateUuidV4(),
+              item: part,
+              count: part.toLowerCase() === "biscuits" ? 3 : 1,
+              quantity: part.toLowerCase() === "biscuits" ? 3 : 1,
+              isPackaged: true,
+              shapeRecipe: recipe
+            },
+            { ...prod, shapeRecipe: recipe }
+          );
+          return normalizeAnalyzedItem(
+            { ...applied, isPackaged: true, needsBrandChoice: !memHit && part.toLowerCase() === "biscuits" },
+            applied.id
+          );
+        }
+        const computed = computeDishNutrition(part, 1);
+        return normalizeAnalyzedItem(
+          {
+            item: part,
+            quantity: computed.quantity || 1,
+            unit: computed.unit || "pieces",
+            count: Math.max(1, Math.round(computed.quantity || 1)),
+            grams: computed.grams || 100,
+            kcal: computed.kcal,
+            protein: computed.protein,
+            carbs: computed.carbs,
+            fat: computed.fat,
+            per100g: computed.per100g,
+            nutritionSource: computed.nutritionSource || "typical-value",
+            shapeRecipe: recipe
+          },
+          generateUuidV4()
+        );
+      });
+      handleOpenMealDraft({
+        mealType: resolvedMealType,
+        dayKey: targetDayKey,
+        source: "text",
+        items: normalizedItems
+      });
+    },
+    [activeMealType, selectedDayKey, todayKey, handleRecordOutsideFood, handleOpenMealDraft]
   );
 
   const handleFinishMealDraft = useCallback(
@@ -2091,6 +2302,18 @@ export function App() {
         dislikes={safePreferences.dislikes}
         diet={appState.profile?.diet || "nonveg"}
         favourites={safeFavourites}
+        rememberedProducts={appState.rememberedProducts || []}
+        recentOutsideFoods={appState.recentOutsideFoods || []}
+        onRememberProduct={handleRememberProduct}
+        onRecordOutsideFood={handleRecordOutsideFood}
+        onResolveProduct={async (params) => {
+          const { resolveProduct } = await importWithReload(() => import("./lib/productsClient.js"));
+          return resolveProduct({ ...params, deviceId: appState.deviceId });
+        }}
+        onPacketPhoto={async (params) => {
+          const { uploadPacketPhoto } = await importWithReload(() => import("./lib/productsClient.js"));
+          return uploadPacketPhoto({ ...params, deviceId: appState.deviceId });
+        }}
         noFoodFound={Boolean(photoFlow.noFoodFound)}
         isWrongFile={Boolean(photoFlow.isWrongFile)}
         photoUrl={photoFlow.photoUrl}
@@ -2390,6 +2613,8 @@ export function App() {
         handleRenameFavourite={handleRenameFavourite} handleRemoveFavourite={handleRemoveFavourite}
         handleUpdateCanteen={handleUpdateCanteen} handleAuthSuccess={handleAuthSuccess}
         handleSyncNow={handleSyncNow} handleLogout={handleLogout} handleDeleteAllData={handleDeleteAllData}
+        recentOutsideFoods={appState.recentOutsideFoods || []}
+        onStartOutsideLog={handleStartOutsideLog}
       />
     );
   }

@@ -27,9 +27,58 @@ export function SourcesScreen({ onBack, isSignedIn = false }) {
           </h2>
           <p className="pc-pages-meta" style={{ color: "var(--ink)" }}>
             Common hostel dishes come from a built-in table of typical cooked-and-served Indian
-            values, labelled <em>Typical value</em>. Dishes not in the table use a rough model
-            guess, labelled <em>Gemini estimate</em>.
+            values, labelled <em>Typical value</em>.
           </p>
+        </section>
+
+        <section className="pc-pages-section" aria-labelledby="sources-packaged-heading">
+          <h2 id="sources-packaged-heading" className="pc-pages-section-title">
+            Packaged foods
+          </h2>
+          <p className="pc-pages-meta" style={{ color: "var(--ink)" }}>
+            Packaged product data comes from{" "}
+            <a
+              href="https://world.openfoodfacts.org"
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ color: "inherit", textDecoration: "underline", textUnderlineOffset: "3px" }}
+            >
+              Open Food Facts
+            </a>
+            , made available under the{" "}
+            <a
+              href="https://opendatacommons.org/licenses/odbl/1-0/"
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ color: "inherit", textDecoration: "underline", textUnderlineOffset: "3px" }}
+            >
+              Open Database License (ODbL 1.0)
+            </a>
+            . Individual contents are under the{" "}
+            <a
+              href="https://opendatacommons.org/licenses/dbcl/1-0/"
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ color: "inherit", textDecoration: "underline", textUnderlineOffset: "3px" }}
+            >
+              Database Contents License (DbCL 1.0)
+            </a>
+            . No product pictures are included.
+          </p>
+          <ul className="pc-sources-list">
+            <li>
+              <em>From the packet</em>: numbers read from the packet photo or an exact barcode match.
+            </li>
+            <li>
+              <em>Typical value</em>: built-in table of common cooked-and-served hostel dishes.
+            </li>
+            <li>
+              <em>Open Food Facts</em>: packaged product database (local copy and fallback search).
+            </li>
+            <li>
+              <em>Gemini estimate</em>: rough estimate when a dish or product is not in the table or database.
+            </li>
+          </ul>
         </section>
 
         <section className="pc-pages-section" aria-labelledby="sources-portions-heading">
@@ -133,10 +182,6 @@ export function SourcesScreen({ onBack, isSignedIn = false }) {
               : "Without an account, these details stay on this phone and never go to Gemini."}
           </p>
         </section>
-
-        <p className="pc-pages-meta">
-          Estimates only. General meal planning, not medical advice.
-        </p>
       </div>
 
       <Disclaimer />

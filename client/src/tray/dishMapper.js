@@ -4,6 +4,12 @@
  */
 
 import { matchDish } from "../../../data/dishMatch.js";
+import {
+  derivePlacement,
+  findHandmadeShapeRecipe,
+  getFallbackShapeRecipe,
+  validateShapeRecipe
+} from "../../../data/foodShapeRecipes.js";
 
 export const WELLS = [
   [-2.35, -1.28, 0.62], // 0: top-left (main curry)
@@ -18,6 +24,23 @@ export const BIG = [1.02, 0.62, 3.75, 2.0];
 
 // Steel glass center beside the tray (on the right, resting on floor plane y = -0.5)
 export const GLASS_POS = [4.18, 0.42];
+
+// Default standing position for bottles/cans beside the tray when glass is present
+export const BESIDE_TRAY_POS = Object.freeze([4.22, -1.08]);
+
+/**
+ * Computes a clean, non-clipping floor position ([x, z] at y = -0.5) for a
+ * packaged bottle or can beside the steel tray and optional steel glass.
+ */
+export function getBesideTrayPosition(slotIndex = 0, hasGlass = false) {
+  if (!hasGlass && slotIndex === 0) {
+    return [GLASS_POS[0], GLASS_POS[1]];
+  }
+  if (hasGlass) {
+    return slotIndex === 0 ? [4.22, -1.08] : [4.22, 1.72];
+  }
+  return slotIndex === 1 ? [4.22, -1.08] : [4.22, 1.72];
+}
 
 export const MAX_BREAD_COUNT = 5;
 export const MAX_EGG_COUNT = 5;
@@ -872,8 +895,60 @@ export function mapDishToVisual(dishName) {
   return { ...UNKNOWN_CURRY_VISUAL };
 }
 
+const NON_MESS_NUTRITION_SOURCES = new Set([
+  "open-food-facts",
+  "from-packet",
+  "gemini-estimate",
+  "user-entry"
+]);
+
+const NON_MESS_KEYWORD_RE =
+  /\b(biscuit|biscuits|cookie|cookies|cracker|crackers|rusk|khari|wafer|wafers|chip|chips|crisp|crisps|namkeen|bhujia|sev|mixture|nachos|popcorn|kurkure|puffcorn|noodle|noodles|ramen|chocolate|choco|protein\s+bar|energy\s+bar|granola\s+bar|chikki|fudge|toffee|candy|gummy|cake|pastry|brownie|muffin|cupcake|donut|doughnut|pizza|cola|soda|soft\s+drink|cold\s+drink|energy\s+drink|bottled?|can|tin|packet|pouch|sachet|tetra|whey|protein\s+shake|milkshake|shake|smoothie|drink|beverage|juice|squash|sharbat|bakery|snack|snacks)\b/i;
+
 function getItemName(item) {
   return String(item?.dish || item?.item || item?.name || "").trim();
+}
+
+function shouldUseFallbackShapeRecipe(item, name) {
+  if (!item || typeof item !== "object") return false;
+  if (item.category && String(item.category).trim()) return true;
+  if (item.brand && String(item.brand).trim()) return true;
+  const ns = String(item.nutritionSource || "").trim().toLowerCase();
+  if (NON_MESS_NUTRITION_SOURCES.has(ns)) return true;
+  const src = String(item.source || "").trim().toLowerCase();
+  if (src === "packaged" || src === "outside" || src === "off" || src === "packet" || src === "gemini") {
+    return true;
+  }
+  return NON_MESS_KEYWORD_RE.test(name);
+}
+
+const PACKAGED_VARIANT_OVERRIDE_RE =
+  /\b(packet\s+milk|milk\s+packet|tetra\s+milk|tetra\s+pack|whey|protein\s+shake|mass\s+gainer|amul\s+kool|amul\s+taaza|amul\s+gold|mother\s+dairy\s+milk|nandini\s+milk|ice\s+cream\s+cup|ice\s+cream\s+cone)\b/i;
+
+/**
+ * Resolves a validated ShapeRecipe for an item when it has an explicit `shapeRecipe`,
+ * matches a handmade packaged/outside recipe, or is an unknown non-mess food.
+ * Returns null for recognized mess dishes (unless `item.shapeRecipe` is explicitly attached
+ * or the name explicitly specifies a packaged variant like "packet milk" or "whey shake").
+ */
+export function resolveItemShapeRecipe(item, name, messVisual) {
+  if (item?.shapeRecipe && typeof item.shapeRecipe === "object" && !Array.isArray(item.shapeRecipe)) {
+    return validateShapeRecipe(item.shapeRecipe, name, item.category || "");
+  }
+  const handmade = findHandmadeShapeRecipe(name);
+  if (messVisual && messVisual.kind !== "unknown_curry") {
+    if (handmade && PACKAGED_VARIANT_OVERRIDE_RE.test(name)) {
+      return handmade;
+    }
+    return null;
+  }
+  if (handmade) {
+    return handmade;
+  }
+  if (shouldUseFallbackShapeRecipe(item, name)) {
+    return getFallbackShapeRecipe(name, item?.category || "");
+  }
+  return null;
 }
 
 function getItemCount(item, visual) {
@@ -905,6 +980,15 @@ function getItemCount(item, visual) {
   return 1;
 }
 
+function getRecipeItemCount(item) {
+  const raw = item?.count ?? item?.quantity;
+  const num = Number(raw);
+  if (Number.isFinite(num) && num > 0) {
+    return Math.max(1, Math.round(num));
+  }
+  return 1;
+}
+
 function matchesSuggested(item, itemName, suggestedNorm) {
   if (item?.suggested) return true;
   if (!suggestedNorm) return false;
@@ -913,16 +997,38 @@ function matchesSuggested(item, itemName, suggestedNorm) {
   return nameNorm === suggestedNorm || nameNorm.includes(suggestedNorm) || suggestedNorm.includes(nameNorm);
 }
 
+function makeRecipeVisualStub(recipe) {
+  const placement = derivePlacement(recipe.baseShape);
+  const firstColorHex = recipe.colors?.[0] || "#DFC9A4";
+  const colorNum = parseInt(firstColorHex.replace(/^#/, ""), 16);
+  const accentHex = recipe.colors?.[1] || firstColorHex;
+  const accentNum = parseInt(accentHex.replace(/^#/, ""), 16);
+  return {
+    kind: "recipe_shape",
+    baseShape: recipe.baseShape,
+    color: Number.isFinite(colorNum) ? colorNum : 0xdfc9a4,
+    accentColor: Number.isFinite(accentNum) ? accentNum : 0xccb185,
+    isDrink: placement === "glass",
+    isBesideTray: placement === "beside_tray",
+    isBread: false,
+    isBigArea: placement === "tray_main",
+    isDrySide: placement === "tray_main",
+    isCurdLike: false,
+    isSmallCondiment: false,
+    isEgg: false,
+    isSweet: false,
+    isSalad: false,
+    slotPriority: placement === "tray_well" ? 34 : 50
+  };
+}
+
 /**
- * Assigns meal items to the 5 steel wells, big compartment, and side glass deterministically.
- * - Dry foods go in the BIG compartment (up to 3 clean non-overlapping slots for >6 foods)
- * - Wet foods go in the 5 round bowls (big curry first, curd/raita in well 4)
- * - Drinks stand in the steel glass beside the tray
- * - When >6 foods are present, extra items share wells sensibly:
- *   * Up to 3 condiments share a single well in neat sub-sections
- *   * Extra dry sides (papad, fryums, etc.) take a 3rd BIG slot (or share a well)
- *   * Extra curries/sabzis/sweets share wells 3, 2, 4 side-by-side without overlap or spill
- * - Only items beyond full shared capacity go into `overflow` gracefully
+ * Assigns meal items to the 5 steel wells, big compartment, side glass, and beside-tray floor slots.
+ * - Preserves all existing mess dish visuals (curries, dals, chapatis, peeled eggs, etc.)
+ * - Items with `shapeRecipe`, matching handmade recipes, or unknown non-mess foods render via `recipeGeometry.js`
+ * - Drinks (`isDrink` or `placement === "glass"`) fill the steel glass beside the tray
+ * - Bottles/cans (`placement === "beside_tray"`) stand neatly beside the tray on the floor plane
+ * - Mixed meals (mess + outside + packaged together) render cleanly together
  */
 export function buildTrayLayout(items = [], suggestedDish = "") {
   const safeItems = Array.isArray(items) ? items : [];
@@ -933,20 +1039,24 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
     const raw = safeItems[i];
     const name = getItemName(raw);
     if (!name) continue;
-    const visual = mapDishToVisual(name);
-    const count = getItemCount(raw, visual);
+    const messVisual = mapDishToVisual(name);
+    const recipe = resolveItemShapeRecipe(raw, name, messVisual);
+    const visual = recipe ? makeRecipeVisualStub(recipe) : messVisual;
+    const count = recipe ? getRecipeItemCount(raw) : getItemCount(raw, visual);
     const suggested = matchesSuggested(raw, name, suggestedNorm);
     normalized.push({
       originalIndex: i,
       dish: name,
       label: name,
       visual,
+      recipe,
       count,
       suggested
     });
   }
 
   const drinks = [];
+  const besideCandidates = [];
   const bigCandidates = [];
   const curdCandidates = [];
   const wellCandidates = [];
@@ -954,6 +1064,8 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
   for (const entry of normalized) {
     if (entry.visual.isDrink) {
       drinks.push(entry);
+    } else if (entry.visual.isBesideTray) {
+      besideCandidates.push(entry);
     } else if (entry.visual.isBigArea) {
       bigCandidates.push(entry);
     } else if (entry.visual.isCurdLike) {
@@ -976,6 +1088,7 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
       dish: d.dish,
       label: d.dish,
       visual: d.visual,
+      recipe: d.recipe || null,
       count: d.count,
       suggested: d.suggested
     };
@@ -984,7 +1097,30 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
     }
   }
 
-  // 2. Place BIG area (dry foods: breads, grains, snacks, papad/fryums)
+  // 1b. Place bottles/cans neatly beside the tray (up to 2 without clipping tray or glass)
+  const besideTray = [];
+  const maxBeside = 2;
+  for (let i = 0; i < besideCandidates.length; i += 1) {
+    const b = besideCandidates[i];
+    if (besideTray.length < maxBeside) {
+      const slotIdx = besideTray.length;
+      besideTray.push({
+        besideIndex: slotIdx,
+        position: getBesideTrayPosition(slotIdx, Boolean(glass)),
+        kind: b.visual.kind,
+        dish: b.dish,
+        label: b.dish,
+        visual: b.visual,
+        recipe: b.recipe,
+        count: b.count,
+        suggested: b.suggested
+      });
+    } else {
+      overflow.push({ dish: b.dish, count: b.count });
+    }
+  }
+
+  // 2. Place BIG area (dry foods: breads, grains, snacks, biscuits, papad/fryums)
   // Supports 1 ("full"), 2 ("left"+"right"), or 3 ("left"+"center"+"right") cleanly!
   const bigArea = [];
   const breads = bigCandidates.filter((c) => c.visual.isBread);
@@ -1035,6 +1171,7 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
       dish: c.dish,
       label: c.dish,
       visual: c.visual,
+      recipe: c.recipe || null,
       count: c.count,
       suggested: c.suggested,
       slot: slotNames[i],
@@ -1056,6 +1193,7 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
       dish: c.dish,
       label: c.dish,
       visual: c.visual,
+      recipe: c.recipe || null,
       count: c.count,
       suggested: c.suggested,
       isSmallCondiment: false
@@ -1066,7 +1204,7 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
     }
   }
 
-  // 4. Sort remaining well items: big/protein curry first, dals, sabzis, eggs, sweets, condiments
+  // 4. Sort remaining well items: big/protein curry first, dals, sabzis, eggs, recipe cups/bowls, sweets, condiments
   wellCandidates.sort((a, b) => {
     const pd = b.visual.slotPriority - a.visual.slotPriority;
     if (pd !== 0) return pd;
@@ -1086,6 +1224,7 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
         dish: eggItem.dish,
         label: eggItem.dish,
         visual: eggItem.visual,
+        recipe: eggItem.recipe || null,
         count: eggItem.count,
         suggested: eggItem.suggested,
         isSmallCondiment: false
@@ -1125,6 +1264,7 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
         dish: c.dish,
         label: c.dish,
         visual: c.visual,
+        recipe: c.recipe || null,
         count: c.count,
         suggested: c.suggested,
         isSmallCondiment: true
@@ -1148,6 +1288,7 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
       dish: item.dish,
       label: item.dish,
       visual: item.visual,
+      recipe: item.recipe || null,
       count: item.count,
       suggested: item.suggested,
       isSmallCondiment: Boolean(item.visual.isSmallCondiment)
@@ -1177,6 +1318,7 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
           dish: extra.dish,
           label: extra.dish,
           visual: extra.visual,
+          recipe: extra.recipe || null,
           count: extra.count,
           suggested: extra.suggested,
           isSmallCondiment: true
@@ -1206,6 +1348,7 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
         dish: extra.dish,
         label: extra.dish,
         visual: extra.visual,
+        recipe: extra.recipe || null,
         count: extra.count,
         suggested: extra.suggested,
         isSmallCondiment: Boolean(extra.visual.isSmallCondiment)
@@ -1222,10 +1365,51 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
     wells,
     bigArea,
     glass,
+    besideTray,
     overflow,
-    totalPlaced: wells.length + bigArea.length + (glass ? 1 : 0)
+    totalPlaced: wells.length + bigArea.length + (glass ? 1 : 0) + besideTray.length
   };
 }
+
+const COUNTABLE_RECIPE_SHAPES = new Set([
+  "round_biscuit",
+  "square_biscuit",
+  "cream_sandwich",
+  "bar",
+  "cube",
+  "ball",
+  "cone",
+  "cylinder",
+  "bottle",
+  "can",
+  "cup",
+  "packet",
+  "stick",
+  "roll",
+  "wedge",
+  "slice",
+  "disc",
+  "ring",
+  "lump"
+]);
+
+const COUNTABLE_EXTRA_UNITS = new Set([
+  "pieces",
+  "piece",
+  "slice",
+  "slices",
+  "packet",
+  "packets",
+  "small_packet",
+  "bottle",
+  "bottles",
+  "can",
+  "cans",
+  "bar",
+  "bars",
+  "cup",
+  "cups"
+]);
 
 /**
  * Generates an accessible aria-label describing the tray contents.
@@ -1238,25 +1422,24 @@ export function buildTrayAriaLabel(items = []) {
   for (const item of safeItems) {
     const name = getItemName(item);
     if (!name) continue;
-    const visual = mapDishToVisual(name);
+    const messVisual = mapDishToVisual(name);
+    const recipe = resolveItemShapeRecipe(item, name, messVisual);
     const lower = name.toLowerCase();
     const rawCount = item?.count ?? item?.quantity;
     const num = Number(rawCount);
     const unit = String(item?.unit || "").toLowerCase();
     const isCountable =
-      visual.isBread ||
-      BIG_AREA_COUNTED_KINDS.has(visual.kind) ||
-      COUNTABLE_WELL_KINDS.has(visual.kind) ||
-      unit === "pieces" ||
-      unit === "piece" ||
-      unit === "slice" ||
-      unit === "slices";
+      messVisual.isBread ||
+      BIG_AREA_COUNTED_KINDS.has(messVisual.kind) ||
+      COUNTABLE_WELL_KINDS.has(messVisual.kind) ||
+      (recipe && COUNTABLE_RECIPE_SHAPES.has(recipe.baseShape)) ||
+      COUNTABLE_EXTRA_UNITS.has(unit);
 
     if (isCountable && Number.isFinite(num) && num >= 1) {
       const capFive =
-        visual.isBread ||
-        visual.kind === "boiled_egg" ||
-        BIG_AREA_COUNTED_KINDS.has(visual.kind);
+        messVisual.isBread ||
+        messVisual.kind === "boiled_egg" ||
+        BIG_AREA_COUNTED_KINDS.has(messVisual.kind);
       const capped = capFive ? Math.min(MAX_COUNTED_PIECE_COUNT, Math.round(num)) : Math.round(num);
       parts.push(`${capped} ${lower}`);
     } else {

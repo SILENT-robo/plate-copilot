@@ -12,6 +12,8 @@ const MAX_PREF_ITEMS = 30;
 const MAX_PREF_ITEM_LENGTH = 50;
 const MAX_FAVOURITES = 20;
 const MAX_FAVOURITE_NAME_LENGTH = 80;
+const MAX_REMEMBERED_PRODUCTS = 80;
+const MAX_RECENT_OUTSIDE_FOODS = 20;
 
 const VALID_SEX = new Set(["female", "male", "prefer_not_to_say"]);
 const VALID_ACTIVITY = new Set(["sitting", "walking", "sport"]);
@@ -304,6 +306,72 @@ function sanitizeSkippedMealsByDate(skippedMealsByDate) {
   return clean;
 }
 
+function sanitizeRememberedProducts(products) {
+  if (!Array.isArray(products)) return [];
+  const seen = new Set();
+  const clean = [];
+  for (const raw of products) {
+    if (!isPlainObject(raw)) continue;
+    const cleaned = stripForbiddenFields(raw);
+    if (!isPlainObject(cleaned)) continue;
+    const name = typeof cleaned.name === "string" ? cleaned.name.trim().slice(0, 120) : "";
+    const displayName = typeof cleaned.displayName === "string" ? cleaned.displayName.trim().slice(0, 80) : name;
+    if (!name && !displayName) continue;
+    const id = typeof cleaned.id === "string" && cleaned.id.trim()
+      ? cleaned.id.trim().slice(0, 100)
+      : `mem:${(displayName || name).toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 60)}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const p100 = isPlainObject(cleaned.per100g) ? cleaned.per100g : null;
+    if (!p100 || !Number.isFinite(p100.kcal) || p100.kcal < 0 || p100.kcal > 950) continue;
+    clean.push({
+      id,
+      name: name || displayName,
+      displayName: displayName || name,
+      brand: typeof cleaned.brand === "string" ? cleaned.brand.trim().slice(0, 60) : "",
+      india: Boolean(cleaned.india),
+      per100g: {
+        kcal: Number(p100.kcal),
+        protein: Number.isFinite(p100.protein) ? Number(p100.protein) : 0,
+        carbs: Number.isFinite(p100.carbs) ? Number(p100.carbs) : 0,
+        fat: Number.isFinite(p100.fat) ? Number(p100.fat) : 0
+      },
+      unit: typeof cleaned.unit === "string" && cleaned.unit.trim() ? cleaned.unit.trim().slice(0, 24) : "pieces",
+      gramsPerUnit: Number.isFinite(cleaned.gramsPerUnit) && cleaned.gramsPerUnit > 0 ? Number(cleaned.gramsPerUnit) : 10,
+      packGrams: Number.isFinite(cleaned.packGrams) && cleaned.packGrams > 0 ? Number(cleaned.packGrams) : null,
+      packSizesG: Array.isArray(cleaned.packSizesG)
+        ? cleaned.packSizesG.filter((g) => Number.isFinite(g) && g > 0).slice(0, 8)
+        : [],
+      allergens: sanitizeStringList(cleaned.allergens),
+      allergensKnown: Boolean(cleaned.allergensKnown),
+      nutritionSource: typeof cleaned.nutritionSource === "string" ? cleaned.nutritionSource.slice(0, 32) : "open-food-facts",
+      category: typeof cleaned.category === "string" ? cleaned.category.trim().slice(0, 60) : "",
+      barcode: typeof cleaned.barcode === "string" && cleaned.barcode.trim() ? cleaned.barcode.trim().slice(0, 24) : null,
+      shapeRecipe: isPlainObject(cleaned.shapeRecipe) ? cleaned.shapeRecipe : null,
+      lastUsedAt: Number.isFinite(cleaned.lastUsedAt) ? cleaned.lastUsedAt : Date.now()
+    });
+    if (clean.length >= MAX_REMEMBERED_PRODUCTS) break;
+  }
+  return clean;
+}
+
+function sanitizeRecentOutsideFoods(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const clean = [];
+  for (const raw of list) {
+    const label = typeof raw === "string" ? raw.trim() : isPlainObject(raw) ? String(raw.label || raw.name || "").trim() : "";
+    if (!label || containsForbiddenUri(label)) continue;
+    const clipped = label.slice(0, 60);
+    const key = clipped.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    clean.push(clipped);
+    if (clean.length >= MAX_RECENT_OUTSIDE_FOODS) break;
+  }
+  return clean;
+}
+
 export function createDefaultState(deviceId) {
   return {
     version: STORAGE_VERSION,
@@ -318,6 +386,8 @@ export function createDefaultState(deviceId) {
     skippedMealsByDate: {},
     preferences: { allergies: [], dislikes: [] },
     favourites: [],
+    rememberedProducts: [],
+    recentOutsideFoods: [],
     mealDraft: null,
     meals: []
   };
@@ -339,6 +409,8 @@ export function sanitizeStateForStorage(state) {
     skippedMealsByDate: sanitizeSkippedMealsByDate(safe.skippedMealsByDate),
     preferences: sanitizePreferences(safe.preferences),
     favourites: sanitizeFavourites(safe.favourites),
+    rememberedProducts: sanitizeRememberedProducts(safe.rememberedProducts),
+    recentOutsideFoods: sanitizeRecentOutsideFoods(safe.recentOutsideFoods),
     mealDraft: sanitizeMealDraft(safe.mealDraft),
     meals
   };

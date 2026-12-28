@@ -606,6 +606,44 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
       conflictsWithPreferences: !allowedForDiet || disliked || allergenInfo.matchedAllergens.length > 0,
       isEstimate: true
     };
+  },
+
+  get_saved_products(args = {}, appState = {}) {
+    const rawList = Array.isArray(appState?.rememberedProducts)
+      ? appState.rememberedProducts
+      : Array.isArray(appState?.savedProducts)
+        ? appState.savedProducts
+        : [];
+    const query = String(args?.query || "").trim().toLowerCase();
+    const out = [];
+    for (const p of rawList) {
+      if (!p || typeof p !== "object") continue;
+      const name = String(p.displayName || p.name || "").trim();
+      const brand = String(p.brand || "").trim();
+      const category = String(p.category || "").trim();
+      if (!name && !brand) continue;
+      if (query) {
+        const hay = `${name} ${brand} ${category}`.toLowerCase();
+        if (!hay.includes(query)) continue;
+      }
+      out.push({
+        id: String(p.id || "").trim(),
+        name: name || brand,
+        ...(brand ? { brand } : {}),
+        ...(p.unit ? { unit: String(p.unit).trim() } : {}),
+        ...(Number.isFinite(p.gramsPerUnit) ? { gramsPerUnit: Number(p.gramsPerUnit) } : {}),
+        ...(Number.isFinite(p.packGrams) ? { packGrams: Number(p.packGrams) } : {}),
+        ...(Array.isArray(p.packSizesG) ? { packSizesG: p.packSizesG.filter((n) => Number.isFinite(n)).slice(0, 6) } : {}),
+        ...(category ? { category } : {}),
+        ...(p.nutritionSource ? { nutritionSource: String(p.nutritionSource).trim() } : {}),
+        allergensKnown: p.allergensKnown !== false
+      });
+      if (out.length >= MAX_RETURN_DISHES) break;
+    }
+    return {
+      count: out.length,
+      products: out
+    };
   }
 });
 

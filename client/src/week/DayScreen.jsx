@@ -1,6 +1,7 @@
 import React, { useMemo } from "react";
 import { formatDayKey } from "../lib/dayBoundary.js";
 import { formatNumberUnit } from "../lib/dishFormat.js";
+import { TrayView } from "../tray/TrayView.jsx";
 import {
   Button,
   ButtonRow,
@@ -29,6 +30,24 @@ export function DayScreen({
   const title = dayKey ? formatDayKey(dayKey) : "Day";
   const hasAnyMeals = slots.some((s) => s.hasMeals);
   const hasAnySkipped = slots.some((s) => s.isSkipped);
+  const allDayItems = useMemo(() => {
+    const out = [];
+    for (const slot of slots) {
+      if (!slot.hasMeals) continue;
+      const slotMeals = Array.isArray(slot.meals) && slot.meals.length > 0
+        ? slot.meals
+        : slot.primaryMeal
+          ? [slot.primaryMeal]
+          : [];
+      for (const meal of slotMeals) {
+        if (!Array.isArray(meal?.items)) continue;
+        for (const it of meal.items) {
+          if (it && typeof it === "object") out.push(it);
+        }
+      }
+    }
+    return out;
+  }, [slots]);
   const handleBackToToday = onBackToToday || onBack;
 
   return (
@@ -39,6 +58,12 @@ export function DayScreen({
         <h1 className="pc-week-sr-only" tabIndex={-1} data-screen-heading="">
           {title}
         </h1>
+
+        {hasAnyMeals && allDayItems.length > 0 && (
+          <div style={{ alignSelf: "center", width: "100%", maxWidth: "342px", flex: "none" }}>
+            <TrayView items={allDayItems} interactive={true} height={200} width="100%" />
+          </div>
+        )}
 
         {slots.map((slot) => {
           if (slot.hasMeals) {
@@ -121,7 +146,7 @@ export function DayScreen({
           </Button>
         </ButtonRow>
         {commandBar}
-        <Disclaimer />
+        {!commandBar && <Disclaimer />}
       </footer>
     </ScreenFrame>
   );

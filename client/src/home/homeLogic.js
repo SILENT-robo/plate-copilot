@@ -30,6 +30,51 @@ import {
 } from "../lib/portions.js";
 import { isCondimentDishName, repairPlanJoinedDishes } from "../../../data/dishMatch.js";
 
+export const ATE_OUTSIDE_CHOICES = Object.freeze([
+  "Maggi",
+  "Egg roll",
+  "Samosa",
+  "Vada pav",
+  "Dosa",
+  "Biryani",
+  "Momos",
+  "Pizza slice",
+  "Burger",
+  "Chai and biscuits",
+  "Cold drink",
+  "Ice cream"
+]);
+
+/**
+ * Return Ate Outside choices with user's recent outside items first,
+ * followed by the 12 default choices (deduplicated case-insensitively).
+ * Inlined here so Home does not pull brandFollowUp.js into the first-screen bundle.
+ * @param {Array<string | { name?: string, label?: string, dish?: string, item?: string }>} [recentOutsideFoods]
+ * @returns {string[]}
+ */
+export function getAteOutsideChoices(recentOutsideFoods = []) {
+  const seen = new Set();
+  const out = [];
+
+  const push = (raw) => {
+    const label =
+      typeof raw === "string"
+        ? raw.trim()
+        : String(raw?.label || raw?.name || raw?.dish || raw?.item || "").trim();
+    if (!label) return;
+    const key = cleanDishName(label);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(label);
+  };
+
+  if (Array.isArray(recentOutsideFoods)) {
+    for (const entry of recentOutsideFoods) push(entry);
+  }
+  for (const fallback of ATE_OUTSIDE_CHOICES) push(fallback);
+  return out;
+}
+
 const STAPLE_CARB_RE = /\b(chapati|roti|phulka|fulka|puri|poori|paratha|naan|kulcha|bhakri|bhatura|rice|chawal|pulao|biryani|khichdi|bread|toast|pav)\b/i;
 const PROTEIN_CORE_RE = /\b(paneer|egg|anda|omelette|chicken|murgh|fish|machli|soya|nutrela|dal|daal|rajma|chole|chana|curd|dahi|raita|milk|lassi|sprouts|besan)\b/i;
 

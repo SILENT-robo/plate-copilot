@@ -230,6 +230,41 @@ export function getMissingBarActionExecutors() {
   return getBarActionIds().filter((id) => !hasBarActionExecutor(id));
 }
 
+export function hasAmbiguousPackagedItems(action) {
+  if (!action || action.type !== "log_meal") return false;
+  const items = Array.isArray(action.args?.items)
+    ? action.args.items
+    : Array.isArray(action.nutrition?.items)
+      ? action.nutrition.items
+      : [];
+  return items.some((it) => it && it.needsBrandChoice === true);
+}
+
+export function getAmbiguousPackagedItems(actionOrOutcome) {
+  if (!actionOrOutcome || typeof actionOrOutcome !== "object") return [];
+  if (Array.isArray(actionOrOutcome.args?.items) || Array.isArray(actionOrOutcome.nutrition?.items)) {
+    const items = Array.isArray(actionOrOutcome.args?.items)
+      ? actionOrOutcome.args.items
+      : actionOrOutcome.nutrition.items;
+    return items.filter((it) => it && it.needsBrandChoice === true);
+  }
+  const doneList = Array.isArray(actionOrOutcome.doneActions) ? actionOrOutcome.doneActions : [];
+  const out = [];
+  for (const d of doneList) {
+    const items = Array.isArray(d?.result?.meal?.items)
+      ? d.result.meal.items
+      : Array.isArray(d?.result?.items)
+        ? d.result.items
+        : Array.isArray(d?.action?.args?.items)
+          ? d.action.args.items
+          : [];
+    for (const it of items) {
+      if (it && it.needsBrandChoice === true) out.push(it);
+    }
+  }
+  return out;
+}
+
 /**
  * Execute a batch of validated proposed actions (max 8) sequentially in order:
  * - "open_sensitive_page": returned immediately to open page and stop.
@@ -336,7 +371,11 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
       continue;
     }
 
-    const handler = handlers[action.type];
+    const isAmbiguousLog = hasAmbiguousPackagedItems(action);
+    const handler =
+      isAmbiguousLog && typeof handlers.open_draft_check === "function"
+        ? handlers.open_draft_check
+        : handlers[action.type];
     if (typeof handler !== "function") {
       lock.release(key);
       rejectedActions.push({ action, reason: "I couldn't do that right now. Try saying it another way." });
@@ -346,7 +385,8 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
     try {
       const result = await handler(action, {
         stepIndex: idx,
-        previousResults: doneActions.map((d) => ({ action: d.action, result: d.result }))
+        previousResults: doneActions.map((d) => ({ action: d.action, result: d.result })),
+        ...(isAmbiguousLog ? { ambiguousItems: getAmbiguousPackagedItems(action) } : {})
       });
       lock.markDone(key);
       if (result && result.ok === false) {
@@ -581,6 +621,37 @@ export function resolveAgentOutcomeScreen(outcome) {
       answerAction: answerActions[0],
       pendingAction,
       batchActions: pendingConfirmBatch.length > 1 ? pendingConfirmBatch : undefined,
+      partialSummary
+    };
+  }
+
+  // Ambiguous packaged foods routed to CheckLogScreen (inline "Which ones?", never blocking Log)
+  const draftCheckDone = doneActions.find(
+    (d) =>
+      d?.result?.showCheckDraft === true ||
+      (d?.action?.type === "log_meal" &&
+        d?.result?.showLogged !== true &&
+        hasAmbiguousPackagedItems(d.action))
+  );
+  if (draftCheckDone) {
+    const draftItems = Array.isArray(draftCheckDone.result?.items)
+      ? draftCheckDone.result.items
+      : Array.isArray(draftCheckDone.result?.meal?.items)
+        ? draftCheckDone.result.meal.items
+        : Array.isArray(draftCheckDone.action?.args?.items)
+          ? draftCheckDone.action.args.items
+          : [];
+    return {
+      action: "show",
+      mode: "check",
+      doneActions,
+      pendingAction,
+      rejectedActions,
+      draftMeal: draftCheckDone.result?.meal || null,
+      draftItems,
+      mealType: draftCheckDone.result?.mealType || draftCheckDone.action?.args?.mealType || null,
+      ambiguousItems: draftItems.filter((it) => it && it.needsBrandChoice === true),
+      undoToken: batchUndoToken,
       partialSummary
     };
   }

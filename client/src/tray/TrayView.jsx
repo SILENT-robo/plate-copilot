@@ -24,7 +24,13 @@ function buildItemsKey(items, suggestedDish) {
     const name = String(it?.dish || it?.item || it?.name || "").trim().toLowerCase();
     const qty = Number(it?.count ?? it?.quantity ?? 1);
     const sug = it?.suggested ? "1" : "0";
-    return `${name}:${Number.isFinite(qty) ? qty : 1}:${sug}`;
+    const cat = String(it?.category || "").trim().toLowerCase();
+    const src = String(it?.nutritionSource || it?.source || "").trim().toLowerCase();
+    const r = it?.shapeRecipe;
+    const recipeKey = r
+      ? `${r.baseShape || ""}:${(r.colors || []).join(",")}:${r.surface || ""}:${(r.toppings || []).map((t) => `${t.kind}${t.color}${t.amount}`).join(",")}`
+      : "";
+    return `${name}:${Number.isFinite(qty) ? qty : 1}:${sug}:${cat}:${src}:${recipeKey}`;
   });
   return `${parts.join("|")}__${String(suggestedDish || "").trim().toLowerCase()}`;
 }

@@ -22,6 +22,10 @@ import { createCommandHandler } from './commandRoute.js';
 import { isBackupConfigured, isGeminiConfigured, loadConfig } from './config.js';
 import { getDefaultDishCatalog } from './dishes.js';
 import { AppError, formatErrorBody, isAbortError, mapToAppError } from './errors.js';
+import { createFoodShapeHandler } from './foodShapeRoute.js';
+import { createOffClient } from './offClient.js';
+import { openProductsDb } from './productsDb.js';
+import { createProductResolver, createProductsRouter } from './productsRoute.js';
 import { createSpaFallbackHandler, createStaticAssetMiddleware } from './staticAssets.js';
 import { createGeminiAnalyzer, createGenAIClient } from './gemini.js';
 import { detectImageMimeType, detectUploadMimeType } from './imageValidation.js';
@@ -113,6 +117,17 @@ export function createApp(options = {}) {
     });
 
   const dishCatalog = options.dishCatalog ?? getDefaultDishCatalog();
+  const productsDb = options.productsDb ?? openProductsDb({ gzPath: options.productsGzPath });
+  const offClient = options.offClient ?? createOffClient({ fetchImpl: options.fetchImpl });
+  const productResolver =
+    options.productResolver ??
+    createProductResolver({
+      productsDb,
+      offClient,
+      aiClient,
+      config,
+      dishCatalog,
+    });
   const clientDistDir = options.clientDistDir ?? DEFAULT_CLIENT_DIST_DIR;
 
   const accountStore =
@@ -722,9 +737,32 @@ export function createApp(options = {}) {
     textLogModel: config.textLogModel,
     commandStrongModel: config.commandStrongModel,
     dishCatalog,
+    productResolver,
     baseTimeoutMs: options.baseTimeoutMs,
     bindAbortController,
   });
+
+  // Round 6: packaged product search, barcode lookup, resolve, packet photo, and 3D shape recipes.
+  const productsRouter = createProductsRouter({
+    productsDb,
+    offClient,
+    aiClient,
+    config,
+    dishCatalog,
+    productResolver,
+    rateLimiter,
+    foodsResolveRateLimiter,
+    uploadPhotoMiddleware,
+  });
+  app.use('/api/products', productsRouter);
+
+  const handleFoodShape = createFoodShapeHandler({
+    aiClient,
+    config,
+    rateLimiter,
+    timeoutMs: options.baseTimeoutMs,
+  });
+  app.post('/api/food-shape', express.json({ limit: '16kb' }), handleFoodShape);
 
   app.post(
     '/api/command',

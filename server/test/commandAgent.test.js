@@ -1486,3 +1486,191 @@ test('Fault 2 & 10: read-backed answer classifies as user_data, rejects & retrie
     '30 g of protein yesterday.'
   );
 });
+
+test('Round 6: commandHandler integrates productResolver, prefers saved products, recomputes kcal in plain code, and handles get_saved_products', async () => {
+  const { createCommandHandler } = await import('../src/commandRoute.js');
+  const dishCatalog = getDefaultDishCatalog();
+
+  const fakeResolver = {
+    async resolveProduct({ query, unit, quantity }) {
+      if (/biscuit/i.test(query)) {
+        return {
+          product: {
+            id: 'local:1',
+            name: 'Parle-G Original',
+            displayName: 'Parle-G',
+            brand: 'Parle',
+            per100g: { kcal: 451, protein: 6.7, carbs: 78.2, fat: 12.5 },
+            unit: 'pieces',
+            gramsPerUnit: 5.5,
+            packGrams: 70,
+            packSizesG: [25, 50, 70],
+            allergens: ['wheat', 'milk'],
+            allergensKnown: true,
+            nutritionSource: 'open-food-facts',
+            shapeRecipe: { baseShape: 'square_biscuit' },
+          },
+          candidates: [
+            { id: 'local:2', name: 'Good Day', displayName: 'Good Day', brand: 'Britannia', per100g: { kcal: 512, protein: 6.2, carbs: 67, fat: 24.4 } },
+            { id: 'local:1', name: 'Parle-G', displayName: 'Parle-G', brand: 'Parle', per100g: { kcal: 451, protein: 6.7, carbs: 78.2, fat: 12.5 } },
+          ],
+          needsBrandChoice: true,
+          nutritionSource: 'open-food-facts',
+          shapeRecipe: { baseShape: 'square_biscuit' },
+        };
+      }
+      if (/maggi/i.test(query)) {
+        return {
+          product: {
+            id: 'local:7',
+            name: 'Maggi 2-Minute Noodles',
+            displayName: 'Maggi',
+            brand: 'Nestle',
+            per100g: { kcal: 427, protein: 8.2, carbs: 63.5, fat: 15.7 },
+            unit: 'packet',
+            gramsPerUnit: 70,
+            packGrams: 70,
+            packSizesG: [70, 140],
+            allergens: ['wheat'],
+            allergensKnown: true,
+            nutritionSource: 'open-food-facts',
+            shapeRecipe: { baseShape: 'noodles' },
+          },
+          candidates: [],
+          needsBrandChoice: false,
+          nutritionSource: 'open-food-facts',
+          shapeRecipe: { baseShape: 'noodles' },
+        };
+      }
+      return { product: null, candidates: [], needsBrandChoice: false };
+    },
+  };
+
+  let callCount = 0;
+  const fakeAi = {
+    models: {
+      async generateContent() {
+        callCount += 1;
+        if (callCount === 1) {
+          return {
+            candidates: [{
+              content: {
+                parts: [{
+                  functionCall: {
+                    name: 'log_meal',
+                    args: {
+                      items: [{
+                        item: 'Biscuits',
+                        count: 3,
+                        unit: 'pieces',
+                        grams: 18,
+                        low: 15,
+                        high: 22,
+                        kcalPer100g: 888, // bogus value must be overridden by productResolver
+                        proteinPer100g: 88,
+                        carbsPer100g: 88,
+                        fatPer100g: 88,
+                        confidence: 'medium',
+                        isPackaged: true,
+                      }],
+                    },
+                  },
+                }],
+              },
+            }],
+          };
+        }
+        return {
+          candidates: [{
+            content: {
+              parts: [{
+                functionCall: {
+                  name: 'log_meal',
+                  args: {
+                    items: [{
+                      item: 'Maggi',
+                      brand: 'Maggi',
+                      quantity: 1,
+                      unit: 'packet',
+                      count: 1,
+                      grams: 150, // bogus cooked katori grams must become 70 g dry
+                      low: 140,
+                      high: 160,
+                      kcalPer100g: 170,
+                      proteinPer100g: 4,
+                      carbsPer100g: 24,
+                      fatPer100g: 6.5,
+                      confidence: 'high',
+                      isPackaged: true,
+                    }],
+                  },
+                },
+              }],
+            },
+          }],
+        };
+      },
+    },
+  };
+
+  const handler = createCommandHandler({
+    aiClient: fakeAi,
+    geminiConfigured: true,
+    dishCatalog,
+    productResolver: fakeResolver,
+    bindAbortController: () => ({ abortController: new AbortController(), cleanup() {} }),
+  });
+
+  const makeRes = () => {
+    let body = null;
+    const res = {
+      writableEnded: false,
+      writableFinished: false,
+      destroyed: false,
+      headersSent: false,
+      status() { return res; },
+      json(p) { body = p; res.writableEnded = true; res.writableFinished = true; res.headersSent = true; return res; },
+      getBody() { return body; },
+    };
+    return res;
+  };
+
+  // Round 1: generic biscuits with saved product passed in toolResults prefers Parle-G first!
+  const r1 = makeRes();
+  await handler({
+    is: (t) => t === 'application/json',
+    body: {
+      round: 1,
+      text: 'ate 3 biscuits',
+      toolResults: [{
+        id: 'read-sp-1',
+        name: 'get_saved_products',
+        result: {
+          count: 1,
+          products: [{ id: 'local:1', name: 'Parle-G', brand: 'Parle', category: 'biscuits' }],
+        },
+      }],
+      conversationState: { transcript: 'ate 3 biscuits', turns: [] },
+    },
+  }, r1);
+  const b1 = r1.getBody();
+  assert.equal(b1.items[0].needsBrandChoice, true);
+  assert.equal(b1.items[0].productId, null);
+  assert.equal(b1.items[0].brand, '');
+  assert.equal(b1.items[0].brandResolved, false);
+  assert.equal(b1.items[0].brandCandidates[0].brand, 'Parle');
+  assert.equal(b1.items[0].brandCandidates[0].remembered, true);
+  // Plain code recomputed from 451 * 17 / 100 (3 * 5.5 = 16.5 -> 17 g)
+  assert.equal(b1.items[0].kcal, Math.round((b1.items[0].grams * 451) / 100));
+
+  // Round 2: "a packet of Maggi" -> 70 g dry, needsBrandChoice: false
+  const r2 = makeRes();
+  await handler({
+    is: (t) => t === 'application/json',
+    body: { text: 'a packet of Maggi' },
+  }, r2);
+  const b2 = r2.getBody();
+  assert.equal(b2.items[0].needsBrandChoice, false);
+  assert.equal(b2.items[0].grams, 70);
+  assert.equal(b2.items[0].kcal, Math.round((70 * 427) / 100));
+});

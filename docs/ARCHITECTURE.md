@@ -98,8 +98,16 @@ Removed in Round 5: `GEMINI_WORKOUT_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_VIDEO_MO
 
 ## Server Module Layout (`server/src/`)
 
-- **`app.js`, `config.js`, `index.js`:** Security headers, rate limiters, static SPA serving, route wiring (incl. `GET`/`PUT`/`DELETE /api/account/state`).
+- **`app.js`, `config.js`, `index.js`:** Security headers, rate limiters, static SPA serving, route wiring (incl. `GET`/`PUT`/`DELETE /api/account/state`, `/api/products/*`, `/api/food-shape`).
 - **`analyze.js`, `gemini.js`, `validate.js`:** Two-stage photo pipeline with single high-amount sanity re-ask, menu/canteen extraction, day plan generation.
-- **`commandTools.js`, `commandValidate.js`, `commandRoute.js`:** Multi-step `@google/genai` function-calling agent synced 1:1 with `data/actionRegistry.js`, strict non-PII allowlist, untrusted-data fencing, primary `gemini-3.1-flash-lite` + single `gemini-4-hydrogen` (`ThinkingLevel.LOW`) escalation, and `server/scripts/try-commands.mjs` (40 real commands).
+- **`productsDb.js`, `offClient.js`, `productEstimate.js`, `productsRoute.js`:** Read-only `node:sqlite` FTS5 search over `data/products.sqlite.gz` (162,883 products, 14,553 Indian, `< 50 ms`), GS1 Mod-10 barcode lookup, rate-limited Open Food Facts fallback (generic User-Agent, 3 s timeout, 8/min global cap, 24 h cache, zero PII), single-call `gemini-3.1-flash-lite` nutrition+shape fallback (no Google Search tool), packet photo/barcode reader with plausibility confirmation.
+- **`foodShapeRoute.js`:** `POST /api/food-shape` serving the 29 handmade recipes in `data/foodShapeRecipes.js` (0 calls), 24 h cache, or single `gemini-3.1-flash-lite` validated JSON recipe call (fallback never brown curry).
+- **`commandTools.js`, `commandValidate.js`, `commandRoute.js`:** Multi-step `@google/genai` function-calling agent synced 1:1 with `data/actionRegistry.js` (incl. `get_saved_products`), resolving non-mess/packaged items via `productResolver` with plain-code calorie math, strict non-PII allowlist, untrusted-data fencing, primary `gemini-3.1-flash-lite` + single `gemini-4-hydrogen` (`ThinkingLevel.LOW`) escalation, and `server/scripts/try-commands.mjs` / `server/scripts/try-foods.mjs`.
 - **`dishes.js`, `calculate.js`:** Loads `data/dishes.csv` (matching `data/dishesTable.js`), computes all nutrition deterministically.
 - **`accountStore.js`, `auth.js`:** Optional account auth (`scrypt` + signed session cookie) and `getUserState` / `saveUserState` / `deleteUserState`.
+
+## Round 6 Client Additions
+
+- **`client/src/lib/productsClient.js`, `brandFollowUp.js`, `shapeClient.js`:** Typeahead (`remote=0`), remote search/resolve, packet photo & `BarcodeDetector` helper, non-blocking `"Which ones?"` rules, `"Ate outside"` 12 defaults, pack sizes, trust source labels (*From the packet*, *Typical value*, *Open Food Facts*, *Gemini estimate*), and client-side cached shape fetching.
+- **`client/src/tray/recipeGeometry.js`:** Procedural Three.js builder for all 25 base shapes, 5 surfaces, and 7 toppings from `data/foodShapeRecipes.js` at real scale (counts 1..5 arranged, `> 5` pile, drinks in glass, bottles/cans beside tray, plain solid/banded packs with zero text/logos).
+- **`client/src/lib/storage.js`:** Persists `rememberedProducts` (max 80), `recentOutsideFoods` (max 20), and validated `shapeRecipe` objects inside meal items on the phone.

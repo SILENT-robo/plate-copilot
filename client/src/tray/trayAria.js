@@ -3,9 +3,25 @@
  * need to pull in dishMapper.js or the full dish matching table.
  */
 
-const COUNTABLE_UNIT_SET = new Set(["pieces", "piece", "slice", "slices"]);
+const COUNTABLE_UNIT_SET = new Set([
+  "pieces",
+  "piece",
+  "slice",
+  "slices",
+  "packet",
+  "packets",
+  "small_packet",
+  "bottle",
+  "bottles",
+  "can",
+  "cans",
+  "bar",
+  "bars",
+  "cup",
+  "cups"
+]);
 const COUNTABLE_NAME_RE =
-  /\b(chapati|roti|phulka|fulka|paratha|naan|kulcha|puri|poori|bhakri|bhatura|idli|samosa|vada|kachori|pakora|bread\s+pakora|cutlet|bonda|vada\s+pav|puff|momos?|dhokla|papad|fried\s+papad|boiled\s+eggs?|eggs?|gulab\s+jamun|rasgulla|laddu|barfi|jalebi|bananas?|apples?|oranges?|guavas?|mangoes?|pears?)\b/i;
+  /\b(chapati|roti|phulka|fulka|paratha|naan|kulcha|puri|poori|bhakri|bhatura|idli|samosa|vada|kachori|pakora|bread\s+pakora|cutlet|bonda|vada\s+pav|puff|momos?|dhokla|papad|fried\s+papad|boiled\s+eggs?|eggs?|gulab\s+jamun|rasgulla|laddu|barfi|jalebi|bananas?|apples?|oranges?|guavas?|mangoes?|pears?|biscuits?|cookies?|oreos?|bourbons?|parle[\s-]?g|marie|good\s*day|rusks?|chikki|protein\s+bars?|chocolate\s+bars?|dairy\s+milk|pizza\s+slices?|cake\s+slices?|burgers?|rolls?|cones?)\b/i;
 const CAP_FIVE_NAME_RE =
   /\b(chapati|roti|phulka|fulka|paratha|naan|kulcha|puri|poori|bhakri|bhatura|idli|samosa|vada|kachori|pakora|bread\s+pakora|cutlet|bonda|vada\s+pav|puff|momos?|dhokla|papad|fried\s+papad|boiled\s+eggs?|eggs?)\b/i;
 

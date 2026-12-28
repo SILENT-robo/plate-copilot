@@ -575,3 +575,89 @@ test("Round 5: no-food, wrong-file Choose another, meal header with day, dish re
   assert.match(resultSrc, /Save favourite/);
   assert.match(resultSrc, /Saved/);
 });
+
+test("Round 6: CheckLogScreen brand follow-up, packet photo, never-blocking Log, trust source, Ate outside, remote=0 typeahead", async () => {
+  const logic = await import("../src/photo/checkLogLogic.js");
+  const checkSrc = fs.readFileSync(path.join(clientRoot, "src/photo/CheckLogScreen.jsx"), "utf8");
+  const cssSrc = fs.readFileSync(path.join(clientRoot, "src/photo/photo.css"), "utf8");
+
+  // Optional Round 6 props present
+  for (const prop of [
+    "rememberedProducts = []",
+    "recentOutsideFoods = []",
+    "onRememberProduct",
+    "onRecordOutsideFood",
+    "onResolveProduct",
+    "onPacketPhoto"
+  ]) {
+    assert.ok(checkSrc.includes(prop), `CheckLogScreen missing prop: ${prop}`);
+  }
+
+  // Inline "Which ones?" + actions + packet photo + typeahead remote=0 + trust source + Ate outside
+  assert.match(checkSrc, /Which ones\?/);
+  assert.match(checkSrc, /searchProductsTypeahead/);
+  assert.doesNotMatch(checkSrc, /searchProductsRemote/);
+  assert.match(checkSrc, /detectBarcodeInImageFile/);
+  assert.match(checkSrc, /formatTrustSourceLabel/);
+  assert.match(checkSrc, /Ate outside/);
+  assert.match(checkSrc, /Photograph the packet/);
+  assert.match(checkSrc, /capture="environment"/);
+  assert.match(checkSrc, /needsConfirm/);
+
+  // Primary Log button is NEVER disabled by unanswered "Which ones?"
+  assert.match(
+    checkSrc,
+    /const primaryDisabled = mode === "draft" && sanitizeCheckLogItems\(draftItems\)\.length === 0;/
+  );
+  assert.doesNotMatch(checkSrc, /disabled=\{[^}]*askBrand/);
+
+  // Packaged items arriving from commandRoute with allergensKnown: false or productId/source show allergen note without requiring manual brandResolved
+  assert.match(checkSrc, /item\.allergensKnown === false/);
+  assert.match(checkSrc, /Boolean\(item\.productId\)/);
+  assert.match(checkSrc, /"open-food-facts", "from-packet", "gemini-estimate"/);
+
+  // pendingBrandAllergen confirm dialog renders outside askBrand block so packet photos on non-ask rows never hide it
+  const askCloseIdx = checkSrc.indexOf("{pendingBrandAllergen && pendingBrandAllergen.index === idx ?");
+  const askOpenIdx = checkSrc.indexOf("{askBrand && brandOptions ?");
+  assert.ok(askOpenIdx > 0 && askCloseIdx > askOpenIdx);
+  const between = checkSrc.slice(askOpenIdx, askCloseIdx);
+  assert.match(between, /\)\s*:\s*null\}\s*$/);
+
+  // Allergen warning for product with unknown allergens
+  const unknownWarn = logic.getAllergenAddWarning(
+    { displayName: "Mystery Wafer", allergens: [], allergensKnown: false },
+    ["peanut"]
+  );
+  assert.equal(unknownWarn.warn, true);
+  assert.equal(unknownWarn.isUnknown, true);
+  assert.match(unknownWarn.message, /Allergens unknown/);
+
+  // createItemFromProduct calculates plain-code nutrition and preserves shapeRecipe
+  const created = logic.createItemFromProduct(
+    {
+      id: "local:42",
+      brand: "Maggi",
+      displayName: "Maggi",
+      per100g: { kcal: 427, protein: 8, carbs: 63.5, fat: 15.7 },
+      unit: "packet",
+      gramsPerUnit: 70,
+      packGrams: 70,
+      packSizesG: [35, 70],
+      allergens: ["wheat"],
+      allergensKnown: true,
+      nutritionSource: "open-food-facts",
+      shapeRecipe: { baseShape: "noodles" }
+    },
+    "id-maggi",
+    { quantity: 1, unit: "packet" }
+  );
+  assert.equal(created.grams, 70);
+  assert.equal(created.kcal, Math.round(427 * 0.7));
+  assert.equal(created.nutritionSource, "open-food-facts");
+  assert.deepEqual(created.shapeRecipe, { baseShape: "noodles" });
+
+  // Flat calm CSS tokens (still zero gradients or drop shadows)
+  assert.match(cssSrc, /\.pc-check-which\s*\{/);
+  assert.doesNotMatch(cssSrc, /linear-gradient|radial-gradient/i);
+  assert.doesNotMatch(cssSrc, /box-shadow\s*:(?!\s*none)/i);
+});
