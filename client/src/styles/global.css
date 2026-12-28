@@ -12,6 +12,8 @@ html {
 body {
   margin: 0;
   font-family: var(--font-sans);
+  font-variant-numeric: proportional-nums;
+  font-feature-settings: "tnum" 0, "pnum" 1;
   color: var(--ink);
   background-color: var(--page);
   line-height: 1.45;
@@ -59,5 +61,6 @@ button {
 }
 
 .num {
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: proportional-nums;
+  font-feature-settings: "tnum" 0, "pnum" 1;
 }

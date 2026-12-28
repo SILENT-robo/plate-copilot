@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import {
   filterValidLabelBoxes,
   hasValidLabelBox,
+  isValidBox2d,
+  deriveLabelPosFromBox2d,
+  projectBox2dToCover,
+  layoutPhotoLabels,
   formatPhotoLabelText,
   formatMealTypeLabel,
   isKatoriDishName,
@@ -333,4 +337,193 @@ test("analyzePlatePhoto forwards foundItems on stage events cleanly", async () =
   assert.equal(Object.hasOwn(receivedStages[0], "foundItems"), false);
   assert.equal(receivedStages[1].stage, "estimating");
   assert.deepEqual(receivedStages[1].foundItems, foundItems);
+});
+
+test("isValidBox2d and deriveLabelPosFromBox2d match server rules", () => {
+  assert.equal(isValidBox2d([120, 80, 320, 380]), true);
+  assert.deepEqual(deriveLabelPosFromBox2d([120, 80, 320, 380]), { x: 23, y: 22 });
+  assert.equal(isValidBox2d([0, 0, 1000, 1000]), false);
+  assert.equal(isValidBox2d([50, 50, 950, 950]), false);
+  assert.equal(isValidBox2d([300, 100, 200, 400]), false);
+  assert.equal(isValidBox2d([100, 400, 300, 400]), false);
+  assert.equal(isValidBox2d([100, 200, 300]), false);
+  assert.equal(isValidBox2d([-1, 0, 100, 100]), false);
+  assert.equal(isValidBox2d([0, 0, 1001, 100]), false);
+  assert.equal(isValidBox2d([Number.NaN, 0, 100, 100]), false);
+  assert.equal(deriveLabelPosFromBox2d([0, 0, 1000, 1000]), null);
+});
+
+test("projectBox2dToCover accounts for object-fit: cover cropping with object-position 50% 40%", () => {
+  // Portrait 3:4 photo (1200x1600) cropped into Result hero (390x292)
+  // scale = max(390/1200, 292/1600) = 0.325 -> rendered 390x520, offsetY = (292 - 520) * 0.4 = -91.2
+  const topDish = projectBox2dToCover([150, 100, 250, 300], {
+    containerWidth: 390,
+    containerHeight: 292,
+    naturalWidth: 1200,
+    naturalHeight: 1600
+  });
+  // Center y_norm = 0.20 -> -91.2 + 0.20 * 520 = 12.8px (naive 20% of 292 would be 58.4px!)
+  assert.ok(Math.abs(topDish.centerY - 12.8) < 0.2, `Expected ~12.8, got ${topDish.centerY}`);
+  assert.ok(Math.abs(topDish.centerX - 78) < 0.2, `Expected ~78, got ${topDish.centerX}`);
+
+  const lowerDish = projectBox2dToCover([600, 200, 700, 400], {
+    containerWidth: 390,
+    containerHeight: 292,
+    naturalWidth: 1200,
+    naturalHeight: 1600
+  });
+  // Center y_norm = 0.65 -> -91.2 + 0.65 * 520 = 246.8px (naive 65% of 292 would be 189.8px!)
+  assert.ok(Math.abs(lowerDish.centerY - 246.8) < 0.2, `Expected ~246.8, got ${lowerDish.centerY}`);
+
+  // Landscape 16:9 photo (1600x900) cropped into Reading hero (390x420)
+  // scale = max(390/1600, 420/900) = 0.46667 -> rendered 746.67x420, offsetX = (390 - 746.67) * 0.5 = -178.33
+  const leftEdgeDish = projectBox2dToCover([400, 250, 600, 350], {
+    containerWidth: 390,
+    containerHeight: 420,
+    naturalWidth: 1600,
+    naturalHeight: 900
+  });
+  // x_norm = 0.30 -> -178.33 + 0.30 * 746.67 = 45.67px (naive 30% of 390 would be 117px!)
+  assert.ok(Math.abs(leftEdgeDish.centerX - 45.67) < 0.5, `Expected ~45.67, got ${leftEdgeDish.centerX}`);
+});
+
+test("layoutPhotoLabels never overlaps and never leaves the picture even when boxes collide or sit outside crop", () => {
+  const crowded = [
+    { item: "Paneer curry", confidence: "high", box_2d: [180, 100, 260, 280] },
+    { item: "Mixed veg", confidence: "low", box_2d: [185, 110, 265, 290] },
+    { item: "Yellow dal", confidence: "high", box_2d: [190, 105, 270, 285] },
+    { item: "Curd", confidence: "high", box_2d: [940, 20, 995, 200] }, // near bottom-left outside crop
+    { item: "Chapati", count: 3, confidence: "high", box_2d: [5, 860, 80, 995] }, // near top-right outside crop
+    { item: "Whole frame ignored", confidence: "high", box_2d: [0, 0, 1000, 1000] }, // dropped!
+    { item: "No box ignored", confidence: "high" } // dropped!
+  ];
+
+  const cw = 390;
+  const ch = 292;
+  const placed = layoutPhotoLabels(crowded, {
+    containerWidth: cw,
+    containerHeight: ch,
+    naturalWidth: 1200,
+    naturalHeight: 1600
+  });
+
+  // Invalid whole-frame and missing boxes dropped
+  assert.equal(placed.length, 5);
+
+  // Every label strictly inside the picture bounds
+  for (const p of placed) {
+    assert.ok(p.x - p.width / 2 >= 7.9, `${p.labelText} left edge out of bounds: ${p.x - p.width / 2}`);
+    assert.ok(p.x + p.width / 2 <= cw - 7.9, `${p.labelText} right edge out of bounds: ${p.x + p.width / 2}`);
+    assert.ok(p.y - p.height / 2 >= 7.9, `${p.labelText} top edge out of bounds: ${p.y - p.height / 2}`);
+    assert.ok(p.y + p.height / 2 <= ch - 7.9, `${p.labelText} bottom edge out of bounds: ${p.y + p.height / 2}`);
+  }
+
+  // Zero pairwise overlaps
+  for (let i = 0; i < placed.length; i += 1) {
+    for (let j = i + 1; j < placed.length; j += 1) {
+      const a = placed[i];
+      const b = placed[j];
+      const overlapX = Math.abs(a.x - b.x) < (a.width + b.width) / 2;
+      const overlapY = Math.abs(a.y - b.y) < (a.height + b.height) / 2;
+      assert.equal(
+        overlapX && overlapY,
+        false,
+        `Overlap detected between "${a.labelText}" (${a.x},${a.y},${a.width}x${a.height}) and "${b.labelText}" (${b.x},${b.y},${b.width}x${b.height})`
+      );
+    }
+  }
+
+  // Deterministic across repeated runs
+  const secondRun = layoutPhotoLabels(crowded, {
+    containerWidth: cw,
+    containerHeight: ch,
+    naturalWidth: 1200,
+    naturalHeight: 1600
+  });
+  assert.deepEqual(placed, secondRun);
+});
+
+test("analyzeTrayPhoto deduplicates duplicate dishes found twice, streams box_2d, and sums macros deterministically", async () => {
+  const stageEvents = [];
+  const fakeAnalyzer = {
+    async findFood() {
+      return JSON.stringify({
+        items: [
+          { item: "Paneer Curry", count: 1, confidence: "high", box_2d: [120, 80, 320, 340] },
+          { item: "paneer curry", count: 1, confidence: "medium", box_2d: [130, 360, 330, 560] },
+          { item: "Yellow Dal", count: 1, confidence: "high", box_2d: [0, 0, 1000, 1000] }
+        ]
+      });
+    },
+    async estimatePortions() {
+      return JSON.stringify({
+        items: [
+          {
+            item: "Paneer Curry",
+            count: 1,
+            grams: 150,
+            low: 120,
+            high: 180,
+            kcalPer100g: 215,
+            proteinPer100g: 7.5,
+            carbsPer100g: 8.2,
+            fatPer100g: 17,
+            confidence: "high"
+          },
+          {
+            item: "paneer curry",
+            count: 1,
+            grams: 100,
+            low: 80,
+            high: 120,
+            kcalPer100g: 215,
+            proteinPer100g: 7.5,
+            carbsPer100g: 8.2,
+            fatPer100g: 17,
+            confidence: "low"
+          },
+          {
+            item: "Yellow Dal",
+            count: 1,
+            grams: 150,
+            low: 120,
+            high: 180,
+            kcalPer100g: 105,
+            proteinPer100g: 5.5,
+            carbsPer100g: 14,
+            fatPer100g: 3,
+            confidence: "high"
+          }
+        ]
+      });
+    }
+  };
+
+  const result = await analyzeTrayPhoto({
+    imageBuffer: Buffer.from("fake-image-bytes"),
+    mimeType: "image/jpeg",
+    analyzer: fakeAnalyzer,
+    onStage: (evt) => stageEvents.push(evt)
+  });
+
+  // Streaming foundItems deduplicated paneer curry and dropped whole-frame box_2d on dal without dropping dal
+  const estimating = stageEvents.find((e) => e.stage === "estimating");
+  assert.equal(estimating.foundItems.length, 2);
+  assert.deepEqual(estimating.foundItems[0].box_2d, [120, 80, 320, 340]);
+  assert.equal(estimating.foundItems[0].confidence, "medium");
+  assert.equal(Object.hasOwn(estimating.foundItems[1], "box_2d"), false);
+
+  // Final result merged duplicate paneer curry into ONE line with added grams/macros and lower confidence
+  assert.equal(result.items.length, 2);
+  const paneer = result.items.find((i) => i.item === "Paneer Curry");
+  const dal = result.items.find((i) => i.item === "Yellow Dal");
+  assert.equal(paneer.count, 1);
+  assert.equal(paneer.grams, 250);
+  assert.equal(paneer.low, 200);
+  assert.equal(paneer.high, 300);
+  assert.equal(paneer.confidence, "low");
+  assert.deepEqual(paneer.box_2d, [120, 80, 320, 340]);
+  assert.deepEqual(paneer.labelPos, { x: 21, y: 22 });
+  assert.equal(Object.hasOwn(dal, "box_2d"), false);
+  assert.equal(result.totals.kcal, paneer.kcal + dal.kcal);
 });

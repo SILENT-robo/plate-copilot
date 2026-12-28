@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { computeNextBestBite, formatNextBestBiteText, lookupTypicalDish } from "../src/lib/nextBestBite.js";
+import {
+  computeNextBestBite,
+  formatNextBestBiteText,
+  isExcludedProteinSuggestion,
+  lookupTypicalDish,
+  MIN_PROTEIN_SUGGESTION_G
+} from "../src/lib/nextBestBite.js";
 
 function makeMenu(lunchDishes) {
   return {
@@ -259,4 +265,177 @@ test("lookupTypicalDish reads canonical values directly from data/dishesTable.js
   const eggCurry = lookupTypicalDish("Egg Curry");
   assert.equal(eggCurry.maxPerMeal, 1.5);
   assert.equal(eggCurry.gramsPerUnit, 150);
+});
+
+test("computeNextBestBite never suggests rice after a 54 g protein meal or any dish adding under 5 g protein", () => {
+  assert.equal(MIN_PROTEIN_SUGGESTION_G, 5);
+
+  const menu = makeMenu([
+    { id: "l1", dish: "Chicken Curry", type: "nonveg" },
+    { id: "l2", dish: "Steamed Rice", type: "veg" }, // 4.1 g protein
+    { id: "l3", dish: "Aloo Gobi", type: "veg" }, // 3.8 g protein
+    {
+      id: "l4",
+      dish: "Light Sabzi",
+      type: "veg",
+      per100g: { kcal: 90, protein: 3.2, carbs: 10, fat: 3 },
+      defaultUnit: "katori",
+      defaultGrams: 150 // 4.8 g protein (< 5 g)
+    }
+  ]);
+  const meal = makeMeal([{ id: "i1", item: "Chicken Curry", kcal: 800, protein: 54 }]);
+
+  const suggestion = computeNextBestBite({
+    meal,
+    dayMeals: [meal],
+    menu,
+    targets: { kcal: 2400, protein: 82 },
+    diet: "nonveg"
+  });
+  assert.equal(suggestion, null);
+
+  // If a real >= 5 g protein dish is on the menu and fits remaining kcal, suggest that instead
+  const menuWithDal = makeMenu([
+    { id: "l1", dish: "Chicken Curry", type: "nonveg" },
+    { id: "l2", dish: "Steamed Rice", type: "veg" },
+    { id: "l3", dish: "Yellow Dal", type: "veg" } // 9 g protein, 165 kcal
+  ]);
+  const withDal = computeNextBestBite({
+    meal,
+    dayMeals: [meal],
+    menu: menuWithDal,
+    targets: { kcal: 2400, protein: 82 },
+    diet: "nonveg"
+  });
+  assert.ok(withDal);
+  assert.equal(withDal.dish, "Yellow Dal");
+  assert.ok(withDal.protein >= 5);
+
+  // If protein is already met at 54 g, still return null even when Yellow Dal fits calories
+  const met = computeNextBestBite({
+    meal,
+    dayMeals: [meal],
+    menu: menuWithDal,
+    targets: { kcal: 2400, protein: 54 },
+    diet: "nonveg"
+  });
+  assert.equal(met, null);
+
+  // If Yellow Dal exceeds remaining calories, return null
+  const overCal = computeNextBestBite({
+    meal: makeMeal([{ id: "i1", item: "Chicken Curry", kcal: 2300, protein: 54 }]),
+    menu: menuWithDal,
+    targets: { kcal: 2400, protein: 82 },
+    diet: "nonveg"
+  });
+  assert.equal(overCal, null);
+});
+
+test("computeNextBestBite never suggests rice, chapati/roti/breads, or sweets even when protein >= 5 g", () => {
+  const excludedMenu = makeMenu([
+    { id: "m0", dish: "Green Salad", type: "veg" },
+    // Rice dishes >= 5 g protein
+    { id: "r1", dish: "Veg Pulao", type: "veg" },
+    { id: "r2", dish: "Peas Pulao", type: "veg" },
+    { id: "r3", dish: "Veg Biryani", type: "veg" },
+    { id: "r4", dish: "Chicken Biryani", type: "nonveg" },
+    { id: "r5", dish: "Egg Biryani", type: "egg" },
+    { id: "r6", dish: "Curd Rice", type: "veg" },
+    { id: "r7", dish: "Khichdi", type: "veg" },
+    { id: "r8", dish: "Veg Fried Rice", type: "veg" },
+    // Breads / rotis / chapatis >= 5 g protein
+    { id: "b1", dish: "Chapati", type: "veg" },
+    { id: "b2", dish: "Paneer Paratha", type: "veg" },
+    { id: "b3", dish: "Butter Naan", type: "veg" },
+    { id: "b4", dish: "Missi Roti", type: "veg" },
+    {
+      id: "b5",
+      dish: "Whole Wheat Bread",
+      type: "veg",
+      per100g: { kcal: 240, protein: 12, carbs: 42, fat: 3 },
+      defaultUnit: "slice",
+      defaultGrams: 60
+    },
+    // Sweets >= 5 g protein
+    { id: "s1", dish: "Gulab Jamun", type: "veg" },
+    { id: "s2", dish: "Rasgulla", type: "veg" },
+    { id: "s3", dish: "Rice Kheer", type: "veg" },
+    { id: "s4", dish: "Besan Laddu", type: "veg" },
+    { id: "s5", dish: "Ice Cream", type: "veg" },
+    {
+      id: "s6",
+      dish: "Kaju Katli",
+      type: "veg",
+      per100g: { kcal: 380, protein: 14, carbs: 45, fat: 18 },
+      defaultUnit: "pieces",
+      defaultGrams: 50
+    },
+    {
+      id: "s7",
+      dish: "Hostel Mithai",
+      type: "veg",
+      per100g: { kcal: 300, protein: 10, carbs: 50, fat: 8 },
+      defaultUnit: "pieces",
+      defaultGrams: 60
+    }
+  ]);
+
+  const meal = makeMeal([{ id: "i1", item: "Green Salad", kcal: 20, protein: 1 }]);
+  const suggestion = computeNextBestBite({
+    meal,
+    dayMeals: [meal],
+    menu: excludedMenu,
+    targets: { kcal: 2400, protein: 82 },
+    diet: "nonveg"
+  });
+  assert.equal(suggestion, null);
+
+  // Verify helper handles English & Hindi names and keeps genuine protein dishes
+  for (const blocked of [
+    "Steamed Rice",
+    "chawal",
+    "चावल",
+    "Chapati",
+    "roti",
+    "रोटी",
+    "Brown Bread",
+    "Butter Toast",
+    "Paneer Paratha",
+    "Gulab Jamun",
+    "Kheer",
+    "Halwa",
+    "मिठाई",
+    "Curd Rice"
+  ]) {
+    assert.equal(isExcludedProteinSuggestion(blocked), true, `Expected blocked: ${blocked}`);
+  }
+
+  for (const allowed of [
+    "Curd",
+    "Yellow Dal",
+    "Rajma",
+    "Boiled Egg",
+    "Paneer Tikka",
+    "Chicken Curry",
+    "Bread Omelette",
+    "Sprouts Salad"
+  ]) {
+    assert.equal(isExcludedProteinSuggestion(allowed), false, `Expected allowed: ${allowed}`);
+  }
+
+  // Curd (NOT Curd Rice) is still eligible and suggested
+  const curdOnlyMenu = makeMenu([
+    { id: "m0", dish: "Green Salad", type: "veg" },
+    { id: "c1", dish: "Curd Rice", type: "veg" },
+    { id: "c2", dish: "Curd", type: "veg" }
+  ]);
+  const curdPick = computeNextBestBite({
+    meal,
+    dayMeals: [meal],
+    menu: curdOnlyMenu,
+    targets: { kcal: 2400, protein: 82 },
+    diet: "veg"
+  });
+  assert.ok(curdPick);
+  assert.equal(curdPick.dish, "Curd");
 });

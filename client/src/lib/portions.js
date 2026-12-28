@@ -45,6 +45,64 @@ export const CUP_STEP_GRAMS = 75;
 export const GLASS_STEP_GRAMS = 100;
 export const TBSP_STEP_GRAMS = 7.5;
 export const DEFAULT_STEP_GRAMS = 25;
+export const HALF_SERVING_MULTIPLIER = 0.5;
+
+export const HALF_SERVING_RE =
+  /(?:^|[^\d.])(?:(?:thoda(?:\s+sa)?|thodi(?:\s+si)?|a\s+little(?:\s+bit)?(?:\s+of)?|a\s+bit(?:\s+of)?|half(?:\s+(?:a|an|of))?|aadha|aadhi|adha|adhi)\b|थोड़ा(?:\s+सा)?|थोड़ी(?:\s+सी)?|आधा|आधी|(?<![\d.\s])(?:0\.5|1\s*\/\s*2)(?![\d.])|(?<![\d.\s])½)/i;
+
+const PRECEDING_WHOLE_NUMBER_RE = /(?:\b[1-9]\d*\b|\b(?:one|two|three|four|five|ek|do|teen|char|paanch)\b)\s*$/i;
+
+/**
+ * Return true when a phrase expresses half a serving:
+ * "thoda", "thoda sa", "thodi", "a little", "a bit", "half", "aadha", "aadhi" (and Hindi equivalents).
+ * Never matches compound amounts like "1.5" or "2 ½".
+ * @param {unknown} text
+ * @returns {boolean}
+ */
+export function isHalfServingPhrase(text) {
+  if (typeof text !== "string" || !text.trim()) return false;
+  const match = HALF_SERVING_RE.exec(text);
+  if (!match) return false;
+  const prefix = text.slice(0, match.index);
+  return !PRECEDING_WHOLE_NUMBER_RE.test(prefix);
+}
+
+/**
+ * Return half a normal serving in grams for a dish name/object and optional unit.
+ * E.g. "Curd" / "dahi" -> 75 g, "Tea" -> 75 g, "Sweet Lassi" -> 100 g, "Chapati" -> 20 g.
+ * @param {object | string} itemOrName
+ * @param {string} [unit]
+ * @returns {number}
+ */
+export function getHalfServingGrams(itemOrName, unit = undefined) {
+  const name =
+    typeof itemOrName === "string"
+      ? itemOrName
+      : itemOrName?.dish || itemOrName?.item || itemOrName?.name || "";
+  const spec = findDishSpec(name);
+  const requested = normalizeUnitString(unit);
+  const resolvedUnit = requested || spec?.unit || "katori";
+  let fullGrams = KATORI_GRAMS;
+  if (resolvedUnit === "pieces" || resolvedUnit === "slice") {
+    fullGrams =
+      spec && (spec.unit === "pieces" || spec.unit === "slice")
+        ? spec.gramsPerUnit
+        : resolvedUnit === "slice"
+          ? 35
+          : 40;
+  } else if (resolvedUnit === "cup") {
+    fullGrams = CUP_GRAMS;
+  } else if (resolvedUnit === "glass") {
+    fullGrams = GLASS_GRAMS;
+  } else if (resolvedUnit === "tablespoon") {
+    fullGrams = TBSP_GRAMS;
+  } else if (resolvedUnit === "katori") {
+    fullGrams = requested ? KATORI_GRAMS : spec?.gramsPerUnit ?? KATORI_GRAMS;
+  } else if (spec?.gramsPerUnit) {
+    fullGrams = spec.gramsPerUnit;
+  }
+  return round1(fullGrams * HALF_SERVING_MULTIPLIER);
+}
 
 /**
  * Round a finite number to 1 decimal place.

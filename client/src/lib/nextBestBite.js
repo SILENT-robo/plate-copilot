@@ -16,6 +16,86 @@ const ALLOWED_TYPES_BY_DIET = {
   nonveg: new Set(["veg", "egg", "nonveg", "unknown"])
 };
 
+export const MIN_PROTEIN_SUGGESTION_G = 5;
+
+const EXCLUDED_PROTEIN_SUGGESTION_CANONICAL = new Set([
+  // Breads, rotis, chapatis, parathas, toast
+  "chapati",
+  "butter chapati",
+  "tandoori roti",
+  "plain naan",
+  "butter naan",
+  "plain paratha",
+  "aloo paratha",
+  "paneer paratha",
+  "gobi paratha",
+  "onion paratha",
+  "methi paratha",
+  "laccha paratha",
+  "puri",
+  "bhatura",
+  "kulcha",
+  "missi roti",
+  "bhakri",
+  "bread slice",
+  "butter toast",
+  "jam toast",
+  // Rice dishes
+  "steamed rice",
+  "jeera rice",
+  "veg pulao",
+  "peas pulao",
+  "veg biryani",
+  "chicken biryani",
+  "egg biryani",
+  "curd rice",
+  "lemon rice",
+  "tamarind rice",
+  "tomato rice",
+  "khichdi",
+  "veg fried rice",
+  "egg fried rice",
+  "schezwan fried rice",
+  // Sweets and desserts
+  "gulab jamun",
+  "rasgulla",
+  "rice kheer",
+  "suji halwa",
+  "gajar halwa",
+  "jalebi",
+  "besan laddu",
+  "boondi laddu",
+  "vermicelli kheer",
+  "custard",
+  "ice cream"
+]);
+
+const EXCLUDED_RICE_RE =
+  /\b(rice|chawal|pulao|pulav|biryani|khichdi|chitranna|puliyogare|pulihora)\b|चावल|पुलाव|बिरयानी|खिचड़ी/i;
+const EXCLUDED_BREAD_RE =
+  /\b(chapati|chappati|roti|phulka|fulka|naan|paratha|parantha|parotta|puri|poori|bhatura|bhature|bhatoora|kulcha|bhakri|thepla|toast|bun|loaf|pav|pao|baguette)\b|रोटी|चपाती|फुल्का|नान|पराठा|पूरी|भटूरा|कुलचा|भाकरी|ब्रेड|टोस्ट/i;
+const EXCLUDED_SWEET_RE =
+  /\b(gulab\s*jamun|gulab\s*jamoon|rasgulla|rosogolla|rasmalai|kheer|payasam|halwa|sheera|kesari|jalebi|imarti|laddu|ladoo|barfi|burfi|peda|kalakand|rabri|kulfi|falooda|custard|ice\s*cream|shrikhand|sandesh|malpua|modak|balushahi|soan\s*papdi|mysore\s*pak|kaju\s*katli|mithai|sweets|dessert|cake|pastry|brownie|cookie|biscuit|chocolate|pudding|donut|doughnut|muffin)\b|^\s*sweet\s*$|मिठाई|गुलाब जामुन|रसगुल्ला|रसमलाई|खीर|हलवा|जलेबी|लड्डू|बर्फी|पेड़ा|कुल्फी|आइसक्रीम/i;
+
+/**
+ * Returns true if a dish is rice, chapati/roti/bread, or a sweet/dessert
+ * and therefore must NEVER be suggested as a protein add-on.
+ * @param {string} dishName
+ * @returns {boolean}
+ */
+export function isExcludedProteinSuggestion(dishName) {
+  const cleaned = cleanDishName(dishName);
+  if (!cleaned) return true;
+  if (EXCLUDED_PROTEIN_SUGGESTION_CANONICAL.has(cleaned)) return true;
+  if (EXCLUDED_RICE_RE.test(cleaned)) return true;
+  if (EXCLUDED_BREAD_RE.test(cleaned)) return true;
+  if (/\bbread\b/i.test(cleaned) && !/\b(omelette|omelet)\b/i.test(cleaned)) {
+    return true;
+  }
+  if (EXCLUDED_SWEET_RE.test(cleaned)) return true;
+  return false;
+}
+
 /**
  * Exact cleaned-name lookup against the single shared portion table (data/dishesTable.js).
  * @param {string} dishName
@@ -235,16 +315,28 @@ export function computeNextBestBite({
       continue;
     }
 
+    if (isExcludedProteinSuggestion(dishName)) {
+      continue;
+    }
+
     const nutrition = resolveCandidateNutrition(entry, planMealItems);
     if (!nutrition) continue;
+
+    if (isExcludedProteinSuggestion(nutrition.canonicalKey)) {
+      continue;
+    }
 
     // Exclude dishes already on the plate
     if (plateNames.has(cleaned) || plateCanonical.has(nutrition.canonicalKey)) {
       continue;
     }
 
-    // Never pass the day's calorie target; must provide meaningful protein
-    if (nutrition.kcal <= 0 || nutrition.kcal > remainingKcal || nutrition.protein <= 0) {
+    // Never pass the day's calorie target; must add at least 5 g protein
+    if (
+      nutrition.kcal <= 0 ||
+      nutrition.kcal > remainingKcal ||
+      nutrition.protein < MIN_PROTEIN_SUGGESTION_G
+    ) {
       continue;
     }
 

@@ -13,7 +13,10 @@ import {
   formatPortionAmount,
   formatStoryPortion,
   getMaxPerMeal,
+  getHalfServingGrams,
   getPortionStepGrams,
+  HALF_SERVING_MULTIPLIER,
+  isHalfServingPhrase,
   lookupDishPortion
 } from "../src/lib/portions.js";
 import { normalizeAnalyzedItem, stepItemPortion } from "../src/lib/nutrition.js";
@@ -205,4 +208,19 @@ test("round 1 portion table exports and formatStoryPortion work consistently", (
   assert.equal(formatStoryPortion({ dish: "Tea", quantity: 1, unit: "cup" }), "1 cup");
   assert.equal(formatStoryPortion({ dish: "Sweet Lassi", quantity: 1, unit: "glass" }), "1 glass");
   assert.equal(formatStoryPortion({ dish: "Boiled Egg", quantity: 2, unit: "pieces", asTake: true }), "take 2");
+});
+
+test("Round 3 (A3): half-serving helpers detect thoda/thoda sa/thodi/a little/half/aadha and return 0.5x grams", () => {
+  assert.equal(HALF_SERVING_MULTIPLIER, 0.5);
+  for (const phrase of ["thoda", "thoda sa dahi", "thodi chai", "a little curd", "half katori", "aadha", "aadhi roti", "थोड़ा दही", "आधा", "0.5 katori", "1/2 cup"]) {
+    assert.equal(isHalfServingPhrase(phrase), true, `Expected half phrase for "${phrase}"`);
+  }
+  for (const nonHalf of ["1.5 katori dal", "2 roti", "one plate poha", "2 ½ katori rice", "normal dal"]) {
+    assert.equal(isHalfServingPhrase(nonHalf), false, `Expected NOT half phrase for "${nonHalf}"`);
+  }
+  assert.equal(getHalfServingGrams("Curd"), 75);
+  assert.equal(getHalfServingGrams("dahi"), 75);
+  assert.equal(getHalfServingGrams("Tea"), 75);
+  assert.equal(getHalfServingGrams("Sweet Lassi"), 100);
+  assert.equal(getHalfServingGrams("Chapati"), 20);
 });

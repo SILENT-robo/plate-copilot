@@ -3,10 +3,11 @@ import { normalizeAllergies } from "../lib/allergens.js";
 import {
   ACTIVITY_CHOICES,
   BMI_LOSE_WARNING,
-  DEFAULT_ONBOARDING_PROFILE,
   DIET_CHOICES,
+  EMPTY_ONBOARDING_PROFILE,
   evaluateProfile,
   formatActivityLabel,
+  formatAgeLabel,
   formatAllergiesLabel,
   formatDietLabel,
   formatGoalLabel,
@@ -50,7 +51,7 @@ export function SentenceProfileForm({
   const numInputRef = useRef(null);
 
   const [internalProfile, setInternalProfile] = useState(() =>
-    normalizeOnboardingProfile(initialProfile || DEFAULT_ONBOARDING_PROFILE)
+    normalizeOnboardingProfile(initialProfile || EMPTY_ONBOARDING_PROFILE)
   );
   const [internalAllergies, setInternalAllergies] = useState(() =>
     normalizeAllergies(initialAllergies)
@@ -101,7 +102,8 @@ export function SentenceProfileForm({
       return;
     }
     if (field === "age" || field === "weightKg" || field === "heightCm") {
-      setDraftText(String(profile[field]));
+      const currentVal = profile[field];
+      setDraftText(currentVal === null || currentVal === undefined ? "" : String(currentVal));
     }
     setActiveField(field);
   };
@@ -119,8 +121,10 @@ export function SentenceProfileForm({
   };
 
   const handleStep = (field, delta) => {
-    const current = Number(draftText);
-    const base = Number.isFinite(current) ? current : Number(profile[field]);
+    const hasDraft = draftText !== "" && Number.isFinite(Number(draftText));
+    const hasStored = profile[field] !== null && profile[field] !== undefined && Number.isFinite(Number(profile[field]));
+    if (!hasDraft && !hasStored) return;
+    const base = hasDraft ? Number(draftText) : Number(profile[field]);
     const nextRaw = Math.round((base + delta) * 10) / 10;
     const min =
       field === "age"
@@ -164,10 +168,11 @@ export function SentenceProfileForm({
     emitChange(profile, []);
   };
 
-  const renderTrigger = (field, text, extraInvalid = false) => {
+  const renderTrigger = (field, text, { isBlank = false, extraInvalid = false } = {}) => {
     const isActive = activeField === field;
     const cls = [
       "pc-onb-sent-btn",
+      isBlank ? "pc-onb-sent-btn--blank" : "",
       isActive ? "pc-onb-sent-btn--active" : "",
       extraInvalid ? "pc-onb-sent-btn--invalid" : ""
     ]
@@ -177,6 +182,7 @@ export function SentenceProfileForm({
       <button
         type="button"
         className={cls}
+        aria-label={isBlank ? `Choose ${PICKER_TITLES[field].toLowerCase()}` : undefined}
         aria-expanded={isActive}
         aria-controls={isActive ? pickerId : undefined}
         onClick={() => openField(field)}
@@ -190,17 +196,23 @@ export function SentenceProfileForm({
   const numericUnit =
     activeField === "weightKg" ? "kg" : activeField === "heightCm" ? "cm" : "yrs";
   const numericStep = activeField === "weightKg" ? 1 : 1;
+  const hasNumericValue =
+    activeField !== null &&
+    ((draftText !== "" && Number.isFinite(Number(draftText))) ||
+      (profile[activeField] !== null &&
+        profile[activeField] !== undefined &&
+        Number.isFinite(Number(profile[activeField]))));
 
   return (
     <div className={`pc-onb-sentence-wrap ${className}`.trim()}>
       <p className="pc-onb-sentence">
-        I’m {renderTrigger("age", String(profile.age))},{" "}
-        {renderTrigger("sex", formatSexLabel(profile.sex))},{" "}
-        {renderTrigger("weightKg", formatWeightLabel(profile.weightKg))} and{" "}
-        {renderTrigger("heightCm", formatHeightLabel(profile.heightCm))}. I{" "}
-        {renderTrigger("activity", formatActivityLabel(profile.activity))} and want to{" "}
-        {renderTrigger("goal", formatGoalLabel(profile.goal), goalIsInvalid)}. I eat{" "}
-        {renderTrigger("diet", formatDietLabel(profile.diet))}, with{" "}
+        I’m {renderTrigger("age", formatAgeLabel(profile.age), { isBlank: profile.age == null })},{" "}
+        {renderTrigger("sex", formatSexLabel(profile.sex), { isBlank: profile.sex == null })},{" "}
+        {renderTrigger("weightKg", formatWeightLabel(profile.weightKg), { isBlank: profile.weightKg == null })} and{" "}
+        {renderTrigger("heightCm", formatHeightLabel(profile.heightCm), { isBlank: profile.heightCm == null })}. I{" "}
+        {renderTrigger("activity", formatActivityLabel(profile.activity), { isBlank: profile.activity == null })} and want to{" "}
+        {renderTrigger("goal", formatGoalLabel(profile.goal), { isBlank: profile.goal == null, extraInvalid: goalIsInvalid })}. I eat{" "}
+        {renderTrigger("diet", formatDietLabel(profile.diet), { isBlank: profile.diet == null })}, with{" "}
         {renderTrigger("allergies", formatAllergiesLabel(allergies))}.
       </p>
 
@@ -247,6 +259,7 @@ export function SentenceProfileForm({
                 type="button"
                 className="pc-onb-step-btn"
                 aria-label={`Decrease ${PICKER_TITLES[activeField]}`}
+                disabled={!hasNumericValue}
                 onClick={() => handleStep(activeField, -numericStep)}
               >
                 −
@@ -259,18 +272,22 @@ export function SentenceProfileForm({
                   step={activeField === "weightKg" ? "0.5" : "1"}
                   className="pc-onb-num-input"
                   aria-label={PICKER_TITLES[activeField]}
+                  placeholder={activeField === "age" ? "years" : numericUnit}
                   value={draftText}
                   onChange={(e) => {
                     const nextVal = e.target.value;
                     setDraftText(nextVal);
-                    if (nextVal !== "") {
-                      const check = validateProfileField(activeField, nextVal);
-                      if (check.valid) {
-                        setFieldError("");
-                        emitChange({ ...profile, [activeField]: check.value }, allergies);
-                      } else {
-                        setFieldError(check.error);
-                      }
+                    if (nextVal === "") {
+                      setFieldError("");
+                      emitChange({ ...profile, [activeField]: null }, allergies);
+                      return;
+                    }
+                    const check = validateProfileField(activeField, nextVal);
+                    if (check.valid) {
+                      setFieldError("");
+                      emitChange({ ...profile, [activeField]: check.value }, allergies);
+                    } else {
+                      setFieldError(check.error);
                     }
                   }}
                 />
@@ -280,6 +297,7 @@ export function SentenceProfileForm({
                 type="button"
                 className="pc-onb-step-btn"
                 aria-label={`Increase ${PICKER_TITLES[activeField]}`}
+                disabled={!hasNumericValue}
                 onClick={() => handleStep(activeField, numericStep)}
               >
                 +
@@ -400,9 +418,13 @@ export function SentenceProfileForm({
       )}
 
       {!activeField && !evaluation.valid && evaluation.error && (
-        <p className="pc-onb-error" role="alert">
-          {evaluation.error}
-        </p>
+        evaluation.incomplete && evaluation.error === "Fill in every blank to continue." ? (
+          <p className="pc-onb-note">Tap each underlined blank above to fill it in.</p>
+        ) : (
+          <p className="pc-onb-error" role="alert">
+            {evaluation.error}
+          </p>
+        )
       )}
 
       {showEstimate && evaluation.valid && (

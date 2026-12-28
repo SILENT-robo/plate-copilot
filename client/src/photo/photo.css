@@ -236,6 +236,7 @@
 .pc-photo-label {
   position: absolute;
   transform: translate(-50%, -50%);
+  box-sizing: border-box;
   border: 0;
   background: var(--marker);
   color: var(--ink);
@@ -249,6 +250,7 @@
   max-width: 156px;
   overflow: hidden;
   text-overflow: ellipsis;
+  z-index: 2;
 }
 
 .pc-photo-label--low {
@@ -398,7 +400,7 @@ button.pc-photo-label:focus-visible {
   font-weight: 500;
   color: var(--muted);
   white-space: nowrap;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: proportional-nums;
 }
 
 @media (max-height: 760px) {
@@ -471,7 +473,7 @@ button.pc-photo-label:focus-visible {
   font-weight: 600;
   color: var(--muted);
   white-space: nowrap;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: proportional-nums;
 }
 
 .pc-photo-fix-card {
@@ -504,7 +506,7 @@ button.pc-photo-label:focus-visible {
   font-weight: 500;
   color: var(--muted);
   white-space: nowrap;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: proportional-nums;
 }
 
 .pc-photo-fix-stepper {
@@ -540,7 +542,7 @@ button.pc-photo-label:focus-visible {
   font-size: 19px;
   font-weight: 700;
   color: var(--ink);
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: proportional-nums;
 }
 
 .pc-photo-fix-card-foot {

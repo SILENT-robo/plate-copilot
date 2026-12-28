@@ -18,15 +18,27 @@ export const ONBOARDING_WEIGHT_MAX_KG = 300;
 export const ONBOARDING_HEIGHT_MIN_CM = 120;
 export const ONBOARDING_HEIGHT_MAX_CM = 230;
 
-export const DEFAULT_ONBOARDING_PROFILE = Object.freeze({
-  age: 20,
-  sex: "male",
-  weightKg: 68,
-  heightCm: 174,
-  activity: "walking",
-  goal: "maintain",
-  diet: "egg"
+export const REQUIRED_PROFILE_FIELDS = Object.freeze([
+  "age",
+  "sex",
+  "weightKg",
+  "heightCm",
+  "activity",
+  "goal",
+  "diet"
+]);
+
+export const EMPTY_ONBOARDING_PROFILE = Object.freeze({
+  age: null,
+  sex: null,
+  weightKg: null,
+  heightCm: null,
+  activity: null,
+  goal: null,
+  diet: null
 });
+
+export const DEFAULT_ONBOARDING_PROFILE = EMPTY_ONBOARDING_PROFILE;
 
 export const WELCOME_TRAY_ITEMS = Object.freeze([
   Object.freeze({ dish: "Chapati", count: 3, unit: "pieces" }),
@@ -90,34 +102,50 @@ function findChoiceLabel(choices, value, fallback) {
   return match ? match.label : fallback;
 }
 
+export function formatAgeLabel(age) {
+  if (age === null || age === undefined || age === "") return "age";
+  const n = Number(age);
+  if (!Number.isFinite(n) || n <= 0) return "age";
+  return String(Math.round(n));
+}
+
 export function formatSexLabel(sex) {
-  return findChoiceLabel(SEX_CHOICES, sex, "male");
+  return findChoiceLabel(SEX_CHOICES, sex, "sex");
 }
 
 export function formatActivityLabel(activity) {
-  return findChoiceLabel(ACTIVITY_CHOICES, activity, "walk a lot");
+  return findChoiceLabel(ACTIVITY_CHOICES, activity, "activity");
 }
 
 export function formatGoalLabel(goal) {
-  return findChoiceLabel(GOAL_CHOICES, goal, "stay the same");
+  return findChoiceLabel(GOAL_CHOICES, goal, "goal");
 }
 
 export function formatDietLabel(diet) {
-  return findChoiceLabel(DIET_CHOICES, diet, "veg and egg");
+  return findChoiceLabel(DIET_CHOICES, diet, "diet");
 }
 
 export function formatWeightLabel(weightKg) {
+  if (weightKg === null || weightKg === undefined || weightKg === "") return "weight";
   const n = Number(weightKg);
-  if (!Number.isFinite(n)) return "—";
+  if (!Number.isFinite(n) || n <= 0) return "weight";
   const rounded = Math.round(n * 10) / 10;
   return formatNumberUnit(rounded, "kg");
 }
 
 export function formatHeightLabel(heightCm) {
+  if (heightCm === null || heightCm === undefined || heightCm === "") return "height";
   const n = Number(heightCm);
-  if (!Number.isFinite(n)) return "—";
+  if (!Number.isFinite(n) || n <= 0) return "height";
   const rounded = Math.round(n);
   return formatNumberUnit(rounded, "cm");
+}
+
+export function isProfileComplete(profile) {
+  if (!profile || typeof profile !== "object") return false;
+  return REQUIRED_PROFILE_FIELDS.every(
+    (field) => profile[field] !== null && profile[field] !== undefined && profile[field] !== ""
+  );
 }
 
 export function formatAllergiesLabel(allergies) {
@@ -143,24 +171,28 @@ export function normalizeOnboardingProfile(input) {
   const validGoal = GOAL_CHOICES.some((o) => o.value === src.goal);
   const validDiet = DIET_CHOICES.some((o) => o.value === src.diet);
 
-  const age = Number(src.age);
-  const weightKg = Number(src.weightKg);
-  const heightCm = Number(src.heightCm);
+  const hasAge = src.age !== null && src.age !== undefined && src.age !== "";
+  const hasWeight = src.weightKg !== null && src.weightKg !== undefined && src.weightKg !== "";
+  const hasHeight = src.heightCm !== null && src.heightCm !== undefined && src.heightCm !== "";
+
+  const age = hasAge ? Number(src.age) : NaN;
+  const weightKg = hasWeight ? Number(src.weightKg) : NaN;
+  const heightCm = hasHeight ? Number(src.heightCm) : NaN;
 
   return {
-    age: Number.isFinite(age) && age > 0 ? Math.round(age) : DEFAULT_ONBOARDING_PROFILE.age,
-    sex: validSex ? src.sex : DEFAULT_ONBOARDING_PROFILE.sex,
+    age: Number.isFinite(age) && age > 0 ? Math.round(age) : null,
+    sex: validSex ? src.sex : null,
     weightKg:
       Number.isFinite(weightKg) && weightKg > 0
         ? Math.round(weightKg * 10) / 10
-        : DEFAULT_ONBOARDING_PROFILE.weightKg,
+        : null,
     heightCm:
       Number.isFinite(heightCm) && heightCm > 0
         ? Math.round(heightCm)
-        : DEFAULT_ONBOARDING_PROFILE.heightCm,
-    activity: validActivity ? src.activity : DEFAULT_ONBOARDING_PROFILE.activity,
-    goal: validGoal ? src.goal : DEFAULT_ONBOARDING_PROFILE.goal,
-    diet: validDiet ? src.diet : DEFAULT_ONBOARDING_PROFILE.diet
+        : null,
+    activity: validActivity ? src.activity : null,
+    goal: validGoal ? src.goal : null,
+    diet: validDiet ? src.diet : null
   };
 }
 
@@ -244,53 +276,58 @@ export function validateProfileField(field, rawValue) {
 }
 
 export function evaluateProfile(profile) {
-  const safe = profile && typeof profile === "object" ? profile : DEFAULT_ONBOARDING_PROFILE;
-  const ageCheck = validateProfileField("age", safe.age);
-  const weightCheck = validateProfileField("weightKg", safe.weightKg);
-  const heightCheck = validateProfileField("heightCm", safe.heightCm);
+  const safe = profile && typeof profile === "object" ? profile : EMPTY_ONBOARDING_PROFILE;
 
-  const bmiStatus = computeBmiStatus(Number(safe.weightKg), Number(safe.heightCm));
+  const missingFields = REQUIRED_PROFILE_FIELDS.filter(
+    (field) => safe[field] === null || safe[field] === undefined || safe[field] === ""
+  );
+
+  const hasWeightNum =
+    safe.weightKg !== null &&
+    safe.weightKg !== undefined &&
+    safe.weightKg !== "" &&
+    Number.isFinite(Number(safe.weightKg)) &&
+    Number(safe.weightKg) > 0;
+  const hasHeightNum =
+    safe.heightCm !== null &&
+    safe.heightCm !== undefined &&
+    safe.heightCm !== "" &&
+    Number.isFinite(Number(safe.heightCm)) &&
+    Number(safe.heightCm) > 0;
+  const bmiStatus =
+    hasWeightNum && hasHeightNum
+      ? computeBmiStatus(Number(safe.weightKg), Number(safe.heightCm))
+      : { bmi: null, isUnderweight: false };
   const bmi = bmiStatus.bmi;
-  const isUnderweight = bmiStatus.isUnderweight;
+  const isUnderweight = Boolean(bmiStatus.isUnderweight);
   const loseBlocked = isUnderweight;
 
-  if (!ageCheck.valid) {
-    return {
-      valid: false,
-      error: ageCheck.error,
-      bmi,
-      isUnderweight,
-      loseBlocked,
-      targets: null,
-      targetSummary: ""
-    };
-  }
-  if (!weightCheck.valid) {
-    return {
-      valid: false,
-      error: weightCheck.error,
-      bmi,
-      isUnderweight,
-      loseBlocked,
-      targets: null,
-      targetSummary: ""
-    };
-  }
-  if (!heightCheck.valid) {
-    return {
-      valid: false,
-      error: heightCheck.error,
-      bmi,
-      isUnderweight,
-      loseBlocked,
-      targets: null,
-      targetSummary: ""
-    };
+  for (const field of REQUIRED_PROFILE_FIELDS) {
+    const val = safe[field];
+    if (val === null || val === undefined || val === "") continue;
+    const check = validateProfileField(field, val);
+    if (!check.valid) {
+      return {
+        valid: false,
+        complete: false,
+        incomplete: missingFields.length > 0,
+        missingFields,
+        error: check.error,
+        bmi,
+        isUnderweight,
+        loseBlocked,
+        targets: null,
+        targetSummary: ""
+      };
+    }
   }
 
   if (isUnderweight && safe.goal === "lose") {
     return {
       valid: false,
+      complete: missingFields.length === 0,
+      incomplete: missingFields.length > 0,
+      missingFields,
       error: BMI_LOSE_WARNING,
       bmi,
       isUnderweight: true,
@@ -300,10 +337,32 @@ export function evaluateProfile(profile) {
     };
   }
 
+  if (missingFields.length > 0) {
+    return {
+      valid: false,
+      complete: false,
+      incomplete: true,
+      missingFields,
+      error: "Fill in every blank to continue.",
+      bmi,
+      isUnderweight,
+      loseBlocked,
+      targets: null,
+      targetSummary: ""
+    };
+  }
+
+  const ageCheck = validateProfileField("age", safe.age);
+  const weightCheck = validateProfileField("weightKg", safe.weightKg);
+  const heightCheck = validateProfileField("heightCm", safe.heightCm);
+
   // Clamp check for targets.js narrower bounds (25-250 kg, 100-250 cm)
   if (weightCheck.value < WEIGHT_MIN_KG || weightCheck.value > WEIGHT_MAX_KG) {
     return {
       valid: false,
+      complete: true,
+      incomplete: false,
+      missingFields: [],
       error: `Enter a weight between ${WEIGHT_MIN_KG} and ${formatNumberUnit(WEIGHT_MAX_KG, "kg")} to work out targets.`,
       bmi,
       isUnderweight,
@@ -315,6 +374,9 @@ export function evaluateProfile(profile) {
   if (heightCheck.value < HEIGHT_MIN_CM || heightCheck.value > HEIGHT_MAX_CM) {
     return {
       valid: false,
+      complete: true,
+      incomplete: false,
+      missingFields: [],
       error: `Enter a height between ${HEIGHT_MIN_CM} and ${formatNumberUnit(HEIGHT_MAX_CM, "cm")} to work out targets.`,
       bmi,
       isUnderweight,
@@ -338,6 +400,9 @@ export function evaluateProfile(profile) {
   if (!targets.valid) {
     return {
       valid: false,
+      complete: true,
+      incomplete: false,
+      missingFields: [],
       error: targets.isUnderweight && safe.goal === "lose" ? BMI_LOSE_WARNING : targets.error,
       bmi: targets.bmi,
       isUnderweight: targets.isUnderweight,
@@ -351,6 +416,9 @@ export function evaluateProfile(profile) {
   const proteinText = formatNumberUnit(targets.protein, "g");
   return {
     valid: true,
+    complete: true,
+    incomplete: false,
+    missingFields: [],
     error: null,
     bmi: targets.bmi,
     isUnderweight: targets.isUnderweight,

@@ -2,7 +2,6 @@ import React, { useMemo, useState } from "react";
 import { normalizeAllergies } from "../lib/allergens.js";
 import { Button, ButtonRow, Disclaimer, ScreenFrame, TopBar } from "../ui/index.js";
 import {
-  DEFAULT_ONBOARDING_PROFILE,
   evaluateProfile,
   normalizeOnboardingProfile
 } from "./onboardingHelpers.js";
@@ -19,7 +18,7 @@ export function YouOnboardingScreen({
   screenKey = "you"
 }) {
   const [profile, setProfile] = useState(() =>
-    normalizeOnboardingProfile(initialProfile || DEFAULT_ONBOARDING_PROFILE)
+    normalizeOnboardingProfile(initialProfile)
   );
   const [allergies, setAllergies] = useState(() =>
     normalizeAllergies(initialPreferences?.allergies)

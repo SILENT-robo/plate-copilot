@@ -799,3 +799,16 @@ export function getShortDishButtonLabel(dish) {
   if (words.length === 1) return `I took the ${words[0]}`;
   return `I took the ${words[words.length - 1]}`;
 }
+
+export const LONG_ADD_LIST_THRESHOLD = 3;
+
+/**
+ * Put the protein suggestion first on the Add screen when there are many
+ * logged dishes so it is always visible above the fold and never hidden under
+ * the action buttons. Short lists (<= 3 logged dishes) match Add.html order.
+ * @param {Array<object>} loggedItems
+ * @returns {boolean}
+ */
+export function shouldLeadWithAddSuggestion(loggedItems = []) {
+  return Array.isArray(loggedItems) && loggedItems.length > LONG_ADD_LIST_THRESHOLD;
+}

@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { computeDailyCalorieBalance } from "../src/lib/calorieBalance.js";
 import {
   ACTIVITY_PRESETS,
@@ -229,4 +232,21 @@ test("machine helpers merge steps, deduplicate, build calm note, and map errors"
   assert.ok(formatVideoError({ code: "VIDEO_FILTERED" }).includes("safety filter"));
   assert.ok(formatVideoError({ code: "VIDEO_NOT_CONFIGURED" }).includes("aren’t switched on"));
   assert.ok(formatVideoError({ code: "TIMEOUT" }).includes("too long"));
+});
+
+test("MachineScreen wraps Photograph machine button in ButtonRow inside footer so it stays 54px", () => {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const src = readFileSync(path.resolve(__dirname, "../src/gym/MachineScreen.jsx"), "utf8");
+  const footerMatch = src.match(/<footer className="pc-footer">([\s\S]*?)<\/footer>/);
+  assert.ok(footerMatch, "Expected footer.pc-footer in MachineScreen.jsx");
+  assert.match(
+    footerMatch[1],
+    /<ButtonRow>[\s\S]*Photograph machine[\s\S]*<\/ButtonRow>/,
+    "Photograph machine button must be inside ButtonRow in footer"
+  );
+  assert.match(
+    footerMatch[1],
+    /Try another photo/,
+    "Try another photo label must stay inside footer ButtonRow"
+  );
 });

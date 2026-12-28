@@ -5,6 +5,7 @@ import {
   findMealToDelete,
   formatCleanPortion,
   hasExplicitAmountForItem,
+  hasHalfServingForItem,
   normalizeUnquantifiedMealItems,
   parseLocalCommand,
   resolveCanonicalPage,
@@ -270,4 +271,47 @@ test("Round 2 (0.7): findMealsToDelete returns all matching lunches newest first
   const found = findMealsToDelete({ meals, todayKey: "2026-12-28", day: "today", mealType: "lunch" });
   assert.deepEqual(found.map((m) => m.id), ["l2", "l1"]);
   assert.deepEqual(findMealsToDelete({ meals, todayKey: "2026-12-28", day: "tomorrow", mealType: "lunch" }), []);
+});
+
+test("Round 3 (A3): thoda/thoda sa/thodi/a little/half/aadha normalize to 0.5 serving in client router", () => {
+  assert.equal(hasHalfServingForItem("Curd", "do roti, dal aur thoda dahi"), true);
+  assert.equal(hasHalfServingForItem("Yellow Dal", "do roti, dal aur thoda dahi"), false);
+  assert.equal(hasHalfServingForItem("Chapati", "do roti, dal aur thoda dahi"), false);
+  assert.equal(hasHalfServingForItem("Curd", "thoda sa dahi"), true);
+  assert.equal(hasHalfServingForItem("Tea", "thodi chai"), true);
+  assert.equal(hasHalfServingForItem("Curd", "a little curd"), true);
+  assert.equal(hasHalfServingForItem("Yellow Dal", "half dal"), true);
+  assert.equal(hasHalfServingForItem("Curd", "aadha dahi"), true);
+  assert.equal(hasHalfServingForItem("Yellow Dal", "1.5 katori dal"), false);
+
+  const items = normalizeUnquantifiedMealItems(
+    [
+      { item: "Chapati", count: 2, quantity: 2, unit: "pieces", grams: 80 },
+      { item: "Yellow Dal", quantity: 1.5, unit: "katori", grams: 225 },
+      { item: "Curd", quantity: 1, unit: "katori", grams: 150 }
+    ],
+    "do roti, dal aur thoda dahi"
+  );
+  assert.equal(items[0].quantity, 2);
+  assert.equal(items[0].grams, 80);
+  assert.equal(items[1].quantity, 1);
+  assert.equal(items[1].grams, 150);
+  assert.equal(items[2].quantity, 0.5);
+  assert.equal(items[2].grams, 75);
+  assert.equal(formatCleanPortion(items[2]), "½\u00A0katori");
+  assert.equal(formatCleanPortion({ item: "Chapati", unit: "pieces", quantity: 0.5, grams: 20 }), "½");
+});
+
+test("Round 3 (A2): resolvePlanSwap returns missing: 'plan' when tomorrow has no plan yet", () => {
+  const res = resolvePlanSwap({
+    plansByDate: {},
+    todayKey: "2026-12-28",
+    tomorrowKey: "2026-12-29",
+    fromDish: "paneer",
+    toDish: "egg curry",
+    day: "tomorrow"
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.missing, "plan");
+  assert.equal(res.targetDayKey, "2026-12-29");
 });

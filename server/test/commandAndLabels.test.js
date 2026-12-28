@@ -45,6 +45,138 @@ function buildWavBuffer({
   return buf;
 }
 
+test('FIND_SCHEMA includes optional box_2d [ymin, xmin, ymax, xmax] with string minItems/maxItems and validateFindOutput validates box_2d', () => {
+  const itemSchema = FIND_SCHEMA.properties.items.items;
+  assert.ok(itemSchema.properties.box_2d);
+  assert.equal(itemSchema.properties.box_2d.minItems, '4');
+  assert.equal(itemSchema.properties.box_2d.maxItems, '4');
+  assert.equal(itemSchema.properties.box_2d.items.minimum, 0);
+  assert.equal(itemSchema.properties.box_2d.items.maximum, 1000);
+  assert.equal(itemSchema.required.includes('box_2d'), false);
+
+  const result = validateFindOutput({
+    items: [
+      { item: 'Paneer Curry', count: 1, confidence: 'high', box_2d: [100, 50, 300, 350] },
+      { item: 'Chapati', count: 3, confidence: 'high', box_2d: [250, 450, 750, 950], labelX: 10, labelY: 10 },
+      { item: 'Whole Frame Bad', count: 1, confidence: 'medium', box_2d: [0, 0, 1000, 1000] },
+      { item: 'Near Whole Bad', count: 1, confidence: 'medium', box_2d: [50, 50, 950, 950] },
+      { item: 'Inverted Y', count: 1, confidence: 'medium', box_2d: [400, 100, 300, 400] },
+      { item: 'Inverted X', count: 1, confidence: 'medium', box_2d: [100, 500, 300, 500] },
+      { item: 'Out of Range', count: 1, confidence: 'low', box_2d: [-1, 100, 300, 400] },
+      { item: 'Over 1000', count: 1, confidence: 'low', box_2d: [100, 100, 1001, 400] },
+      { item: 'NaN Coord', count: 1, confidence: 'low', box_2d: [Number.NaN, 100, 300, 400] },
+      { item: 'Wrong Length', count: 1, confidence: 'low', box_2d: [100, 200, 300] },
+      { item: 'Fallback Label', count: 1, confidence: 'medium', box_2d: [0, 0, 1000, 1000], labelX: 25, labelY: 60 },
+      { item: 'Edge Clamped Box', count: 1, confidence: 'high', box_2d: [0, 0, 40, 40] },
+    ],
+  });
+
+  // Invalid box_2d MUST NOT drop the dish
+  assert.equal(result.length, 12);
+  assert.deepEqual(result[0].box_2d, [100, 50, 300, 350]);
+  assert.deepEqual(result[0].labelPos, { x: 20, y: 20 });
+
+  // Valid box_2d takes precedence over labelX/labelY
+  assert.deepEqual(result[1].box_2d, [250, 450, 750, 950]);
+  assert.deepEqual(result[1].labelPos, { x: 70, y: 50 });
+
+  // Invalid boxes dropped cleanly without dropping dishes
+  for (let i = 2; i <= 9; i += 1) {
+    assert.equal(Object.hasOwn(result[i], 'box_2d'), false, `expected box_2d dropped for index ${i}`);
+    assert.equal(Object.hasOwn(result[i], 'labelPos'), false, `expected labelPos absent for index ${i}`);
+  }
+
+  // Fallback labelPos kept when box_2d is invalid
+  assert.equal(Object.hasOwn(result[10], 'box_2d'), false);
+  assert.deepEqual(result[10].labelPos, { x: 25, y: 60 });
+
+  // Derived labelPos clamped to [5, 95]
+  assert.deepEqual(result[11].box_2d, [0, 0, 40, 40]);
+  assert.deepEqual(result[11].labelPos, { x: 5, y: 5 });
+});
+
+test('calculateMealNutrition merges duplicate dishes (e.g. paneer curry twice), sums amounts/macros, keeps lower confidence and valid label box', () => {
+  const portionItems = [
+    {
+      item: 'Paneer Curry',
+      count: 1,
+      grams: 150,
+      low: 120,
+      high: 180,
+      kcalPer100g: 215,
+      proteinPer100g: 7.5,
+      carbsPer100g: 8.2,
+      fatPer100g: 17,
+      confidence: 'high',
+    },
+    {
+      item: 'paneer curry',
+      count: 1,
+      grams: 100,
+      low: 75,
+      high: 125,
+      kcalPer100g: 215,
+      proteinPer100g: 7.5,
+      carbsPer100g: 8.2,
+      fatPer100g: 17,
+      confidence: 'low',
+    },
+    {
+      item: 'Chapati',
+      count: 2,
+      grams: 80,
+      low: 70,
+      high: 90,
+      kcalPer100g: 300,
+      proteinPer100g: 10,
+      carbsPer100g: 53.3,
+      fatPer100g: 4.4,
+      confidence: 'high',
+    },
+    {
+      item: 'chapati',
+      count: 1,
+      grams: 40,
+      low: 35,
+      high: 45,
+      kcalPer100g: 300,
+      proteinPer100g: 10,
+      carbsPer100g: 53.3,
+      fatPer100g: 4.4,
+      confidence: 'medium',
+    },
+  ];
+  const findItems = [
+    { item: 'Paneer Curry', count: 1, confidence: 'high' },
+    { item: 'paneer curry', count: 1, confidence: 'medium', box_2d: [120, 80, 320, 380], labelPos: { x: 23, y: 22 } },
+    { item: 'Chapati', count: 2, confidence: 'high', box_2d: [280, 480, 740, 920], labelPos: { x: 70, y: 51 } },
+  ];
+
+  const { items, totals } = calculateMealNutrition(portionItems, findItems);
+  assert.equal(items.length, 2);
+
+  const paneer = items[0];
+  assert.equal(paneer.item, 'Paneer Curry');
+  assert.equal(paneer.count, 1); // katori dish stays count=1
+  assert.equal(paneer.grams, 250);
+  assert.equal(paneer.low, 195);
+  assert.equal(paneer.high, 305);
+  assert.equal(paneer.confidence, 'low');
+  assert.deepEqual(paneer.box_2d, [120, 80, 320, 380]);
+  assert.deepEqual(paneer.labelPos, { x: 23, y: 22 });
+
+  const chapati = items[1];
+  assert.equal(chapati.item, 'Chapati');
+  assert.equal(chapati.count, 3);
+  assert.equal(chapati.grams, 120);
+  assert.equal(chapati.confidence, 'medium');
+  assert.deepEqual(chapati.box_2d, [280, 480, 740, 920]);
+  assert.deepEqual(chapati.labelPos, { x: 70, y: 51 });
+
+  assert.equal(totals.kcal, paneer.kcal + chapati.kcal);
+  assert.equal(totals.protein, Math.round((paneer.protein + chapati.protein) * 10) / 10);
+});
+
 test('FIND_SCHEMA keeps labelX/labelY optional and validateFindOutput attaches labelPos only inside [5, 95]', () => {
   const itemSchema = FIND_SCHEMA.properties.items.items;
   assert.ok(itemSchema.properties.labelX);

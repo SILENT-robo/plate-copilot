@@ -1,5 +1,6 @@
 import {
   hasExplicitMealType,
+  hasHalfServingForItem,
   normalizeUnquantifiedMealItems,
   resolveCanonicalPage
 } from "../lib/commandRouter.js";
@@ -284,19 +285,28 @@ export function validateProposedAction(action, stateContext = {}) {
         normalizedArgs.sourceDay = cleanText(String(dayToken), 32);
         normalizedArgs.targetDay = args.targetDay ? cleanText(String(args.targetDay), 32) : "today";
         normalizedArgs.targetDayKey = resolveDayToken(normalizedArgs.targetDay, todayKey) || todayKey;
+        if (typeof args.sourceMealId === "string" && args.sourceMealId.trim()) {
+          normalizedArgs.sourceMealId = cleanText(args.sourceMealId, 80);
+        }
       }
       break;
     }
 
     case "log_favourite": {
-      const name = cleanText(args.name || args.favouriteName || "", 80);
-      if (!name) return { ok: false, reason: "Missing favourite name." };
+      const name = cleanText(args.name || args.favouriteName || "", 80) || "usual";
       const slotRes = resolveMealSlot(args.mealType);
       if (slotRes.invalid) {
         return { ok: false, reason: "Invalid mealType for log_favourite." };
       }
       normalizedArgs.name = name;
       normalizedArgs.mealType = slotRes.value;
+      if (typeof args.favouriteId === "string" && args.favouriteId.trim()) {
+        normalizedArgs.favouriteId = cleanText(args.favouriteId, 80);
+      }
+      if (args.day) {
+        normalizedArgs.day = cleanText(String(args.day), 32);
+        normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      }
       break;
     }
 
@@ -308,8 +318,12 @@ export function validateProposedAction(action, stateContext = {}) {
         return { ok: false, reason: "Invalid mealType for edit_logged_item." };
       }
       const rawQty = args.quantity ?? args.count;
-      const qty = rawQty !== undefined ? Number(rawQty) : undefined;
-      const grams = args.grams !== undefined ? Number(args.grams) : undefined;
+      let qty = rawQty !== undefined ? Number(rawQty) : undefined;
+      let grams = args.grams !== undefined ? Number(args.grams) : undefined;
+      if (hasHalfServingForItem(dish, transcript)) {
+        qty = 0.5;
+        grams = undefined;
+      }
       if (qty !== undefined && !isFiniteInRange(qty, 0, 50)) {
         return { ok: false, reason: "Quantity out of range for edit_logged_item." };
       }
@@ -624,6 +638,9 @@ export function validateProposedAction(action, stateContext = {}) {
         args.eventHour !== undefined && isFiniteInRange(Number(args.eventHour), 0, 23)
           ? Math.round(Number(args.eventHour))
           : null;
+      if (args.timeAvailableMin !== undefined && isFiniteInRange(Number(args.timeAvailableMin), 0, 720)) {
+        normalizedArgs.timeAvailableMin = Math.round(Number(args.timeAvailableMin));
+      }
       if (args.budgetRupees !== undefined && isFiniteInRange(Number(args.budgetRupees), 0, 5000)) {
         normalizedArgs.budgetRupees = Math.round(Number(args.budgetRupees));
       }

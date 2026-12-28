@@ -14,10 +14,18 @@ export {
   buildActionIdempotencyKey,
   confirmPendingAction,
   createActionLock,
-  executeAgentActions
+  executeAgentActions,
+  isRealLoggedMealOutcome,
+  needsPlanBeforeSwap,
+  resolveAgentOutcomeScreen
 } from "./actionExecutor.js";
 export { buildTimeAwareSuggestions } from "./suggestions.js";
-export { buildCodeAnswer } from "./answerBuilder.js";
+export {
+  buildCodeAnswer,
+  FRIED_SNACK_RE,
+  isFriedSnack,
+  parseWorkoutTimeMinutes
+} from "./answerBuilder.js";
 export {
   CANT_DO_TEMPLATES,
   inferCantDoCategory,

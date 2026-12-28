@@ -841,3 +841,104 @@ test('Round 2 (Point 4): open_page supports ALL 23 canonical page IDs and aliase
   assert.equal(resolveCanonicalPage('clear_menu'), null);
   assert.equal(resolveCanonicalPage('hevy_key'), null);
 });
+
+test('Round 3 (A3): thoda, thoda sa, thodi, a little, half, aadha normalize to 0.5 serving (thoda dahi = 75 g)', () => {
+  const dishCatalog = getDefaultDishCatalog();
+  const sys = buildCommandSystemInstruction();
+  assert.ok(sys.includes('thoda'));
+  assert.ok(sys.includes('a little'));
+  assert.ok(sys.includes('aadha'));
+  assert.ok(sys.includes('0.5'));
+
+  const cases = [
+    ['do roti, dal aur thoda dahi', 'Curd', 'katori', 75],
+    ['thoda sa dahi', 'Curd', 'katori', 75],
+    ['thodi chai', 'Tea', 'cup', 75],
+    ['a little curd', 'Curd', 'katori', 75],
+    ['half katori yellow dal', 'Yellow Dal', 'katori', 75],
+    ['aadha dahi', 'Curd', 'katori', 75],
+    ['आधा दही', 'Curd', 'katori', 75],
+    ['थोड़ा सा दही', 'Curd', 'katori', 75],
+    ['aadhi roti', 'Chapati', 'pieces', 20],
+  ];
+
+  for (const [transcript, item, unit, expectedGrams] of cases) {
+    const res = buildCommandResponse({
+      transcript,
+      dishCatalog,
+      functionCalls: [
+        {
+          name: 'log_meal',
+          args: {
+            items: [
+              {
+                item,
+                count: 1,
+                unit,
+                quantity: 1, // Gemini mistakenly returned a full serving!
+                grams: expectedGrams * 2,
+                low: expectedGrams * 2 - 10,
+                high: expectedGrams * 2 + 10,
+                kcalPer100g: 100,
+                proteinPer100g: 5,
+                carbsPer100g: 10,
+                fatPer100g: 3,
+                confidence: 'high',
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const logged = res.actions[0].nutrition.items[0];
+    assert.equal(logged.quantity, 0.5, `"${transcript}" should set quantity 0.5`);
+    assert.equal(logged.grams, expectedGrams, `"${transcript}" should set grams ${expectedGrams}`);
+  }
+
+  // Compound number "1.5 katori dal" MUST NOT be downgraded to 0.5!
+  const oneAndHalf = buildCommandResponse({
+    transcript: '1.5 katori dal',
+    dishCatalog,
+    functionCalls: [
+      {
+        name: 'log_meal',
+        args: {
+          items: [
+            {
+              item: 'Yellow Dal',
+              count: 1,
+              unit: 'katori',
+              quantity: 1.5,
+              grams: 225,
+              low: 200,
+              high: 250,
+              kcalPer100g: 110,
+              proteinPer100g: 6,
+              carbsPer100g: 15,
+              fatPer100g: 3,
+              confidence: 'high',
+            },
+          ],
+        },
+      },
+    ],
+  });
+  assert.equal(oneAndHalf.actions[0].nutrition.items[0].quantity, 1.5);
+  assert.equal(oneAndHalf.actions[0].nutrition.items[0].grams, 225);
+});
+
+test('Round 3 (A1 & A3): log_favourite allows empty name ("log my usual") and edit_logged_item handles half', () => {
+  const dishCatalog = getDefaultDishCatalog();
+  const fav = validateSingleToolCall('log_favourite', {}, { dishCatalog, transcript: 'log my usual' });
+  assert.ok(fav);
+  assert.equal(fav.args.name, 'usual');
+
+  const editHalf = validateSingleToolCall(
+    'edit_logged_item',
+    { item: 'Curd', quantity: 1 },
+    { dishCatalog, transcript: 'make that thoda dahi' }
+  );
+  assert.ok(editHalf);
+  assert.equal(editHalf.args.quantity, 0.5);
+  assert.equal(editHalf.args.grams, 75);
+});

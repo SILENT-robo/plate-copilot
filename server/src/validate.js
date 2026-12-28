@@ -22,6 +22,9 @@ export const MIN_GRAMS = 1;
 export const MAX_GRAMS = 2000;
 export const MAX_KCAL_PER_100G = 900;
 export const MAX_MACRO_PER_100G = 100;
+export const BOX_2D_MIN = 0;
+export const BOX_2D_MAX = 1000;
+export const BOX_2D_MAX_AREA_RATIO = 0.8;
 
 export const MEAL_TYPES = ['breakfast', 'lunch', 'snacks', 'dinner'];
 export const VALID_MENU_DAYS = [
@@ -248,6 +251,59 @@ function isFiniteNumber(value) {
 }
 
 /**
+ * Validates a normalized bounding box `box_2d = [ymin, xmin, ymax, xmax]` in [0, 1000].
+ * Rejects non-arrays, wrong lengths, non-finite/out-of-range values, ymin >= ymax,
+ * xmin >= xmax, and whole-picture boxes (area >= 80% of the frame).
+ * Returns rounded `[ymin, xmin, ymax, xmax]` or `null` if invalid.
+ * @param {unknown} rawBox
+ * @returns {[number, number, number, number] | null}
+ */
+export function validateBox2d(rawBox) {
+  if (!Array.isArray(rawBox) || rawBox.length !== 4) {
+    return null;
+  }
+  for (const coord of rawBox) {
+    if (!isFiniteNumber(coord) || coord < BOX_2D_MIN || coord > BOX_2D_MAX) {
+      return null;
+    }
+  }
+  const [rawYmin, rawXmin, rawYmax, rawXmax] = rawBox;
+  if (rawYmin >= rawYmax || rawXmin >= rawXmax) {
+    return null;
+  }
+  const width = rawXmax - rawXmin;
+  const height = rawYmax - rawYmin;
+  const areaRatio = (width * height) / (BOX_2D_MAX * BOX_2D_MAX);
+  if (areaRatio >= BOX_2D_MAX_AREA_RATIO) {
+    return null;
+  }
+
+  const ymin = Math.round(rawYmin * 10) / 10;
+  const xmin = Math.round(rawXmin * 10) / 10;
+  const ymax = Math.round(rawYmax * 10) / 10;
+  const xmax = Math.round(rawXmax * 10) / 10;
+  if (ymin >= ymax || xmin >= xmax) {
+    return null;
+  }
+  return [ymin, xmin, ymax, xmax];
+}
+
+/**
+ * Derives a `[5, 95]` percentage label anchor `{ x, y }` from a validated `box_2d`.
+ * @param {[number, number, number, number]} box2d
+ * @returns {{ x: number, y: number }}
+ */
+export function deriveLabelPosFromBox2d(box2d) {
+  const [ymin, xmin, ymax, xmax] = box2d;
+  const rawX = (xmin + xmax) / 20;
+  const rawY = (ymin + ymax) / 20;
+  return {
+    x: Math.round(Math.min(95, Math.max(5, rawX)) * 10) / 10,
+    y: Math.round(Math.min(95, Math.max(5, rawY)) * 10) / 10,
+  };
+}
+
+/**
  * Parses optional multipart `hints` field safely for POST /api/analyze.
  * Trims, truncates each to 80 chars, deduplicates, and caps at 40 entries.
  * @param {unknown} rawHints
@@ -325,7 +381,11 @@ export function validateFindOutput(parsed) {
       count: isKatoriDishName(item) ? 1 : raw.count,
       confidence,
     };
-    if (
+    const validBox = validateBox2d(raw.box_2d);
+    if (validBox) {
+      entry.box_2d = validBox;
+      entry.labelPos = deriveLabelPosFromBox2d(validBox);
+    } else if (
       isFiniteNumber(raw.labelX) &&
       isFiniteNumber(raw.labelY) &&
       raw.labelX >= 5 &&

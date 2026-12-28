@@ -6,7 +6,9 @@ import {
   confirmPendingAction,
   createActionLock,
   executeAgentActions,
-  interceptPrivateCommand
+  interceptPrivateCommand,
+  needsPlanBeforeSwap,
+  resolveAgentOutcomeScreen
 } from "./agent/index.js";
 import {
   buildCommandContextForState,
@@ -499,14 +501,14 @@ export function App() {
       const latestState = stateRef.current;
       const activeProfile = profileOverride ?? latestState.profile;
       const activeTargets = targetsOverride ?? (activeProfile ? computeTargets(activeProfile) : null);
-      if (!activeTargets?.valid) return;
+      if (!activeTargets?.valid) return null;
       if (!findMenuDayForDate(latestState.menu, dateKey)) {
         setError(missingMenuMessage);
-        return;
+        return null;
       }
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
         setError("No internet connection.");
-        return;
+        return null;
       }
       const activePrefs = preferencesOverride ?? latestState.preferences ?? { allergies: [], dislikes: [] };
       abortRef.current?.abort();
@@ -514,6 +516,7 @@ export function App() {
       abortRef.current = controller;
       setGenerating(true);
       setError("");
+      let savedPlan = null;
       try {
         const rawPlan = await generateDayPlan({
           dateKey,
@@ -541,12 +544,13 @@ export function App() {
             canteen: cur.canteen
           });
           const clamped = enforcePlanLimits(filtered.plan || rawPlan, activeTargets.kcal);
-          handleSavePlanForDate(dateKey, {
+          savedPlan = {
             ...(clamped.plan || filtered.plan || rawPlan),
             outOfDate: false,
             targetsOutOfDate: false,
             removedBecauseOfAllergies: Boolean(filtered.removedForAllergy)
-          });
+          };
+          handleSavePlanForDate(dateKey, savedPlan);
         }
       } catch (err) {
         if (err?.name !== "AbortError" && !controller.signal.aborted) {
@@ -558,6 +562,7 @@ export function App() {
           setGenerating(false);
         }
       }
+      return savedPlan;
     },
     [handleSavePlanForDate]
   );
@@ -976,7 +981,10 @@ export function App() {
           id: generateUuidV4(), mealType: chosenMealType, timestamp: now.getTime(), dayKey: getLogicalDayKey(now),
           items: rawItems.map((item, idx) => {
             const norm = normalizeAnalyzedItem(item, generateUuidV4());
-            return rawItems[idx]?.labelPos ? { ...norm, labelPos: rawItems[idx].labelPos } : norm;
+            const extra = {};
+            if (rawItems[idx]?.labelPos) extra.labelPos = rawItems[idx].labelPos;
+            if (Array.isArray(rawItems[idx]?.box_2d)) extra.box_2d = rawItems[idx].box_2d;
+            return Object.keys(extra).length > 0 ? { ...norm, ...extra } : norm;
           })
         };
         appendMealWithNotice(newMeal, { offerUndo: false });
@@ -1169,47 +1177,165 @@ export function App() {
         setAgentFlow({ mode: "cantdo", initialText: cleanTranscript, transcript: cleanTranscript, batchKey, resultData: { transcript: cleanTranscript, cantDo: { category: "unknown" } } });
         return;
       }
+      const applyResolvedOutcome = async (outcome, cleanText, bKey) => {
+        const next = resolveAgentOutcomeScreen(outcome);
+        if (next.action === "dismiss") {
+          setAgentFlow(null);
+          return;
+        }
+        if (next.action === "answer") {
+          const latest = stateRef.current;
+          const answerData = buildCodeAnswer(next.answerAction, {
+            dayMeals: getMealsForLogicalDay(latest.meals, todayKey),
+            meals: latest.meals,
+            targets: computeEffectiveTodayTargets(latest, todayKey),
+            menu: latest.menu,
+            menuDay: findMenuDayForDate(latest.menu, todayKey),
+            activePlan: latest.plansByDate?.[todayKey] || null,
+            canteenItems: Array.isArray(latest.canteen?.items) ? latest.canteen.items : [],
+            diet: latest.profile?.diet || "nonveg",
+            allergies: latest.preferences?.allergies || [],
+            dislikes: latest.preferences?.dislikes || [],
+            waterByDate: latest.waterByDate || {},
+            todayKey,
+            now: new Date(),
+            transcript: cleanText
+          });
+          setAgentFlow({
+            mode: "advice",
+            initialText: cleanText,
+            transcript: cleanText,
+            batchKey: bKey,
+            resultData: {
+              transcript: cleanText,
+              answerData,
+              pendingAction: next.pendingAction || null
+            }
+          });
+          return;
+        }
+        if (next.mode === "change" && next.pendingAction?.type === "swap_dish") {
+          const latest = stateRef.current;
+          const planNeed = needsPlanBeforeSwap(next.pendingAction, latest.plansByDate, {
+            todayKey,
+            tomorrowKey
+          });
+          if (planNeed?.needed && findMenuDayForDate(latest.menu, planNeed.dayKey)) {
+            setIsCommandBusy(true);
+            try {
+              const generated =
+                planNeed.day === "tomorrow"
+                  ? await handleGenerateTomorrowPlan()
+                  : await handleGenerateTodayPlan();
+              if (!generated) {
+                setAgentFlow({
+                  mode: "advice",
+                  initialText: cleanText,
+                  transcript: cleanText,
+                  batchKey: bKey,
+                  resultData: {
+                    transcript: cleanText,
+                    answerData: {
+                      type: "swap_dish",
+                      heading: `No ${planNeed.day} plan yet.`,
+                      sections: [],
+                      copy: `Could not make ${planNeed.day === "tomorrow" ? "tomorrow’s" : "today’s"} plan right now. Open ${planNeed.day === "tomorrow" ? "Tomorrow" : "Today"} and try again.`,
+                      primaryButton: null,
+                      secondaryButton: { label: "Back" }
+                    }
+                  }
+                });
+                return;
+              }
+            } finally {
+              setIsCommandBusy(false);
+            }
+          }
+        }
+        if (next.mode === "logged") {
+          setAgentFlow({
+            mode: "logged",
+            initialText: cleanText,
+            transcript: cleanText,
+            batchKey: bKey,
+            resultData: {
+              transcript: cleanText,
+              doneActions: next.doneActions || [],
+              pendingAction: next.pendingAction || null,
+              rejectedActions: next.rejectedActions || []
+            }
+          });
+          return;
+        }
+        if (next.mode === "delete") {
+          setAgentFlow({
+            mode: "delete",
+            initialText: cleanText,
+            transcript: cleanText,
+            batchKey: bKey,
+            resultData: {
+              transcript: cleanText,
+              pendingAction: next.pendingAction,
+              doneActions: next.doneActions || [],
+              rejectedActions: next.rejectedActions || []
+            }
+          });
+          return;
+        }
+        if (next.mode === "change") {
+          setAgentFlow({
+            mode: "change",
+            initialText: cleanText,
+            transcript: cleanText,
+            batchKey: bKey,
+            resultData: {
+              transcript: cleanText,
+              pendingAction: next.pendingAction,
+              doneActions: next.doneActions || [],
+              rejectedActions: next.rejectedActions || []
+            }
+          });
+          return;
+        }
+        if (next.mode === "which") {
+          setAgentFlow({
+            mode: "which",
+            initialText: cleanText,
+            transcript: cleanText,
+            batchKey: bKey,
+            resultData: {
+              transcript: cleanText,
+              clarify: next.clarify,
+              rejectedActions: next.rejectedActions || []
+            }
+          });
+          return;
+        }
+        if (next.mode === "advice") {
+          setAgentFlow({
+            mode: "advice",
+            initialText: cleanText,
+            transcript: cleanText,
+            batchKey: bKey,
+            resultData: {
+              transcript: cleanText,
+              answerData: next.answerData,
+              doneActions: next.doneActions || [],
+              pendingAction: next.pendingAction || null,
+              rejectedActions: next.rejectedActions || []
+            }
+          });
+        }
+      };
+
       const outcome = await executeAgentActions(actions, buildAgentHandlers(), {
         lock: agentLockRef.current,
         batchKey,
         stateContext: { todayKey, activeMealType, transcript: cleanTranscript }
       });
-      if (outcome.sensitiveAction) return;
-      if (outcome.answerActions?.length > 0 && outcome.doneActions.length === 0) {
-        const latest = stateRef.current;
-        const answerData = buildCodeAnswer(outcome.answerActions[0], {
-          dayMeals: getMealsForLogicalDay(latest.meals, todayKey),
-          meals: latest.meals,
-          targets: computeEffectiveTodayTargets(latest, todayKey),
-          menu: latest.menu,
-          menuDay: findMenuDayForDate(latest.menu, todayKey),
-          activePlan: latest.plansByDate?.[todayKey] || null,
-          canteenItems: Array.isArray(latest.canteen?.items) ? latest.canteen.items : [],
-          diet: latest.profile?.diet || "nonveg",
-          allergies: latest.preferences?.allergies || [],
-          dislikes: latest.preferences?.dislikes || [],
-          waterByDate: latest.waterByDate || {},
-          todayKey
-        });
-        setAgentFlow({ mode: "advice", initialText: cleanTranscript, transcript: cleanTranscript, batchKey, resultData: { transcript: cleanTranscript, answerData, pendingAction: outcome.pendingAction } });
-        return;
-      }
-      if (outcome.doneActions.length === 1 && outcome.doneActions[0]?.action?.type === "add_water" && !outcome.pendingAction) {
-        setAgentFlow(null); return;
-      }
-      if (outcome.doneActions.length > 0) {
-        setAgentFlow({ mode: "logged", initialText: cleanTranscript, transcript: cleanTranscript, batchKey, resultData: { transcript: cleanTranscript, doneActions: outcome.doneActions, pendingAction: outcome.pendingAction } });
-        return;
-      }
-      if (outcome.pendingAction?.tier === "delete") {
-        setAgentFlow({ mode: "delete", initialText: cleanTranscript, transcript: cleanTranscript, batchKey, resultData: { transcript: cleanTranscript, pendingAction: outcome.pendingAction } });
-        return;
-      }
-      if (outcome.pendingAction?.tier === "confirm") {
-        setAgentFlow({ mode: "change", initialText: cleanTranscript, transcript: cleanTranscript, batchKey, resultData: { transcript: cleanTranscript, pendingAction: outcome.pendingAction } });
-      }
+      await applyResolvedOutcome(outcome, cleanTranscript, batchKey);
     },
-    [buildAgentHandlers, todayKey]
+    [buildAgentHandlers, todayKey, tomorrowKey, activeMealType, handleGenerateTodayPlan, handleGenerateTomorrowPlan]
   );
 
   const handleOpenAsk = useCallback((initialText = "") => {
@@ -1438,7 +1564,58 @@ export function App() {
         onSubmitText={handleSubmitAgentText} onSubmitAudio={handleSubmitAgentAudio}
         onConfirmAction={handleConfirmAgentAction} onDeclineAction={() => setAgentFlow(null)}
         onUndoAction={handleUndoAgentAction}
-        onPickClarifyOption={(option) => { const text = typeof option === "string" ? option : option?.label || option?.value || ""; if (text) handleSubmitAgentText(text); }}
+        onPickClarifyOption={async (option) => {
+          if (option && typeof option === "object" && option.action) {
+            const pickBatchKey = `pick-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+            const cleanText = String(option.label || option.value || agentFlow?.transcript || "").trim();
+            const outcome = await executeAgentActions([option.action], buildAgentHandlers(), {
+              lock: agentLockRef.current,
+              batchKey: pickBatchKey,
+              stateContext: { todayKey, activeMealType, transcript: cleanText }
+            });
+            const next = resolveAgentOutcomeScreen(outcome);
+            if (next.action === "dismiss") {
+              setAgentFlow(null);
+            } else if (next.action === "answer") {
+              const latest = stateRef.current;
+              const answerData = buildCodeAnswer(next.answerAction, {
+                dayMeals: getMealsForLogicalDay(latest.meals, todayKey),
+                meals: latest.meals,
+                targets: computeEffectiveTodayTargets(latest, todayKey),
+                menu: latest.menu,
+                menuDay: findMenuDayForDate(latest.menu, todayKey),
+                activePlan: latest.plansByDate?.[todayKey] || null,
+                canteenItems: Array.isArray(latest.canteen?.items) ? latest.canteen.items : [],
+                diet: latest.profile?.diet || "nonveg",
+                allergies: latest.preferences?.allergies || [],
+                dislikes: latest.preferences?.dislikes || [],
+                waterByDate: latest.waterByDate || {},
+                todayKey,
+                now: new Date(),
+                transcript: cleanText
+              });
+              setAgentFlow({ mode: "advice", initialText: cleanText, transcript: cleanText, batchKey: pickBatchKey, resultData: { transcript: cleanText, answerData, pendingAction: next.pendingAction || null } });
+            } else if (next.action === "show") {
+              setAgentFlow({
+                mode: next.mode,
+                initialText: cleanText,
+                transcript: cleanText,
+                batchKey: pickBatchKey,
+                resultData: {
+                  transcript: cleanText,
+                  doneActions: next.doneActions || [],
+                  pendingAction: next.pendingAction || null,
+                  rejectedActions: next.rejectedActions || [],
+                  clarify: next.clarify || null,
+                  answerData: next.answerData || null
+                }
+              });
+            }
+            return;
+          }
+          const text = typeof option === "string" ? option : option?.label || option?.value || "";
+          if (text) handleSubmitAgentText(text);
+        }}
         onOpenPage={navigateAgentPage}
         onOpenTray={() => { setAgentFlow(null); pushPage("tray"); }}
         onOpenCamera={() => handleOpenCameraFlow(activeMealType)}

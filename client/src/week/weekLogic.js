@@ -149,6 +149,7 @@ export function computeWeekBars(days = [], proteinTargetG = null) {
       dayKey: day?.dayKey || `${shortDay}-${idx}`,
       shortDay,
       protein,
+      valueLabel: protein > 0 ? formatNumberUnit(protein, "g") : "—",
       barPct,
       hasLogs: Boolean(day?.hasLogs || protein > 0 || (day?.mealCount || 0) > 0),
       hitTarget: hasTarget ? protein >= targetG * 0.9 : false
@@ -374,8 +375,23 @@ export function buildReportCardViewModel({
       ? reportCard
       : computeMessReportCard({ meals, menu, targets, profile, preferences, todayKey });
 
-  const loggedDaysCount = Number(base?.loggedDaysCount) || 0;
-  const needsMoreDays = loggedDaysCount < 3;
+  const countedDays = Array.isArray(base?.days)
+    ? base.days.filter(
+        (d) =>
+          Boolean(
+            d?.hasLogs || (Number(d?.mealCount) || 0) > 0 || (Number(d?.protein) || 0) > 0
+          )
+      ).length
+    : null;
+  const rawLoggedDaysCount =
+    typeof base?.loggedDaysCount === "number" && Number.isFinite(base.loggedDaysCount)
+      ? base.loggedDaysCount
+      : countedDays ?? 0;
+  const loggedDaysCount = Math.max(
+    0,
+    countedDays !== null ? Math.min(rawLoggedDaysCount, countedDays) : rawLoggedDaysCount
+  );
+  const needsMoreDays = loggedDaysCount < 3 || Boolean(base?.needsMoreDays);
   const {
     topBreadName,
     topBreadSingular,

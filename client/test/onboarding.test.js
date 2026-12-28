@@ -8,9 +8,11 @@ import {
   checkSampleMenuAvailable,
   countDayDishes,
   DEFAULT_ONBOARDING_PROFILE,
+  EMPTY_ONBOARDING_PROFILE,
   evaluateProfile,
   fetchSampleMenuFile,
   formatActivityLabel,
+  formatAgeLabel,
   formatAllergiesLabel,
   formatDayName,
   formatDietLabel,
@@ -22,35 +24,57 @@ import {
   formatWeightLabel,
   getAllergenChoices,
   getReadingStageLabel,
+  isProfileComplete,
   normalizeOnboardingProfile,
+  REQUIRED_PROFILE_FIELDS,
   SAMPLE_MENU_URL,
   summarizeMenuDays,
   validateProfileField,
   WELCOME_TRAY_ITEMS
 } from "../src/onboarding/onboardingHelpers.js";
 
+const SAMPLE_COMPLETE_PROFILE = Object.freeze({
+  age: 20,
+  sex: "male",
+  weightKg: 68,
+  heightCm: 174,
+  activity: "walking",
+  goal: "maintain",
+  diet: "egg"
+});
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ONBOARDING_DIR = path.resolve(__dirname, "../src/onboarding");
 
-test("sentence label formatters match storyboard wording and use non-breaking spaces", () => {
+test("sentence label formatters show blank placeholders when empty and non-breaking spaces when filled", () => {
+  assert.equal(formatAgeLabel(null), "age");
+  assert.equal(formatAgeLabel(20), "20");
+
+  assert.equal(formatSexLabel(null), "sex");
   assert.equal(formatSexLabel("male"), "male");
   assert.equal(formatSexLabel("female"), "female");
   assert.equal(formatSexLabel("prefer_not_to_say"), "prefer not to say");
 
+  assert.equal(formatActivityLabel(null), "activity");
   assert.equal(formatActivityLabel("sitting"), "mostly sit");
   assert.equal(formatActivityLabel("walking"), "walk a lot");
   assert.equal(formatActivityLabel("sport"), "play sport or lift");
 
+  assert.equal(formatGoalLabel(null), "goal");
   assert.equal(formatGoalLabel("lose"), "lose weight");
   assert.equal(formatGoalLabel("maintain"), "stay the same");
   assert.equal(formatGoalLabel("gain"), "gain muscle");
 
+  assert.equal(formatDietLabel(null), "diet");
   assert.equal(formatDietLabel("veg"), "veg");
   assert.equal(formatDietLabel("egg"), "veg and egg");
   assert.equal(formatDietLabel("nonveg"), "non-veg");
 
+  assert.equal(formatWeightLabel(null), "weight");
   assert.equal(formatWeightLabel(68), "68\u00A0kg");
   assert.equal(formatWeightLabel(68.5), "68.5\u00A0kg");
+
+  assert.equal(formatHeightLabel(null), "height");
   assert.equal(formatHeightLabel(174), "174\u00A0cm");
 });
 
@@ -67,16 +91,43 @@ test("formatAllergiesLabel handles empty, single, pair, multiple, and unknown va
   assert.ok(getAllergenChoices().length >= 8);
 });
 
-test("normalizeOnboardingProfile fills missing or invalid fields with storyboard defaults", () => {
-  assert.deepEqual(normalizeOnboardingProfile(null), DEFAULT_ONBOARDING_PROFILE);
+test("new user profile starts completely empty and never invents default values", () => {
+  for (const field of REQUIRED_PROFILE_FIELDS) {
+    assert.equal(EMPTY_ONBOARDING_PROFILE[field], null);
+    assert.equal(DEFAULT_ONBOARDING_PROFILE[field], null);
+  }
+  assert.deepEqual(normalizeOnboardingProfile(null), EMPTY_ONBOARDING_PROFILE);
+  assert.equal(isProfileComplete(EMPTY_ONBOARDING_PROFILE), false);
   assert.deepEqual(
     normalizeOnboardingProfile({ age: 23, sex: "female", weightKg: 58.24, heightCm: 162.7, activity: "sport", goal: "gain", diet: "veg" }),
     { age: 23, sex: "female", weightKg: 58.2, heightCm: 163, activity: "sport", goal: "gain", diet: "veg" }
   );
   const partial = normalizeOnboardingProfile({ age: -5, sex: "invalid", weightKg: 70 });
-  assert.equal(partial.age, 20);
-  assert.equal(partial.sex, "male");
+  assert.equal(partial.age, null);
+  assert.equal(partial.sex, null);
   assert.equal(partial.weightKg, 70);
+  assert.equal(partial.heightCm, null);
+  assert.equal(partial.activity, null);
+  assert.equal(partial.goal, null);
+  assert.equal(partial.diet, null);
+  assert.equal(isProfileComplete(partial), false);
+  assert.equal(isProfileComplete(SAMPLE_COMPLETE_PROFILE), true);
+});
+
+test("evaluateProfile rejects empty or partially filled profiles until every required field is chosen", () => {
+  const emptyEval = evaluateProfile(EMPTY_ONBOARDING_PROFILE);
+  assert.equal(emptyEval.valid, false);
+  assert.equal(emptyEval.incomplete, true);
+  assert.equal(emptyEval.missingFields.length, REQUIRED_PROFILE_FIELDS.length);
+  assert.equal(emptyEval.targets, null);
+
+  for (const field of REQUIRED_PROFILE_FIELDS) {
+    const missingOne = { ...SAMPLE_COMPLETE_PROFILE, [field]: null };
+    const res = evaluateProfile(missingOne);
+    assert.equal(res.valid, false, `Expected invalid when ${field} is missing`);
+    assert.equal(res.incomplete, true);
+    assert.deepEqual(res.missingFields, [field]);
+  }
 });
 
 test("validateProfileField enforces age >= 18 integer, weight 20-300, height 120-230", () => {
@@ -103,7 +154,7 @@ test("validateProfileField enforces age >= 18 integer, weight 20-300, height 120
 });
 
 test("evaluateProfile enforces BMI < 18.5 lose guardrail and 1500 kcal floor", () => {
-  const defaultEval = evaluateProfile(DEFAULT_ONBOARDING_PROFILE);
+  const defaultEval = evaluateProfile(SAMPLE_COMPLETE_PROFILE);
   assert.equal(defaultEval.valid, true);
   assert.equal(defaultEval.isUnderweight, false);
   assert.equal(defaultEval.loseBlocked, false);
@@ -112,7 +163,7 @@ test("evaluateProfile enforces BMI < 18.5 lose guardrail and 1500 kcal floor", (
   assert.ok(defaultEval.targetSummary.includes("\u00A0g protein"));
 
   const underweightLose = evaluateProfile({
-    ...DEFAULT_ONBOARDING_PROFILE,
+    ...SAMPLE_COMPLETE_PROFILE,
     weightKg: 48,
     heightCm: 175,
     goal: "lose"
@@ -123,7 +174,7 @@ test("evaluateProfile enforces BMI < 18.5 lose guardrail and 1500 kcal floor", (
   assert.equal(underweightLose.error, BMI_LOSE_WARNING);
 
   const underweightMaintain = evaluateProfile({
-    ...DEFAULT_ONBOARDING_PROFILE,
+    ...SAMPLE_COMPLETE_PROFILE,
     weightKg: 48,
     heightCm: 175,
     goal: "maintain"
@@ -144,7 +195,7 @@ test("evaluateProfile enforces BMI < 18.5 lose guardrail and 1500 kcal floor", (
   assert.ok(floorEval.targets.kcal >= 1500);
 
   const lowWeightBounds = evaluateProfile({
-    ...DEFAULT_ONBOARDING_PROFILE,
+    ...SAMPLE_COMPLETE_PROFILE,
     weightKg: 22
   });
   assert.equal(lowWeightBounds.valid, false);
@@ -264,8 +315,23 @@ test("Welcome tray matches storyboard items and onboarding assets stay clean", (
   assert.doesNotMatch(css, /box-shadow\s*:/i);
   assert.doesNotMatch(css, /gradient\(/i);
   assert.doesNotMatch(css, /border-radius\s*:\s*999/i);
+  assert.doesNotMatch(css, /tabular-nums/i);
 
   const readSrc = readFileSync(path.join(ONBOARDING_DIR, "MenuReadScreen.jsx"), "utf8");
   assert.doesNotMatch(readSrc, /Monday.*24/);
   assert.doesNotMatch(readSrc, /Thursday.*Reading/);
+
+  const formSrc = readFileSync(path.join(ONBOARDING_DIR, "SentenceProfileForm.jsx"), "utf8");
+  const sentenceBlock = formSrc.match(/<p className="pc-onb-sentence">([\s\S]*?)<\/p>/);
+  assert.ok(sentenceBlock, "Expected pc-onb-sentence paragraph in SentenceProfileForm.jsx");
+  assert.doesNotMatch(sentenceBlock[1], /\}[ \t]+[,.]/);
+  assert.doesNotMatch(sentenceBlock[1], /\{" "\}[,.]/);
+  assert.match(formSrc, /setDraftText\(currentVal === null \|\| currentVal === undefined \? "" : String\(currentVal\)\)/);
+  assert.doesNotMatch(formSrc, /DEFAULT_ONBOARDING_PROFILE/);
+  assert.match(css, /\.pc-onb-sent-btn\s*\{[^}]*padding:\s*4px 0;/s);
+  assert.match(css, /\.pc-onb-sent-btn--blank/);
+
+  const youSrc = readFileSync(path.join(ONBOARDING_DIR, "YouOnboardingScreen.jsx"), "utf8");
+  assert.doesNotMatch(youSrc, /DEFAULT_ONBOARDING_PROFILE/);
+  assert.match(youSrc, /disabled=\{!evaluation\.valid\}/);
 });

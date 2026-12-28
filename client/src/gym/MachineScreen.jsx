@@ -557,7 +557,9 @@ export function MachineScreen({
         ) : null}
 
         <div className="pc-spacer" />
+      </div>
 
+      <footer className="pc-footer">
         {hasIdentifiedMachine ? (
           <ButtonRow>
             <Button
@@ -576,17 +578,18 @@ export function MachineScreen({
             </Button>
           </ButtonRow>
         ) : (
-          <Button
-            variant="primary"
-            onClick={openPicker}
-            disabled={identifying}
-          >
-            {identifying ? "Reading…" : previewUrl ? "Try another photo" : "Photograph machine"}
-          </Button>
+          <ButtonRow>
+            <Button
+              variant="primary"
+              onClick={openPicker}
+              disabled={identifying}
+            >
+              {identifying ? "Reading…" : previewUrl ? "Try another photo" : "Photograph machine"}
+            </Button>
+          </ButtonRow>
         )}
-      </div>
-
-      <Disclaimer />
+        <Disclaimer />
+      </footer>
     </ScreenFrame>
   );
 }

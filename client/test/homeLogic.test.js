@@ -8,8 +8,10 @@ import {
   formatDiffPortion,
   formatWaterToast,
   getShortDishButtonLabel,
+  LONG_ADD_LIST_THRESHOLD,
   pickInitialMealType,
   rebalanceMealWithAddedDish,
+  shouldLeadWithAddSuggestion,
   sortDishesProteinFirst
 } from "../src/home/homeLogic.js";
 import { getMaxPerMeal, MEAL_MAX_SHARE } from "../src/lib/portions.js";
@@ -330,4 +332,37 @@ test("enforcePlanLimits sets needsRegenerate when a meal cannot fit inside its c
   const res = enforcePlanLimits(impossible, 1500);
   assert.equal(res.changed, true);
   assert.equal(res.needsRegenerate, true);
+});
+
+test("shouldLeadWithAddSuggestion puts suggestion first only when logged dish list is long", () => {
+  assert.equal(LONG_ADD_LIST_THRESHOLD, 3);
+  assert.equal(shouldLeadWithAddSuggestion(null), false);
+  assert.equal(shouldLeadWithAddSuggestion([]), false);
+  // Add.html has 2 logged dishes -> keep storyboard order (logged dishes then suggestion)
+  assert.equal(shouldLeadWithAddSuggestion([{ dish: "Poha" }, { dish: "Tea" }]), false);
+  assert.equal(
+    shouldLeadWithAddSuggestion([{ dish: "Poha" }, { dish: "Tea" }, { dish: "Curd" }]),
+    false
+  );
+  // 4+ logged dishes -> suggestion moves first so it is never hidden under action buttons
+  assert.equal(
+    shouldLeadWithAddSuggestion([
+      { dish: "Chapati" },
+      { dish: "Rice" },
+      { dish: "Dal" },
+      { dish: "Aloo Gobi" }
+    ]),
+    true
+  );
+  assert.equal(
+    shouldLeadWithAddSuggestion([
+      { dish: "Chapati" },
+      { dish: "Rice" },
+      { dish: "Dal" },
+      { dish: "Aloo Gobi" },
+      { dish: "Curd" },
+      { dish: "Salad" }
+    ]),
+    true
+  );
 });

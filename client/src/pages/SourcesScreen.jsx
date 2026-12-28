@@ -10,19 +10,25 @@ import "./pages.css";
 export function SourcesScreen({ onBack }) {
   return (
     <ScreenFrame screenKey="sources">
-      <TopBar onBack={onBack} backLabel="Back" title="Where the numbers come from" />
+      <TopBar
+        onBack={onBack}
+        backLabel="Back"
+        left={
+          <h1 className="pc-pages-topbar-h1" data-screen-heading tabIndex={-1}>
+            Where the numbers come from
+          </h1>
+        }
+      />
 
       <div className="pc-body" style={{ gap: "18px", paddingBottom: "8px" }}>
-        <h1 className="pc-pages-heading-sm">Where the numbers come from</h1>
-
-        <section className="pc-pages-section" aria-labelledby="sources-dishes-heading">
+        <section className="pc-pages-section" aria-labelledby="sources-dishes-heading" style={{ borderTop: 0, paddingTop: 0 }}>
           <h2 id="sources-dishes-heading" className="pc-pages-section-title">
             Mess dish values
           </h2>
           <p className="pc-pages-meta" style={{ color: "var(--ink)" }}>
-            Common hostel dishes come from a built-in table (<code>data/dishes.csv</code>) of
-            typical cooked-and-served Indian values, labelled <em>Typical value</em>. Dishes not in
-            the table use a rough model guess, labelled <em>Gemini estimate</em>.
+            Common hostel dishes come from a built-in table of typical cooked-and-served Indian
+            values, labelled <em>Typical value</em>. Dishes not in the table use a rough model
+            guess, labelled <em>Gemini estimate</em>.
           </p>
         </section>
 

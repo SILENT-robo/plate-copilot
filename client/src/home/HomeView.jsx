@@ -31,6 +31,7 @@ import {
   formatWaterToast,
   getShortDishButtonLabel,
   rebalanceMealWithAddedDish,
+  shouldLeadWithAddSuggestion,
   sortDishesProteinFirst
 } from "./homeLogic.js";
 import "./home.css";
@@ -214,6 +215,11 @@ export function HomeView({
   );
 
   const showAdd = Boolean(activeAddBite && !isTomorrow);
+  const addLoggedItems = useMemo(
+    () => (Array.isArray(activeAddBite?.loggedItems) ? activeAddBite.loggedItems : activeLoggedItems),
+    [activeAddBite, activeLoggedItems]
+  );
+  const leadWithSuggestion = showAdd && shouldLeadWithAddSuggestion(addLoggedItems);
   const showAdjust = Boolean(activeAdjust && !showAdd && !isTomorrow);
   const showSwap = Boolean(swapState && swapState.mealType === activeMealType && !showAdd && !showAdjust);
   const showDone = Boolean(allFourLogged && !showAdd && !showAdjust && !showSwap && !manualSlotView);
@@ -293,16 +299,13 @@ export function HomeView({
   const trayItems = useMemo(() => {
     if (showDone || showWorkingOutPlan) return [];
     if (showAdd) {
-      const mealItems = Array.isArray(activeAddBite?.loggedItems)
-        ? activeAddBite.loggedItems
-        : activeLoggedItems;
       const biteItem = {
         dish: activeAddBite.dish,
         quantity: activeAddBite.quantity || 1,
         unit: activeAddBite.unit,
         suggested: true
       };
-      return [...mealItems, biteItem];
+      return [...addLoggedItems, biteItem];
     }
     if (showSwap) return swapState.items;
     if (showAdjust) {
@@ -318,6 +321,7 @@ export function HomeView({
     showSwap,
     showAdjust,
     activeAddBite,
+    addLoggedItems,
     activeLoggedItems,
     swapState,
     activeAdjust,
@@ -454,7 +458,9 @@ export function HomeView({
   };
 
   const modeModifier = showAdd
-    ? "pc-home--add"
+    ? leadWithSuggestion
+      ? "pc-home--add pc-home--add-long"
+      : "pc-home--add"
     : showAdjust
       ? "pc-home--adjust"
       : showSwap
@@ -584,28 +590,8 @@ export function HomeView({
               </p>
             </>
           ) : showAdd ? (
-            <>
-              <div className="pc-home-dishes">
-                {(Array.isArray(activeAddBite?.loggedItems) ? activeAddBite.loggedItems : activeLoggedItems).map((item, idx) => (
-                  <DishRow
-                    key={`add-logged-${idx}-${getEntryName(item)}`}
-                    name={formatDishName(getEntryName(item))}
-                    portion={formatDiffPortion(item)}
-                    marked={false}
-                    muted={false}
-                    onClick={
-                      onOpenFixDish
-                        ? () =>
-                            onOpenFixDish(
-                              getEntryName(item),
-                              item._mealRecord || latestActiveMeal || { mealType: activeMealType },
-                              idx,
-                              activeMealType
-                            )
-                        : undefined
-                    }
-                  />
-                ))}
+            (() => {
+              const suggestedRow = (
                 <DishRow
                   name={formatDishName(activeAddBite.dish)}
                   portion={formatDiffPortion(activeAddBite, { asTake: true })}
@@ -622,11 +608,57 @@ export function HomeView({
                       : undefined
                   }
                 />
-              </div>
-              <Sentence size="lg">
-                {activeAddBite.sentence || activeAddBite.text}
-              </Sentence>
-            </>
+              );
+              const suggestedSentence = (
+                <Sentence size="lg">
+                  {activeAddBite.sentence || activeAddBite.text}
+                </Sentence>
+              );
+              const loggedRows = addLoggedItems.map((item, idx) => (
+                <DishRow
+                  key={`add-logged-${idx}-${getEntryName(item)}`}
+                  name={formatDishName(getEntryName(item))}
+                  portion={formatDiffPortion(item)}
+                  marked={false}
+                  muted={false}
+                  onClick={
+                    onOpenFixDish
+                      ? () =>
+                          onOpenFixDish(
+                            getEntryName(item),
+                            item._mealRecord || latestActiveMeal || { mealType: activeMealType },
+                            idx,
+                            activeMealType
+                          )
+                      : undefined
+                  }
+                />
+              ));
+
+              if (leadWithSuggestion) {
+                return (
+                  <>
+                    <div className="pc-home-add-lead">
+                      {suggestedRow}
+                      {suggestedSentence}
+                    </div>
+                    <div className="pc-home-dishes pc-home-dishes--after-suggestion">
+                      {loggedRows}
+                    </div>
+                  </>
+                );
+              }
+
+              return (
+                <>
+                  <div className="pc-home-dishes">
+                    {loggedRows}
+                    {suggestedRow}
+                  </div>
+                  {suggestedSentence}
+                </>
+              );
+            })()
           ) : showAdjust ? (
             <>
               <div className="pc-home-dishes">

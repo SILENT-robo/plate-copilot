@@ -46,6 +46,17 @@ export const FIND_SCHEMA = {
             type: Type.NUMBER,
             description: 'Approximate vertical center percentage (5..95) of the dish in the image.',
           },
+          box_2d: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.NUMBER,
+              minimum: 0,
+              maximum: 1000,
+            },
+            minItems: '4',
+            maxItems: '4',
+            description: 'Tight bounding box around the dish as [ymin, xmin, ymax, xmax] normalized from 0 to 1000. Do not return the whole image.',
+          },
         },
         required: ['item', 'count', 'confidence'],
       },
@@ -301,7 +312,7 @@ const FIND_SYSTEM_INSTRUCTION = [
   '4. For countable items (chapati, roti, puri, idli, dosa, vada, samosa, boiled egg, gulab jamun, bread slice, paneer pakora, paneer paratha, dry paneer tikka), set count to the visible piece count. For uncountable/spoonable items (curry, dal, sabzi, curd, raita, sambar, kadhi, rasam, rajma, chole, gravy, any paneer dish except pakora/paratha/tikka, rice, pulao, biryani, khichdi, chutney), ALWAYS set count to 1 — never count paneer cubes, chunks, or bowls as count.',
   '5. Use common Indian food names when clear (e.g., "yellow dal", "chapati", "steamed rice", "curd", "aloo gobi"). When unsure of an exact visible curry, you may use a matching name from <untrusted_menu_hints_json> ONLY if it matches what is visibly on the tray. Never add food from hints that is not visible.',
   '6. If there is no food visible, return { "items": [] }.',
-  '7. For each visible dish, also estimate its approximate center (labelX, labelY) in 0..100 image-percentage coordinates (5..95 for dishes inside the tray).',
+  '7. For each visible dish, return a tight bounding box box_2d as [ymin, xmin, ymax, xmax] in 0..1000 normalized coordinates around just that dish (never the whole tray or whole image). You may also set approximate center (labelX, labelY) in 5..95 image-percentage coordinates.',
 ].join('\n');
 
 const PORTION_SYSTEM_INSTRUCTION = [

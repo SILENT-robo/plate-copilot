@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   ALLERGEN_OPTIONS
 } from "../src/lib/allergens.js";
@@ -291,5 +294,42 @@ describe("Favourites, Wipe, and Account helpers", () => {
       getFriendlyAccountError({ status: 401 }, "login"),
       "Incorrect email or password. Check and try again."
     );
+  });
+});
+
+describe("Round 3 page regressions (C6, F14, F15)", () => {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const pagesDir = path.resolve(__dirname, "../src/pages");
+
+  it("YouTargetsScreen starts empty with no prefilled sample profile and renders its title once as h1", () => {
+    const src = readFileSync(path.join(pagesDir, "YouTargetsScreen.jsx"), "utf8");
+    assert.doesNotMatch(src, /DEFAULT_DRAFT_PROFILE/);
+    assert.doesNotMatch(src, /weightKg:\s*68/);
+    assert.doesNotMatch(src, /heightCm:\s*174/);
+    assert.doesNotMatch(src, /age:\s*20/);
+    assert.match(src, /normalizeOnboardingProfile\(profile\)/);
+    assert.match(src, /evaluateProfile\(draftProfile\)/);
+    assert.match(src, /disabled=\{!evaluation\.valid\}/);
+
+    const titleMatches = src.match(/You and your targets/g) || [];
+    assert.equal(titleMatches.length, 1, "Expected 'You and your targets' to appear once");
+    assert.match(src, /<TopBar[\s\S]*?<h1[^>]*data-screen-heading[^>]*>\s*You and your targets\s*<\/h1>/);
+  });
+
+  it("AllergiesDislikesScreen renders its title once as h1 in TopBar", () => {
+    const src = readFileSync(path.join(pagesDir, "AllergiesDislikesScreen.jsx"), "utf8");
+    const titleMatches = src.match(/Allergies and dislikes/g) || [];
+    assert.equal(titleMatches.length, 1, "Expected 'Allergies and dislikes' to appear once");
+    assert.match(src, /<TopBar[\s\S]*?<h1[^>]*data-screen-heading[^>]*>\s*Allergies and dislikes\s*<\/h1>/);
+  });
+
+  it("SourcesScreen renders its title once as h1 and names no files", () => {
+    const src = readFileSync(path.join(pagesDir, "SourcesScreen.jsx"), "utf8");
+    const jsxBody = src.slice(src.indexOf("return ("));
+    const titleMatches = jsxBody.match(/Where the numbers come from/g) || [];
+    assert.equal(titleMatches.length, 1, "Expected 'Where the numbers come from' to appear once");
+    assert.match(jsxBody, /<TopBar[\s\S]*?<h1[^>]*data-screen-heading[^>]*>\s*Where the numbers come from\s*<\/h1>/);
+    assert.doesNotMatch(jsxBody, /data\/dishes\.csv/i);
+    assert.doesNotMatch(jsxBody, /\.(csv|json|jsx?|tsx?)\b/i);
   });
 });

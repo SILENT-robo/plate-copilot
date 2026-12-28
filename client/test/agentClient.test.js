@@ -9,10 +9,18 @@ import { validateProposedAction, resolveDayToken } from "../src/agent/actionVali
 import {
   confirmPendingAction,
   createActionLock,
-  executeAgentActions
+  executeAgentActions,
+  isRealLoggedMealOutcome,
+  needsPlanBeforeSwap,
+  resolveAgentOutcomeScreen
 } from "../src/agent/actionExecutor.js";
 import { buildTimeAwareSuggestions } from "../src/agent/suggestions.js";
-import { buildCodeAnswer } from "../src/agent/answerBuilder.js";
+import {
+  buildCodeAnswer,
+  isFriedSnack,
+  parseWorkoutTimeMinutes
+} from "../src/agent/answerBuilder.js";
+import { createAgentHandlers } from "../src/app/agentHandlers.js";
 import { resolveCantDoTemplate, CANT_DO_TEMPLATES } from "../src/agent/cantDoTemplates.js";
 import {
   buildProfileChangePreview,
@@ -657,4 +665,458 @@ test("Round 2 (Point 4): client validateProposedAction accepts all 23 canonical 
     validateProposedAction({ type: "open_page", tier: "do", args: { page: "delete_all_data" } }).ok,
     false
   );
+});
+
+function createHarness(initialState = {}) {
+  const todayKey = "2026-12-28";
+  const tomorrowKey = "2026-12-29";
+  const state = {
+    profile: { age: 21, sex: "male", weightKg: 70, heightCm: 175, activity: "walking", goal: "maintain", diet: "nonveg" },
+    preferences: { allergies: [], dislikes: [] },
+    meals: [],
+    favourites: [],
+    plansByDate: {},
+    menu: null,
+    canteen: { items: [] },
+    waterByDate: {},
+    notesByDate: {},
+    workoutLogs: [],
+    ...initialState
+  };
+  const stateRef = { current: state };
+  const lastActionUndoRef = { current: null };
+  const navigated = [];
+  const toasts = [];
+  let activeMealType = "dinner";
+
+  const persistState = (updater) => {
+    stateRef.current = typeof updater === "function" ? updater(stateRef.current) : updater;
+  };
+  const appendMealWithNotice = (meal) => {
+    persistState((prev) => ({ ...prev, meals: [meal, ...(prev.meals || [])] }));
+  };
+  const handleUpdateMeal = (meal) => {
+    persistState((prev) => ({
+      ...prev,
+      meals: (prev.meals || []).map((m) => (m.id === meal.id ? meal : m))
+    }));
+  };
+  const handleDeleteMeals = (ids) => {
+    const set = new Set(ids);
+    persistState((prev) => ({
+      ...prev,
+      meals: (prev.meals || []).filter((m) => !set.has(m.id))
+    }));
+  };
+
+  const makeHandlers = () =>
+    createAgentHandlers({
+      stateRef,
+      todayKey,
+      tomorrowKey,
+      activeMealType,
+      lastActionUndoRef,
+      appendMealWithNotice,
+      persistState,
+      setActiveMealType: (mt) => { activeMealType = mt; },
+      setSelectedDayKey: () => {},
+      setActiveAddBite: () => {},
+      setWaterToast: (t) => toasts.push(t),
+      handleAtePlannedHome: (mealType, planned) => {
+        const exists = (stateRef.current.meals || []).some((m) => m.dayKey === todayKey && m.mealType === mealType);
+        if (exists || !planned?.length) return;
+        appendMealWithNotice({
+          id: `planned-${Date.now()}`,
+          dayKey: todayKey,
+          mealType,
+          timestamp: Date.now(),
+          items: planned.map((it) => ({ ...it, item: it.dish || it.item }))
+        });
+      },
+      handleLogFavourite: (fav, mt) => {
+        if (!fav?.items?.length) return;
+        appendMealWithNotice({
+          id: `favlog-${Date.now()}`,
+          dayKey: todayKey,
+          mealType: mt || fav.mealType || activeMealType,
+          timestamp: Date.now(),
+          items: fav.items.map((it) => ({ ...it }))
+        });
+      },
+      handleSameAsLastTime: (mt, src) => {
+        if (!src?.items?.length) return;
+        appendMealWithNotice({
+          id: `rep-${Date.now()}`,
+          dayKey: todayKey,
+          mealType: mt || src.mealType,
+          timestamp: Date.now(),
+          items: src.items.map((it) => ({ ...it }))
+        });
+      },
+      handleUpdateMeal,
+      handleAddWater: (dk, ml) => {
+        persistState((prev) => ({
+          ...prev,
+          waterByDate: { ...(prev.waterByDate || {}), [dk]: { ml: (prev.waterByDate?.[dk]?.ml || 0) + ml } }
+        }));
+      },
+      handleUndoWater: () => {},
+      handleSaveWorkoutLog: (entry) => {
+        persistState((prev) => ({ ...prev, workoutLogs: [entry, ...(prev.workoutLogs || [])] }));
+      },
+      handleDeleteWorkoutLog: (id) => {
+        persistState((prev) => ({ ...prev, workoutLogs: (prev.workoutLogs || []).filter((w) => w.id !== id) }));
+      },
+      handleSaveFavourite: (fav) => {
+        persistState((prev) => ({ ...prev, favourites: [fav, ...(prev.favourites || [])] }));
+      },
+      handleSaveNote: (dk, txt) => {
+        persistState((prev) => ({ ...prev, notesByDate: { ...(prev.notesByDate || {}), [dk]: txt } }));
+      },
+      navigateAgentPage: (page) => navigated.push(page),
+      handleSavePlanForDate: (dk, plan) => {
+        persistState((prev) => ({ ...prev, plansByDate: { ...(prev.plansByDate || {}), [dk]: plan } }));
+      },
+      handleGenerateTomorrowPlan: async () => {},
+      handleGenerateTodayPlan: async () => {},
+      handleSaveProfileFromYou: (p) => persistState((prev) => ({ ...prev, profile: p })),
+      handleUpdatePreferences: (prefs) => persistState((prev) => ({ ...prev, preferences: prefs })),
+      handleSaveWeight: () => {},
+      handleRemoveFavourite: (id) => {
+        persistState((prev) => ({ ...prev, favourites: (prev.favourites || []).filter((f) => f.id !== id) }));
+      },
+      handleUpdatePlanMealItems: (dk, mt, items) => {
+        persistState((prev) => ({
+          ...prev,
+          plansByDate: {
+            ...(prev.plansByDate || {}),
+            [dk]: {
+              dateKey: dk,
+              meals: { ...(prev.plansByDate?.[dk]?.meals || {}), [mt]: items }
+            }
+          }
+        }));
+      },
+      handleUpdateMenu: (menu) => persistState((prev) => ({ ...prev, menu })),
+      handleDeleteMeals
+    });
+
+  return { stateRef, navigated, toasts, lastActionUndoRef, makeHandlers, todayKey, tomorrowKey };
+}
+
+test("Round 3 (A1): table-driven truthfulness audit of EVERY agent action (with data, no data, unknown dish)", async () => {
+  const populatedState = {
+    meals: [
+      {
+        id: "m-dinner",
+        dayKey: "2026-12-28",
+        mealType: "dinner",
+        timestamp: new Date(2026, 11, 28, 20, 0).getTime(),
+        items: [
+          { item: "Chapati", count: 2, quantity: 2, unit: "pieces", grams: 80, kcal: 240, protein: 8, per100g: { kcal: 300, protein: 10, carbs: 53.3, fat: 4.4 } },
+          { item: "Yellow Dal", quantity: 1, unit: "katori", grams: 150, kcal: 165, protein: 9, per100g: { kcal: 110, protein: 6, carbs: 15, fat: 3 } }
+        ]
+      },
+      {
+        id: "m-prev-dinner",
+        dayKey: "2026-12-27",
+        mealType: "dinner",
+        timestamp: new Date(2026, 11, 27, 20, 0).getTime(),
+        items: [{ item: "Rajma", quantity: 1, unit: "katori", grams: 150, kcal: 203, protein: 9.8 }]
+      }
+    ],
+    favourites: [
+      { id: "fav-1", name: "Hostel Dinner", mealType: "dinner", items: [{ item: "Chapati", quantity: 2, unit: "pieces", grams: 80, kcal: 240, protein: 8 }] }
+    ],
+    plansByDate: {
+      "2026-12-28": {
+        dateKey: "2026-12-28",
+        meals: {
+          breakfast: [{ dish: "Poha", quantity: 1, unit: "katori", grams: 150, kcal: 210, protein: 4.5 }],
+          lunch: [],
+          snacks: [],
+          dinner: [{ dish: "Paneer Curry", quantity: 1, unit: "katori", grams: 150, kcal: 323, protein: 11.3 }]
+        }
+      }
+    },
+    menu: {
+      days: [
+        { day: "monday", meals: { dinner: [{ dish: "Paneer Curry" }, { dish: "Egg Curry" }] } }
+      ]
+    },
+    preferences: { allergies: ["milk"], dislikes: ["karela"] },
+    notesByDate: { "2026-12-28": "Felt strong today" },
+    workoutLogs: [{ id: "w-1", dateKey: "2026-12-28", name: "Push day", durationSeconds: 2700, estimatedKcalBurned: 220 }]
+  };
+
+  // [type, withDataArgs, expectWithDataOk, expectWithDataLogged, noDataArgs, unknownDishArgs]
+  const cases = [
+    ["log_meal", { day: "today", mealType: "lunch", items: [{ item: "Chapati", quantity: 2, unit: "pieces", grams: 80 }] }, true, true, { items: [] }, { day: "today", mealType: "lunch", items: [{ item: "Mystery Hostel Dish", quantity: 1, unit: "katori", grams: 150 }] }],
+    ["log_planned_meal", { day: "today", mealType: "breakfast" }, true, true, { day: "today", mealType: "lunch" }, null],
+    ["log_favourite", { name: "Hostel Dinner", mealType: "dinner" }, true, true, { name: "usual", mealType: "dinner" }, { name: "Unicorn Pizza", mealType: "dinner" }],
+    ["repeat_meal", { mealType: "dinner" }, true, true, { mealType: "snacks" }, null],
+    ["edit_logged_item", { item: "roti", quantity: 3 }, true, true, { item: "roti", quantity: 3 }, { item: "Biryani", quantity: 2 }],
+    ["move_meal", { fromMealType: "dinner", toMealType: "lunch" }, true, false, { fromMealType: "snacks", toMealType: "lunch" }, null],
+    ["add_water", { amountMl: 500 }, true, false, { amountMl: 0 }, null],
+    ["log_workout", { name: "Run", durationMin: 30 }, true, false, { name: "" }, null],
+    ["save_favourite", { name: "My Fav", mealType: "dinner" }, true, false, { name: "My Fav" }, null],
+    ["add_note", { text: "Slept well" }, true, false, { text: "" }, null],
+    ["open_page", { page: "week" }, true, false, { page: "nonexistent_page" }, null],
+    ["open_sensitive_page", { page: "account" }, true, false, { page: "" }, null],
+    ["swap_dish", { fromDish: "Paneer Curry", toDish: "Egg Curry", day: "today", mealType: "dinner" }, true, false, { fromDish: "Paneer Curry", toDish: "Egg Curry", day: "tomorrow" }, { fromDish: "Paneer Curry", toDish: "Dragonfruit Curry", day: "today", mealType: "dinner" }],
+    ["add_dish_to_plan", { dish: "Curd", day: "today", mealType: "dinner", quantity: 1 }, true, false, { dish: "" }, null],
+    ["remove_dish_from_plan", { dish: "Paneer Curry", day: "today", mealType: "dinner" }, true, false, { dish: "Paneer Curry", day: "today", mealType: "lunch" }, { dish: "Nonexistent Dish", day: "today", mealType: "dinner" }],
+    ["edit_menu_dish", { oldDish: "Paneer Curry", newDish: "Kadai Paneer" }, true, false, { oldDish: "Paneer Curry", newDish: "Kadai Paneer" }, { oldDish: "Ghost Dish", newDish: "Dal" }],
+    ["rename_favourite", { oldName: "Hostel Dinner", newName: "Night Plate" }, true, false, { oldName: "Hostel Dinner", newName: "Night Plate" }, { oldName: "Ghost Fav", newName: "X" }],
+    ["plan_day", { day: "today" }, true, false, { day: "tomorrow" }, null],
+    ["set_goal", { goal: "gain" }, true, false, { goal: "gain" }, null],
+    ["set_diet", { diet: "veg" }, true, false, { diet: "veg" }, null],
+    ["set_activity", { activity: "sport" }, true, false, { activity: "sport" }, null],
+    ["add_dislike", { dish: "bhindi" }, true, false, { dish: "" }, null],
+    ["remove_dislike", { dish: "karela" }, true, false, { dish: "karela" }, { dish: "unicorn" }],
+    ["add_allergy", { value: "peanut" }, true, false, { value: "" }, null],
+    ["remove_allergy", { value: "milk" }, true, false, { value: "milk" }, { value: "sesame" }],
+    ["set_weight", { value: 72 }, true, false, { value: 5 }, null],
+    ["set_height", { value: 178 }, true, false, { value: 50 }, null],
+    ["set_age", { value: 22 }, true, false, { value: 12 }, null],
+    ["delete_meal", { day: "today", mealType: "dinner" }, true, false, { day: "today", mealType: "breakfast" }, null],
+    ["clear_day", { day: "today" }, true, false, { day: "yesterday" }, null],
+    ["delete_workout", { name: "Push day" }, true, false, { name: "Push day" }, { name: "Swimming" }],
+    ["delete_favourite", { name: "Hostel Dinner" }, true, false, { name: "Hostel Dinner" }, { name: "Ghost Fav" }],
+    ["delete_note", { day: "today" }, true, false, { day: "today" }, null]
+  ];
+
+  for (const [type, withDataArgs, expectOk, expectLogged, noDataArgs, unknownDishArgs] of cases) {
+    // 1) WITH DATA
+    const hData = createHarness(structuredClone(populatedState));
+    const resData = await hData.makeHandlers()[type]({ id: `d-${type}`, type, args: withDataArgs });
+    assert.equal(resData.ok, expectOk, `${type} (with data) ok should be ${expectOk}, got ${JSON.stringify(resData)}`);
+    assert.equal(Boolean(resData.showLogged), expectLogged, `${type} (with data) showLogged should be ${expectLogged}`);
+    if (expectLogged) {
+      assert.ok(Array.isArray(resData.meal?.items) && resData.meal.items.length > 0, `${type} must include non-empty meal.items`);
+    }
+
+    // 2) WITH NO DATA (empty state; profile=null, menu=null)
+    const emptyState = { profile: null, preferences: { allergies: [], dislikes: [] }, meals: [], favourites: [], plansByDate: {}, menu: null, notesByDate: {}, workoutLogs: [] };
+    const hEmpty = createHarness(emptyState);
+    const resEmpty = await hEmpty.makeHandlers()[type]({ id: `e-${type}`, type, args: noDataArgs });
+    assert.equal(resEmpty.ok, false, `${type} (no data) MUST return ok: false, got ${JSON.stringify(resEmpty)}`);
+    assert.equal(Boolean(resEmpty.showLogged), false, `${type} (no data) MUST NEVER show Logged`);
+
+    // 3) WITH UNKNOWN DISH (when applicable)
+    if (unknownDishArgs) {
+      const hUnknown = createHarness(structuredClone(populatedState));
+      const resUnknown = await hUnknown.makeHandlers()[type]({ id: `u-${type}`, type, args: unknownDishArgs });
+      if (type === "log_meal") {
+        // Unknown dish in log_meal is a real user-described food item, so saving it is truthful.
+        assert.equal(resUnknown.ok, true);
+        assert.equal(resUnknown.meal.items[0].item, "Mystery Hostel Dish");
+      } else {
+        assert.equal(resUnknown.ok, false, `${type} (unknown dish) MUST return ok: false`);
+        assert.equal(Boolean(resUnknown.showLogged), false, `${type} (unknown dish) MUST NEVER show Logged`);
+      }
+    }
+  }
+});
+
+test("Round 3 (A1): log_favourite 0/2+ cases, open_page dismisses bar, edit_logged_item names '<Meal> changed' with old->new", async () => {
+  // 1) "log my usual" with NO favourites and a previous dinner offers last dinner, NEVER Logged
+  const hNoFav = createHarness({
+    meals: [{ id: "old-d", dayKey: "2026-12-27", mealType: "dinner", timestamp: 100, items: [{ item: "Rajma", quantity: 1, unit: "katori", grams: 150 }] }],
+    favourites: []
+  });
+  const noFavOutcome = await executeAgentActions(
+    [{ id: "a1", type: "log_favourite", tier: "do", args: { name: "usual", mealType: "dinner" } }],
+    hNoFav.makeHandlers(),
+    { lock: createActionLock(), batchKey: "nf-1", stateContext: { todayKey: "2026-12-28", activeMealType: "dinner" } }
+  );
+  const noFavScreen = resolveAgentOutcomeScreen(noFavOutcome);
+  assert.equal(noFavScreen.mode, "which");
+  assert.equal(noFavScreen.clarify.question, "You have no favourites yet.");
+  assert.equal(noFavScreen.clarify.options.length, 1);
+  assert.equal(noFavScreen.clarify.options[0].action.type, "repeat_meal");
+
+  // 2) "log my usual" with NO favourites and NO past meals -> truthful message, NO Logged
+  const hEmptyFav = createHarness({ meals: [], favourites: [] });
+  const emptyFavOutcome = await executeAgentActions(
+    [{ id: "a2", type: "log_favourite", tier: "do", args: { name: "usual", mealType: "breakfast" } }],
+    hEmptyFav.makeHandlers(),
+    { lock: createActionLock(), batchKey: "nf-2", stateContext: { todayKey: "2026-12-28", activeMealType: "breakfast" } }
+  );
+  const emptyFavScreen = resolveAgentOutcomeScreen(emptyFavOutcome);
+  assert.equal(emptyFavScreen.mode, "advice");
+  assert.equal(emptyFavScreen.answerData.heading, "You have no favourites yet.");
+
+  // 3) "log my usual" with 2 saved breakfasts -> Which screen
+  const hTwoFav = createHarness({
+    favourites: [
+      { id: "f1", name: "Poha set", mealType: "breakfast", items: [{ item: "Poha" }, { item: "Tea" }] },
+      { id: "f2", name: "Idli set", mealType: "breakfast", items: [{ item: "Idli" }, { item: "Sambar" }] }
+    ]
+  });
+  const twoFavOutcome = await executeAgentActions(
+    [{ id: "a3", type: "log_favourite", tier: "do", args: { name: "usual", mealType: "breakfast" } }],
+    hTwoFav.makeHandlers(),
+    { lock: createActionLock(), batchKey: "nf-3", stateContext: { todayKey: "2026-12-28", activeMealType: "breakfast" } }
+  );
+  const twoFavScreen = resolveAgentOutcomeScreen(twoFavOutcome);
+  assert.equal(twoFavScreen.mode, "which");
+  assert.equal(twoFavScreen.clarify.question, "Which one?");
+  assert.equal(twoFavScreen.clarify.options.length, 2);
+
+  // 4) "show my week", "open gym", "show the menu" -> dismiss bar with NO result screen
+  for (const page of ["week", "gym", "menu"]) {
+    const hNav = createHarness();
+    const navOutcome = await executeAgentActions(
+      [{ id: `nav-${page}`, type: "open_page", tier: "do", args: { page } }],
+      hNav.makeHandlers(),
+      { lock: createActionLock(), batchKey: `nav-${page}`, stateContext: { todayKey: "2026-12-28" } }
+    );
+    assert.deepEqual(hNav.navigated, [page]);
+    assert.deepEqual(resolveAgentOutcomeScreen(navOutcome), { action: "dismiss" });
+    assert.equal(isRealLoggedMealOutcome(navOutcome.doneActions[0]), false);
+  }
+
+  // 5) "make that 3 roti" edits last logged meal (Dinner), names it "Dinner changed", shows old -> new
+  const hEdit = createHarness({
+    meals: [
+      {
+        id: "d1",
+        dayKey: "2026-12-28",
+        mealType: "dinner",
+        timestamp: new Date(2026, 11, 28, 20, 0).getTime(),
+        items: [{ item: "Chapati", count: 2, quantity: 2, unit: "pieces", grams: 80, kcal: 240, protein: 8 }]
+      }
+    ]
+  });
+  const editOutcome = await executeAgentActions(
+    [{ id: "e1", type: "edit_logged_item", tier: "do", args: { item: "roti", count: 3 } }],
+    hEdit.makeHandlers(),
+    { lock: createActionLock(), batchKey: "edit-1", stateContext: { todayKey: "2026-12-28", activeMealType: "lunch" } }
+  );
+  const editScreen = resolveAgentOutcomeScreen(editOutcome);
+  assert.equal(editScreen.mode, "logged");
+  assert.equal(editOutcome.doneActions[0].result.title, "Dinner changed");
+  assert.equal(editOutcome.doneActions[0].result.changes[0].oldAmount, "2");
+  assert.equal(editOutcome.doneActions[0].result.changes[0].newAmount, "3");
+  assert.equal(hEdit.stateRef.current.meals[0].items[0].quantity, 3);
+  assert.equal(hEdit.stateRef.current.meals[0].items[0].grams, 120);
+  // Undo restores 2 chapati
+  hEdit.lastActionUndoRef.current();
+  assert.equal(hEdit.stateRef.current.meals[0].items[0].quantity, 2);
+
+  // 6) Non-meal doneAction (log_workout) -> advice confirmation, NEVER "Snacks logged"
+  const hWork = createHarness();
+  const workOutcome = await executeAgentActions(
+    [{ id: "w1", type: "log_workout", tier: "do", args: { name: "Push day", durationMin: 45 } }],
+    hWork.makeHandlers(),
+    { lock: createActionLock(), batchKey: "work-1", stateContext: { todayKey: "2026-12-28" } }
+  );
+  const workScreen = resolveAgentOutcomeScreen(workOutcome);
+  assert.equal(workScreen.mode, "advice");
+  assert.equal(workScreen.answerData.heading, "Workout logged");
+});
+
+test("Round 3 (A2): needsPlanBeforeSwap detects missing tomorrow plan and buildSwapPreview reports missing_plan", () => {
+  const pending = { type: "swap_dish", tier: "confirm", args: { day: "tomorrow", fromDish: "paneer", toDish: "egg curry" } };
+  assert.deepEqual(
+    needsPlanBeforeSwap(pending, {}, { todayKey: "2026-12-28", tomorrowKey: "2026-12-29" }),
+    { needed: true, day: "tomorrow", dayKey: "2026-12-29" }
+  );
+  assert.equal(
+    needsPlanBeforeSwap(
+      pending,
+      { "2026-12-29": { meals: { dinner: [{ dish: "Paneer Curry" }] } } },
+      { todayKey: "2026-12-28", tomorrowKey: "2026-12-29" }
+    ),
+    null
+  );
+
+  const preview = buildSwapPreview({
+    action: pending,
+    plansByDate: {},
+    menu: { days: [{ day: "Tuesday", meals: { dinner: [{ dish: "Egg Curry" }] } }] },
+    todayKey: "2026-12-28",
+    tomorrowKey: "2026-12-29"
+  });
+  assert.equal(preview.status, "missing_plan");
+  assert.equal(preview.canConfirm, false);
+  assert.equal(preview.title, "No plan for tomorrow yet.");
+});
+
+test("Round 3 (A4): gym advice uses current time (no past 'Before') and excludes fried snacks before exercise", () => {
+  assert.equal(isFriedSnack("Samosa"), true);
+  assert.equal(isFriedSnack("Onion Pakora"), true);
+  assert.equal(isFriedSnack("Dal Kachori"), true);
+  assert.equal(isFriedSnack("Puri"), true);
+  assert.equal(isFriedSnack("Bhatura"), true);
+  assert.equal(isFriedSnack("Medu Vada"), true);
+  assert.equal(isFriedSnack("Banana"), false);
+  assert.equal(isFriedSnack("Milk"), false);
+
+  const at608pm = new Date(2026, 11, 28, 18, 8);
+  assert.equal(parseWorkoutTimeMinutes({}, "gym at 6, what should I eat?", at608pm), 18 * 60);
+
+  const baseCtx = {
+    todayKey: "2026-12-28",
+    activePlan: {
+      meals: {
+        snacks: [
+          { dish: "Samosa", quantity: 1, unit: "pieces", grams: 65, kcal: 179, protein: 2.9 },
+          { dish: "Banana", quantity: 1, unit: "pieces", grams: 110, kcal: 99, protein: 1.2 },
+          { dish: "Milk", quantity: 1, unit: "cup", grams: 150, kcal: 93, protein: 4.8 }
+        ],
+        dinner: [
+          { dish: "Chapati", quantity: 3, unit: "pieces", grams: 120, kcal: 360, protein: 12 },
+          { dish: "Paneer Curry", quantity: 1, unit: "katori", grams: 150, kcal: 323, protein: 11.3 }
+        ]
+      }
+    },
+    diet: "nonveg",
+    allergies: [],
+    dislikes: []
+  };
+
+  // 1) Asked at 6:08 PM for gym at 6 -> time PASSED -> NO "Before" section!
+  const afterSix = buildCodeAnswer(
+    { type: "suggest_meal", args: { contextHint: "before gym" } },
+    { ...baseCtx, now: at608pm, transcript: "gym at 6, what should I eat?" }
+  );
+  assert.equal(afterSix.sections.some((s) => /Before/i.test(s.title)), false, "Must NOT suggest eating 'Before' after gym time passed");
+  assert.equal(afterSix.sections[0].title, "After, at dinner");
+
+  // 2) Asked at 4:30 PM for gym at 6 -> "Before, around 5", excludes Samosa, keeps Banana & Milk!
+  const at430pm = new Date(2026, 11, 28, 16, 30);
+  const beforeSix = buildCodeAnswer(
+    { type: "suggest_meal", args: { contextHint: "before gym" } },
+    { ...baseCtx, now: at430pm, transcript: "gym at 6, what should I eat?" }
+  );
+  assert.equal(beforeSix.sections[0].title, "Before, around 5");
+  const preNames = beforeSix.sections[0].items.map((i) => i.name.toLowerCase());
+  assert.equal(preNames.includes("samosa"), false, "Must exclude fried samosa before exercise");
+  assert.equal(preNames.includes("banana"), true);
+  assert.equal(preNames.includes("milk"), true);
+
+  // 3) ONLY fried snacks on plan & menu before exercise -> no Before section, tells user to eat after!
+  const friedOnly = buildCodeAnswer(
+    { type: "suggest_meal", args: { contextHint: "before gym" } },
+    {
+      ...baseCtx,
+      now: at430pm,
+      transcript: "gym at 6, what should I eat?",
+      activePlan: {
+        meals: {
+          snacks: [
+            { dish: "Samosa", quantity: 1, unit: "pieces", grams: 65, kcal: 179, protein: 2.9 },
+            { dish: "Onion Pakora", quantity: 2, unit: "pieces", grams: 130, kcal: 371, protein: 7.2 }
+          ],
+          dinner: baseCtx.activePlan.meals.dinner
+        }
+      },
+      menuDay: { meals: { snacks: [{ dish: "Kachori" }, { dish: "Medu Vada" }] } }
+    }
+  );
+  assert.equal(friedOnly.sections.some((s) => /Before/i.test(s.title)), false, "Must NOT suggest only fried snacks before exercise");
+  assert.equal(friedOnly.sections[0].title, "After, at dinner");
+  assert.match(friedOnly.heading, /after/i);
 });

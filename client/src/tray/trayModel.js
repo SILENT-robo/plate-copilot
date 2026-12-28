@@ -34,7 +34,7 @@ import {
   Vector2,
   WebGLRenderer
 } from "three";
-import { BIG, GLASS_POS, WELLS } from "./dishMapper.js";
+import { BIG, GLASS_POS, WELLS, getBigCountedOffsets } from "./dishMapper.js";
 
 // Deterministic PRNG matching storyboard tray-model.js
 function makeRng(initialSeed = 7) {
@@ -595,26 +595,42 @@ function buildWellFood(entry, r, pool, rnd) {
   }
 
   if (kind === "egg") {
-    const eggCount = Math.min(3, Math.max(1, Math.round(count || 2)));
-    const eggGeo = pool.getGeo(`wholeEgg:${r}`, () => new SphereGeometry(r * 0.3, 18, 14));
+    const eggCount = Math.min(5, Math.max(1, Math.round(count || 2)));
+    const eggRadius = eggCount >= 4 ? r * 0.25 : r * 0.3;
+    const eggGeo = pool.getGeo(`wholeEgg:${r}:${eggCount >= 4 ? "sm" : "lg"}`, () => new SphereGeometry(eggRadius, 18, 14));
     const eggMat = pool.getFoodMat(0xfbf8f0, { clearcoat: 0.25, roughness: 0.45 });
     const positions =
       eggCount === 1
-        ? [[0, 0, 0.4]]
+        ? [[0, 0, -0.12, 0.4]]
         : eggCount === 2
           ? [
-              [-0.22, 0, 0.5],
-              [0.2, 0.08, 2.1]
+              [-0.28 * r, 0, -0.12, 0.5],
+              [0.28 * r, 0.09 * r, -0.12, 2.1]
             ]
-          : [
-              [-0.24, -0.15, 0.3],
-              [0.24, -0.12, 2.2],
-              [0.02, 0.24, 1.1]
-            ];
-    for (const [x, z, ry] of positions) {
+          : eggCount === 3
+            ? [
+                [-0.31 * r, -0.18 * r, -0.12, 0.3],
+                [0.31 * r, -0.15 * r, -0.12, 2.2],
+                [0.02 * r, 0.3 * r, -0.12, 1.1]
+              ]
+            : eggCount === 4
+              ? [
+                  [-0.32 * r, -0.28 * r, -0.12, 0.35],
+                  [0.32 * r, -0.26 * r, -0.12, 2.1],
+                  [-0.32 * r, 0.28 * r, -0.12, 1.8],
+                  [0.32 * r, 0.28 * r, -0.12, 0.6]
+                ]
+              : [
+                  [-0.35 * r, -0.3 * r, -0.13, 0.3],
+                  [0.35 * r, -0.28 * r, -0.13, 2.2],
+                  [-0.35 * r, 0.3 * r, -0.13, 1.7],
+                  [0.35 * r, 0.3 * r, -0.13, 0.5],
+                  [0, 0, -0.13 + 0.2 * r, 1.1]
+                ];
+    for (const [x, z, y, ry] of positions) {
       const e = new Mesh(eggGeo, eggMat);
-      e.scale.set(1.26, 0.98, 1);
-      e.position.set(x, -0.12, z);
+      e.scale.set(1.24, 0.96, 0.98);
+      e.position.set(x, y, z);
       e.rotation.y = ry;
       e.castShadow = true;
       g.add(e);
@@ -796,21 +812,43 @@ function buildWellFood(entry, r, pool, rnd) {
   }
 
   if (kind === "samosa") {
-    const sCount = Math.min(3, Math.max(1, Math.round(count || 2)));
-    const samGeo = pool.getGeo("samosaGeo", () => new CylinderGeometry(0.02, 0.3, 0.36, 3));
+    const sCount = Math.min(5, Math.max(1, Math.round(count || 2)));
+    const samGeo = pool.getGeo("samosaGeo", () => new CylinderGeometry(0.03, 0.32, 0.38, 3));
     const samMat = pool.getFoodMat(visual.color, { roughness: 0.65, clearcoat: 0.12 });
     const positions =
       sCount === 1
         ? [[0, 0, 0.4]]
-        : [
-            [-0.2, -0.04, 0.3],
-            [0.2, 0.1, 2.1],
-            [0.02, -0.22, 1.2]
-          ].slice(0, sCount);
-    for (const [x, z, ry] of positions) {
+        : sCount === 2
+          ? [
+              [-0.2, -0.04, 0.3],
+              [0.2, 0.1, 2.1]
+            ]
+          : sCount === 3
+            ? [
+                [-0.22, -0.08, 0.3],
+                [0.22, -0.06, 2.1],
+                [0.02, 0.2, 1.2]
+              ]
+            : sCount === 4
+              ? [
+                  [-0.2, -0.2, 0.3],
+                  [0.2, -0.2, 2.1],
+                  [-0.2, 0.2, 1.2],
+                  [0.2, 0.2, 2.9]
+                ]
+              : [
+                  [-0.24, -0.22, 0.3],
+                  [0.24, -0.22, 2.1],
+                  [-0.24, 0.22, 1.2],
+                  [0.24, 0.22, 2.9],
+                  [0, 0, 0.8]
+                ];
+    for (let i = 0; i < positions.length; i += 1) {
+      const [x, z, ry] = positions[i];
       const m = new Mesh(samGeo, samMat);
-      m.position.set(x, -0.06, z);
+      m.position.set(x, -0.06 + (sCount === 5 && i === 4 ? 0.12 : 0), z);
       m.rotation.set(0.32, ry, 0.2);
+      m.scale.setScalar(sCount >= 4 ? 0.78 : 1);
       m.castShadow = true;
       g.add(m);
     }
@@ -818,28 +856,33 @@ function buildWellFood(entry, r, pool, rnd) {
   }
 
   if (kind === "vada") {
-    const vCount = Math.min(3, Math.max(1, Math.round(count || 2)));
+    const vCount = Math.min(5, Math.max(1, Math.round(count || 2)));
     const vadaGeo = pool.getGeo("vadaGeo", () => new TorusGeometry(0.18, 0.095, 10, 18));
     const vadaMat = pool.getFoodMat(visual.color, { roughness: 0.68, clearcoat: 0.1 });
     for (let i = 0; i < vCount; i += 1) {
       const m = new Mesh(vadaGeo, vadaMat);
+      const a = (i / vCount) * Math.PI * 2 + 0.4;
+      const dist = vCount === 1 ? 0 : 0.22;
       m.rotation.x = Math.PI / 2 + (i % 2 === 0 ? 0.12 : -0.1);
-      m.position.set((i - (vCount - 1) / 2) * 0.28, -0.1 + i * 0.06, (i % 2) * 0.08 - 0.04);
+      m.position.set(Math.cos(a) * dist, -0.1 + i * 0.04, Math.sin(a) * dist);
+      m.scale.setScalar(vCount >= 4 ? 0.78 : 1);
       m.castShadow = true;
       g.add(m);
     }
     return g;
   }
 
-  if (kind === "fried_snack" || kind === "dhokla" || kind === "snack_mix") {
+  if (kind === "fried_snack" || kind === "kachori" || kind === "puff" || kind === "dhokla" || kind === "snack_mix") {
     const geo =
       kind === "dhokla"
         ? pool.getGeo("dhoklaCube", () => createRoundedCubeGeometry(0.28))
         : kind === "snack_mix"
           ? pool.getGeo("peanutBit", () => new SphereGeometry(0.06, 7, 5))
-          : pool.getGeo("pakora", () => new SphereGeometry(0.19, 10, 8));
+          : kind === "puff"
+            ? pool.getGeo("puffWell", () => createRoundedCubeGeometry(0.28))
+            : pool.getGeo("pakora", () => new SphereGeometry(0.19, 10, 8));
     const mat = pool.getFoodMat(visual.color, { roughness: 0.7, clearcoat: 0.08 });
-    const n = kind === "snack_mix" ? 22 : Math.min(3, Math.max(2, Math.round(count || 2)));
+    const n = kind === "snack_mix" ? 22 : Math.min(5, Math.max(1, Math.round(count || 2)));
     if (kind === "snack_mix") {
       addBits(g, n, r * 0.62, geo, mat, -0.18, rnd, [0.85, 1.2], true);
     } else {
@@ -848,6 +891,7 @@ function buildWellFood(entry, r, pool, rnd) {
         const m = new Mesh(geo, mat);
         m.position.set(Math.cos(a) * 0.18, -0.1 + i * 0.04, Math.sin(a) * 0.16);
         m.rotation.set(rnd() * 0.3, rnd() * 2, rnd() * 0.3);
+        m.scale.setScalar(n >= 4 ? 0.82 : 1);
         m.castShadow = true;
         g.add(m);
       }
@@ -882,13 +926,15 @@ function buildWellFood(entry, r, pool, rnd) {
   }
 
   if (kind === "idli") {
-    const idCount = Math.min(3, Math.max(1, Math.round(count || 2)));
+    const idCount = Math.min(5, Math.max(1, Math.round(count || 2)));
     const idGeo = pool.getGeo("idliWell", () => new SphereGeometry(0.28, 16, 10));
     const idMat = pool.getFoodMat(0xf4f0e4, { roughness: 0.78, clearcoat: 0.05 });
     for (let i = 0; i < idCount; i += 1) {
       const m = new Mesh(idGeo, idMat);
-      m.scale.set(1, 0.46, 1);
-      m.position.set((i - (idCount - 1) / 2) * 0.22, -0.12 + i * 0.08, (i % 2) * 0.08 - 0.04);
+      const a = (i / idCount) * Math.PI * 2;
+      const dist = idCount === 1 ? 0 : 0.2;
+      m.scale.set(idCount >= 4 ? 0.8 : 1, 0.46, idCount >= 4 ? 0.8 : 1);
+      m.position.set(Math.cos(a) * dist, -0.12 + i * 0.06, Math.sin(a) * dist);
       m.castShadow = true;
       g.add(m);
     }
@@ -953,7 +999,41 @@ function buildFlatbreadStack(entry, hasCompanion, pool, rnd) {
     return makeFlatbreadTexture({ base: "#d9a663", seed: 7 });
   });
 
-  const baseScale = hasCompanion ? 0.92 : isPuri ? 0.72 : 1.04;
+  const isRightSlot = entry.slot === "right";
+  const slotCx = hasCompanion ? (isRightSlot ? BIG[0] + 0.88 : BIG[0] - 0.88) : BIG[0];
+
+  // Spread puris cleanly in 1-5 distinct puffed golden mounds instead of a tight stack
+  if (isPuri) {
+    const offsets = getBigCountedOffsets(n, hasCompanion);
+    const puriScale = hasCompanion ? (n >= 4 ? 0.44 : 0.56) : n >= 5 ? 0.62 : n === 4 ? 0.66 : 0.72;
+    for (let i = 0; i < offsets.length; i += 1) {
+      const [dx, dz, ry] = offsets[i];
+      const geo = pool.getGeo(`disc:puri:${i % 2}`, () => createDiscGeometry(0.78, 12, 40, i % 2, 0.28));
+      const tint = 1 - 0.07 * (2 - (i % 3));
+      const mat = pool.getMat(
+        `fbMat:puri:${i % 3}`,
+        () =>
+          new MeshStandardMaterial({
+            map: tex,
+            color: new Color(tint, tint, tint),
+            roughness: 0.52,
+            side: DoubleSide,
+            envMapIntensity: 0.32
+          })
+      );
+      const m = new Mesh(geo, mat);
+      m.scale.setScalar(puriScale);
+      m.position.set(slotCx + dx, -0.22 + (i % 2) * 0.04, BIG[1] + dz);
+      m.rotation.y = ry;
+      m.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.03;
+      m.castShadow = true;
+      m.receiveShadow = true;
+      g.add(m);
+    }
+    return g;
+  }
+
+  const baseScale = hasCompanion ? 0.92 : 1.04;
   const stepX = hasCompanion ? (n > 3 ? 0.16 : 0.24) : n > 3 ? 0.28 : 0.38;
   const startX = BIG[0] + (hasCompanion ? -0.9 : -0.62) - (n > 3 ? 0.22 : 0);
 
@@ -1061,33 +1141,105 @@ function buildDosa(entry, hasCompanion, pool) {
 
 function buildIdliBig(entry, hasCompanion, pool) {
   const g = new Group();
-  const n = Math.min(4, Math.max(2, Math.round(entry.count || 3)));
+  const n = Math.min(5, Math.max(1, Math.round(entry.count || 2)));
   const idGeo = pool.getGeo("idliBig", () => new SphereGeometry(0.46, 20, 12));
   const idMat = pool.getFoodMat(0xf4f0e4, { roughness: 0.8, clearcoat: 0.05 });
-  const cx = hasCompanion ? BIG[0] - 0.85 : BIG[0];
-  const offsets =
-    n === 2
-      ? [
-          [-0.56, 0],
-          [0.56, 0]
-        ]
-      : n === 3
-        ? [
-            [-0.78, 0.1],
-            [0.02, -0.18],
-            [0.82, 0.12]
-          ]
-        : [
-            [-0.95, 0.14],
-            [-0.32, -0.22],
-            [0.34, 0.14],
-            [0.98, -0.18]
-          ];
+  const cx = hasCompanion ? (entry.slot === "right" ? BIG[0] + 0.88 : BIG[0] - 0.88) : BIG[0];
+  const offsets = getBigCountedOffsets(n, hasCompanion);
+  const scale = hasCompanion ? (n >= 4 ? 0.56 : 0.68) : n >= 5 ? 0.84 : n === 4 ? 0.9 : 1;
   for (let i = 0; i < offsets.length; i += 1) {
     const [dx, dz] = offsets[i];
     const m = new Mesh(idGeo, idMat);
-    m.scale.set(1, 0.42, 1);
-    m.position.set(cx + dx * (hasCompanion ? 0.58 : 1), -0.12, BIG[1] + dz);
+    m.scale.set(scale, 0.44 * scale, scale);
+    m.position.set(cx + dx, -0.14, BIG[1] + dz);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    g.add(m);
+  }
+  return g;
+}
+
+function buildDrySnackBig(entry, hasCompanion, pool, rnd) {
+  const g = new Group();
+  const { kind, count, visual, slot } = entry;
+  const n = Math.min(5, Math.max(1, Math.round(count || 2)));
+  const cx = hasCompanion ? (slot === "right" ? BIG[0] + 0.88 : BIG[0] - 0.88) : BIG[0];
+  const offsets = getBigCountedOffsets(n, hasCompanion);
+  const scale = hasCompanion ? (n >= 4 ? 0.56 : 0.68) : n >= 5 ? 0.82 : n === 4 ? 0.9 : 1;
+
+  if (kind === "samosa") {
+    const samGeo = pool.getGeo("samosaBigGeo", () => new CylinderGeometry(0.035, 0.46, 0.56, 3));
+    const samMat = pool.getFoodMat(visual.color, { roughness: 0.62, clearcoat: 0.14 });
+    for (let i = 0; i < offsets.length; i += 1) {
+      const [dx, dz, ry] = offsets[i];
+      const m = new Mesh(samGeo, samMat);
+      m.position.set(cx + dx, -0.06, BIG[1] + dz);
+      m.rotation.set(0.58, ry, 0.28);
+      m.scale.set(scale * 1.08, scale, scale * 0.78);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      g.add(m);
+    }
+    return g;
+  }
+
+  if (kind === "vada") {
+    const vadaGeo = pool.getGeo("vadaBigGeo", () => new TorusGeometry(0.28, 0.135, 12, 24));
+    const vadaMat = pool.getFoodMat(visual.color, { roughness: 0.66, clearcoat: 0.1 });
+    for (let i = 0; i < offsets.length; i += 1) {
+      const [dx, dz, ry] = offsets[i];
+      const m = new Mesh(vadaGeo, vadaMat);
+      m.position.set(cx + dx, -0.14, BIG[1] + dz);
+      m.rotation.set(Math.PI / 2 + (i % 2 === 0 ? 0.08 : -0.08), 0, ry);
+      m.scale.setScalar(scale);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      g.add(m);
+    }
+    return g;
+  }
+
+  if (kind === "kachori") {
+    const kGeo = pool.getGeo("kachoriBigGeo", () => new SphereGeometry(0.38, 16, 12));
+    const kMat = pool.getFoodMat(visual.color, { roughness: 0.58, clearcoat: 0.14 });
+    for (let i = 0; i < offsets.length; i += 1) {
+      const [dx, dz, ry] = offsets[i];
+      const m = new Mesh(kGeo, kMat);
+      m.position.set(cx + dx, -0.12, BIG[1] + dz);
+      m.rotation.y = ry;
+      m.scale.set(1.06 * scale, 0.54 * scale, 1.02 * scale);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      g.add(m);
+    }
+    return g;
+  }
+
+  if (kind === "puff") {
+    const pGeo = pool.getGeo("puffBigGeo", () => createRoundedCubeGeometry(0.56));
+    const pMat = pool.getFoodMat(visual.color, { roughness: 0.64, clearcoat: 0.1 });
+    for (let i = 0; i < offsets.length; i += 1) {
+      const [dx, dz, ry] = offsets[i];
+      const m = new Mesh(pGeo, pMat);
+      m.position.set(cx + dx, -0.14, BIG[1] + dz);
+      m.rotation.set(0, ry * 0.35, 0);
+      m.scale.set(1.32 * scale, 0.48 * scale, 0.92 * scale);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      g.add(m);
+    }
+    return g;
+  }
+
+  // pakora / bhajiya / bonda / cutlet / tikki
+  const fGeo = pool.getGeo("pakoraBigGeo", () => new SphereGeometry(0.32, 12, 10));
+  const fMat = pool.getFoodMat(visual.color, { roughness: 0.72, clearcoat: 0.08 });
+  for (let i = 0; i < offsets.length; i += 1) {
+    const [dx, dz, ry] = offsets[i];
+    const m = new Mesh(fGeo, fMat);
+    m.position.set(cx + dx, -0.14 + (rnd() - 0.5) * 0.02, BIG[1] + dz);
+    m.rotation.set((rnd() - 0.5) * 0.25, ry, (rnd() - 0.5) * 0.25);
+    m.scale.set(1.12 * scale, 0.6 * scale, 0.96 * scale);
     m.castShadow = true;
     m.receiveShadow = true;
     g.add(m);
@@ -1129,6 +1281,9 @@ function buildBigAreaFood(entry, hasBothSlots, pool, rnd) {
   const { kind, visual, slot } = entry;
   if (kind === "dosa") return buildDosa(entry, hasBothSlots, pool);
   if (kind === "idli") return buildIdliBig(entry, hasBothSlots, pool);
+  if (kind === "samosa" || kind === "vada" || kind === "kachori" || kind === "puff" || kind === "fried_snack") {
+    return buildDrySnackBig(entry, hasBothSlots, pool, rnd);
+  }
   if (kind === "bread" || kind === "bread_toast") return buildBreadSlices(entry, hasBothSlots, pool);
   if (kind === "roll" || kind === "burger") return buildRollOrBurger(entry, hasBothSlots, pool);
   if (kind === "chapati" || kind === "paratha" || kind === "puri" || kind === "naan" || kind === "uttapam") {
@@ -1155,12 +1310,12 @@ function buildBigAreaFood(entry, hasBothSlots, pool, rnd) {
   }
 
   // Rice / Poha / Pulao / Biryani / Upma / Oats / Noodles
-  const isSplit = slot === "right";
+  const isSplit = hasBothSlots;
   const rx = isSplit ? 0.74 : 1.48;
   const rz = isSplit ? 0.8 : 0.84;
   const h = isSplit ? 0.66 : 0.6;
   const grainCount = isSplit ? 760 : 980;
-  const cx = isSplit ? BIG[0] + 1.02 : BIG[0];
+  const cx = isSplit ? (slot === "left" ? BIG[0] - 0.92 : BIG[0] + 1.02) : BIG[0];
 
   const mound = buildGrainMound(pool, grainCount, rx, rz, h, visual.color, rnd, (g2) => {
     if (kind === "poha" || kind === "upma" || kind === "pulao" || kind === "biryani" || kind === "noodles") {
@@ -1344,12 +1499,15 @@ function disposeStudioScene(sc) {
 }
 
 export const TRAY_DEFAULT_RY = -0.16;
+export const TRAY_SHADOW_PLANE_W = 8.4;
+export const TRAY_SHADOW_PLANE_D = 6.0;
 
 /**
  * Pure camera framing helper for the steel mess tray.
- * Ensures the steel tray spans ~306 px edge-to-edge inside a 342 px wide box
- * (390 px viewport minus 24 px side padding) with clean margin for the cast shadow
- * and unclipped steel glass beside the tray when present.
+ * Raised ~62 deg elevation with subtle vertical projection factor (yScale=1.10)
+ * matches the approved storyboard silhouette in docs/storyboard/tray/t-dinner.webp
+ * (~1.36:1 rim aspect ratio) while keeping the full tray and its soft grey shadow
+ * unclipped inside 342x234 and 306x229 boxes.
  * @param {number} width
  * @param {number} height
  * @param {{ hasGlass?: boolean }} [opts]
@@ -1357,25 +1515,27 @@ export const TRAY_DEFAULT_RY = -0.16;
 export function computeTrayCameraParams(width = 342, height = 234, { hasGlass = false } = {}) {
   const aspect = Math.max(0.1, width / Math.max(1, height));
   const fov = 33;
+  const yScale = 1.1;
 
-  // Target exact framing so at 342x234 (aspect ~1.46) tray rim spans ~306 px (~89.5% of box width).
-  // Keep vertical margin comfortable on narrower/taller boxes (e.g. 306x229).
-  const baseScale = aspect < 1.38 ? 1.04 : 1.0;
+  // Keep horizontal width + shadow margins comfortable across 342x234, 306x229, and taller 342x300
+  const baseScale = aspect < 1.45 ? Math.max(0.97, 1.42 / aspect) : 0.97;
 
   if (hasGlass) {
     return {
       fov,
       aspect,
-      position: [0.58, 9.25 * baseScale, 7.45 * baseScale],
-      target: [0.52, -0.22, 0.1]
+      yScale,
+      position: [0.64, 10.75 * baseScale, 5.7 * baseScale],
+      target: [0.6, -0.22, 0.24]
     };
   }
 
   return {
     fov,
     aspect,
-    position: [-0.22, 7.98 * baseScale, 6.32 * baseScale],
-    target: [-0.22, -0.2, 0.02]
+    yScale,
+    position: [-0.08, 9.25 * baseScale, 4.95 * baseScale],
+    target: [-0.08, -0.22, 0.26]
   };
 }
 
@@ -1394,8 +1554,10 @@ function drawRoundedRectPath2D(ctx, x, y, w, h, r) {
 }
 
 /**
- * Soft procedural rounded-rect contact/drop shadow matching the steel tray silhouette.
- * Layered fills avoid `ctx.filter` so soft penumbra renders identically across all WebGL browsers.
+ * Soft procedural rounded-rect contact/drop shadow matching the steel tray silhouette
+ * in docs/storyboard/screens/Main.png and Tray.png.
+ * Outer penumbra fades cleanly to alpha=0 well inside the canvas borders so there is
+ * never a hard rectangular cut edge on any side.
  */
 function makeTrayShadowTexture() {
   const c = document.createElement("canvas");
@@ -1404,12 +1566,12 @@ function makeTrayShadowTexture() {
   const ctx = c.getContext("2d");
   if (ctx) {
     ctx.clearRect(0, 0, c.width, c.height);
-    const layers = 14;
+    const layers = 16;
     for (let i = 0; i < layers; i += 1) {
       const t = i / (layers - 1); // 0 = outermost penumbra, 1 = inner core
-      const insetX = 8 + t * 24;
-      const insetY = 8 + t * 20;
-      const alpha = 0.02 + t * t * 0.055;
+      const insetX = 12 + t * 18;
+      const insetY = 12 + t * 15;
+      const alpha = 0.015 + t * t * 0.068;
       const rx = 28 - t * 6;
       ctx.fillStyle = `rgba(23, 32, 28, ${alpha.toFixed(4)})`;
       drawRoundedRectPath2D(
@@ -1422,9 +1584,9 @@ function makeTrayShadowTexture() {
       );
       ctx.fill();
     }
-    // Slight soft contact darkening right under the tray body
-    ctx.fillStyle = "rgba(23, 32, 28, 0.22)";
-    drawRoundedRectPath2D(ctx, 34, 30, c.width - 68, c.height - 60, 20);
+    // Soft grey contact shadow directly under the steel tray body
+    ctx.fillStyle = "rgba(23, 32, 28, 0.28)";
+    drawRoundedRectPath2D(ctx, 32, 28, c.width - 64, c.height - 56, 20);
     ctx.fill();
   }
   const tex = new CanvasTexture(c);
@@ -1442,10 +1604,10 @@ function makeGlassShadowTexture() {
   const ctx = c.getContext("2d");
   if (ctx) {
     ctx.clearRect(0, 0, 128, 128);
-    const gr = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
-    gr.addColorStop(0, "rgba(23, 32, 28, 0.56)");
-    gr.addColorStop(0.42, "rgba(23, 32, 28, 0.34)");
-    gr.addColorStop(0.75, "rgba(23, 32, 28, 0.11)");
+    const gr = ctx.createRadialGradient(64, 64, 6, 64, 64, 58);
+    gr.addColorStop(0, "rgba(23, 32, 28, 0.62)");
+    gr.addColorStop(0.45, "rgba(23, 32, 28, 0.36)");
+    gr.addColorStop(0.76, "rgba(23, 32, 28, 0.12)");
     gr.addColorStop(1, "rgba(23, 32, 28, 0)");
     ctx.fillStyle = gr;
     ctx.fillRect(0, 0, 128, 128);
@@ -1457,7 +1619,7 @@ function makeGlassShadowTexture() {
 
 /**
  * Pure dynamic floor shadow transform helper for the tray and side steel glass.
- * Matches key light at `(-4, 8, 3)` (horizontal shadow direction `(+0.8, -0.6)`)
+ * Matches key light at `(-4, 8, 3)` (horizontal shadow direction `(+x, -z)`)
  * and Three.js Euler `"XYZ"` rotation `group.rotation.set(rx, ry, 0)` with zero shadow-map redraws.
  * @param {{ rx?: number, ry?: number, hasGlass?: boolean }} [params]
  */
@@ -1475,8 +1637,8 @@ export function computeTrayShadowTransforms({
   const absRx = Math.abs(safeRx);
 
   // Base sun shadow offset opposite sun (-4, 8, 3) -> (+x, -z)
-  const lightShiftX = 0.28;
-  const lightShiftZ = -0.21;
+  const lightShiftX = 0.24;
+  const lightShiftZ = -0.22;
 
   // Under Euler XYZ, tray base center (0, -0.5, 0) shifts along z by -0.5 * sin(rx),
   // while tilting compresses its apparent depth along z by cos(rx).
@@ -1487,12 +1649,12 @@ export function computeTrayShadowTransforms({
 
   const tray = {
     x: lightShiftX + tiltProjZ * 0.22,
-    y: -0.502,
+    y: -0.49,
     z: lightShiftZ + trayBaseShiftZ * 0.65 - tiltProjZ * 0.4,
     rotY: safeRy,
     scaleX: Number((1 + absRx * 0.025).toFixed(4)),
     scaleZ: Number(tiltScaleZ.toFixed(4)),
-    opacity: Number((0.46 * tiltFade).toFixed(3))
+    opacity: Number((0.68 * tiltFade).toFixed(3))
   };
 
   if (!hasGlass) {
@@ -1514,10 +1676,22 @@ export function computeTrayShadowTransforms({
     rotY: 0,
     scaleX: Number((1 + absRx * 0.06).toFixed(4)),
     scaleZ: Number((1.16 * tiltScaleZ).toFixed(4)),
-    opacity: Number((0.42 * tiltFade).toFixed(3))
+    opacity: Number((0.58 * tiltFade).toFixed(3))
   };
 
   return { tray, glass };
+}
+
+function applyCameraParams(camera, params) {
+  camera.fov = params.fov;
+  camera.aspect = params.aspect;
+  camera.position.set(...params.position);
+  camera.lookAt(...params.target);
+  camera.updateProjectionMatrix();
+  if (params.yScale && params.yScale !== 1) {
+    camera.projectionMatrix.elements[5] *= params.yScale;
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+  }
 }
 
 export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
@@ -1547,8 +1721,8 @@ export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
   sun.position.set(-4, 8, 3);
   sun.castShadow = true;
   sun.shadow.mapSize.set(1024, 1024);
-  Object.assign(sun.shadow.camera, { left: -6, right: 6, top: 6, bottom: -6 });
-  sun.shadow.radius = 5;
+  Object.assign(sun.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8 });
+  sun.shadow.radius = 6;
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.02;
   scene.add(sun);
@@ -1557,12 +1731,12 @@ export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
   scene.add(hemi);
 
   // Dynamic procedural contact/drop shadows on the table plane (zero shadow-map redraws on drag)
-  const trayShadowGeo = new PlaneGeometry(8.5, 6.2);
+  const trayShadowGeo = new PlaneGeometry(TRAY_SHADOW_PLANE_W, TRAY_SHADOW_PLANE_D);
   const trayShadowTex = makeTrayShadowTexture();
   const trayShadowMat = new MeshBasicMaterial({
     map: trayShadowTex,
     transparent: true,
-    opacity: 0.46,
+    opacity: 0.68,
     depthWrite: false
   });
   const trayShadow = new Mesh(trayShadowGeo, trayShadowMat);
@@ -1576,7 +1750,7 @@ export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
   const glassShadowMat = new MeshBasicMaterial({
     map: glassShadowTex,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.58,
     depthWrite: false
   });
   const glassShadow = new Mesh(glassShadowGeo, glassShadowMat);
@@ -1607,9 +1781,7 @@ export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
   updateShadows(0, TRAY_DEFAULT_RY, false);
   const initCam = computeTrayCameraParams(width, height, { hasGlass: false });
   const camera = new PerspectiveCamera(initCam.fov, initCam.aspect, 0.1, 100);
-  camera.position.set(...initCam.position);
-  camera.lookAt(...initCam.target);
-  camera.updateProjectionMatrix();
+  applyCameraParams(camera, initCam);
 
   const updateCameraForGlass = (hasGlass) => {
     currentHasGlass = Boolean(hasGlass);
@@ -1618,9 +1790,7 @@ export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
       100,
       { hasGlass: currentHasGlass }
     );
-    camera.position.set(...params.position);
-    camera.lookAt(...params.target);
-    camera.updateProjectionMatrix();
+    applyCameraParams(camera, params);
   };
 
   const render = () => {
@@ -1631,10 +1801,7 @@ export function createTrayStage(canvas, width, height, { dpr = 2 } = {}) {
     renderer.setPixelRatio(Math.min(2, nextDpr));
     renderer.setSize(w, h, false);
     const params = computeTrayCameraParams(w, h, { hasGlass: currentHasGlass });
-    camera.aspect = params.aspect;
-    camera.position.set(...params.position);
-    camera.lookAt(...params.target);
-    camera.updateProjectionMatrix();
+    applyCameraParams(camera, params);
   };
 
   const dispose = () => {

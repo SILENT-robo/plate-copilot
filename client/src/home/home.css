@@ -37,6 +37,11 @@
   --pc-home-tray-h: 246px;
 }
 
+.pc-home--add-long {
+  --pc-home-body-gap: 12px;
+  --pc-home-tray-h: 214px;
+}
+
 .pc-home--adjust {
   --pc-home-body-gap: 12px;
   --pc-home-tray-w: 342px;
@@ -218,6 +223,15 @@
 }
 
 /* Dish list */
+.pc-home-add-lead {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line, #DCE1DE);
+}
+
 .pc-home-dishes {
   display: flex;
   flex-direction: column;

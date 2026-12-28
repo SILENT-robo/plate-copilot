@@ -1,5 +1,17 @@
 /* Flat storyboard styles for client/src/pages/* — zero cards, shadows, gradients, pills, or external fonts */
 
+.pc-pages-topbar-h1 {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pc-pages-heading-sm {
   font-size: 30px;
   line-height: 1.12;
@@ -381,7 +393,7 @@
   font-weight: 600;
   color: var(--muted);
   white-space: nowrap;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: proportional-nums;
 }
 
 .pc-canteen-price {
@@ -417,14 +429,14 @@
   letter-spacing: -0.7px;
   line-height: 1.15;
   color: var(--ink);
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: proportional-nums;
 }
 
 .pc-targets-macros {
   font-size: 15px;
   font-weight: 600;
   color: var(--muted);
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: proportional-nums;
 }
 
 .pc-quiet-btn {

@@ -2,20 +2,13 @@ import React, { useMemo, useState } from "react";
 import { normalizeAllergies } from "../lib/allergens.js";
 import { formatNumberUnit } from "../lib/dishFormat.js";
 import { formatNumber } from "../lib/nutrition.js";
-import { computeTargets } from "../lib/targets.js";
-import { SentenceProfileForm } from "../onboarding/index.js";
+import {
+  evaluateProfile,
+  normalizeOnboardingProfile,
+  SentenceProfileForm
+} from "../onboarding/index.js";
 import { Button, ButtonRow, Disclaimer, ScreenFrame, TopBar } from "../ui/index.js";
 import "./pages.css";
-
-const DEFAULT_DRAFT_PROFILE = {
-  age: 20,
-  sex: "male",
-  weightKg: 68,
-  heightCm: 174,
-  activity: "walking",
-  goal: "maintain",
-  diet: "egg"
-};
 
 /**
  * YouTargetsScreen — edit profile & targets using SentenceProfileForm from ../onboarding/index.js.
@@ -32,10 +25,7 @@ export function YouTargetsScreen({
   onUpdatePreferences
 }) {
   const initialProfile = useMemo(
-    () => ({
-      ...DEFAULT_DRAFT_PROFILE,
-      ...(profile && typeof profile === "object" ? profile : {})
-    }),
+    () => normalizeOnboardingProfile(profile),
     [profile]
   );
 
@@ -52,7 +42,8 @@ export function YouTargetsScreen({
   const [draftProfile, setDraftProfile] = useState(initialProfile);
   const [draftAllergies, setDraftAllergies] = useState(initialPreferences.allergies);
 
-  const targetsResult = useMemo(() => computeTargets(draftProfile), [draftProfile]);
+  const evaluation = useMemo(() => evaluateProfile(draftProfile), [draftProfile]);
+  const targetsResult = evaluation.targets;
 
   const handleFormChange = (next = {}) => {
     if (next.profile && typeof next.profile === "object") {
@@ -64,10 +55,10 @@ export function YouTargetsScreen({
   };
 
   const handleSave = () => {
-    const computed = computeTargets(draftProfile);
-    if (!computed.valid) return;
+    const check = evaluateProfile(draftProfile);
+    if (!check.valid || !check.targets?.valid) return;
 
-    onSaveProfile?.(draftProfile, computed);
+    onSaveProfile?.(draftProfile, check.targets);
     if (onUpdatePreferences) {
       onUpdatePreferences({
         allergies: normalizeAllergies(draftAllergies),
@@ -79,11 +70,17 @@ export function YouTargetsScreen({
 
   return (
     <ScreenFrame screenKey="you">
-      <TopBar onBack={onBack} backLabel="Back" title="You and your targets" />
+      <TopBar
+        onBack={onBack}
+        backLabel="Back"
+        left={
+          <h1 className="pc-pages-topbar-h1" data-screen-heading tabIndex={-1}>
+            You and your targets
+          </h1>
+        }
+      />
 
       <div className="pc-body" style={{ gap: "20px", paddingBottom: "8px" }}>
-        <h1 className="pc-pages-heading-sm">You and your targets</h1>
-
         <SentenceProfileForm
           profile={draftProfile}
           allergies={draftAllergies}
@@ -91,7 +88,7 @@ export function YouTargetsScreen({
           onChange={handleFormChange}
         />
 
-        {targetsResult.valid ? (
+        {evaluation.valid && targetsResult?.valid ? (
           <div className="pc-targets-readout" aria-live="polite">
             <span className="pc-targets-kcal">
               {formatNumberUnit(formatNumber(targetsResult.kcal), "kcal")} a day
@@ -110,9 +107,9 @@ export function YouTargetsScreen({
               {targetsResult.explanation}
             </p>
           </div>
-        ) : (
+        ) : evaluation.incomplete && evaluation.error === "Fill in every blank to continue." ? null : (
           <p className="pc-pages-error" role="alert">
-            {targetsResult.error}
+            {evaluation.error}
           </p>
         )}
 
@@ -125,7 +122,7 @@ export function YouTargetsScreen({
         <ButtonRow>
           <Button
             variant="primary"
-            disabled={!targetsResult.valid}
+            disabled={!evaluation.valid}
             onClick={() => handleSave()}
           >
             Save

@@ -166,3 +166,58 @@ test("client/src/ui/index.js exports all contracted UI components and icons", ()
   const ariaHiddenMatches = iconsSrc.match(/aria-hidden="true"/g) || [];
   assert.equal(ariaHiddenMatches.length, iconNames.length);
 });
+
+test("F12: global.css and ui.css disable tabular-nums so commas and full stops never widen", () => {
+  const globalCss = readText(globalPath);
+  const uiCss = readText(uiCssPath);
+  const indexHtml = readText(path.join(clientRoot, "index.html"));
+
+  // No fixed-width tabular-nums anywhere in global.css or ui.css
+  assert.doesNotMatch(globalCss, /tabular-nums/i);
+  assert.doesNotMatch(uiCss, /tabular-nums/i);
+
+  // body and .num enforce proportional figures and disable OpenType tnum globally
+  assert.match(
+    globalCss,
+    /body\s*\{[^}]*font-variant-numeric:\s*proportional-nums;[^}]*font-feature-settings:\s*"tnum"\s*0,\s*"pnum"\s*1;/s
+  );
+  assert.match(
+    globalCss,
+    /\.num\s*\{[^}]*font-variant-numeric:\s*proportional-nums;[^}]*font-feature-settings:\s*"tnum"\s*0,\s*"pnum"\s*1;/s
+  );
+
+  // Shared UI value/portion rows use proportional figures
+  assert.match(
+    uiCss,
+    /\.pc-dish-row-portion\s*\{[^}]*font-variant-numeric:\s*proportional-nums;/s
+  );
+  assert.match(
+    uiCss,
+    /\.pc-list-row-value\s*\{[^}]*font-variant-numeric:\s*proportional-nums;/s
+  );
+
+  // index.html has zero external font or CDN references
+  assert.doesNotMatch(indexHtml, /https?:\/\//i);
+  assert.doesNotMatch(indexHtml, /fonts\.googleapis\.com/i);
+  assert.doesNotMatch(indexHtml, /fonts\.gstatic\.com/i);
+});
+
+test("F12: self-hosted fontsource unicode-ranges cover punctuation, digits, ₹, NBSP, and Devanagari", () => {
+  const schibstedCss = readText(
+    path.resolve(clientRoot, "../node_modules/@fontsource-variable/schibsted-grotesk/index.css")
+  );
+  // Latin subset includes ASCII space (U+20), comma (U+2C), period (U+2E), digits (U+30-39), NBSP (U+A0)
+  assert.match(schibstedCss, /unicode-range:[^;]*U\+20-7E/);
+  assert.match(schibstedCss, /unicode-range:[^;]*U\+A0-AC/);
+  // Latin-ext subset includes Indian Rupee sign ₹ (U+20B9)
+  assert.match(schibstedCss, /unicode-range:[^;]*U\+20B9-20BA/);
+
+  // Mukta 400-700 all cover Devanagari range (दाल, पनीर, चावल, रोटी)
+  for (const weight of [400, 500, 600, 700]) {
+    const muktaCss = readText(
+      path.resolve(clientRoot, `../node_modules/@fontsource/mukta/${weight}.css`)
+    );
+    assert.match(muktaCss, /unicode-range:[^;]*U\+900-977/);
+    assert.match(muktaCss, /unicode-range:[^;]*U\+20B9/);
+  }
+});

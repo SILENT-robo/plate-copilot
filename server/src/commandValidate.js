@@ -52,8 +52,11 @@ const EXPLICIT_MEAL_RE =
   /\b(breakfast|nashta|nashte|nasta|subah\s+ka|lunch|dopahar|afternoon\s+meal|snacks?|shaam\s+ka|evening\s+snack|teatime|tea\s+time|dinner|raat\s+ka|supper)\b/i;
 
 const CLAUSE_SPLIT_RE = /[,+&;]|\b(?:and|aur|with|plus|saath|sath)\b/i;
+const HALF_AMOUNT_RE =
+  /(?:^|[^\d.])(?:(?:thoda(?:\s+sa)?|thodi(?:\s+si)?|a\s+little(?:\s+bit)?(?:\s+of)?|a\s+bit(?:\s+of)?|half(?:\s+(?:a|an|of))?|aadha|aadhi|adha|adhi)\b|थोड़ा(?:\s+सा)?|थोड़ी(?:\s+सी)?|आधा|आधी|(?<![\d.\s])(?:0\.5|1\s*\/\s*2)(?![\d.])|(?<![\d.\s])½)/i;
+const PRECEDING_WHOLE_NUMBER_RE = /(?:\b[1-9]\d*\b|\b(?:one|two|three|four|five|ek|do|teen|char|paanch)\b)\s*$/i;
 const EXPLICIT_AMOUNT_TOKEN_RE =
-  /(?:\b\d+(?:\.\d+)?(?:\s*\/\s*\d+)?\b|[½¼¾]|(?:\b(?:one|two|three|four|five|six|seven|eight|half|quarter|double|triple|ek|do|teen|char|paanch|aadha|aadhi|dedh|dhai|thoda|thodi|kam|jyada|zyada|extra|more|big|large|small|bada|chota|chhoti|badi|full)\b))/i;
+  /(?:\b\d+(?:\.\d+)?(?:\s*\/\s*\d+)?\b|[½¼¾]|(?:\b(?:one|two|three|four|five|six|seven|eight|half|quarter|double|triple|ek|do|teen|char|paanch|aadha|aadhi|adha|adhi|dedh|dhai|thoda|thodi|a\s+little|a\s+bit|kam|jyada|zyada|extra|more|big|large|small|bada|chota|chhoti|badi|full)\b)|थोड़ा|थोड़ी|आधा|आधी)/i;
 
 const DEFAULT_UNIT_GRAMS = Object.freeze({
   pieces: 40,
@@ -70,6 +73,15 @@ function hasExplicitMealInTranscript(transcript) {
   return EXPLICIT_MEAL_RE.test(transcript);
 }
 
+const HINDI_DISH_ALIASES = Object.freeze({
+  curd: ['दही', 'dahi'],
+  chapati: ['रोटी', 'चपाती', 'roti', 'phulka'],
+  'yellow dal': ['दाल', 'dal'],
+  'steamed rice': ['चावल', 'chawal'],
+  tea: ['चाय', 'chai'],
+  milk: ['दूध', 'doodh'],
+});
+
 function getSearchTermsForDish(itemName, dishCatalog) {
   const lower = String(itemName || '').toLowerCase().trim();
   const terms = new Set();
@@ -78,8 +90,10 @@ function getSearchTermsForDish(itemName, dishCatalog) {
     const words = lower.split(/\s+/).filter((w) => w.length >= 3);
     for (const w of words) terms.add(w);
   }
-  const spec = dishCatalog?.findExact?.(itemName) ?? findDishSpec(itemName);
-  if (spec) {
+  const tableSpec = findDishSpec(itemName);
+  const catalogSpec = dishCatalog?.findExact?.(itemName);
+  for (const spec of [catalogSpec, tableSpec]) {
+    if (!spec) continue;
     if (spec.dish) terms.add(spec.dish.toLowerCase());
     if (Array.isArray(spec.otherNames)) {
       for (const alias of spec.otherNames) {
@@ -88,15 +102,24 @@ function getSearchTermsForDish(itemName, dishCatalog) {
       }
     }
   }
+  const canonicalKey = (tableSpec?.dish || catalogSpec?.dish || lower).toLowerCase();
+  const hindiList = HINDI_DISH_ALIASES[canonicalKey];
+  if (hindiList) {
+    for (const h of hindiList) terms.add(h);
+  }
   return [...terms].sort((a, b) => b.length - a.length);
 }
 
-function clauseMentionsTerm(clause, term) {
+function buildTermRegex(term) {
   const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(clause);
+  return new RegExp(`(^|[^a-z0-9\\u0900-\\u097F])(${escaped})(?=$|[^a-z0-9\\u0900-\\u097F])`, 'i');
 }
 
-function hasExplicitAmountForItem(itemName, transcript, dishCatalog) {
+function clauseMentionsTerm(clause, term) {
+  return buildTermRegex(term).test(clause);
+}
+
+function getClauseAmountMatch(itemName, transcript, dishCatalog) {
   if (typeof transcript !== 'string' || !transcript.trim()) return null;
   const clauses = transcript
     .split(CLAUSE_SPLIT_RE)
@@ -109,11 +132,7 @@ function hasExplicitAmountForItem(itemName, transcript, dishCatalog) {
     const matchedTerm = terms.find((term) => clauseMentionsTerm(clause, term));
     if (!matchedTerm) continue;
 
-    // If this clause matches a single dish (e.g. "2 roti" or "dal"), check the whole clause
-    // If multiple numbers/words precede the dish in a multi-dish clause (e.g. "2 roti dal"),
-    // look specifically at the window immediately before/after the matched term.
-    const escaped = matchedTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const match = new RegExp(`(^|[^a-z0-9])(${escaped})(?=$|[^a-z0-9])`, 'i').exec(clause);
+    const match = buildTermRegex(matchedTerm).exec(clause);
     if (match) {
       const termStart = match.index + match[1].length;
       const termEnd = termStart + match[2].length;
@@ -122,25 +141,66 @@ function hasExplicitAmountForItem(itemName, transcript, dishCatalog) {
       const beforeWords = beforeText ? beforeText.split(/\s+/) : [];
       const afterWords = afterText ? afterText.split(/\s+/) : [];
 
-      // Look at up to 2 words immediately before the dish (handles "2 roti", "1.5 katori dal", "thoda dahi")
-      // Skip unit word if right before dish and check word before it too ("1.5 katori dal").
-      const immediateBefore = beforeWords.slice(-2).join(' ');
-      if (EXPLICIT_AMOUNT_TOKEN_RE.test(immediateBefore)) return true;
-
-      // Also check number immediately after (e.g. "roti 2", "eggs 2")
+      const windowBefore = beforeWords.slice(-4).join(' ');
+      const immediateBefore = beforeWords.slice(-3).join(' ');
       const immediateAfter = afterWords[0] || '';
-      if (/^(?:\d+(?:\.\d+)?|[½¼¾])$/.test(immediateAfter)) return true;
 
-      return false;
+      // Check for standalone half-serving phrase (e.g. "thoda dahi", "thoda sa dahi",
+      // "a little curd", "half katori dal", "aadha dahi"), never matching "1.5" or "2 ½".
+      const halfMatch = HALF_AMOUNT_RE.exec(windowBefore);
+      if (halfMatch) {
+        const prefixBeforeHalf = windowBefore.slice(0, halfMatch.index);
+        if (!PRECEDING_WHOLE_NUMBER_RE.test(prefixBeforeHalf)) {
+          return { explicit: true, isHalf: true };
+        }
+      }
+
+      if (EXPLICIT_AMOUNT_TOKEN_RE.test(immediateBefore)) {
+        return { explicit: true, isHalf: false };
+      }
+
+      if (/^(?:\d+(?:\.\d+)?|[½¼¾])$/.test(immediateAfter)) {
+        return { explicit: true, isHalf: immediateAfter === '½' || immediateAfter === '0.5' };
+      }
+
+      return { explicit: false, isHalf: false };
     }
   }
   return null;
+}
+
+function hasHalfAmountForItem(itemName, transcript, dishCatalog) {
+  return Boolean(getClauseAmountMatch(itemName, transcript, dishCatalog)?.isHalf);
+}
+
+function hasExplicitAmountForItem(itemName, transcript, dishCatalog) {
+  const res = getClauseAmountMatch(itemName, transcript, dishCatalog);
+  return res ? res.explicit : null;
 }
 
 function normalizeDefaultSingleServing(entry, { transcript, dishCatalog }) {
   const spec = dishCatalog?.findExact?.(entry.item) ?? findDishSpec(entry.item);
   const resolvedUnit = spec?.unit || entry.unit || 'katori';
   const isCountable = resolvedUnit === 'pieces' || resolvedUnit === 'slice';
+  const unitGrams =
+    spec && Number.isFinite(spec.gramsPerUnit) && spec.gramsPerUnit > 0
+      ? Math.round(spec.gramsPerUnit)
+      : DEFAULT_UNIT_GRAMS[resolvedUnit] ?? 150;
+
+  const amountInfo = getClauseAmountMatch(entry.item, transcript, dishCatalog);
+
+  // "thoda", "thoda sa", "thodi", "a little", "half", "aadha" -> strictly 0.5 serving
+  if (amountInfo?.isHalf) {
+    const halfGrams = Math.max(1, Math.round(unitGrams * 0.5));
+    entry.unit = resolvedUnit;
+    entry.quantity = 0.5;
+    entry.count = 1;
+    entry.grams = halfGrams;
+    entry.low = Math.min(halfGrams, Math.max(0, Math.round(halfGrams * 0.85)));
+    entry.high = Math.max(halfGrams, Math.round(halfGrams * 1.15));
+    delete entry._explicitAmount;
+    return entry;
+  }
 
   const explicitFlag = entry._explicitAmount;
   const detectedExplicit =
@@ -148,13 +208,11 @@ function normalizeDefaultSingleServing(entry, { transcript, dishCatalog }) {
       ? false
       : explicitFlag === true
         ? true
-        : hasExplicitAmountForItem(entry.item, transcript, dishCatalog);
+        : amountInfo
+          ? amountInfo.explicit
+          : null;
 
   if (detectedExplicit === false) {
-    const unitGrams =
-      spec && Number.isFinite(spec.gramsPerUnit) && spec.gramsPerUnit > 0
-        ? Math.round(spec.gramsPerUnit)
-        : DEFAULT_UNIT_GRAMS[resolvedUnit] ?? 150;
     entry.unit = resolvedUnit;
     entry.quantity = 1;
     entry.count = 1;
@@ -341,8 +399,28 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
         const out = { ...item };
         if (src?.unit) out.unit = src.unit;
         if (typeof src?.quantity === 'number') out.quantity = src.quantity;
+        // Preserve exact half-serving grams for countable items (e.g. "aadhi roti" = 20 g)
+        // because calculateMealNutrition multiplies integer count * gramsPerUnit.
+        if (src?.quantity === 0.5 && typeof src.grams === 'number' && src.grams > 0 && out.grams !== src.grams) {
+          const factor = src.grams / 100;
+          out.grams = src.grams;
+          out.low = src.low;
+          out.high = src.high;
+          if (out.per100g) {
+            out.kcal = Math.round(factor * (out.per100g.kcal || 0));
+            out.protein = Math.round(factor * (out.per100g.protein || 0) * 10) / 10;
+            out.carbs = Math.round(factor * (out.per100g.carbs || 0) * 10) / 10;
+            out.fat = Math.round(factor * (out.per100g.fat || 0) * 10) / 10;
+          }
+        }
         return out;
       });
+      const totals = {
+        kcal: Math.round(enrichedItems.reduce((s, it) => s + (Number(it.kcal) || 0), 0)),
+        protein: Math.round(enrichedItems.reduce((s, it) => s + (Number(it.protein) || 0), 0) * 10) / 10,
+        carbs: Math.round(enrichedItems.reduce((s, it) => s + (Number(it.carbs) || 0), 0) * 10) / 10,
+        fat: Math.round(enrichedItems.reduce((s, it) => s + (Number(it.fat) || 0), 0) * 10) / 10,
+      };
       const args = {};
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
       assignIfPresent(args, 'mealType', resolveMealTypeArg(argsIn.mealType));
@@ -352,7 +430,7 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
         args,
         nutrition: {
           items: enrichedItems,
-          totals: nutrition.totals,
+          totals,
         },
       };
     }
@@ -365,8 +443,7 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     }
 
     case 'log_favourite': {
-      const favName = cleanStr(argsIn.name);
-      if (!favName) return null;
+      const favName = cleanStr(argsIn.name) || 'usual';
       const args = { name: favName };
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
       assignIfPresent(args, 'mealType', resolveMealTypeArg(argsIn.mealType));
@@ -392,6 +469,18 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       assignIfPresent(args, 'grams', cleanIntInRange(argsIn.grams, MIN_GRAMS, MAX_GRAMS));
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
       assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      if (hasHalfAmountForItem(item, transcript, dishCatalog)) {
+        const spec = dishCatalog?.findExact?.(item) ?? findDishSpec(item);
+        const unit = args.unit || spec?.unit || 'katori';
+        const unitGrams =
+          spec && Number.isFinite(spec.gramsPerUnit) && spec.gramsPerUnit > 0
+            ? spec.gramsPerUnit
+            : DEFAULT_UNIT_GRAMS[unit] ?? 150;
+        args.quantity = 0.5;
+        args.unit = unit;
+        args.grams = Math.max(1, Math.round(unitGrams * 0.5));
+        delete args.count;
+      }
       if (
         args.count === undefined &&
         args.quantity === undefined &&

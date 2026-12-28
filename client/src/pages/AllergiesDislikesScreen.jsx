@@ -67,11 +67,17 @@ export function AllergiesDislikesScreen({
 
   return (
     <ScreenFrame screenKey="allergies">
-      <TopBar onBack={onBack} backLabel="Back" title="Allergies and dislikes" />
+      <TopBar
+        onBack={onBack}
+        backLabel="Back"
+        left={
+          <h1 className="pc-pages-topbar-h1" data-screen-heading tabIndex={-1}>
+            Allergies and dislikes
+          </h1>
+        }
+      />
 
       <div className="pc-body" style={{ gap: "18px", paddingBottom: "8px" }}>
-        <h1 className="pc-pages-heading-sm">Allergies and dislikes</h1>
-
         <Sentence muted>
           Your allergies and dislikes stay strictly on this phone and never go to Gemini.
         </Sentence>

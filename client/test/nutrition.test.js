@@ -12,6 +12,7 @@ import {
   normalizeAnalyzedItem,
   stepItemPortion
 } from "../src/lib/nutrition.js";
+import { formatDishName, formatNumberUnit } from "../src/lib/dishFormat.js";
 
 test("stepItemPortion recalculates kcal, macros, and likely range deterministically", () => {
   const dal = normalizeAnalyzedItem({
@@ -151,4 +152,24 @@ test("food search matches create typical-value items and replace existing item n
   assert.equal(replaced.grams, 200);
   assert.equal(replaced.kcal, 430);
   assert.equal(replaced.nutritionSource, "typical-value");
+});
+
+test("F12: formatted numbers, prices with ₹, prose, and Devanagari text have no punctuation gaps", () => {
+  // Numbers with commas and units
+  assert.equal(formatNumber(2680), "2,680");
+  assert.equal(formatNumber(1200), "1,200");
+  assert.equal(formatNumberUnit(formatNumber(2680), "kcal"), "2,680\u00A0kcal");
+  assert.equal(formatNumberUnit("1.8", "litres"), "1.8\u00A0litres");
+  assert.doesNotMatch(formatNumberUnit(formatNumber(2680), "kcal"), /\s+[,.]|[,.]\s+(?=\d)/);
+
+  // Prices with ₹
+  assert.equal(`₹${formatNumber(30)}`, "₹30");
+  assert.equal(`₹${formatNumber(1200)}`, "₹1,200");
+  assert.doesNotMatch(`₹${formatNumber(1200)}`, /\s+,|,\s+|₹\s+/);
+
+  // Hindi/Devanagari dish names stay untouched with tight commas
+  const hindiList = "दाल, पनीर, चावल, रोटी";
+  assert.equal(formatDishName(hindiList), hindiList);
+  assert.equal(formatDishName("पनीर करी"), "पनीर करी");
+  assert.doesNotMatch(formatDishName(hindiList), /\s+,/);
 });

@@ -17,6 +17,14 @@ import {
 
 export const LABEL_MIN_PCT = 5;
 export const LABEL_MAX_PCT = 95;
+export const BOX_2D_MIN = 0;
+export const BOX_2D_MAX = 1000;
+export const BOX_2D_MAX_AREA_RATIO = 0.8;
+export const PHOTO_OBJECT_POSITION = Object.freeze({ x: 0.5, y: 0.4 });
+export const LABEL_EDGE_PADDING_PX = 8;
+export const LABEL_GAP_PX = 6;
+export const LABEL_DEFAULT_HEIGHT_PX = 26;
+export const LABEL_MAX_WIDTH_PX = 156;
 
 const NON_KATORI_WRAPPER_RE =
   /\b(pakor[ae]|pakod[ae]|parath?a|parotta|roll|wrap|sandwich|burger|cutlet|tikki|kachori|samosa|vada|wada|bhalla|naan|kulcha|dosa|idli|uttapam|uthappam|chilla|cheela|pattice|patties|momo|momos|puff|toast|slice|bread|roti|chapati|phulka|puri|poori|bhakri|thepla|biscuit|cookie|papad|papadum)\b/i;
@@ -284,12 +292,52 @@ export function formatPhotoLikelyRangeText(item, sourceLabel = "Typical value") 
 }
 
 /**
- * Returns true if an item carries a finite labelPos coordinate within [5, 95] percent.
+ * Validates a normalized bounding box `box_2d = [ymin, xmin, ymax, xmax]` in [0, 1000].
+ * Rejects non-arrays, wrong lengths, non-finite/out-of-range coordinates,
+ * ymin >= ymax, xmin >= xmax, and whole-picture boxes (area >= 80%).
+ * @param {unknown} box
+ * @returns {boolean}
+ */
+export function isValidBox2d(box) {
+  if (!Array.isArray(box) || box.length !== 4) return false;
+  for (const coord of box) {
+    if (
+      typeof coord !== "number" ||
+      !Number.isFinite(coord) ||
+      coord < BOX_2D_MIN ||
+      coord > BOX_2D_MAX
+    ) {
+      return false;
+    }
+  }
+  const [ymin, xmin, ymax, xmax] = box;
+  if (ymin >= ymax || xmin >= xmax) return false;
+  const areaRatio = ((xmax - xmin) * (ymax - ymin)) / (BOX_2D_MAX * BOX_2D_MAX);
+  return areaRatio < BOX_2D_MAX_AREA_RATIO;
+}
+
+/**
+ * Derives a `[5, 95]` percentage label anchor `{ x, y }` from a valid `box_2d`.
+ * @param {[number, number, number, number]} box
+ * @returns {{ x: number, y: number } | null}
+ */
+export function deriveLabelPosFromBox2d(box) {
+  if (!isValidBox2d(box)) return null;
+  const [ymin, xmin, ymax, xmax] = box;
+  return {
+    x: Math.round(Math.min(LABEL_MAX_PCT, Math.max(LABEL_MIN_PCT, (xmin + xmax) / 20)) * 10) / 10,
+    y: Math.round(Math.min(LABEL_MAX_PCT, Math.max(LABEL_MIN_PCT, (ymin + ymax) / 20)) * 10) / 10
+  };
+}
+
+/**
+ * Returns true if an item carries a valid `box_2d` OR a finite `labelPos` within [5, 95] percent.
  * @param {unknown} item
  * @returns {boolean}
  */
 export function hasValidLabelBox(item) {
   if (!item || typeof item !== "object") return false;
+  if (isValidBox2d(item.box_2d)) return true;
   const pos = item.labelPos;
   if (!pos || typeof pos !== "object") return false;
   const { x, y } = pos;
@@ -306,14 +354,395 @@ export function hasValidLabelBox(item) {
 }
 
 /**
- * Keeps only items with valid labelPos boxes inside [5, 95] percent.
- * Drops missing, NaN, Infinity, non-numeric, or out-of-range coordinates.
+ * Keeps only items with valid `box_2d` or `labelPos` coordinates.
+ * Drops missing, NaN, Infinity, non-numeric, whole-picture, or out-of-range boxes.
  * @param {Array<object>} items
  * @returns {Array<object>}
  */
 export function filterValidLabelBoxes(items) {
   if (!Array.isArray(items)) return [];
   return items.filter(hasValidLabelBox);
+}
+
+/**
+ * Projects a normalized image point `(nx, ny)` in `[0, 1]` through CSS
+ * `object-fit: cover` with the given `objectPosition` into container pixels.
+ * When natural image dimensions are missing/invalid, maps directly into container pixels.
+ * @param {number} nx
+ * @param {number} ny
+ * @param {{
+ *   containerWidth: number,
+ *   containerHeight: number,
+ *   naturalWidth?: number,
+ *   naturalHeight?: number,
+ *   objectPosition?: { x: number, y: number }
+ * }} dims
+ * @returns {{ x: number, y: number, renderedWidth: number, renderedHeight: number, offsetX: number, offsetY: number }}
+ */
+export function projectNormalizedPointToCover(
+  nx,
+  ny,
+  {
+    containerWidth,
+    containerHeight,
+    naturalWidth = 0,
+    naturalHeight = 0,
+    objectPosition = PHOTO_OBJECT_POSITION
+  }
+) {
+  const cw = Number.isFinite(containerWidth) && containerWidth > 0 ? containerWidth : 0;
+  const ch = Number.isFinite(containerHeight) && containerHeight > 0 ? containerHeight : 0;
+  const posX = Number.isFinite(objectPosition?.x) ? objectPosition.x : PHOTO_OBJECT_POSITION.x;
+  const posY = Number.isFinite(objectPosition?.y) ? objectPosition.y : PHOTO_OBJECT_POSITION.y;
+
+  const hasNatural =
+    Number.isFinite(naturalWidth) &&
+    naturalWidth > 0 &&
+    Number.isFinite(naturalHeight) &&
+    naturalHeight > 0;
+
+  if (!hasNatural || cw === 0 || ch === 0) {
+    return {
+      x: nx * cw,
+      y: ny * ch,
+      renderedWidth: cw,
+      renderedHeight: ch,
+      offsetX: 0,
+      offsetY: 0
+    };
+  }
+
+  const scale = Math.max(cw / naturalWidth, ch / naturalHeight);
+  const renderedWidth = naturalWidth * scale;
+  const renderedHeight = naturalHeight * scale;
+  const offsetX = (cw - renderedWidth) * posX;
+  const offsetY = (ch - renderedHeight) * posY;
+
+  return {
+    x: offsetX + nx * renderedWidth,
+    y: offsetY + ny * renderedHeight,
+    renderedWidth,
+    renderedHeight,
+    offsetX,
+    offsetY
+  };
+}
+
+/**
+ * Projects a validated `box_2d = [ymin, xmin, ymax, xmax]` (0..1000) through
+ * CSS `object-fit: cover` into container pixel coordinates and center.
+ * @param {[number, number, number, number]} box2d
+ * @param {{
+ *   containerWidth: number,
+ *   containerHeight: number,
+ *   naturalWidth?: number,
+ *   naturalHeight?: number,
+ *   objectPosition?: { x: number, y: number }
+ * }} dims
+ */
+export function projectBox2dToCover(box2d, dims) {
+  if (!isValidBox2d(box2d)) return null;
+  const [ymin, xmin, ymax, xmax] = box2d;
+  const topLeft = projectNormalizedPointToCover(xmin / 1000, ymin / 1000, dims);
+  const bottomRight = projectNormalizedPointToCover(xmax / 1000, ymax / 1000, dims);
+  return {
+    left: topLeft.x,
+    top: topLeft.y,
+    right: bottomRight.x,
+    bottom: bottomRight.y,
+    centerX: (topLeft.x + bottomRight.x) / 2,
+    centerY: (topLeft.y + bottomRight.y) / 2,
+    width: Math.max(0, bottomRight.x - topLeft.x),
+    height: Math.max(0, bottomRight.y - topLeft.y)
+  };
+}
+
+/**
+ * Conservative pixel size estimate for a `.pc-photo-label` pill so non-overlap
+ * layout works deterministically both before DOM measurement and in Node tests.
+ * @param {string} text
+ * @returns {{ width: number, height: number }}
+ */
+export function estimatePhotoLabelSize(text) {
+  const len = String(text || "").length;
+  const width = Math.min(LABEL_MAX_WIDTH_PX, Math.max(40, Math.round(len * 8.2 + 18)));
+  return { width, height: LABEL_DEFAULT_HEIGHT_PX };
+}
+
+function clampLabelCenter(x, y, width, height, cw, ch, edgePadding) {
+  const minX = Math.min(cw / 2, edgePadding + width / 2);
+  const maxX = Math.max(cw / 2, cw - edgePadding - width / 2);
+  const minY = Math.min(ch / 2, edgePadding + height / 2);
+  const maxY = Math.max(ch / 2, ch - edgePadding - height / 2);
+  const cx = Math.min(maxX, Math.max(minX, x));
+  const cy = Math.min(maxY, Math.max(minY, y));
+  return {
+    x: cx,
+    y: cy,
+    clamped: Math.abs(cx - x) > 0.01 || Math.abs(cy - y) > 0.01
+  };
+}
+
+function rectsOverlapWithGap(a, b, gap) {
+  const dx = Math.abs(a.x - b.x);
+  const dy = Math.abs(a.y - b.y);
+  return dx < (a.width + b.width) / 2 + gap && dy < (a.height + b.height) / 2 + gap;
+}
+
+function overlapsAnyPlaced(candidate, placed, gap) {
+  for (const other of placed) {
+    if (rectsOverlapWithGap(candidate, other, gap)) return true;
+  }
+  return false;
+}
+
+/**
+ * Projects valid dish labels through `object-fit: cover`, runs deterministic
+ * non-overlap separation, and clamps every label strictly inside the picture.
+ * @param {Array<object>} items
+ * @param {{
+ *   containerWidth: number,
+ *   containerHeight: number,
+ *   naturalWidth?: number,
+ *   naturalHeight?: number,
+ *   objectPosition?: { x: number, y: number },
+ *   edgePadding?: number,
+ *   gap?: number,
+ *   getLabelText?: (item: object, index: number) => string,
+ *   measureLabel?: (item: object, text: string, index: number) => { width: number, height: number } | null | undefined
+ * }} options
+ * @returns {Array<{
+ *   item: object,
+ *   idx: number,
+ *   labelText: string,
+ *   anchorX: number,
+ *   anchorY: number,
+ *   x: number,
+ *   y: number,
+ *   width: number,
+ *   height: number,
+ *   leftPx: number,
+ *   topPx: number,
+ *   leftPct: number,
+ *   topPct: number,
+ *   clamped: boolean
+ * }>}
+ */
+export function layoutPhotoLabels(
+  items,
+  {
+    containerWidth,
+    containerHeight,
+    naturalWidth = 0,
+    naturalHeight = 0,
+    objectPosition = PHOTO_OBJECT_POSITION,
+    edgePadding = LABEL_EDGE_PADDING_PX,
+    gap = LABEL_GAP_PX,
+    getLabelText = (item) => formatPhotoLabelText(item),
+    measureLabel = null
+  } = {}
+) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const cw = Number.isFinite(containerWidth) && containerWidth > 0 ? containerWidth : 390;
+  const ch = Number.isFinite(containerHeight) && containerHeight > 0 ? containerHeight : 292;
+  const dims = { containerWidth: cw, containerHeight: ch, naturalWidth, naturalHeight, objectPosition };
+
+  const nodes = [];
+  items.forEach((item, idx) => {
+    if (!hasValidLabelBox(item)) return;
+    let anchorX;
+    let anchorY;
+    if (isValidBox2d(item.box_2d)) {
+      const projected = projectBox2dToCover(item.box_2d, dims);
+      anchorX = projected.centerX;
+      anchorY = projected.centerY;
+    } else {
+      const projected = projectNormalizedPointToCover(
+        item.labelPos.x / 100,
+        item.labelPos.y / 100,
+        dims
+      );
+      anchorX = projected.x;
+      anchorY = projected.y;
+    }
+
+    const labelText = String(getLabelText(item, idx) || "");
+    const measured = typeof measureLabel === "function" ? measureLabel(item, labelText, idx) : null;
+    const est = estimatePhotoLabelSize(labelText);
+    const width =
+      measured && Number.isFinite(measured.width) && measured.width > 0
+        ? Math.min(cw - edgePadding * 2 > 0 ? cw - edgePadding * 2 : measured.width, measured.width)
+        : Math.min(cw - edgePadding * 2 > 0 ? cw - edgePadding * 2 : est.width, est.width);
+    const height =
+      measured && Number.isFinite(measured.height) && measured.height > 0
+        ? Math.min(ch - edgePadding * 2 > 0 ? ch - edgePadding * 2 : measured.height, measured.height)
+        : Math.min(ch - edgePadding * 2 > 0 ? ch - edgePadding * 2 : est.height, est.height);
+
+    const clamped = clampLabelCenter(anchorX, anchorY, width, height, cw, ch, edgePadding);
+    nodes.push({
+      item,
+      idx,
+      labelText,
+      anchorX,
+      anchorY,
+      x: clamped.x,
+      y: clamped.y,
+      width,
+      height,
+      clamped: clamped.clamped
+    });
+  });
+
+  if (nodes.length <= 1) {
+    return nodes.map((n) => ({
+      ...n,
+      x: Math.round(n.x * 10) / 10,
+      y: Math.round(n.y * 10) / 10,
+      leftPx: Math.round(n.x * 10) / 10,
+      topPx: Math.round(n.y * 10) / 10,
+      leftPct: Math.round((n.x / cw) * 1000) / 10,
+      topPct: Math.round((n.y / ch) * 1000) / 10
+    }));
+  }
+
+  // Deterministic order: top-to-bottom, left-to-right, original index tie-break.
+  nodes.sort((a, b) => a.anchorY - b.anchorY || a.anchorX - b.anchorX || a.idx - b.idx);
+
+  // Pass 1: iterative minimum-penetration repulsion with boundary clamping.
+  const maxIterations = 80;
+  for (let iter = 0; iter < maxIterations; iter += 1) {
+    let anyOverlap = false;
+    for (let i = 0; i < nodes.length; i += 1) {
+      for (let j = i + 1; j < nodes.length; j += 1) {
+        const a = nodes[i];
+        const b = nodes[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const minW = (a.width + b.width) / 2 + gap;
+        const minH = (a.height + b.height) / 2 + gap;
+        if (Math.abs(dx) >= minW || Math.abs(dy) >= minH) continue;
+
+        anyOverlap = true;
+        const overlapX = minW - Math.abs(dx);
+        const overlapY = minH - Math.abs(dy);
+
+        if (overlapY <= overlapX) {
+          const dirY = dy !== 0 ? Math.sign(dy) : 1;
+          const shift = overlapY / 2 + 0.5;
+          a.y -= dirY * shift;
+          b.y += dirY * shift;
+        } else {
+          const dirX = dx !== 0 ? Math.sign(dx) : 1;
+          const shift = overlapX / 2 + 0.5;
+          a.x -= dirX * shift;
+          b.x += dirX * shift;
+        }
+
+        const ca = clampLabelCenter(a.x, a.y, a.width, a.height, cw, ch, edgePadding);
+        a.x = ca.x;
+        a.y = ca.y;
+        a.clamped = a.clamped || ca.clamped;
+
+        const cb = clampLabelCenter(b.x, b.y, b.width, b.height, cw, ch, edgePadding);
+        b.x = cb.x;
+        b.y = cb.y;
+        b.clamped = b.clamped || cb.clamped;
+      }
+    }
+    if (!anyOverlap) break;
+  }
+
+  // Verify whether repulsion resolved every overlap.
+  let hasRemainingOverlap = false;
+  for (let i = 0; i < nodes.length && !hasRemainingOverlap; i += 1) {
+    for (let j = i + 1; j < nodes.length; j += 1) {
+      if (rectsOverlapWithGap(nodes[i], nodes[j], gap)) {
+        hasRemainingOverlap = true;
+        break;
+      }
+    }
+  }
+
+  // Pass 2: deterministic candidate search fallback for tightly crowded corners.
+  if (hasRemainingOverlap) {
+    const placed = [];
+    for (const node of nodes) {
+      const start = clampLabelCenter(
+        node.anchorX,
+        node.anchorY,
+        node.width,
+        node.height,
+        cw,
+        ch,
+        edgePadding
+      );
+      const stepY = node.height + gap;
+      const stepX = 24;
+      let best = null;
+      let bestDistSq = Number.POSITIVE_INFINITY;
+
+      const consider = (cx, cy) => {
+        const clamped = clampLabelCenter(cx, cy, node.width, node.height, cw, ch, edgePadding);
+        const candidate = { x: clamped.x, y: clamped.y, width: node.width, height: node.height };
+        if (overlapsAnyPlaced(candidate, placed, gap)) return;
+        const distSq = (clamped.x - node.anchorX) ** 2 + (clamped.y - node.anchorY) ** 2;
+        if (distSq < bestDistSq) {
+          bestDistSq = distSq;
+          best = clamped;
+        }
+      };
+
+      consider(start.x, start.y);
+      if (!best) {
+        // Local ring search around anchor
+        for (let r = 1; r <= 12; r += 1) {
+          const dy = r * stepY;
+          consider(start.x, start.y - dy);
+          consider(start.x, start.y + dy);
+          for (let rx = -r; rx <= r; rx += 1) {
+            consider(start.x + rx * stepX, start.y - dy);
+            consider(start.x + rx * stepX, start.y + dy);
+          }
+          consider(start.x - r * stepX, start.y);
+          consider(start.x + r * stepX, start.y);
+          if (best) break;
+        }
+      }
+
+      if (!best) {
+        // Full grid sweep inside safe bounds
+        const minX = Math.min(cw / 2, edgePadding + node.width / 2);
+        const maxX = Math.max(cw / 2, cw - edgePadding - node.width / 2);
+        const minY = Math.min(ch / 2, edgePadding + node.height / 2);
+        const maxY = Math.max(ch / 2, ch - edgePadding - node.height / 2);
+        for (let gy = minY; gy <= maxY; gy += stepY) {
+          for (let gx = minX; gx <= maxX; gx += stepX) {
+            consider(gx, gy);
+          }
+        }
+      }
+
+      if (best) {
+        node.x = best.x;
+        node.y = best.y;
+        node.clamped = node.clamped || best.clamped;
+      }
+      placed.push(node);
+    }
+  }
+
+  // Restore original item order for stable React keys / tab order.
+  nodes.sort((a, b) => a.idx - b.idx);
+
+  return nodes.map((n) => ({
+    ...n,
+    x: Math.round(n.x * 10) / 10,
+    y: Math.round(n.y * 10) / 10,
+    leftPx: Math.round(n.x * 10) / 10,
+    topPx: Math.round(n.y * 10) / 10,
+    leftPct: Math.round((n.x / cw) * 1000) / 10,
+    topPct: Math.round((n.y / ch) * 1000) / 10
+  }));
 }
 
 /**

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   MAX_REPORT_BREAD_STACK,
   assertReportCardPrivacySafe,
@@ -52,7 +55,9 @@ describe("computeWeekBars", () => {
     assert.equal(res.targetG, null);
     assert.equal(res.targetPct, null);
     assert.ok(res.rows[0].barPct > 0);
+    assert.equal(res.rows[0].valueLabel, "40\u00A0g");
     assert.equal(res.rows[1].barPct, 0);
+    assert.equal(res.rows[1].valueLabel, "—");
     assert.equal(res.rows[1].hasLogs, false);
   });
 
@@ -148,6 +153,21 @@ describe("report card gate, bread stack cap, and privacy", () => {
     });
     assert.equal(zeroVm.needsMoreDays, true);
     assert.equal(zeroVm.loggedDaysCount, 0);
+
+    // Even if a stale precomputed reportCard says needsMoreDays: false, < 3 logged days stays gated
+    const staleVm = buildReportCardViewModel({
+      reportCard: {
+        days: [
+          { dayKey: "2026-12-27", hasLogs: true, mealCount: 1, protein: 20 },
+          { dayKey: "2026-12-28", hasLogs: true, mealCount: 1, protein: 25 }
+        ],
+        loggedDaysCount: 5,
+        needsMoreDays: false
+      },
+      todayKey: "2026-12-28"
+    });
+    assert.equal(staleVm.loggedDaysCount, 2);
+    assert.equal(staleVm.needsMoreDays, true);
   });
 
   it("unlocks at >= 3 logged days and caps 3D bread stack at 20 while keeping real count in headline", () => {
@@ -343,5 +363,25 @@ describe("computeNumbersModel", () => {
     assert.equal(model.foodGroups.vegetables, 1);
     assert.equal(model.foodGroups.fruits, 1);
     assert.equal(model.weightChart.latest.weightKg, 68);
+  });
+});
+
+describe("WeekScreen and ReportScreen UI regressions (F15)", () => {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const weekDir = path.resolve(__dirname, "../src/week");
+
+  it("WeekScreen uses dash valueLabel for zero-protein days instead of raw 0 g", () => {
+    const src = readFileSync(path.join(weekDir, "WeekScreen.jsx"), "utf8");
+    assert.match(src, /day\.valueLabel/);
+    assert.match(src, /"—"/);
+    assert.doesNotMatch(src, /\{formatNumberUnit\(day\.protein,\s*"g"\)\}/);
+  });
+
+  it("ReportScreen gated branch renders no Send button/line or picture privacy line", () => {
+    const src = readFileSync(path.join(weekDir, "ReportScreen.jsx"), "utf8");
+    const gatedMatch = src.match(/\{model\.needsMoreDays\s*\?\s*\(([\s\S]*?)\)\s*:\s*\(/);
+    assert.ok(gatedMatch, "Expected model.needsMoreDays branch in ReportScreen.jsx");
+    assert.doesNotMatch(gatedMatch[1], /send/i);
+    assert.doesNotMatch(gatedMatch[1], /in the picture/i);
   });
 });

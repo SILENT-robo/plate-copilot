@@ -148,3 +148,16 @@ test("computeMessReportCard handles empty meals cleanly", () => {
   assert.equal(card.friedSnackEvenings, "0 of 7");
   assert.deepEqual(card.cardHeadline, ["0 days.", "0 meals.", "One mess."]);
 });
+
+test("computeMessReportCard does not count empty meal shells as logged days", () => {
+  const card = computeMessReportCard({
+    meals: [
+      { id: "e1", dayKey: "2026-12-26", mealType: "breakfast", items: [] },
+      { id: "e2", dayKey: "2026-12-27", mealType: "lunch", items: [] },
+      { id: "e3", dayKey: "2026-12-28", mealType: "dinner", items: [] }
+    ],
+    todayKey: "2026-12-28"
+  });
+  assert.equal(card.loggedDaysCount, 0);
+  assert.equal(card.needsMoreDays, true);
+});

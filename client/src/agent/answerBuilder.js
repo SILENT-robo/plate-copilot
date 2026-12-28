@@ -61,6 +61,95 @@ function sumMealTotals(meals = []) {
   return calculateMealTotals(allItems);
 }
 
+export const FRIED_SNACK_RE =
+  /\b(samosas?|pakor[ae]s?|pakodas?|kachoris?|puris?|pooris?|bhatur[ae]s?|bhatooras?|vadas?|wadas?|bondas?|bhajjis?|bhajiyas?|aloo\s+tikki|french\s+fries|fries|jalebis?|fried|tal[ae]|puffs?|namkeen|bhujia|mixture|sev|chakli|murukku)\b/i;
+
+/**
+ * Return true when a dish/item name looks like a deep-fried snack unsuitable
+ * right before exercise if anything else is on the menu.
+ */
+export function isFriedSnack(itemOrName) {
+  const name =
+    typeof itemOrName === "string"
+      ? itemOrName
+      : itemOrName?.dish || itemOrName?.item || itemOrName?.name || "";
+  if (!name) return false;
+  return FRIED_SNACK_RE.test(String(name));
+}
+
+function formatClockHourMin(totalMinutes) {
+  const wrapped = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  const h24 = Math.floor(wrapped / 60);
+  const m = wrapped % 60;
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return m === 0 ? `${h12}` : `${h12}:${String(m).padStart(2, "0")}`;
+}
+
+/**
+ * Parse workout start time in minutes since midnight relative to `nowDate`.
+ * Returns null if no time is specified.
+ */
+export function parseWorkoutTimeMinutes(args = {}, transcript = "", nowDate = new Date()) {
+  const safeNow = nowDate instanceof Date && !Number.isNaN(nowDate.getTime()) ? nowDate : new Date();
+  const nowHour = safeNow.getHours();
+  const nowMinutes = nowHour * 60 + safeNow.getMinutes();
+
+  const resolveAmPmHour = (rawHour, explicitMeridiem) => {
+    let h = Number(rawHour);
+    if (!Number.isFinite(h) || h < 0 || h > 23) return null;
+    if (explicitMeridiem === "pm") {
+      if (h < 12) h += 12;
+      return h;
+    }
+    if (explicitMeridiem === "am") {
+      if (h === 12) return 0;
+      return h;
+    }
+    // Hostel convention when no am/pm stated: 4..11 asked from 10 AM onward is PM
+    // (e.g. "gym at 6" at 6:08 PM means 18:00, not 06:00).
+    if (h >= 1 && h <= 11 && nowHour >= 10) {
+      if (h >= 4 || h + 12 >= nowHour - 2) {
+        h += 12;
+      }
+    }
+    return h;
+  };
+
+  if (Number.isFinite(args?.eventHour)) {
+    const minute = Number.isFinite(args?.eventMinute) ? args.eventMinute : 0;
+    const h = resolveAmPmHour(args.eventHour, args.eventHour >= 13 ? "pm" : null);
+    if (h !== null) return h * 60 + minute;
+  }
+
+  const combined = `${args?.contextHint || ""} ${args?.constraint || ""} ${transcript || ""}`.trim();
+  const atMatch = /\b(?:at|around|@)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i.exec(combined);
+  if (atMatch) {
+    const min = atMatch[2] ? Math.min(59, Number(atMatch[2])) : 0;
+    const h = resolveAmPmHour(Number(atMatch[1]), atMatch[3]?.toLowerCase() || null);
+    if (h !== null) return h * 60 + min;
+  }
+
+  const explicitMeridiemMatch = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i.exec(combined);
+  if (explicitMeridiemMatch) {
+    const min = explicitMeridiemMatch[2] ? Math.min(59, Number(explicitMeridiemMatch[2])) : 0;
+    const h = resolveAmPmHour(Number(explicitMeridiemMatch[1]), explicitMeridiemMatch[3].toLowerCase());
+    if (h !== null) return h * 60 + min;
+  }
+
+  const bajeMatch = /\b(\d{1,2})(?::(\d{2}))?\s*baje\b/i.exec(combined);
+  if (bajeMatch) {
+    const min = bajeMatch[2] ? Math.min(59, Number(bajeMatch[2])) : 0;
+    const h = resolveAmPmHour(Number(bajeMatch[1]), null);
+    if (h !== null) return h * 60 + min;
+  }
+
+  if (Number.isFinite(args?.timeAvailableMin) && args.timeAvailableMin >= 0) {
+    return nowMinutes + Math.round(args.timeAvailableMin);
+  }
+
+  return null;
+}
+
 /**
  * Compute deterministic answer content for ALL "answer" tier tools.
  * Every number comes strictly from plain app code — NEVER from Gemini.
@@ -289,51 +378,164 @@ export function buildCodeAnswer(action, appContext = {}) {
   }
 
   // Default: suggest_meal (handles gym/workout timing, next meal, or general suggestion)
-  const hint = String(args.contextHint || "").toLowerCase();
-  const isGymQuery = /\b(gym|workout|train|training|run|running|exercise|football|cricket)\b/.test(hint);
-  const eventHour = Number.isFinite(args.eventHour) ? args.eventHour : null;
+  const rawNow = appContext.now;
+  const nowDate = rawNow instanceof Date ? rawNow : rawNow !== undefined ? new Date(rawNow) : new Date();
+  const safeNow = Number.isNaN(nowDate.getTime()) ? new Date() : nowDate;
+  const nowMinutes = safeNow.getHours() * 60 + safeNow.getMinutes();
+
+  const hint = String(args.contextHint || args.constraint || "").toLowerCase();
+  const transcriptText = String(appContext.transcript || "").toLowerCase();
+  const isGymQuery = /\b(gym|workout|train|training|run|running|exercise|football|cricket)\b/.test(
+    `${hint} ${transcriptText}`
+  );
+  const eventMinutes = parseWorkoutTimeMinutes(args, appContext.transcript || "", safeNow);
 
   const snacksPlan = Array.isArray(activePlan?.meals?.snacks) ? activePlan.meals.snacks : [];
   const dinnerPlan = Array.isArray(activePlan?.meals?.dinner) ? activePlan.meals.dinner : [];
+  const lunchPlan = Array.isArray(activePlan?.meals?.lunch) ? activePlan.meals.lunch : [];
+  const menuSnacks = (Array.isArray(menuDay?.meals?.snacks) ? menuDay.meals.snacks : [])
+    .map((entry) => (typeof entry === "string" ? entry : entry?.dish || entry?.name || ""))
+    .filter((name) => isAllowedFood(name, { diet, allergies, dislikes, menu, canteen: canteenItems }));
+  const menuDinner = (Array.isArray(menuDay?.meals?.dinner) ? menuDay.meals.dinner : [])
+    .map((entry) => (typeof entry === "string" ? entry : entry?.dish || entry?.name || ""))
+    .filter((name) => isAllowedFood(name, { diet, allergies, dislikes, menu, canteen: canteenItems }));
+  const menuLunch = (Array.isArray(menuDay?.meals?.lunch) ? menuDay.meals.lunch : [])
+    .map((entry) => (typeof entry === "string" ? entry : entry?.dish || entry?.name || ""))
+    .filter((name) => isAllowedFood(name, { diet, allergies, dislikes, menu, canteen: canteenItems }));
+
   const requestedSlot = args.mealType || "dinner";
   const slotPlan = Array.isArray(activePlan?.meals?.[requestedSlot]) ? activePlan.meals[requestedSlot] : [];
 
-  if (isGymQuery && (snacksPlan.length > 0 || dinnerPlan.length > 0)) {
-    const sections = [];
-    if (snacksPlan.length > 0) {
-      const beforeHour = eventHour !== null ? (eventHour === 0 ? 23 : eventHour - 1) : 5;
-      sections.push({
-        title: `Before, around ${beforeHour > 12 ? beforeHour - 12 : beforeHour}`,
-        items: snacksPlan.slice(0, 3).map((item) => ({
+  if (isGymQuery) {
+    const workoutHasPassed =
+      (eventMinutes !== null && eventMinutes <= nowMinutes) ||
+      (eventMinutes === null && nowMinutes >= 19 * 60);
+    const isMorningGym = eventMinutes !== null ? eventMinutes < 12 * 60 : safeNow.getHours() < 12;
+
+    const postMealLabel = isMorningGym ? "lunch" : "dinner";
+    const postPlan = isMorningGym ? lunchPlan : dinnerPlan;
+    const postMenu = isMorningGym ? menuLunch : menuDinner;
+
+    const postItems =
+      postPlan.length > 0
+        ? postPlan.slice(0, 4).map((item) => ({
+            name: getItemName(item),
+            right: getDisplayPortion(item),
+            marked: true
+          }))
+        : postMenu.slice(0, 4).map((name, idx) => ({
+            name: formatDishName(name),
+            right: "",
+            marked: idx < 3
+          }));
+
+    const nonFriedPlanSnacks = snacksPlan.filter((item) => !isFriedSnack(item));
+    const nonFriedMenuSnacks = menuSnacks.filter((name) => !isFriedSnack(name));
+    const hadFriedInPlanOrMenu =
+      snacksPlan.some((item) => isFriedSnack(item)) || menuSnacks.some((name) => isFriedSnack(name));
+
+    let preItems = [];
+    let preFromPlan = [];
+    if (!workoutHasPassed) {
+      if (nonFriedPlanSnacks.length > 0) {
+        preFromPlan = nonFriedPlanSnacks.slice(0, 3);
+        preItems = preFromPlan.map((item) => ({
           name: getItemName(item),
           right: getDisplayPortion(item),
           marked: true
-        }))
-      });
-    }
-    if (dinnerPlan.length > 0) {
-      sections.push({
-        title: "After, at dinner",
-        items: dinnerPlan.slice(0, 4).map((item) => ({
-          name: getItemName(item),
-          right: getDisplayPortion(item),
+        }));
+      } else if (nonFriedMenuSnacks.length > 0) {
+        preItems = nonFriedMenuSnacks.slice(0, 3).map((name) => ({
+          name: formatDishName(name),
+          right: "",
           marked: true
-        }))
-      });
+        }));
+      }
     }
 
-    const combinedTotals = calculateMealTotals([...snacksPlan, ...dinnerPlan]);
-    return {
-      type,
-      heading: "Eat the snacks, then a bigger dinner.",
-      sections,
-      copy:
+    if (postItems.length > 0 || preItems.length > 0) {
+      const sections = [];
+      if (!workoutHasPassed && preItems.length > 0) {
+        const beforeMinutes = eventMinutes !== null ? eventMinutes - 60 : nowMinutes;
+        const beforeLabel =
+          eventMinutes !== null && eventMinutes - nowMinutes <= 30
+            ? "Before, right now"
+            : beforeMinutes <= nowMinutes
+              ? "Before, soon"
+              : `Before, around ${formatClockHourMin(beforeMinutes)}`;
+        sections.push({
+          title: beforeLabel,
+          items: preItems
+        });
+      }
+      if (postItems.length > 0) {
+        sections.push({
+          title: `After, at ${postMealLabel}`,
+          items: postItems
+        });
+      }
+
+      const totalsSource = [
+        ...preFromPlan,
+        ...(postPlan.length > 0 ? postPlan : [])
+      ];
+      const combinedTotals = calculateMealTotals(totalsSource);
+      const totalsNote =
         combinedTotals.kcal > 0
-          ? `Together that\u2019s about ${formatNumberUnit(formatNumber(combinedTotals.kcal), "kcal")} and ${formatNumberUnit(Math.round(round1(combinedTotals.protein)), "g")} protein.`
-          : "",
-      primaryButton: { label: "Use this plan", actionType: "use_plan" },
-      secondaryButton: { label: "Leave it" }
-    };
+          ? `About ${formatNumberUnit(formatNumber(combinedTotals.kcal), "kcal")} and ${formatNumberUnit(Math.round(round1(combinedTotals.protein)), "g")} protein.`
+          : "";
+
+      if (workoutHasPassed) {
+        const timeStr = eventMinutes !== null ? formatClockHourMin(eventMinutes) : null;
+        return {
+          type,
+          heading: `Focus on ${postMealLabel} after your workout.`,
+          sections,
+          copy: [
+            timeStr ? `${timeStr} has passed, so here\u2019s what\u2019s still ahead.` : "Here\u2019s what\u2019s still ahead today.",
+            totalsNote
+          ]
+            .filter(Boolean)
+            .join(" "),
+          primaryButton: postPlan.length > 0 ? { label: "Use this plan", actionType: "use_plan" } : null,
+          secondaryButton: { label: "Leave it" }
+        };
+      }
+
+      if (preItems.length === 0) {
+        return {
+          type,
+          heading: hadFriedInPlanOrMenu
+            ? `Skip fried snacks before gym. Have ${postMealLabel} after.`
+            : `Have a bigger ${postMealLabel} after.`,
+          sections,
+          copy: [
+            hadFriedInPlanOrMenu
+              ? "Only fried snacks are on the menu right now, so keep it light before exercise and eat well after."
+              : "",
+            totalsNote
+          ]
+            .filter(Boolean)
+            .join(" "),
+          primaryButton: postPlan.length > 0 ? { label: "Use this plan", actionType: "use_plan" } : null,
+          secondaryButton: { label: "Leave it" }
+        };
+      }
+
+      return {
+        type,
+        heading: `Eat the snacks, then a bigger ${postMealLabel}.`,
+        sections,
+        copy: [
+          hadFriedInPlanOrMenu ? "Left out fried snacks before exercise." : "",
+          totalsNote ? (preFromPlan.length > 0 && postPlan.length > 0 ? `Together that\u2019s ${totalsNote.toLowerCase()}` : totalsNote) : ""
+        ]
+          .filter(Boolean)
+          .join(" "),
+        primaryButton: { label: "Use this plan", actionType: "use_plan" },
+        secondaryButton: { label: "Leave it" }
+      };
+    }
   }
 
   if (slotPlan.length > 0) {

@@ -123,3 +123,41 @@ test("analyzePlatePhoto sends sanitized hints (max 40 names x 80 chars) when pro
   assert.equal(sentHints[0], "Yellow Dal");
   assert.ok(sentHints.every((h) => h.length <= 80));
 });
+
+test("analyzePlatePhoto preserves box_2d and labelPos on streamed foundItems and final result items", async () => {
+  const foundItems = [
+    { item: "Paneer Curry", count: 1, confidence: "high", box_2d: [120, 80, 320, 380], labelPos: { x: 23, y: 22 } }
+  ];
+  const resultItems = [
+    { item: "Paneer Curry", count: 1, grams: 250, kcal: 538, protein: 18.8, box_2d: [120, 80, 320, 380], labelPos: { x: 23, y: 22 } }
+  ];
+  const chunks = [
+    `${JSON.stringify({ type: "stage", stage: "finding", message: "Finding the food" })}\n`,
+    `${JSON.stringify({ type: "stage", stage: "estimating", message: "Estimating amounts", foundItems })}\n`,
+    `${JSON.stringify({ type: "result", data: { items: resultItems, totals: { kcal: 538, protein: 18.8 } } })}\n`
+  ];
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    }
+  });
+
+  const stages = [];
+  const result = await analyzePlatePhoto({
+    blob: new Blob(["fake"], { type: "image/jpeg" }),
+    filename: "plate.jpg",
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    onStage: (evt) => stages.push(evt),
+    fetchImpl: async () =>
+      new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "application/x-ndjson" }
+      })
+  });
+
+  assert.deepEqual(stages[1].foundItems[0].box_2d, [120, 80, 320, 380]);
+  assert.deepEqual(result.items[0].box_2d, [120, 80, 320, 380]);
+  assert.deepEqual(result.items[0].labelPos, { x: 23, y: 22 });
+});

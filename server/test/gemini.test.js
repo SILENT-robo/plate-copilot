@@ -6,6 +6,7 @@ import { mapToAppError } from '../src/errors.js';
 import {
   createGeminiAnalyzer,
   createGenAIClient,
+  FIND_SCHEMA,
   getThinkingLevel,
   getTimeoutMs,
 } from '../src/gemini.js';
@@ -326,4 +327,31 @@ test('caller abort cancels in-flight call immediately without retrying', async (
   );
   assert.equal(calls, 1);
   assert.equal(observedAbort, true);
+});
+
+test('findFood passes FIND_SCHEMA with optional box_2d and instructs model to emit box_2d', async () => {
+  let capturedConfig = null;
+  const analyzer = createGeminiAnalyzer({
+    findModel: 'gemini-3.1-flash-lite',
+    portionModel: 'gemini-3.1-flash-lite',
+    aiClient: {
+      models: {
+        async generateContent(params) {
+          capturedConfig = params.config;
+          return { text: '{"items":[]}' };
+        },
+      },
+    },
+  });
+
+  await analyzer.findFood({
+    imageBase64: Buffer.from('img').toString('base64'),
+    mimeType: 'image/jpeg',
+  });
+
+  assert.equal(capturedConfig.responseSchema, FIND_SCHEMA);
+  const itemProps = capturedConfig.responseSchema.properties.items.items.properties;
+  assert.ok(itemProps.box_2d);
+  assert.equal(capturedConfig.responseSchema.properties.items.items.required.includes('box_2d'), false);
+  assert.equal(capturedConfig.systemInstruction.includes('box_2d'), true);
 });

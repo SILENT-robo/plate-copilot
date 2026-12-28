@@ -14,7 +14,11 @@ import {
   CUP_GRAMS,
   formatFractionNumber,
   formatPortionAmount,
+  getHalfServingGrams,
   GLASS_GRAMS,
+  HALF_SERVING_MULTIPLIER,
+  HALF_SERVING_RE,
+  isHalfServingPhrase,
   KATORI_GRAMS,
   lookupDishPortion,
   round1
@@ -106,8 +110,14 @@ export function resolveCanonicalPage(rawPage) {
 }
 
 const CLAUSE_SPLIT_RE = /[,+&;]|\b(?:and|aur|with|plus|saath|sath)\b/i;
+const PRECEDING_WHOLE_NUMBER_RE = /(?:\b[1-9]\d*\b|\b(?:one|two|three|four|five|ek|do|teen|char|paanch)\b)\s*$/i;
 const EXPLICIT_AMOUNT_TOKEN_RE =
-  /(?:\b\d+(?:\.\d+)?(?:\s*\/\s*\d+)?\b|[½¼¾]|(?:\b(?:one|two|three|four|five|six|seven|eight|half|quarter|double|triple|ek|do|teen|char|paanch|aadha|aadhi|dedh|dhai|thoda|thodi|kam|jyada|zyada|extra|more|big|large|small|bada|chota|chhoti|badi|full)\b))/i;
+  /(?:\b\d+(?:\.\d+)?(?:\s*\/\s*\d+)?\b|[½¼¾]|(?:\b(?:one|two|three|four|five|six|seven|eight|half|quarter|double|triple|ek|do|teen|char|paanch|aadha|aadhi|adha|adhi|dedh|dhai|thoda|thodi|a\s+little|a\s+bit|kam|jyada|zyada|extra|more|big|large|small|bada|chota|chhoti|badi|full)\b)|थोड़ा|थोड़ी|आधा|आधी)/i;
+const GENERIC_USUAL_RE = /^(?:my\s+)?(?:usual|favou?rite|regular|saved\s+meal|same|default|normal)?$/i;
+
+export function isGenericUsualName(name) {
+  return GENERIC_USUAL_RE.test(String(name || "").trim());
+}
 const DEFAULT_UNIT_GRAMS = Object.freeze({
   pieces: 40,
   slice: 35,
@@ -147,12 +157,7 @@ function getSearchTermsForDish(itemName) {
   return [...terms].sort((a, b) => b.length - a.length);
 }
 
-/**
- * Check whether the clause mentioning `itemName` in `transcript` includes
- * an explicit amount/count/size modifier. Returns null if dish is not found in transcript.
- * Example: in "2 roti and dal", Chapati -> true, Yellow Dal -> false.
- */
-export function hasExplicitAmountForItem(itemName, transcript) {
+function getClauseAmountMatch(itemName, transcript) {
   if (typeof transcript !== "string" || !transcript.trim()) return null;
   const clauses = transcript
     .split(CLAUSE_SPLIT_RE)
@@ -175,18 +180,50 @@ export function hasExplicitAmountForItem(itemName, transcript) {
       const termEnd = termStart + match[2].length;
       const beforeWords = clause.slice(0, termStart).trim().split(/\s+/).filter(Boolean);
       const afterWords = clause.slice(termEnd).trim().split(/\s+/).filter(Boolean);
-      const immediateBefore = beforeWords.slice(-2).join(" ");
-      if (EXPLICIT_AMOUNT_TOKEN_RE.test(immediateBefore)) return true;
-      if (afterWords[0] && /^(?:\d+(?:\.\d+)?|[½¼¾])$/.test(afterWords[0])) return true;
-      return false;
+      const windowBefore = beforeWords.slice(-4).join(" ");
+      const immediateBefore = beforeWords.slice(-3).join(" ");
+
+      const halfMatch = HALF_SERVING_RE.exec(windowBefore);
+      if (halfMatch) {
+        const prefix = windowBefore.slice(0, halfMatch.index);
+        if (!PRECEDING_WHOLE_NUMBER_RE.test(prefix)) {
+          return { explicit: true, isHalf: true };
+        }
+      }
+      if (EXPLICIT_AMOUNT_TOKEN_RE.test(immediateBefore)) {
+        return { explicit: true, isHalf: false };
+      }
+      if (afterWords[0] && /^(?:\d+(?:\.\d+)?|[½¼¾])$/.test(afterWords[0])) {
+        return { explicit: true, isHalf: afterWords[0] === "½" || afterWords[0] === "0.5" };
+      }
+      return { explicit: false, isHalf: false };
     }
   }
   return null;
 }
 
 /**
- * Enforce Round 2 rule 0.5: any food mentioned without an explicit amount defaults
- * to exactly 1 normal serving in its table unit (e.g. "2 roti and dal" -> 2 chapati + 1 katori dal).
+ * Return true if the clause mentioning `itemName` uses a half-serving modifier
+ * ("thoda", "thoda sa", "thodi", "a little", "half", "aadha", "aadhi", etc.).
+ */
+export function hasHalfServingForItem(itemName, transcript) {
+  return Boolean(getClauseAmountMatch(itemName, transcript)?.isHalf);
+}
+
+/**
+ * Check whether the clause mentioning `itemName` in `transcript` includes
+ * an explicit amount/count/size modifier. Returns null if dish is not found in transcript.
+ * Example: in "2 roti and dal", Chapati -> true, Yellow Dal -> false.
+ */
+export function hasExplicitAmountForItem(itemName, transcript) {
+  const res = getClauseAmountMatch(itemName, transcript);
+  return res ? res.explicit : null;
+}
+
+/**
+ * Enforce portion rules:
+ * - "thoda", "thoda sa", "thodi", "a little", "half", "aadha" -> 0.5 serving (e.g. thoda dahi = ½ katori, 75 g).
+ * - Any food mentioned without an explicit amount defaults to exactly 1 normal serving in its table unit.
  */
 export function normalizeUnquantifiedMealItems(items, transcript = "") {
   if (!Array.isArray(items)) return [];
@@ -196,13 +233,39 @@ export function normalizeUnquantifiedMealItems(items, transcript = "") {
     const spec = lookupDishPortion(name);
     const resolvedUnit = spec?.unit || (typeof raw.unit === "string" ? raw.unit.toLowerCase() : "") || "katori";
     const isCountable = resolvedUnit === "pieces" || resolvedUnit === "slice";
+    const amountInfo = getClauseAmountMatch(name, transcript);
+    const isHalf = Boolean(amountInfo?.isHalf) || isHalfServingPhrase(raw.amountText || "");
+
+    if (isHalf) {
+      const halfGrams = getHalfServingGrams(name, resolvedUnit);
+      const computed = computeDishNutrition(name, HALF_SERVING_MULTIPLIER, resolvedUnit, raw.per100g || null);
+      const out = {
+        ...raw,
+        item: name,
+        dish: name,
+        unit: resolvedUnit,
+        quantity: HALF_SERVING_MULTIPLIER,
+        count: 1,
+        grams: Math.round(halfGrams)
+      };
+      if (computed.per100g) {
+        out.kcal = computed.kcal;
+        out.protein = computed.protein;
+        out.carbs = computed.carbs;
+        out.fat = computed.fat;
+        out.per100g = computed.per100g;
+      }
+      return out;
+    }
 
     const explicit =
       raw.explicitAmount === false
         ? false
         : raw.explicitAmount === true
           ? true
-          : hasExplicitAmountForItem(name, transcript);
+          : amountInfo
+            ? amountInfo.explicit
+            : null;
 
     if (explicit === false) {
       const unitGrams = spec?.gramsPerUnit || DEFAULT_UNIT_GRAMS[resolvedUnit] || KATORI_GRAMS;
@@ -362,6 +425,9 @@ export function formatCleanPortion(item) {
         classifyPortionType({ ...item, item: name }) === "countable"));
 
   if (isCountable) {
+    if (qty !== null && Math.abs(qty - 0.5) < 0.05) {
+      return `${prefix}\u00BD`;
+    }
     const count = getWholeCount(item);
     return `${prefix}${count}`;
   }
@@ -700,7 +766,13 @@ export function resolvePlanSwap({
 
   const plan = plansByDate && targetDayKey ? plansByDate[targetDayKey] : null;
   if (!plan || !plan.meals) {
-    return { ok: false, reason: `No plan saved for ${dayLabel.replace(/'s$/, "")} yet.` };
+    return {
+      ok: false,
+      missing: "plan",
+      targetDayKey,
+      dayLabel,
+      reason: `No plan saved for ${dayLabel.replace(/'s$/, "")} yet.`
+    };
   }
 
   const cleanedFrom = cleanDishName(safeFrom);

@@ -18,8 +18,65 @@ export const BIG = [1.02, 0.62, 3.75, 2.0];
 export const GLASS_POS = [4.18, 0.42];
 
 export const MAX_BREAD_COUNT = 5;
-export const MAX_EGG_COUNT = 3;
-export const MAX_SMALL_PIECE_COUNT = 3;
+export const MAX_EGG_COUNT = 5;
+export const MAX_SMALL_PIECE_COUNT = 5;
+export const MAX_COUNTED_PIECE_COUNT = 5;
+
+const BIG_AREA_COUNTED_KINDS = new Set([
+  "idli",
+  "samosa",
+  "vada",
+  "kachori",
+  "fried_snack",
+  "puff"
+]);
+
+/**
+ * Pure deterministic layout offsets for 1-5 counted pieces inside the BIG compartment
+ * (or half-width left/right slot when paired with another BIG-area item).
+ * Coordinates are [dx, dz, rotY] relative to the slot center.
+ */
+export function getBigCountedOffsets(count, hasCompanion = false) {
+  const n = Math.min(MAX_COUNTED_PIECE_COUNT, Math.max(1, Math.round(Number(count) || 1)));
+  const sx = hasCompanion ? 0.52 : 1;
+  const sz = hasCompanion ? 0.88 : 1;
+  let base;
+  if (n === 1) {
+    base = [[0, 0, 0.35]];
+  } else if (n === 2) {
+    base = [
+      [-0.64, 0.05, 0.35],
+      [0.64, -0.05, 2.2]
+    ];
+  } else if (n === 3) {
+    base = [
+      [-0.92, 0.16, 0.25],
+      [0.02, -0.22, 2.1],
+      [0.92, 0.16, 1.05]
+    ];
+  } else if (n === 4) {
+    base = [
+      [-0.68, -0.34, 0.3],
+      [0.68, -0.32, 2.2],
+      [-0.66, 0.34, 1.15],
+      [0.66, 0.34, 2.9]
+    ];
+  } else {
+    // Clean quincunx (dice-5) layout so all 5 pieces read clearly without overlap
+    base = [
+      [-1.08, -0.32, 0.3],
+      [1.08, -0.32, 1.05],
+      [0, 0, 2.1],
+      [-1.08, 0.34, 2.8],
+      [1.08, 0.34, 0.55]
+    ];
+  }
+  return base.map(([dx, dz, ry]) => [
+    Number((dx * sx).toFixed(4)),
+    Number((dz * sz).toFixed(4)),
+    ry
+  ]);
+}
 
 export const UNKNOWN_CURRY_VISUAL = Object.freeze({
   kind: "unknown_curry",
@@ -326,18 +383,21 @@ export function mapDishToVisual(dishName) {
     });
   }
 
-  // 10. Fried snacks & savory snacks
+  // 10. Fried & dry snacks -> BIG area at natural size (real count up to 5)
   if (hasAny(n, ["medu vada", "uzhunnu vada", "sambar vada", "vada"]) && !hasAny(n, ["batata vada", "aloo vada"])) {
-    return makeVisual({ kind: "vada", color: 0xa86420, accentColor: 0x703e10, slotPriority: 42 });
+    return makeVisual({ kind: "vada", color: 0xa86420, accentColor: 0x703e10, isBigArea: true, slotPriority: 64 });
   }
   if (hasAny(n, ["samosa"])) {
-    return makeVisual({ kind: "samosa", color: 0xc98b32, accentColor: 0x8d5818, slotPriority: 42 });
+    return makeVisual({ kind: "samosa", color: 0xc98b32, accentColor: 0x8d5818, isBigArea: true, slotPriority: 64 });
   }
   if (hasAny(n, ["kachori"])) {
-    return makeVisual({ kind: "fried_snack", color: 0xc6822c, accentColor: 0x844e14, slotPriority: 42 });
+    return makeVisual({ kind: "kachori", color: 0xc6822c, accentColor: 0x844e14, isBigArea: true, slotPriority: 62 });
+  }
+  if (hasAny(n, ["puff", "puffs", "patties", "patty"])) {
+    return makeVisual({ kind: "puff", color: 0xd49c48, accentColor: 0x9b641e, isBigArea: true, slotPriority: 62 });
   }
   if (hasAny(n, ["pakora", "pakoda", "bhajiya", "kanda bhaji", "bhaji", "bonda", "batata vada", "aloo vada", "cutlet", "tikki"])) {
-    return makeVisual({ kind: "fried_snack", color: 0xb87624, accentColor: 0x784610, slotPriority: 40 });
+    return makeVisual({ kind: "fried_snack", color: 0xb87624, accentColor: 0x784610, isBigArea: true, slotPriority: 60 });
   }
   if (hasAny(n, ["french fries", "finger chips", "fries"])) {
     return makeVisual({ kind: "fries", color: 0xe6b83e, accentColor: 0xb8841c, slotPriority: 38 });
@@ -460,8 +520,8 @@ function getItemCount(item, visual) {
     if (visual.isEgg && visual.kind === "egg") {
       return Math.min(MAX_EGG_COUNT, Math.max(1, Math.round(num)));
     }
-    if (["samosa", "vada", "fried_snack", "gulab_jamun", "rasgulla", "laddu", "idli", "banana", "dhokla"].includes(visual.kind)) {
-      return Math.min(MAX_SMALL_PIECE_COUNT, Math.max(1, Math.round(num)));
+    if (["samosa", "vada", "kachori", "puff", "fried_snack", "gulab_jamun", "rasgulla", "laddu", "idli", "banana", "dhokla"].includes(visual.kind)) {
+      return Math.min(MAX_COUNTED_PIECE_COUNT, Math.max(1, Math.round(num)));
     }
     return num;
   }
@@ -586,18 +646,51 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
       overflow.push({ dish: nonBreads[i].dish, count: nonBreads[i].count });
     }
   } else if (bigCandidates.length > 0) {
-    const first = bigCandidates[0];
-    bigArea.push({
-      kind: first.visual.kind,
-      dish: first.dish,
-      label: first.dish,
-      visual: first.visual,
-      count: first.count,
-      suggested: first.suggested,
-      slot: "full"
-    });
-    for (let i = 1; i < bigCandidates.length; i += 1) {
-      overflow.push({ dish: bigCandidates[i].dish, count: bigCandidates[i].count });
+    // Allow pairing a dry snack / idli with a grain or second snack (e.g. idli + vada, poha + samosa)
+    const canSplitPair =
+      bigCandidates.length >= 2 &&
+      breads.length === 0 &&
+      (BIG_AREA_COUNTED_KINDS.has(bigCandidates[0].visual.kind) ||
+        BIG_AREA_COUNTED_KINDS.has(bigCandidates[1].visual.kind));
+
+    if (canSplitPair) {
+      const left = bigCandidates[0];
+      const right = bigCandidates[1];
+      bigArea.push({
+        kind: left.visual.kind,
+        dish: left.dish,
+        label: left.dish,
+        visual: left.visual,
+        count: left.count,
+        suggested: left.suggested,
+        slot: "left"
+      });
+      bigArea.push({
+        kind: right.visual.kind,
+        dish: right.dish,
+        label: right.dish,
+        visual: right.visual,
+        count: right.count,
+        suggested: right.suggested,
+        slot: "right"
+      });
+      for (let i = 2; i < bigCandidates.length; i += 1) {
+        overflow.push({ dish: bigCandidates[i].dish, count: bigCandidates[i].count });
+      }
+    } else {
+      const first = bigCandidates[0];
+      bigArea.push({
+        kind: first.visual.kind,
+        dish: first.dish,
+        label: first.dish,
+        visual: first.visual,
+        count: first.count,
+        suggested: first.suggested,
+        slot: "full"
+      });
+      for (let i = 1; i < bigCandidates.length; i += 1) {
+        overflow.push({ dish: bigCandidates[i].dish, count: bigCandidates[i].count });
+      }
     }
   }
 
@@ -628,10 +721,10 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
     return a.originalIndex - b.originalIndex;
   });
 
-  // If well 4 is free and we have boiled eggs with a breakfast item (no curd), match t-egg.webp!
+  // If well 4 is free and we have boiled eggs (no curd), prefer the large well 4 for clean 1-5 layout
   if (!usedWells.has(4) && curdCandidates.length === 0) {
     const eggIdx = wellCandidates.findIndex((c) => c.visual.kind === "egg");
-    if (eggIdx !== -1 && bigArea.length > 0 && wellCandidates.length <= 2) {
+    if (eggIdx !== -1 && (wellCandidates[eggIdx].count >= 3 || (bigArea.length > 0 && wellCandidates.length <= 2))) {
       const [eggItem] = wellCandidates.splice(eggIdx, 1);
       wells.push({
         wellIndex: 4,
@@ -702,6 +795,9 @@ export function buildTrayAriaLabel(items = []) {
       visual.kind === "idli" ||
       visual.kind === "samosa" ||
       visual.kind === "vada" ||
+      visual.kind === "kachori" ||
+      visual.kind === "puff" ||
+      visual.kind === "fried_snack" ||
       visual.kind === "banana" ||
       visual.kind === "gulab_jamun" ||
       visual.kind === "rasgulla" ||
@@ -712,7 +808,16 @@ export function buildTrayAriaLabel(items = []) {
       unit === "slices";
 
     if (isCountable && Number.isFinite(num) && num >= 1) {
-      const capped = visual.isBread ? Math.min(MAX_BREAD_COUNT, Math.round(num)) : Math.round(num);
+      const capFive =
+        visual.isBread ||
+        visual.kind === "egg" ||
+        visual.kind === "idli" ||
+        visual.kind === "samosa" ||
+        visual.kind === "vada" ||
+        visual.kind === "kachori" ||
+        visual.kind === "puff" ||
+        visual.kind === "fried_snack";
+      const capped = capFive ? Math.min(MAX_COUNTED_PIECE_COUNT, Math.round(num)) : Math.round(num);
       parts.push(`${capped} ${lower}`);
     } else {
       parts.push(lower);

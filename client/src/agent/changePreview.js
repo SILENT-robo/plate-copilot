@@ -196,6 +196,23 @@ export function buildSwapPreview({
       ? getMealLabel(swap.mealType).toLowerCase()
       : mealLabel;
 
+    if (swap.missing === "plan") {
+      const targetDay = dayToken === "tomorrow" ? "tomorrow" : "today";
+      return {
+        status: "missing_plan",
+        canConfirm: false,
+        title: `No plan for ${targetDay} yet.`,
+        oldLabel: "",
+        newLabel: "",
+        copy: menu
+          ? `Make ${dayLabelPossessive} plan first, then I can show the swap.`
+          : "Upload your mess menu first to make a plan.",
+        options: [],
+        trayItems: [],
+        cta: null
+      };
+    }
+
     if (swap.missing === "fromDish") {
       const planDishes = Array.isArray(swap.planDishes) ? swap.planDishes : [];
       return {

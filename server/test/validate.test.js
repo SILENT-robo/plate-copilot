@@ -6,10 +6,12 @@ import {
   resolvePer100g,
 } from '../src/calculate.js';
 import {
+  deriveLabelPosFromBox2d,
   formatPhotoLikelyRange,
   isKatoriDishName,
   normalizePhotoUnit,
   parseModelJson,
+  validateBox2d,
   validateFindOutput,
   validatePortionOutput,
 } from '../src/validate.js';
@@ -277,4 +279,38 @@ test('isKatoriDishName, normalizePhotoUnit, and formatPhotoLikelyRange enforce k
     }),
     'About 1\u00A0katori'
   );
+});
+
+test('validateBox2d accepts tight boxes, rejects invalid/whole-frame boxes, and derives [5,95] labelPos', () => {
+  assert.deepEqual(validateBox2d([100, 200, 400, 600]), [100, 200, 400, 600]);
+  assert.deepEqual(deriveLabelPosFromBox2d([100, 200, 400, 600]), { x: 40, y: 25 });
+  assert.deepEqual(deriveLabelPosFromBox2d([0, 0, 20, 20]), { x: 5, y: 5 });
+  assert.deepEqual(deriveLabelPosFromBox2d([980, 980, 1000, 1000]), { x: 95, y: 95 });
+
+  const badBoxes = [
+    null,
+    undefined,
+    'box',
+    [0, 0, 100],
+    [0, 0, 100, 200, 300],
+    [0, 0, 1000, 1000],
+    [10, 10, 990, 990],
+    [50, 50, 950, 950], // area 0.81 >= 0.8
+    [400, 100, 400, 300], // ymin === ymax
+    [400, 100, 200, 300], // ymin > ymax
+    [100, 400, 300, 400], // xmin === xmax
+    [100, 500, 300, 400], // xmin > xmax
+    [-5, 100, 300, 400],
+    [100, 100, 300, 1005],
+    [Number.NaN, 100, 300, 400],
+    [100, Number.POSITIVE_INFINITY, 300, 400],
+    ['100', 200, 300, 400],
+  ];
+
+  for (const box of badBoxes) {
+    assert.equal(validateBox2d(box), null, `Expected null for ${JSON.stringify(box)}`);
+  }
+
+  // Legitimate large dish under 80% area stays accepted
+  assert.deepEqual(validateBox2d([100, 100, 800, 800]), [100, 100, 800, 800]);
 });

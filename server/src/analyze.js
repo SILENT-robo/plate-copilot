@@ -2,7 +2,7 @@
  * Two-stage photo analysis pipeline: FIND -> PORTION -> CALCULATE.
  */
 
-import { calculateMealNutrition } from './calculate.js';
+import { calculateMealNutrition, dedupeFindItems } from './calculate.js';
 import {
   isKatoriDishName,
   normalizePhotoUnit,
@@ -46,7 +46,8 @@ export async function analyzeTrayPhoto({
     signal,
   });
   const findParsed = parseModelJson(findRawText);
-  const findItems = validateFindOutput(findParsed);
+  const rawFindItems = validateFindOutput(findParsed);
+  const findItems = dedupeFindItems(rawFindItems, dishCatalog);
 
   if (findItems.length === 0) {
     return {
@@ -72,7 +73,7 @@ export async function analyzeTrayPhoto({
   const portionParsed = parseModelJson(portionRawText);
   const portionItems = validatePortionOutput(portionParsed);
 
-  const calculated = calculateMealNutrition(portionItems, findItems, { dishCatalog });
+  const calculated = calculateMealNutrition(portionItems, rawFindItems, { dishCatalog });
   const normalizedItems = calculated.items.map((entry) => {
     if (!isKatoriDishName(entry.item)) {
       return entry;

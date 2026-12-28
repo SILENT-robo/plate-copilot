@@ -206,7 +206,7 @@ export function computeMessReportCard({
     const dayMeals = byDay.get(dayKey) || [];
     const dayItems = dayMeals.flatMap((m) => (Array.isArray(m?.items) ? m.items : []));
     const totals = calculateMealTotals(dayItems);
-    const hasLogs = dayMeals.length > 0;
+    const hasLogs = dayMeals.some((m) => Array.isArray(m?.items) && m.items.length > 0);
     const hitTarget = proteinTargetG !== null && totals.protein >= proteinTargetG * 0.9;
 
     days.push({

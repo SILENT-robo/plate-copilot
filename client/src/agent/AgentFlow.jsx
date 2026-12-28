@@ -620,26 +620,60 @@ export function AgentFlow({
     );
   }
 
-  /* ── 3. LOGGED (with optional pending multi-action on the same screen) ─ */
+  /* ── 3. LOGGED (ONLY when a meal was genuinely saved or edited) ──────── */
   if (mode === "logged") {
     const doneActions = Array.isArray(resultData?.doneActions) ? resultData.doneActions : [];
-    const primaryDone = doneActions[0] || null;
-    const meal = primaryDone?.result?.meal || resultData?.loggedMeal || null;
-    const items = Array.isArray(meal?.items)
-      ? meal.items
-      : Array.isArray(primaryDone?.action?.args?.items)
-        ? primaryDone.action.args.items
-        : [];
-    const mealType = meal?.mealType || primaryDone?.action?.args?.mealType || null;
-    const totals = primaryDone?.result?.totals || primaryDone?.action?.nutrition?.totals || null;
+    const primaryDone =
+      doneActions.find((d) => d?.result?.showLogged === true && Array.isArray(d?.result?.meal?.items) && d.result.meal.items.length > 0) ||
+      null;
+    const meal = primaryDone?.result?.meal || null;
+    const items = Array.isArray(meal?.items) ? meal.items : [];
+    const mealType = meal?.mealType || null;
+    const totals = primaryDone?.result?.totals || null;
+    const changes = Array.isArray(primaryDone?.result?.changes) ? primaryDone.result.changes : [];
     const pendingAction = resultData?.pendingAction || null;
     const undoToken = primaryDone?.undoToken || resultData?.undoToken || null;
 
-    const heading = primaryDone?.result?.title
+    // Never render a fake Logged screen with no real meal items
+    if (!primaryDone || items.length === 0) {
+      const fallbackHeading =
+        doneActions[0]?.result?.heading ||
+        resultData?.error ||
+        "Nothing logged.";
+      const fallbackCopy =
+        doneActions[0]?.result?.message ||
+        doneActions[0]?.result?.reason ||
+        "No meal was saved or changed.";
+      return (
+        <ScreenFrame gap={22} screenKey="agent-logged-empty">
+          <QuoteHeader quote={quote} onClose={onClose} />
+          <div className="pc-agent-body">
+            <h1 className="pc-agent-title">{fallbackHeading}</h1>
+            <p className="pc-agent-copy">{fallbackCopy}</p>
+            <div className="pc-agent-spacer" />
+            <ButtonRow>
+              <Button variant="secondary" onClick={onClose}>
+                Back
+              </Button>
+            </ButtonRow>
+          </div>
+          <CommandBar
+            mode="idle"
+            placeholder="Say or type anything"
+            onOpenAsk={handleIdleBarOpen}
+            onMic={onStartListening}
+            onCamera={onOpenCamera}
+            busy={isBusy}
+          />
+        </ScreenFrame>
+      );
+    }
+
+    const heading = primaryDone.result.title
       ? primaryDone.result.title
       : mealType
         ? `${getMealLabel(mealType)} logged`
-        : "Logged";
+        : "Meal logged";
 
     const pendingCopy =
       pendingAction?.tier === "delete"
@@ -652,35 +686,44 @@ export function AgentFlow({
       <ScreenFrame gap={22} screenKey={`agent-${mode}`}>
         <QuoteHeader quote={quote} onClose={onClose} />
         <div className="pc-agent-body pc-agent-body--tight">
-          {items.length > 0 ? (
-            <div className="pc-agent-tray-slot">
-              <TrayView
-                items={items}
-                animationTrigger="log"
-                height="100%"
-                width="100%"
-                onTapTray={onOpenTray}
-              />
-            </div>
-          ) : null}
+          <div className="pc-agent-tray-slot">
+            <TrayView
+              items={items}
+              animationTrigger={primaryDone.result.edited ? "swap" : "log"}
+              height="100%"
+              width="100%"
+              onTapTray={onOpenTray}
+            />
+          </div>
 
           <h1 className="pc-agent-title pc-agent-title--logged">{heading}</h1>
 
-          {items.length > 0 ? (
+          {changes.length > 0 ? (
             <div className="pc-agent-list-plain">
-              {items.map((item, idx) => (
-                <button
-                  key={`${getDisplayDishName(item)}-${idx}`}
-                  type="button"
-                  className="pc-agent-logged-row"
-                  onClick={() => onFixDish?.(item, meal, idx)}
-                >
-                  <span className="pc-agent-logged-name">{getDisplayDishName(item)}</span>
-                  <span className="pc-agent-logged-qty">{getSafePortion(item)}</span>
-                </button>
+              {changes.map((chg, idx) => (
+                <div key={`${chg.item}-${idx}`} className="pc-agent-swap-diff">
+                  <span className="pc-agent-logged-name">{chg.item}</span>
+                  <span className="pc-agent-swap-old">{chg.oldAmount}</span>
+                  <span className="pc-agent-swap-arrow" aria-hidden="true">{"\u2192"}</span>
+                  <span className="pc-agent-swap-new"><Marker>{chg.newAmount}</Marker></span>
+                </div>
               ))}
             </div>
           ) : null}
+
+          <div className="pc-agent-list-plain">
+            {items.map((item, idx) => (
+              <button
+                key={`${getDisplayDishName(item)}-${idx}`}
+                type="button"
+                className="pc-agent-logged-row"
+                onClick={() => onFixDish?.(item, meal, idx)}
+              >
+                <span className="pc-agent-logged-name">{getDisplayDishName(item)}</span>
+                <span className="pc-agent-logged-qty">{getSafePortion(item)}</span>
+              </button>
+            ))}
+          </div>
 
           {totals && typeof totals.kcal === "number" ? (
             <p className="pc-agent-copy pc-agent-copy--logged">

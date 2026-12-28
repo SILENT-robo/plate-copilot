@@ -160,9 +160,6 @@ export function ReportScreen({
               <Button variant="primary" onClick={onClose}>
                 Back to this week
               </Button>
-              <p className="pc-report-privacy">
-                No weight, targets or allergies in the picture.
-              </p>
             </footer>
           </>
         ) : (

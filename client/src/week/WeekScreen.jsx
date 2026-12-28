@@ -87,7 +87,11 @@ export function WeekScreen({
               role="listitem"
               className="pc-week-bar-row"
               onClick={() => onSelectDay?.(day.dayKey)}
-              aria-label={`${day.shortDay}: ${day.protein} grams of protein. Tap to open.`}
+              aria-label={
+                day.protein > 0
+                  ? `${day.shortDay}: ${day.protein} grams of protein. Tap to open.`
+                  : `${day.shortDay}: no protein logged. Tap to open.`
+              }
             >
               <span className="pc-week-bar-day">{day.shortDay}</span>
               <span className="pc-week-bar-track" aria-hidden="true">
@@ -105,7 +109,7 @@ export function WeekScreen({
                 )}
               </span>
               <span className="pc-week-bar-val">
-                {formatNumberUnit(day.protein, "g")}
+                {day.valueLabel || (day.protein > 0 ? formatNumberUnit(day.protein, "g") : "—")}
               </span>
             </button>
           ))}
