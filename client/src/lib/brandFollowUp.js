@@ -29,6 +29,7 @@ export const ATE_OUTSIDE_CHOICES = Object.freeze([
 export const BRAND_ACTION_LABELS = Object.freeze({
   typeBrand: "Type a brand",
   photoPacket: "Photograph the packet",
+  photoNutritionTable: "Photograph the nutrition table",
   notSure: "Not sure"
 });
 
@@ -1069,7 +1070,14 @@ export function getBrandAskKey(itemOrName) {
  */
 export function shouldAskWhichBrand(item, rememberedProducts = [], candidates = [], askedFoods = null) {
   if (!item || typeof item !== "object") return false;
-  if (item.brandResolved || item.nutritionSource === "from-packet") {
+  if (item.brandResolved || item.brandDismissed) {
+    return false;
+  }
+  // Item 3: Unknown brand read from packet or typed MUST ask "Which one?"
+  if (item.brandMismatch === true) {
+    return true;
+  }
+  if (item.nutritionSource === "from-packet") {
     return false;
   }
   const explicitAsk = item.needsBrandChoice === true;
@@ -1193,10 +1201,43 @@ export function getBrandChoicesForFood(foodName, rememberedProducts = [], candid
  * @param {string} foodName
  * @returns {object | null}
  */
-export function buildTypicalProductForFood(foodName) {
-  const preset = findCategoryPreset(foodName);
+export function buildTypicalProductForFood(foodNameOrItem) {
+  const isItemObj = foodNameOrItem && typeof foodNameOrItem === "object";
+  const rawName = isItemObj
+    ? String(foodNameOrItem.item || foodNameOrItem.displayName || foodNameOrItem.name || "").trim()
+    : String(foodNameOrItem || "").trim();
+  const preset = findCategoryPreset(rawName);
   if (preset?.typical) {
-    return { ...preset.typical, per100g: { ...preset.typical.per100g } };
+    const base = { ...preset.typical, per100g: { ...preset.typical.per100g } };
+    if (isItemObj && foodNameOrItem.brandMismatch && rawName) {
+      return {
+        ...base,
+        name: rawName,
+        displayName: rawName,
+        brand: foodNameOrItem.brand || "",
+      };
+    }
+    return base;
+  }
+  if (isItemObj && foodNameOrItem.brandMismatch && rawName) {
+    return {
+      id: `typical:${cleanDishName(rawName).replace(/\s+/g, "-") || "item"}`,
+      name: rawName,
+      brand: foodNameOrItem.brand || "",
+      displayName: rawName,
+      india: true,
+      per100g: foodNameOrItem.per100g ? { ...foodNameOrItem.per100g } : { kcal: 350, protein: 7, carbs: 50, fat: 13 },
+      unit: foodNameOrItem.unit || "packet",
+      gramsPerUnit: foodNameOrItem.grams || 50,
+      packGrams: foodNameOrItem.packGrams || 50,
+      packSizesG: Array.isArray(foodNameOrItem.packSizesG) ? [...foodNameOrItem.packSizesG] : [],
+      allergens: [],
+      allergensKnown: false,
+      nutritionSource: "typical-value",
+      category: foodNameOrItem.category || "",
+      barcode: null,
+      shapeRecipe: foodNameOrItem.shapeRecipe || null,
+    };
   }
   return null;
 }

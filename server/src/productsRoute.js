@@ -20,6 +20,8 @@ import { DEFAULT_TEXT_MODEL } from './config.js';
 import { AppError, formatErrorBody, isAbortError, mapToAppError } from './errors.js';
 import {
   canUseProductDatabase,
+  doesBrandMatchProduct,
+  extractLeadingUnknownBrand,
   inferFoodFormAndCategory,
   isProductCompatibleWithQuery,
   matchUsualCategory,
@@ -209,6 +211,12 @@ function gramsForQuantityAndUnit(product, quantity, requestedUnit, { form = '', 
     return Math.round(qty * (product.unit === 'cup' ? product.gramsPerUnit : 150));
   }
   if (unit === 'glass') {
+    if (product.unit === 'glass' && Number.isFinite(product.gramsPerUnit) && product.gramsPerUnit > 0) {
+      return Math.round(qty * product.gramsPerUnit);
+    }
+    if (Number.isFinite(product.packGrams) && product.packGrams > 750) {
+      return Math.round(qty * 250);
+    }
     return Math.round(qty * (product.unit === 'bottle' ? Math.min(product.packGrams || 200, 250) : 200));
   }
   if (unit === 'bowl' || unit === 'katori') {
@@ -639,6 +647,19 @@ export function createProductResolver({
           includeShape,
           signal,
         });
+        if (estimated && (estimated.edible === 'no' || estimated.edible === 'cant_tell')) {
+          return {
+            product: null,
+            item: null,
+            edible: estimated.edible,
+            message: estimated.message,
+            unknownTerm: estimated.unknownTerm || null,
+            nutritionSource: null,
+            candidates: [],
+            needsBrandChoice: false,
+            shapeRecipe: null,
+          };
+        }
         if (estimated) {
           const product = attachShapeRecipe(
             { ...estimated, form: effectiveForm, category: effectiveCategory },
@@ -755,7 +776,70 @@ export function createProductResolver({
       });
     }
 
-    // Strict compatibility gate (Point 1)
+    // Helper to build a typical-value product under the exact read/typed name
+    // when an unknown brand does not match any stored product.
+    function medianOf(nums) {
+      const sorted = nums.filter((n) => Number.isFinite(n) && n >= 0).sort((a, b) => a - b);
+      if (sorted.length === 0) return 0;
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 === 1 ? sorted[mid] : round1((sorted[mid - 1] + sorted[mid]) / 2);
+    }
+
+    function buildTypicalProductUnderReadName({ readName, readBrand, category: cat, closestCandidates = [], packGrams: rawPack = null }) {
+      const fallbackPer100 =
+        cat === 'chips' || /\bchips?|crisps?\b/i.test(readName)
+          ? { kcal: 530, protein: 6.5, carbs: 55, fat: 32 }
+          : cat === 'biscuits' || /\bbiscuits?|cookies?\b/i.test(readName)
+            ? { kcal: 470, protein: 7, carbs: 70, fat: 18 }
+            : cat === 'juice' || cat === 'cold_drink'
+              ? { kcal: 45, protein: 0.3, carbs: 11, fat: 0 }
+              : { kcal: 350, protein: 7, carbs: 50, fat: 13 };
+      const validCands = (closestCandidates || []).filter((c) => c?.per100g && Number.isFinite(c.per100g.kcal));
+      const per100g = validCands.length > 0
+        ? {
+            kcal: Math.round(medianOf(validCands.map((c) => c.per100g.kcal))),
+            protein: round1(medianOf(validCands.map((c) => c.per100g.protein))),
+            carbs: round1(medianOf(validCands.map((c) => c.per100g.carbs))),
+            fat: round1(medianOf(validCands.map((c) => c.per100g.fat))),
+          }
+        : fallbackPer100;
+      const cleanRead = String(readName || '').trim() || 'Packaged food';
+      const displayName = buildShortDisplayName(cleanRead, readBrand || '');
+      const inferred = inferUnitAndGrams({
+        name: displayName,
+        brand: readBrand || '',
+        category: cat || '',
+        pack_g: rawPack,
+      });
+      const slug = displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'typical';
+      return attachShapeRecipe(
+        {
+          id: `typical:${slug}`,
+          name: displayName,
+          brand: readBrand || '',
+          displayName,
+          india: true,
+          per100g,
+          unit: inferred.unit,
+          gramsPerUnit: inferred.gramsPerUnit,
+          packGrams: inferred.packGrams,
+          packSizesG: inferred.packGrams ? [inferred.packGrams] : [],
+          allergens: [],
+          allergensKnown: false,
+          nutritionSource: 'typical-value',
+          category: cat || '',
+          barcode: null,
+          shapeRecipe: null,
+        },
+        includeShape
+      );
+    }
+
+    // Strict compatibility gate (Point 1) + strict brand match gate (Item 3)
+    const leadingUnknownBrand = !brand ? extractLeadingUnknownBrand(coreQuery) : null;
+    const targetBrand = brand || leadingUnknownBrand?.brand || '';
+    const genericWithoutBrand = leadingUnknownBrand?.genericName || coreQuery;
+
     const compatibleCandidates = candidates.filter((c) =>
       usualDef
         ? true
@@ -767,11 +851,15 @@ export function createProductResolver({
           })
     );
 
-    let chosen = compatibleCandidates.length > 0 && (usualDef || isGoodLocalHit(coreQuery, compatibleCandidates))
-      ? compatibleCandidates[0]
+    const brandFilteredCandidates = targetBrand
+      ? compatibleCandidates.filter((c) => doesBrandMatchProduct(targetBrand, c))
+      : compatibleCandidates;
+
+    let chosen = brandFilteredCandidates.length > 0 && (usualDef || isGoodLocalHit(coreQuery, brandFilteredCandidates))
+      ? brandFilteredCandidates[0]
       : null;
 
-    // B3. Remote Open Food Facts fallback (with exact same strict compatibility gate!)
+    // B3. Remote Open Food Facts fallback (with exact same strict compatibility + brand gate!)
     if (!chosen && offClient) {
       const remoteRes = await offClient.searchRemote(coreQuery, { limit: 8, signal });
       const compatibleRemote = (remoteRes.items || []).filter((item) =>
@@ -782,9 +870,74 @@ export function createProductResolver({
           category: effectiveCategory,
         })
       );
-      if (compatibleRemote.length > 0) {
-        candidates = prioritizeSavedProducts(compatibleRemote, savedProducts);
+      const brandMatchedRemote = targetBrand
+        ? compatibleRemote.filter((item) => doesBrandMatchProduct(targetBrand, item))
+        : compatibleRemote;
+      if (brandMatchedRemote.length > 0) {
+        candidates = prioritizeSavedProducts(brandMatchedRemote, savedProducts);
         chosen = candidates[0];
+      }
+    }
+
+    // Item 3: Unknown typed brand with no matching product — NEVER substitute another brand!
+    if (!chosen && targetBrand && !usualDef) {
+      let closestChoices = compatibleCandidates.filter((c) => !doesBrandMatchProduct(targetBrand, c));
+      if (closestChoices.length === 0 && productsDb?.available && genericWithoutBrand !== coreQuery) {
+        closestChoices = productsDb.searchProducts(genericWithoutBrand, {
+          limit: 6,
+          form: effectiveForm,
+          category: effectiveCategory,
+        });
+      }
+      if (closestChoices.length > 0) {
+        const readDisplay = buildShortDisplayName(coreQuery, brand || '');
+        const typicalProd = buildTypicalProductUnderReadName({
+          readName: readDisplay,
+          readBrand: targetBrand,
+          category: effectiveCategory,
+          closestCandidates: closestChoices,
+        });
+        const effectiveUnit = unit || typicalProd.unit || 'packet';
+        const grams = gramsForQuantityAndUnit(typicalProd, quantity, effectiveUnit, {
+          form: effectiveForm,
+          priceHint,
+        });
+        const totals = computeTotalsFromPer100g(typicalProd.per100g, grams);
+        return {
+          product: typicalProd,
+          item: {
+            item: typicalProd.displayName,
+            count: Number(quantity) > 0 ? Number(quantity) : 1,
+            quantity: Number(quantity) > 0 ? Number(quantity) : 1,
+            unit: effectiveUnit,
+            form: effectiveForm,
+            category: effectiveCategory,
+            ...totals,
+            per100g: typicalProd.per100g,
+            nutritionSource: 'typical-value',
+            allergens: [],
+            allergensKnown: false,
+            productId: null,
+            brand: targetBrand,
+            brandResolved: false,
+            needsBrandChoice: true,
+            brandMismatch: true,
+            questionPrompt: 'Which one?',
+            photoActionLabel: 'Photograph the nutrition table',
+            packGrams: typicalProd.packGrams,
+            packSizesG: typicalProd.packSizesG,
+            shapeRecipe: typicalProd.shapeRecipe,
+          },
+          nutritionSource: 'typical-value',
+          candidates: closestChoices.slice(0, 6).map((c) => attachShapeRecipe(c, includeShape)),
+          needsBrandChoice: true,
+          brandMismatch: true,
+          readName: typicalProd.displayName,
+          readBrand: targetBrand,
+          questionPrompt: 'Which one?',
+          photoActionLabel: 'Photograph the nutrition table',
+          shapeRecipe: typicalProd.shapeRecipe,
+        };
       }
     }
 
@@ -803,6 +956,19 @@ export function createProductResolver({
         includeShape,
         signal,
       });
+      if (estimated && (estimated.edible === 'no' || estimated.edible === 'cant_tell')) {
+        return {
+          product: null,
+          item: null,
+          edible: estimated.edible,
+          message: estimated.message,
+          unknownTerm: estimated.unknownTerm || null,
+          nutritionSource: null,
+          candidates: [],
+          needsBrandChoice: false,
+          shapeRecipe: null,
+        };
+      }
       if (estimated) {
         chosen = estimated;
         candidates = [estimated];
@@ -959,6 +1125,8 @@ export function createProductResolver({
         category,
         pack_g: packG,
         piece_g: pieceG,
+        isLiquid: photoRead?.isLiquid,
+        netQuantityText: photoRead?.netQuantityText,
       });
       const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'packet';
       product = attachShapeRecipe(
@@ -996,6 +1164,8 @@ export function createProductResolver({
         category,
         pack_g: packG,
         piece_g: photoRead.nutritionTable.servingGrams,
+        isLiquid: photoRead?.isLiquid,
+        netQuantityText: photoRead?.netQuantityText,
       });
       product = attachShapeRecipe(
         {
@@ -1032,9 +1202,92 @@ export function createProductResolver({
         allowRemote: true,
         signal,
       });
-      candidates = searched.items.map((item) => attachShapeRecipe(item, true));
-      product = candidates[0] || null;
-      nutritionSource = product ? product.nutritionSource : null;
+      const allSearched = searched.items.map((item) => attachShapeRecipe(item, true));
+
+      if (photoRead.brand) {
+        const brandMatched = allSearched.filter((item) => doesBrandMatchProduct(photoRead.brand, item));
+        if (brandMatched.length > 0) {
+          candidates = brandMatched;
+          product = brandMatched[0];
+          nutritionSource = product.nutritionSource;
+        } else {
+          // Brand read from packet does NOT match any DB product: NEVER substitute another brand!
+          let closest = allSearched;
+          if (closest.length === 0) {
+            const byName = await searchProductsCombined(photoRead.name, {
+              limit: 6,
+              allowRemote: true,
+              signal,
+            });
+            closest = byName.items.map((item) => attachShapeRecipe(item, true));
+          }
+          const readDisplay = buildShortDisplayName(photoRead.name, photoRead.brand);
+          const validCands = closest.filter((c) => c?.per100g && Number.isFinite(c.per100g.kcal));
+          const median = (vals) => {
+            const s = vals.filter((n) => Number.isFinite(n) && n >= 0).sort((a, b) => a - b);
+            if (!s.length) return 0;
+            const m = Math.floor(s.length / 2);
+            return s.length % 2 === 1 ? s[m] : round1((s[m - 1] + s[m]) / 2);
+          };
+          const per100g = validCands.length > 0
+            ? {
+                kcal: Math.round(median(validCands.map((c) => c.per100g.kcal))),
+                protein: round1(median(validCands.map((c) => c.per100g.protein))),
+                carbs: round1(median(validCands.map((c) => c.per100g.carbs))),
+                fat: round1(median(validCands.map((c) => c.per100g.fat))),
+              }
+            : { kcal: 500, protein: 7, carbs: 58, fat: 26 };
+          const inferred = inferUnitAndGrams({
+            name: readDisplay,
+            brand: photoRead.brand,
+            category: photoRead.category || '',
+            pack_g: photoRead.packGrams ?? null,
+            isLiquid: photoRead.isLiquid,
+            netQuantityText: photoRead.netQuantityText,
+          });
+          const slug = readDisplay.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'packet';
+          const typicalProduct = attachShapeRecipe(
+            {
+              id: `typical:${slug}`,
+              name: readDisplay,
+              brand: photoRead.brand,
+              displayName: readDisplay,
+              india: true,
+              per100g,
+              unit: inferred.unit,
+              gramsPerUnit: inferred.gramsPerUnit,
+              packGrams: inferred.packGrams,
+              packSizesG: inferred.packGrams ? [inferred.packGrams] : [],
+              allergens: [],
+              allergensKnown: false,
+              nutritionSource: 'typical-value',
+              category: photoRead.category || '',
+              barcode: barcode || null,
+              shapeRecipe: null,
+            },
+            true
+          );
+          return {
+            product: typicalProduct,
+            nutritionTable: null,
+            barcode: barcode || null,
+            needsConfirm: false,
+            plausibilityWarning: null,
+            nutritionSource: 'typical-value',
+            candidates: closest.slice(0, 6),
+            needsBrandChoice: true,
+            brandMismatch: true,
+            readName: readDisplay,
+            readBrand: photoRead.brand,
+            questionPrompt: 'Which one?',
+            photoActionLabel: 'Photograph the nutrition table',
+          };
+        }
+      } else {
+        candidates = allSearched;
+        product = candidates[0] || null;
+        nutritionSource = product ? product.nutritionSource : null;
+      }
     }
 
     return {

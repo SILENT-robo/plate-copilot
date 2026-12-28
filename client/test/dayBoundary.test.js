@@ -38,7 +38,7 @@ test("getDefaultMealType follows local time cutoffs (11, 16, 19)", () => {
   assert.equal(getDefaultMealType(new Date(2026, 4, 15, 16, 0)), "snacks");
   assert.equal(getDefaultMealType(new Date(2026, 4, 15, 18, 59)), "snacks");
   assert.equal(getDefaultMealType(new Date(2026, 4, 15, 19, 0)), "dinner");
-  assert.equal(getDefaultMealType(new Date(2026, 4, 15, 0, 30)), "breakfast"); // 12:30 AM < 11
+  assert.equal(getDefaultMealType(new Date(2026, 4, 15, 0, 30)), "dinner"); // 12:30 AM before 5 AM, no dinner logged -> dinner
   assert.equal(getMealLabel("dinner"), "Dinner");
 });
 
@@ -94,12 +94,12 @@ test("pickMealTypeOnReopen stays on dinner when dinner or all meals are logged",
     { id: "4", mealType: "dinner", items: [{ item: "Roti" }] }
   ];
 
-  // Never jumps back to breakfast after dinner or all meals logged
+  // After dinner time and before 5 AM: dinner if not logged, else snacks of the same day
   assert.equal(pickMealTypeOnReopen(allFour, at9pm), "dinner");
-  assert.equal(pickMealTypeOnReopen(allFour, at1am), "dinner");
+  assert.equal(pickMealTypeOnReopen(allFour, at1am), "snacks");
   assert.equal(pickMealTypeOnReopen(allFour, at10am), "dinner");
   assert.equal(pickMealTypeOnReopen([{ id: "4", mealType: "dinner", items: [{ item: "Roti" }] }], at9pm), "dinner");
-  assert.equal(pickMealTypeOnReopen([{ id: "4", mealType: "dinner", items: [{ item: "Roti" }] }], at1am), "dinner");
+  assert.equal(pickMealTypeOnReopen([{ id: "4", mealType: "dinner", items: [{ item: "Roti" }] }], at1am), "snacks");
 
   // Unlogged day follows clock
   assert.equal(pickMealTypeOnReopen([], at10am), "breakfast");

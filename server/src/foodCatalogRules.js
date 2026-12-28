@@ -6,7 +6,7 @@
  * ZERO Node/SQLite/network imports — pure deterministic logic.
  */
 
-import { hasKnownBrand } from '../../data/indianBrands.js';
+import { fixBrandMisspellingsAndCase, hasKnownBrand } from '../../data/indianBrands.js';
 
 export const FOOD_FORMS = Object.freeze([
   'fresh_dish',
@@ -31,7 +31,7 @@ const RESTAURANT_DISH_RE =
   /\b(pizza|margherita|pepperoni|farmhouse|burger|cheeseburger|shawarma|zinger|whopper|subway|nuggets|popcorn\s+chicken|hot\s+wings|garlic\s+bread|french\s+fries|fries)\b/i;
 
 const FRESH_STREET_DISH_RE =
-  /\b(momos?|dumplings?|egg\s*roll|anda\s*roll|kathi\s*roll|kati\s*roll|chicken\s*roll|paneer\s*roll|veg\s*roll|frankie|bhel\s*puri|bhelpuri|jhalmuri|chole\s*kulche|chhole\s*kulche|pani\s*puri|panipuri|gol\s*gapp[ae]|golgapp[ae]|puchka|samosa|kachori|vada\s*pav|vada\s*pao|pav\s*bhaji|pao\s*bhaji|chole\s*bhature|chhole\s*bhature|dosa|idli|uttapam|uthappam|vada|medu\s*vada|biryani|pulao|pulav|chowmein|hakka\s*noodles?|manchurian|fried\s*rice|roti|chapati|phulka|paratha|naan|kulcha|bhature|puri|poori|dal|daal|sabzi|sabji|rajma|chole|chhole|kadhi|sambar|rasam|paneer|poha|upma|khichdi|raita|gulab\s*jamun|rasgulla|jalebi|laddu|ladoo|halwa|kheer|dhokla|khaman|pakora|pakoda|bhajiya|cutlet|tikki|bonda|sandwich|omelette|omlette|bhurji|misal\s*pav|chaat|dahi\s*puri|sev\s*puri|aloo\s*tikki|aloo\s*puri|poori\s*bhaji|puri\s*bhaji|chicken\s+tikka|butter\s+chicken|tandoori\s+chicken|mutton\s+curry|fish\s+curry|fish\s+fry|chicken\s+curry|egg\s+curry)\b/i;
+  /\b(momos?|dumplings?|egg\s*roll|anda\s*roll|kathi\s*roll|kati\s*roll|chicken\s*roll|paneer\s*roll|veg\s*roll|frankie|bhel\s*puri|bhelpuri|jhalmuri|chole\s*kulche|chhole\s*kulche|pani\s*puri|panipuri|gol\s*gapp[ae]|golgapp[ae]|ph?uchka|samosa|kachori|vada\s*pav|vada\s*pao|pav\s*bhaji|pao\s*bhaji|chole\s*bhature|chhole\s*bhature|dosa|idli|uttapam|uthappam|vada|medu\s*vada|biryani|pulao|pulav|chowmein|hakka\s*noodles?|manchurian|fried\s*rice|roti|chapati|phulka|paratha|naan|kulcha|bhature|puri|poori|dal|daal|sabzi|sabji|rajma|chole|chhole|kadhi|sambar|rasam|paneer|poha|upma|khichdi|raita|gulab\s*jamun|rasgulla|jalebi|laddu|ladoo|halwa|kheer|dhokla|khaman|pakora|pakoda|bhajiya|cutlet|tikki|bonda|sandwich|omelette|omlette|bhurji|misal\s*pav|chaat|dahi\s*puri|sev\s*puri|aloo\s*tikki|aloo\s*puri|poori\s*bhaji|puri\s*bhaji|chicken\s+tikka|butter\s+chicken|tandoori\s+chicken|mutton\s+curry|fish\s+curry|fish\s+fry|chicken\s+curry|egg\s+curry)\b/i;
 
 const PACKAGED_DRINK_BRAND_RE =
   /\b(thum(?:s|bs)\s*up|coca[\s-]*cola|coke|pepsi|sprite|fanta|mirinda|limca|maaza|frooti|mountain\s*dew|7\s*up|seven\s*up|sting|red\s*bull|monster|appy\s*fizz|gatorade|campa|amul\s*kool|amul\s*cool|amul\s*taaza|amul\s*gold|amul\s*masti|amul\s*lassi|mother\s*dairy\s*milk|nandini\s*milk|nestle\s*a\+|paper\s*boat|tropicana|real\s+(?:fruit|juice|mixed|mango|orange|apple|guava|litchi|grape|pineapple|activ|active|cranberry)|b\s*natural|minute\s*maid|cavin'?s?|mango\s*slice)\b/i;
@@ -950,4 +950,124 @@ export function checkEstimateWeightPlausibility({
   }
 
   return { ok: true };
+}
+
+const BRAND_STOP_TOKENS = new Set([
+  'foods', 'food', 'india', 'indian', 'pvt', 'ltd', 'limited', 'co', 'company', 'brand', 'the', 'by', 'of', 'and',
+]);
+
+function levenshteinDistance(a, b) {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    let diag = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const temp = prev[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + cost);
+      diag = temp;
+    }
+  }
+  return prev[b.length];
+}
+
+function normalizeBrandTokens(raw) {
+  const fixed = fixBrandMisspellingsAndCase(String(raw || ''));
+  return fixed
+    .toLowerCase()
+    .replace(/['’]s\b/g, 's')
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .split(/\s+/)
+    .filter((tok) => tok.length > 0 && !BRAND_STOP_TOKENS.has(tok));
+}
+
+function stripTrailingPossessiveS(tok) {
+  return tok.length > 3 && tok.endsWith('s') && !tok.endsWith('ss') ? tok.slice(0, -1) : tok;
+}
+
+function doBrandTokensMatch(reqTok, prodTok) {
+  const a = stripTrailingPossessiveS(reqTok);
+  const b = stripTrailingPossessiveS(prodTok);
+  if (a === b) return true;
+  const maxLen = Math.max(a.length, b.length);
+  if (maxLen <= 3) return false;
+  const allowed = maxLen <= 5 ? 1 : 2;
+  return levenshteinDistance(a, b) <= allowed;
+}
+
+/**
+ * Checks whether a brand read from a packet photo or typed by the user matches
+ * a candidate product's brand (or leading brand tokens in product name/displayName).
+ * Allows minor spelling differences (e.g. "Haldiram" / "Haldiram's", "Britania" / "Britannia").
+ * Rejects different brands (e.g. "TestCo" vs "Haldiram's").
+ * @param {string} requestedBrand
+ * @param {{ brand?: string, name?: string, displayName?: string } | null | undefined} product
+ * @returns {boolean}
+ */
+export function doesBrandMatchProduct(requestedBrand, product) {
+  if (!requestedBrand || !product || typeof product !== 'object') {
+    return false;
+  }
+  const reqTokens = normalizeBrandTokens(requestedBrand);
+  if (reqTokens.length === 0) return false;
+
+  const prodBrandTokens = normalizeBrandTokens(product.brand || '');
+  const prodNameTokens = normalizeBrandTokens(`${product.displayName || ''} ${product.name || ''}`);
+  const haystackTokens = prodBrandTokens.length > 0
+    ? [...new Set([...prodBrandTokens, ...prodNameTokens.slice(0, 3)])]
+    : prodNameTokens.slice(0, 4);
+  if (haystackTokens.length === 0) return false;
+
+  const reqConcat = reqTokens.join('');
+  const brandConcat = prodBrandTokens.join('');
+  if (reqConcat.length >= 4 && brandConcat.length >= 4) {
+    if (doBrandTokensMatch(reqConcat, brandConcat)) {
+      return true;
+    }
+  }
+
+  return reqTokens.every((reqTok) =>
+    haystackTokens.some((prodTok) => doBrandTokensMatch(reqTok, prodTok))
+  );
+}
+
+const PACKAGED_NOUN_RE =
+  /\b(chips?|crisps?|biscuits?|cookies?|namkeen|bhujia|noodles?|chocolates?|drink|juice|cola|soda|milk|curd|bar|bars|whey|protein|bread|butter|jam|ketchup|sauce|oil|oats|cornflakes|muesli|pasta|wafers?|rusks?|popcorn|nachos|kurkure|mixture|sev|rings?)\b/i;
+
+const NON_BRAND_LEADING_WORDS = new Set([
+  'masala', 'salted', 'classic', 'spicy', 'cheese', 'tomato', 'onion', 'cream', 'plain',
+  'roasted', 'baked', 'diet', 'zero', 'small', 'large', 'mini', 'big', 'full', 'family',
+  'packet', 'pack', 'bottle', 'glass', 'cup', 'box', 'indian', 'desi', 'sweet', 'hot',
+  'chilli', 'chili', 'peri', 'magic', 'aloo', 'potato', 'banana', 'corn', 'wheat', 'whole',
+  'brown', 'white', 'dark', 'milk', 'orange', 'mango', 'apple', 'mixed', 'fruit', 'butter',
+  'peanut', 'chocolate', 'vanilla', 'strawberry', 'crunchy', 'crispy', 'tangy', 'mint',
+  'pudina', 'lemon', 'lime', 'green', 'red', 'black', 'instant', 'cuppa', 'protein',
+  'energy', 'cold', 'soft', 'fresh', 'toned', 'skimmed', 'sugar', 'free', 'no', 'low',
+  'high', 'extra', 'super', 'royal', 'premium', 'gold', 'special', 'homestyle', 'home',
+  'a', 'an', 'one', 'two', 'three', 'four', 'five', 'some', 'half', 'the', 'my',
+]);
+
+/**
+ * Extracts a likely leading unknown brand token from a typed packaged-food query
+ * such as "TestCo Masala Chips" -> { brand: "TestCo", genericName: "Masala Chips" }.
+ * Returns null if the query starts with a generic food/flavour/modifier word.
+ * @param {string} query
+ * @returns {{ brand: string, genericName: string } | null}
+ */
+export function extractLeadingUnknownBrand(query) {
+  const clean = String(query || '').trim().replace(/\s+/g, ' ');
+  if (!clean) return null;
+  if (!PACKAGED_NOUN_RE.test(clean)) return null;
+  const parts = clean.split(' ');
+  if (parts.length < 2) return null;
+  const first = parts[0].replace(/[^A-Za-z0-9'&-]/g, '');
+  if (!first || first.length < 3) return null;
+  if (NON_BRAND_LEADING_WORDS.has(first.toLowerCase())) return null;
+  if (PACKAGED_NOUN_RE.test(first)) return null;
+  const genericName = parts.slice(1).join(' ').trim();
+  if (!genericName || !PACKAGED_NOUN_RE.test(genericName)) return null;
+  return { brand: first, genericName };
 }

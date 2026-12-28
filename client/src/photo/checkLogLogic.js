@@ -929,6 +929,18 @@ export async function resolveUnknownDishAddition({
     const payload = { text: trimmed, mealType, deviceId };
     if (signal) payload.signal = signal;
     const response = await logTextFn(payload);
+    if (response && (response.edible === "no" || response.edible === "cant_tell")) {
+      return {
+        items: [],
+        usedModel: true,
+        offlineFallback: false,
+        rejected: {
+          edible: response.edible,
+          message: response.message || (response.edible === "no" ? `${trimmed} isn't a food I can log.` : `I don't know ${trimmed}. What is it?`),
+          unknownTerm: response.unknownTerm || trimmed
+        }
+      };
+    }
     const rawItems = Array.isArray(response?.items) ? response.items : [];
     if (rawItems.length === 0) {
       return {

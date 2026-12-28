@@ -8,7 +8,7 @@ import { cleanDishName, findDishSpec } from "../../../data/dishesTable.js";
 import { normalizeDishPhoneticKey } from "../../../data/dishMatch.js";
 import { formatDishName } from "../lib/dishFormat.js";
 import { recalculateItemFromGrams } from "../lib/nutrition.js";
-import { isValidBox2d } from "./labelBoxes.js";
+import { isValidBox2d, resolvePhotoPortionType } from "./labelBoxes.js";
 
 export const BOX_MATCH_MIN_IOU = 0.25;
 
@@ -256,9 +256,57 @@ export function mergeCarefulResultIntoDraft({
 
     const updatedBase = normalizeItem(matchedCareful, current.id);
     const callsDisagree = !areNamesEquivalent(current.item, updatedBase.item);
+    let reconciled = updatedBase;
+
+    // When quick and careful disagree on a countable food's count, use the lower one
+    // unless careful has separate piece boxes for each piece it claims.
+    const currentIsCountable =
+      resolvePhotoPortionType(current) === "countable" &&
+      Number.isInteger(current.count) &&
+      current.count >= 1;
+    const carefulIsCountable =
+      resolvePhotoPortionType(updatedBase) === "countable" &&
+      Number.isInteger(updatedBase.count) &&
+      updatedBase.count >= 1;
+    const carefulHasBoxes =
+      (Number.isInteger(updatedBase.pieceBoxCount) && updatedBase.pieceBoxCount >= updatedBase.count) ||
+      updatedBase.hasSeparatePieceBoxes === true;
+    if (
+      currentIsCountable &&
+      carefulIsCountable &&
+      updatedBase.count > current.count &&
+      !carefulHasBoxes
+    ) {
+      const ratio = current.count / updatedBase.count;
+      const nextGrams =
+        updatedBase.grams > 0
+          ? Math.max(1, Math.round(updatedBase.grams * ratio))
+          : current.grams;
+      const nextLow = Math.min(nextGrams, Math.max(0, Math.round((Number(updatedBase.low) || nextGrams) * ratio)));
+      const nextHigh = Math.max(nextGrams, Math.round((Number(updatedBase.high) || nextGrams) * ratio));
+      const gramsPerPiece = Math.round((nextGrams / current.count) * 10) / 10;
+      const recalced = recalculateItemFromGrams(
+        {
+          ...updatedBase,
+          count: current.count,
+          quantity: current.count,
+          gramsPerPiece,
+          low: nextLow,
+          high: nextHigh,
+        },
+        nextGrams
+      );
+      reconciled = {
+        ...recalced,
+        count: current.count,
+        quantity: current.count,
+        gramsPerPiece,
+      };
+    }
+
     const updated = callsDisagree
-      ? { ...updatedBase, twoCallsDisagree: true, otherCallName: current.item }
-      : updatedBase;
+      ? { ...reconciled, twoCallsDisagree: true, otherCallName: current.item }
+      : reconciled;
     nextItems.push(updated);
     if (
       callsDisagree ||
@@ -494,6 +542,36 @@ export function normalizeRawPhotoItemWith(raw, normalizeAnalyzedItem, id) {
   if (Array.isArray(raw?.labelPositions)) extra.labelPositions = raw.labelPositions;
   if (Array.isArray(raw?.box_2d)) extra.box_2d = raw.box_2d;
   if (Array.isArray(raw?.boxes_2d)) extra.boxes_2d = raw.boxes_2d;
+  if (Number.isInteger(raw?.pieceBoxCount)) extra.pieceBoxCount = raw.pieceBoxCount;
+  if (typeof raw?.hasSeparatePieceBoxes === "boolean") extra.hasSeparatePieceBoxes = raw.hasSeparatePieceBoxes;
+  if (typeof raw?.stackHidesMore === "boolean") extra.stackHidesMore = raw.stackHidesMore;
+  // Preserve packet handoff metadata when main camera auto-hands off to packet reader.
+  const packetKeys = [
+    "brand",
+    "productId",
+    "barcode",
+    "unit",
+    "quantity",
+    "packGrams",
+    "packSizesG",
+    "allergens",
+    "allergensKnown",
+    "nutritionSource",
+    "shapeRecipe",
+    "needsConfirm",
+    "plausibilityWarning",
+    "needsBrandChoice",
+    "brandMismatch",
+    "brandCandidates",
+    "brandResolved",
+    "questionPrompt",
+    "photoActionLabel",
+  ];
+  for (const key of packetKeys) {
+    if (raw && raw[key] !== undefined) {
+      extra[key] = raw[key];
+    }
+  }
   return { ...norm, ...extra };
 }
 

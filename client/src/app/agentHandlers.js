@@ -354,6 +354,7 @@ export function buildCommandContextForState({
       favourites: latestState.favourites || [],
       todayMeals: dayMealsNow,
       targets: effTargets,
+      day: todayKey,
       activeMealType,
       currentPage,
       selectedDayKey: selectedDayKey || todayKey,

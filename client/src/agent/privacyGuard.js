@@ -7,6 +7,7 @@ import {
   WEIGHT_MIN_KG
 } from "../../../data/limits.js";
 import { formatNumberUnit } from "../lib/dishFormat.js";
+import { getLogicalDayKey } from "../lib/dayBoundary.js";
 
 /**
  * Client-side privacy guard for the command bar.
@@ -568,10 +569,10 @@ export function buildCommandContext(appState = {}, targets = null, now = new Dat
         }
       : { kcal: 0, protein: 0 };
 
-  // 5. day & time
+  // 5. day & time (ALWAYS use 5 AM logical day boundary, never calendar date)
   const dateObj = now instanceof Date ? now : new Date(now ?? Date.now());
   const validDate = Number.isNaN(dateObj.getTime()) ? new Date() : dateObj;
-  const fallbackDay = `${validDate.getFullYear()}-${String(validDate.getMonth() + 1).padStart(2, "0")}-${String(validDate.getDate()).padStart(2, "0")}`;
+  const fallbackDay = getLogicalDayKey(validDate);
   const fallbackTime = `${String(validDate.getHours()).padStart(2, "0")}:${String(validDate.getMinutes()).padStart(2, "0")}`;
 
   const day = cleanSingleLine(typeof state.day === "string" ? state.day : fallbackDay, MAX_DAY_LEN);

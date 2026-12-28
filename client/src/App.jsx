@@ -213,7 +213,11 @@ export function App() {
   screenStackRef.current = screenStack;
 
   const [selectedDayKey, setSelectedDayKey] = useState(() => getLogicalDayKey(new Date()));
-  const [activeMealType, setActiveMealType] = useState(() => getDefaultMealType(new Date()));
+  const [activeMealType, setActiveMealType] = useState(() => {
+    const initNow = new Date();
+    const initMeals = getMealsForLogicalDay(initialLoad.state?.meals, getLogicalDayKey(initNow));
+    return getDefaultMealType(initNow, initMeals);
+  });
 
   // Full-screen overlay flows (closed first on Back)
   const [photoFlow, setPhotoFlow] = useState(null);

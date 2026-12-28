@@ -17,6 +17,7 @@
 import { DISH_ROWS, cleanDishName, findDishSpec } from "../../../data/dishesTable.js";
 import { getAllergenLabel, getDishAllergenInfo, normalizeAllergies } from "./allergens.js";
 import {
+  buildTypicalProductForFood,
   getBrandAskKey,
   getBrandChoicesForFood,
   getProductAllergenInfo,
@@ -1071,11 +1072,16 @@ export function selectOpenQuestionsForMeal(
         idx,
         question: {
           kind: "which_brand",
-          prompt: QUESTION_PROMPTS.which_brand,
+          prompt: item.brandMismatch
+            ? (item.questionPrompt || "Which one?")
+            : QUESTION_PROMPTS.which_brand,
+          ...(item.brandMismatch
+            ? { photoActionLabel: item.photoActionLabel || "Photograph the nutrition table" }
+            : {}),
           askKey: getBrandAskKey(item),
           choices: annotatedChoices,
           actions: brandOpts.actions,
-          typicalProduct: brandOpts.typicalProduct,
+          typicalProduct: item.brandMismatch ? buildTypicalProductForFood(item) : brandOpts.typicalProduct,
           calorieImpact: impact
         }
       });

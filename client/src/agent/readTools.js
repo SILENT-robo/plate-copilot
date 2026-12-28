@@ -47,11 +47,11 @@ const NONVEG_RE = /\b(chicken|murgh|mutton|lamb|goat|pork|beef|meat|keema|fish|m
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const MAX_RETURN_DISHES = 20;
 
-function resolveReadDayKey(rawDay, todayKey) {
+export function resolveReadDayKey(rawDay, todayKey) {
   const fallback = todayKey || getLogicalDayKey(new Date());
   if (!rawDay) return fallback;
   const s = String(rawDay).trim().toLowerCase();
-  if (!s || s === "today" || s === "aaj" || s === "आज") return fallback;
+  if (!s || s === "today" || s === "tonight" || s === "aaj" || s === "aaj raat" || s === "आज" || s === "आज रात") return fallback;
   if (s === "tomorrow" || s === "kal" || s === "कल") return shiftDayKey(fallback, 1);
   if (s === "yesterday" || s === "beeta kal" || s === "बीता कल") return shiftDayKey(fallback, -1);
   if (/^\d{4}-\d{2}-\d{2}$/.test(s) && parseDayKey(s)) return s;
@@ -547,6 +547,7 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
 
     // Strictly target/eaten/remaining — NEVER weight, height, age, sex, or BMI
     // Uses shared computeRemainingTarget (target minus rounded eaten) so Home, Bar, Progress, Check, Report agree!
+    const leftProteinVal = hasTargets ? computeRemainingTarget(targetProtein, totals.protein) : 0;
     return {
       dayKey,
       hasTargets,
@@ -555,7 +556,8 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
       eatenKcal: totals.kcal,
       eatenProtein: Math.round(totals.protein),
       leftKcal: hasTargets ? computeRemainingTarget(targetKcal, totals.kcal) : 0,
-      leftProtein: hasTargets ? computeRemainingTarget(targetProtein, totals.protein) : 0
+      leftProtein: leftProteinVal,
+      proteinLeft: leftProteinVal
     };
   },
 
@@ -657,8 +659,20 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
  * @param {object} [appState]
  * @param {{ todayKey?: string, now?: Date | number | string, targets?: object | null }} [options]
  */
-export function executeReadTool(name, args = {}, appState = {}, options = {}) {
-  const blocked = checkPrivateFieldRequest(name, args);
+export function executeReadTool(nameOrCall, args = {}, appState = {}, options = {}) {
+  let name = nameOrCall;
+  let actualArgs = args;
+  let actualState = appState;
+  let actualOptions = options;
+  if (nameOrCall && typeof nameOrCall === "object" && typeof nameOrCall.name === "string") {
+    name = nameOrCall.name;
+    actualArgs = nameOrCall.args || {};
+    actualState = args || {};
+    actualOptions = appState || {};
+    const out = executeReadTool(name, actualArgs, actualState, actualOptions);
+    return { name, result: out };
+  }
+  const blocked = checkPrivateFieldRequest(name, actualArgs);
   if (blocked) {
     return blocked;
   }
@@ -671,5 +685,5 @@ export function executeReadTool(name, args = {}, appState = {}, options = {}) {
     };
   }
 
-  return executor(args && typeof args === "object" ? args : {}, appState || {}, options || {});
+  return executor(actualArgs && typeof actualArgs === "object" ? actualArgs : {}, actualState || {}, actualOptions || {});
 }

@@ -302,15 +302,64 @@ export function parseStoredAllergens(rawAllergens) {
 }
 
 /**
+ * Parses net weight or net volume text such as "Net volume: 1 L", "1 l", "1.5 kg",
+ * "500 g", "250 ml", "1,000 ml" into normalized grams/ml.
+ * @param {unknown} raw
+ * @returns {{ amount: number, unit: 'g' | 'ml', isLiquid: boolean } | null}
+ */
+export function parseNetWeightOrVolume(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const amount = round1(raw);
+    return amount >= 0.5 && amount <= 20000
+      ? { amount, unit: 'g', isLiquid: false }
+      : null;
+  }
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const cleaned = raw.replace(/,/g, '').trim();
+  const re = /(\d+(?:\.\d+)?)\s*(kgs?|kilograms?|gms?|grams?|g|ml|millilitres?|milliliters?|ltrs?|lts?|litres?|liters?|l)\b/gi;
+  let lastMatch = null;
+  let match = re.exec(cleaned);
+  while (match) {
+    lastMatch = match;
+    match = re.exec(cleaned);
+  }
+  if (!lastMatch) return null;
+  const value = Number(lastMatch[1]);
+  const rawUnit = lastMatch[2].toLowerCase();
+  if (!Number.isFinite(value) || value <= 0) return null;
+  if (rawUnit === 'kg' || rawUnit === 'kgs' || rawUnit.startsWith('kilogram')) {
+    const amount = round1(value * 1000);
+    return amount >= 0.5 && amount <= 20000 ? { amount, unit: 'g', isLiquid: false } : null;
+  }
+  if (rawUnit === 'l' || rawUnit === 'lt' || rawUnit === 'ltr' || rawUnit === 'ltrs' || rawUnit === 'lts' || rawUnit.startsWith('litre') || rawUnit.startsWith('liter')) {
+    const amount = round1(value * 1000);
+    return amount >= 0.5 && amount <= 20000 ? { amount, unit: 'ml', isLiquid: true } : null;
+  }
+  if (rawUnit === 'ml' || rawUnit.startsWith('millilit')) {
+    const amount = round1(value);
+    return amount >= 0.5 && amount <= 20000 ? { amount, unit: 'ml', isLiquid: true } : null;
+  }
+  const amount = round1(value);
+  return amount >= 0.5 && amount <= 20000 ? { amount, unit: 'g', isLiquid: false } : null;
+}
+
+/**
  * Infers natural unit, gramsPerUnit, and primary packGrams for a packaged product row.
- * @param {{ name?: string, brand?: string, category?: string, pack_g?: number | null, piece_g?: number | null }} row
- * @returns {{ unit: 'pieces'|'packet'|'bottle'|'can'|'cup'|'slice'|'scoop'|'bar'|'bowl'|'katori', gramsPerUnit: number, packGrams: number | null }}
+ * @param {{ name?: string, brand?: string, category?: string, pack_g?: number | null, piece_g?: number | null, isLiquid?: boolean, netQuantityText?: string | null }} row
+ * @returns {{ unit: 'pieces'|'packet'|'bottle'|'can'|'cup'|'glass'|'slice'|'scoop'|'bar'|'bowl'|'katori', gramsPerUnit: number, packGrams: number | null }}
  */
 export function inferUnitAndGrams(row) {
   const text = `${row.name || ''} ${row.brand || ''} ${row.category || ''}`.toLowerCase();
+  const parsedNet = row.netQuantityText ? parseNetWeightOrVolume(row.netQuantityText) : null;
   const rawPack = Number(row.pack_g);
   const rawPiece = Number(row.piece_g);
-  const packGrams = Number.isFinite(rawPack) && rawPack >= 0.5 && rawPack <= 5000 ? round1(rawPack) : null;
+  const packGrams =
+    Number.isFinite(rawPack) && rawPack >= 0.5 && rawPack <= 20000
+      ? round1(rawPack)
+      : parsedNet
+        ? parsedNet.amount
+        : null;
+  const isLiquidHint = Boolean(row.isLiquid || parsedNet?.isLiquid);
   const pieceGrams = Number.isFinite(rawPiece) && rawPiece >= 0.5 && rawPiece <= 500 ? round1(rawPiece) : null;
 
   // Maggi / instant noodles packets: dry packet defaults to 70 g per brief item 8.
@@ -330,19 +379,33 @@ export function inferUnitAndGrams(row) {
   }
 
   // Bottled / liquid drinks (Thums Up, Coca-Cola, Pepsi, Amul Kool, Red Bull, etc.)
-  if (/\b(cola|coke|pepsi|sprite|fanta|mirinda|thums\s*up|thumbs\s*up|limca|maaza|frooti|mountain\s*dew|7\s*up|sting|red\s*bull|monster|gatorade|campa|amul\s*kool|amul\s*cool|cold\s*drink|soft\s*drink|soda|beverage|juice|drink|lassi|chaas|buttermilk|milkshake|shake|water|energy\s*drink|appy\s*fizz|paper\s*boat|tropicana|b\s*natural|minute\s*maid)\b/.test(text)
-    && !/\b(powder|mix|bar|biscuit|cookie|cake|candy|chocolate)\b/.test(text)) {
+  const isDrinkText =
+    /\b(cola|coke|pepsi|sprite|fanta|mirinda|thums\s*up|thumbs\s*up|limca|maaza|frooti|mountain\s*dew|7\s*up|sting|red\s*bull|monster|gatorade|campa|amul\s*kool|amul\s*cool|cold\s*drink|soft\s*drink|soda|beverage|juice|drink|lassi|chaas|buttermilk|milkshake|shake|water|energy\s*drink|appy\s*fizz|paper\s*boat|tropicana|b\s*natural|minute\s*maid)\b/.test(text)
+    && !/\b(powder|mix|bar|biscuit|cookie|cake|candy|chocolate)\b/.test(text);
+  if (isDrinkText) {
+    if (packGrams && packGrams > 750) {
+      // Large bottle / carton (e.g. 1 L, 1.5 L, 2 L): keep exact pack size, start at 1 glass (250 ml).
+      return { unit: 'glass', gramsPerUnit: 250, packGrams };
+    }
     const isKool = /\bamul\s*(?:kool|cool)\b/.test(text);
     const fallbackMl = isKool ? 180 : 250;
     const g = packGrams && packGrams >= 100 && packGrams <= 750 ? packGrams : fallbackMl;
-    return { unit: 'bottle', gramsPerUnit: g, packGrams: packGrams && packGrams <= 750 ? packGrams : g };
+    return { unit: 'bottle', gramsPerUnit: g, packGrams: packGrams ?? g };
   }
 
   // Milk packets / tetra packs
   if (/\b(milk|taaza|doodh|dudh)\b/.test(text) && /\b(toned|full cream|skimmed|tetra|packet|pack|dairy|amul|nandini|mother dairy|nestle)\b/.test(text)
     && !/\b(chocolate|dairy milk|biscuit|cookie|cake|bar|powder|condensed|ice cream|milkshake|bread)\b/.test(text)) {
+    if (packGrams && packGrams > 750) {
+      return { unit: 'glass', gramsPerUnit: 250, packGrams };
+    }
     const g = packGrams && packGrams >= 100 && packGrams <= 750 ? packGrams : 250;
-    return { unit: 'packet', gramsPerUnit: g, packGrams: packGrams && packGrams <= 750 ? packGrams : g };
+    return { unit: 'packet', gramsPerUnit: g, packGrams: packGrams ?? g };
+  }
+
+  // Generic large liquid pack (e.g. net volume >= 1 L)
+  if (isLiquidHint && packGrams && packGrams > 750) {
+    return { unit: 'glass', gramsPerUnit: 250, packGrams };
   }
 
   // Kinder Joy / candy egg
@@ -404,7 +467,7 @@ export function inferUnitAndGrams(row) {
   // Chips / namkeen / bhujia / kurkure / banana chips
   if (/\b(chips|crisps|kurkure|bhujia|namkeen|mixture|sev|nachos|popcorn|puff|munchies|rings|lay'?s|bingo|balaji|uncle\s*chipps?|too\s*yumm|haldiram|doritos|pringles|cruncho)\b/.test(text)) {
     const g = packGrams && packGrams >= 15 && packGrams <= 60 ? packGrams : 50;
-    return { unit: 'packet', gramsPerUnit: g, packGrams: packGrams && packGrams <= 60 ? packGrams : g };
+    return { unit: 'packet', gramsPerUnit: g, packGrams: packGrams ?? g };
   }
 
   // Cake slice / pizza slice

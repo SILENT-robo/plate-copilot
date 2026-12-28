@@ -181,10 +181,13 @@ export function reconcileCountAndGrams(portionItem, spec = null) {
     return { count, grams, low, high, confidence };
   }
 
+  const hasAuthoritativePieceBoxes =
+    Number.isInteger(portionItem.pieceBoxCount) && portionItem.pieceBoxCount > 0;
+
   const expected = Math.round(count * unitGrams);
   const impliedCount = Math.round(grams / unitGrams);
 
-  if (grams >= expected * 1.5 && impliedCount > count) {
+  if (!hasAuthoritativePieceBoxes && grams >= expected * 1.5 && impliedCount > count) {
     const nextCount = Math.max(count + 1, impliedCount);
     const nextGrams = fromSpec ? Math.round(nextCount * unitGrams) : grams;
     if (nextGrams !== grams) {
@@ -193,6 +196,9 @@ export function reconcileCountAndGrams(portionItem, spec = null) {
     count = nextCount;
     grams = nextGrams;
     confidence = combineConfidence(confidence, 'medium');
+  } else if (hasAuthoritativePieceBoxes && fromSpec && expected !== grams) {
+    ({ low, high } = scaleBoundsForGrams(low, high, grams, expected));
+    grams = expected;
   } else if (count > 1 && grams <= expected * 0.5) {
     if (expected !== grams) {
       ({ low, high } = scaleBoundsForGrams(low, high, grams, expected));
@@ -272,6 +278,13 @@ export function calculateItemNutrition(
   }
   if (typeof portionItem.menuCandidate === 'string' && portionItem.menuCandidate.trim()) {
     result.menuCandidate = portionItem.menuCandidate.trim();
+  }
+  if (Number.isInteger(portionItem.pieceBoxCount) && portionItem.pieceBoxCount > 0) {
+    result.pieceBoxCount = portionItem.pieceBoxCount;
+    result.hasSeparatePieceBoxes = portionItem.pieceBoxCount >= count;
+    if (portionItem.stackHidesMore === true) {
+      result.stackHidesMore = true;
+    }
   }
   return result;
 }

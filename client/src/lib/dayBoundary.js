@@ -100,7 +100,10 @@ export function shiftDayKey(dayKey, deltaDays) {
  * @returns {string}
  */
 export function formatDayKey(input) {
-  const d = typeof input === "string" ? parseDayKey(input) || toValidDate(input) : toValidDate(input);
+  const d =
+    typeof input === "string"
+      ? parseDayKey(input) || parseDayKey(getLogicalDayKey(input)) || toValidDate(input)
+      : parseDayKey(getLogicalDayKey(input)) || toValidDate(input);
   const weekday = WEEKDAYS_SHORT[d.getDay()];
   const day = d.getDate();
   const month = MONTHS_SHORT[d.getMonth()];
@@ -108,38 +111,94 @@ export function formatDayKey(input) {
 }
 
 /**
- * Format a Date or timestamp as "28 Dec".
+ * Format a Date or timestamp as "28 Dec" using the 5 AM logical day boundary.
  * @param {string | Date | number} input
  * @returns {string}
  */
 export function formatShortDate(input) {
-  const d = typeof input === "string" ? parseDayKey(input) || toValidDate(input) : toValidDate(input);
+  const d =
+    typeof input === "string"
+      ? parseDayKey(input) || parseDayKey(getLogicalDayKey(input)) || toValidDate(input)
+      : parseDayKey(getLogicalDayKey(input)) || toValidDate(input);
   return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]}`;
 }
 
 /**
- * Get lowercase weekday name ("monday".."sunday") for a dayKey or Date.
+ * Get lowercase weekday name ("monday".."sunday") for a dayKey or Date using 5 AM day boundary.
  * @param {string | Date | number} [input]
  * @returns {"sunday" | "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday"}
  */
 export function getWeekdayName(input = new Date()) {
-  const d = typeof input === "string" ? parseDayKey(input) || toValidDate(input) : toValidDate(input);
+  const d =
+    typeof input === "string"
+      ? parseDayKey(input) || parseDayKey(getLogicalDayKey(input)) || toValidDate(input)
+      : parseDayKey(getLogicalDayKey(input)) || toValidDate(input);
   return WEEKDAYS_LONG[d.getDay()];
 }
 
+function getDaytimeClockSlot(hour) {
+  if (hour >= DAY_START_HOUR && hour < 11) return "breakfast";
+  if (hour >= 11 && hour < 16) return "lunch";
+  if (hour >= 16 && hour < 19) return "snacks";
+  return "dinner";
+}
+
 /**
- * Determine default meal type from local hour:
- * breakfast < 11, lunch < 16, snacks < 19, else dinner.
- * @param {Date | number | string} [input]
+ * SINGLE canonical function for "which meal is it now" used across Home, Check,
+ * Camera, suggestions, and agent context:
+ * - After dinner time (22:00..23:59) and before 5 AM (00:00..04:59):
+ *   returns "dinner" if dinner is not logged in `dayMeals`, otherwise "snacks" of the same day.
+ * - During dinner time (19:00..21:59): returns "dinner".
+ * - Earlier daytime hours (05:00..18:59): current clock slot if unlogged, else
+ *   next unlogged forward slot, else "dinner".
+ * @param {Array<object>} [dayMeals]
+ * @param {Date | number | string} [now]
  * @returns {"breakfast" | "lunch" | "snacks" | "dinner"}
  */
-export function getDefaultMealType(input = new Date()) {
-  const d = toValidDate(input);
+export function getCurrentMealType(dayMeals = [], now = new Date()) {
+  const d = toValidDate(now);
   const hour = d.getHours();
-  if (hour < 11) return "breakfast";
-  if (hour < 16) return "lunch";
-  if (hour < 19) return "snacks";
+  const list = Array.isArray(dayMeals) ? dayMeals : [];
+  const loggedSet = new Set();
+  for (const meal of list) {
+    if (meal && MEAL_TYPES.includes(meal.mealType)) {
+      loggedSet.add(meal.mealType);
+    }
+  }
+
+  // After dinner time and before 5 AM: dinner if not logged, else snacks of the same day.
+  if (hour >= 22 || hour < DAY_START_HOUR) {
+    return loggedSet.has("dinner") ? "snacks" : "dinner";
+  }
+
+  // During dinner time (19:00..21:59)
+  if (hour >= 19) {
+    return "dinner";
+  }
+
+  const clockSlot = getDaytimeClockSlot(hour);
+  if (loggedSet.size === 0) return clockSlot;
+  if (MEAL_TYPES.every((type) => loggedSet.has(type))) return "dinner";
+  if (!loggedSet.has(clockSlot)) return clockSlot;
+
+  const startIdx = Math.max(0, MEAL_TYPES.indexOf(clockSlot));
+  for (let i = startIdx + 1; i < MEAL_TYPES.length; i += 1) {
+    if (!loggedSet.has(MEAL_TYPES[i])) {
+      return MEAL_TYPES[i];
+    }
+  }
+
   return "dinner";
+}
+
+/**
+ * Determine default meal type via the unified `getCurrentMealType`.
+ * @param {Date | number | string} [input]
+ * @param {Array<object>} [dayMeals]
+ * @returns {"breakfast" | "lunch" | "snacks" | "dinner"}
+ */
+export function getDefaultMealType(input = new Date(), dayMeals = []) {
+  return getCurrentMealType(dayMeals, input);
 }
 
 /**
@@ -207,7 +266,7 @@ function getClockMealType(input = new Date()) {
  * @param {Date | number | string} [now]
  * @returns {"breakfast" | "lunch" | "snacks" | "dinner"}
  */
-export function inferMealTypeFromClockAndText(text = "", now = new Date()) {
+export function inferMealTypeFromClockAndText(text = "", now = new Date(), dayMeals = []) {
   const raw = typeof text === "string" ? text.trim() : "";
   if (raw) {
     const lower = raw.toLowerCase();
@@ -220,38 +279,15 @@ export function inferMealTypeFromClockAndText(text = "", now = new Date()) {
       }
     }
   }
-  return getClockMealType(now);
+  return getCurrentMealType(dayMeals, now);
 }
 
 /**
- * Choose which meal tab should open when reopening the app.
- * When all meals or dinner is logged (at dinner time), stays on "dinner"
- * instead of jumping back to "breakfast".
+ * Choose which meal tab should open when reopening the app (delegates to `getCurrentMealType`).
  * @param {Array<object>} [dayMeals]
  * @param {Date | number | string} [now]
  * @returns {"breakfast" | "lunch" | "snacks" | "dinner"}
  */
 export function pickMealTypeOnReopen(dayMeals = [], now = new Date()) {
-  const clockSlot = getClockMealType(now);
-  const list = Array.isArray(dayMeals) ? dayMeals : [];
-  const loggedSet = new Set();
-  for (const meal of list) {
-    if (meal && MEAL_TYPES.includes(meal.mealType)) {
-      loggedSet.add(meal.mealType);
-    }
-  }
-
-  if (loggedSet.size === 0) return clockSlot;
-  if (MEAL_TYPES.every((type) => loggedSet.has(type))) return "dinner";
-  if (clockSlot === "dinner") return "dinner";
-  if (!loggedSet.has(clockSlot)) return clockSlot;
-
-  const startIdx = Math.max(0, MEAL_TYPES.indexOf(clockSlot));
-  for (let i = startIdx + 1; i < MEAL_TYPES.length; i += 1) {
-    if (!loggedSet.has(MEAL_TYPES[i])) {
-      return MEAL_TYPES[i];
-    }
-  }
-
-  return loggedSet.has("dinner") ? "dinner" : clockSlot;
+  return getCurrentMealType(dayMeals, now);
 }

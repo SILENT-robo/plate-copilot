@@ -5,7 +5,7 @@ import {
   matchesUserDislike,
   normalizeAllergies
 } from "../lib/allergens.js";
-import { getDefaultMealType, getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
+import { getCurrentMealType, getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
 import { isDishAllowedForDiet } from "../lib/dietFilter.js";
 import {
   formatAllergenDishesLabel,
@@ -364,34 +364,7 @@ export function enforcePlanLimits(plan, dailyTargetKcal = 0) {
  * @returns {"breakfast" | "lunch" | "snacks" | "dinner"}
  */
 export function pickInitialMealType(dayMeals = [], now = new Date()) {
-  const logged = new Set();
-  for (const meal of dayMeals || []) {
-    if (meal?.mealType && MEAL_TYPES.includes(meal.mealType)) {
-      logged.add(meal.mealType);
-    }
-  }
-
-  if (logged.size >= MEAL_TYPES.length) {
-    return "dinner";
-  }
-
-  const defaultMeal = getDefaultMealType(now);
-  const startIdx = Math.max(0, MEAL_TYPES.indexOf(defaultMeal));
-
-  // First search forward from current clock meal slot (never wrap back to breakfast)
-  for (let i = startIdx; i < MEAL_TYPES.length; i += 1) {
-    const candidate = MEAL_TYPES[i];
-    if (!logged.has(candidate)) {
-      return candidate;
-    }
-  }
-
-  // If current slot is dinner and dinner is logged, stay on dinner instead of jumping to breakfast
-  if (defaultMeal === "dinner" || logged.has("dinner")) {
-    return "dinner";
-  }
-
-  return defaultMeal;
+  return getCurrentMealType(dayMeals, now);
 }
 
 const BREAKFAST_TEXT_RE = /\b(breakfast|nashta|naashta|subah|morning|idli|dosa|poha|upma|paratha|cornflakes|oats)\b|नाश्ते|नाश्ता|सुबह|इडली|डोसा|पोहा|उपमा/i;
@@ -406,7 +379,7 @@ const DINNER_TEXT_RE = /\b(dinner|raat|rat|night|supper)\b|रात|डिन�
  * @param {Date | number | string} [now]
  * @returns {"breakfast" | "lunch" | "snacks" | "dinner"}
  */
-export function inferMealSlotFromTextAndClock(text = "", now = new Date()) {
+export function inferMealSlotFromTextAndClock(text = "", now = new Date(), dayMeals = []) {
   const s = String(text || "").trim();
   if (s) {
     if (BREAKFAST_TEXT_RE.test(s) && !DINNER_TEXT_RE.test(s) && !SNACKS_TEXT_RE.test(s)) {
@@ -416,7 +389,7 @@ export function inferMealSlotFromTextAndClock(text = "", now = new Date()) {
     if (LUNCH_TEXT_RE.test(s)) return "lunch";
     if (SNACKS_TEXT_RE.test(s)) return "snacks";
   }
-  return getDefaultMealType(now);
+  return getCurrentMealType(dayMeals, now);
 }
 
 const UNACTIONABLE_KCAL_REASSURANCE_RE =

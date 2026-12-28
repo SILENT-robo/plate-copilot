@@ -8,6 +8,7 @@ import { formatWaterTotal, getWaterForDay } from "../lib/water.js";
 import { computeWeeklySummary } from "../lib/weeklySummary.js";
 import { shiftDayKey } from "../lib/dayBoundary.js";
 import { EXACT_MEDICAL_REFUSAL } from "./cantDoTemplates.js";
+import { resolveDayToken } from "./actionValidator.js";
 import { executeReadTool } from "./readTools.js";
 
 export function formatTrustSourceLabel(nutritionSource) {
@@ -235,23 +236,35 @@ export function buildCodeAnswer(action, appContext = {}) {
   const eatenTotals = sumMealTotals(dayMeals);
 
   if (type === "what_is_left") {
+    const resolvedDayKey = resolveDayToken(args.day || args.dayKey, todayKey) || todayKey;
+    const filteredForDay = allMeals.filter((m) => {
+      if (!m || typeof m !== "object") return false;
+      const mKey = typeof m.dayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(m.dayKey.trim())
+        ? m.dayKey.trim()
+        : typeof m.timestamp === "number" && Number.isFinite(m.timestamp)
+          ? getLogicalDayKey(m.timestamp)
+          : "";
+      return mKey === resolvedDayKey;
+    });
+    const mealsForCalc = allMeals.length > 0 ? filteredForDay : dayMeals;
+    const calcTotals = sumMealTotals(mealsForCalc);
     if (!targets || !Number.isFinite(targets.kcal) || targets.kcal <= 0) {
       return {
         type,
         heading: "No daily target set yet.",
         sections: [],
-        copy: `You\u2019ve logged ${formatNumberUnit(formatNumber(eatenTotals.kcal), "kcal")} and ${formatNumberUnit(Math.round(eatenTotals.protein), "g")} protein today. Set your target on the You page to see what\u2019s left.`,
+        copy: `You\u2019ve logged ${formatNumberUnit(formatNumber(calcTotals.kcal), "kcal")} and ${formatNumberUnit(Math.round(calcTotals.protein), "g")} protein today. Set your target on the You page to see what\u2019s left.`,
         primaryButton: { label: "Open You", actionType: "open_you" },
         secondaryButton: { label: "Back" }
       };
     }
 
-    const leftKcal = computeRemainingTarget(targets.kcal, eatenTotals.kcal);
-    const leftProtein = computeRemainingTarget(targets.protein || 0, eatenTotals.protein);
+    const leftKcal = computeRemainingTarget(targets.kcal, calcTotals.kcal);
+    const leftProtein = computeRemainingTarget(targets.protein || 0, calcTotals.protein);
     const sections = [];
 
     const upcomingSlot = ["breakfast", "lunch", "snacks", "dinner"].find(
-      (slot) => !dayMeals.some((m) => m?.mealType === slot)
+      (slot) => !mealsForCalc.some((m) => m?.mealType === slot)
     );
     const plannedItems = upcomingSlot && Array.isArray(activePlan?.meals?.[upcomingSlot])
       ? activePlan.meals[upcomingSlot]
@@ -275,9 +288,11 @@ export function buildCodeAnswer(action, appContext = {}) {
 
     return {
       type,
+      kind: "user_data",
+      isEstimate: false,
       heading,
       sections,
-      copy: `${formatNumberUnit(formatNumber(eatenTotals.kcal), "kcal")} and ${formatNumberUnit(Math.round(eatenTotals.protein), "g")} protein logged so far.`,
+      copy: `${formatNumberUnit(formatNumber(calcTotals.kcal), "kcal")} and ${formatNumberUnit(Math.round(calcTotals.protein), "g")} protein logged so far.`,
       primaryButton: null,
       secondaryButton: { label: "Back" }
     };

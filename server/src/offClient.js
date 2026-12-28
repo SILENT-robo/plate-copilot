@@ -14,6 +14,7 @@ import {
   cleanDisplayName,
   inferUnitAndGrams,
   normalizeBarcode,
+  parseNetWeightOrVolume,
   validateBarcodeCheckDigit,
 } from './productsDb.js';
 import { CANONICAL_ALLERGENS } from './dishes.js';
@@ -49,20 +50,7 @@ function round1(value) {
  * @returns {number | null}
  */
 function parseGrams(raw) {
-  if (typeof raw !== 'string' || !raw.trim()) return null;
-  const re = /(\d+(?:[.,]\d+)?)\s*(kg|g|gm|gms|grams?|ml|l|litres?|liters?)\b/gi;
-  let lastMatch = null;
-  let match = re.exec(raw);
-  while (match) {
-    lastMatch = match;
-    match = re.exec(raw);
-  }
-  if (!lastMatch) return null;
-  const val = Number(lastMatch[1].replace(',', '.'));
-  const unit = lastMatch[2].toLowerCase();
-  const mult = unit === 'kg' || unit.startsWith('l') ? 1000 : 1;
-  const grams = round1(val * mult);
-  return Number.isFinite(grams) && grams >= 0.5 && grams <= 5000 ? grams : null;
+  return parseNetWeightOrVolume(raw)?.amount ?? null;
 }
 
 /**

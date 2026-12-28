@@ -354,6 +354,61 @@ export function deriveLabelPosFromBox2d(box2d) {
   };
 }
 
+export const PIECE_BOX_OVERLAP_THRESHOLD = 0.6;
+export const MAX_PIECE_BOXES = 20;
+
+/**
+ * Validates and deduplicates per-piece bounding boxes for counted foods.
+ * Drops invalid boxes, boxes lying inside another box, and boxes overlapping
+ * a kept box by more than 60% of the smaller box's area.
+ * @param {unknown} rawPieces
+ * @returns {Array<[number, number, number, number]>}
+ */
+export function dedupePieceBoxes(rawPieces) {
+  if (!Array.isArray(rawPieces) || rawPieces.length === 0) {
+    return [];
+  }
+  const validEntries = [];
+  for (let i = 0; i < rawPieces.length && i < MAX_PIECE_BOXES; i += 1) {
+    const box = validateBox2d(rawPieces[i]);
+    if (!box) continue;
+    const area = (box[2] - box[0]) * (box[3] - box[1]);
+    if (area > 0) {
+      validEntries.push({ box, area, index: i });
+    }
+  }
+  // Larger boxes first (tie-break original order)
+  validEntries.sort((a, b) => b.area - a.area || a.index - b.index);
+
+  const kept = [];
+  for (const cand of validEntries) {
+    const [ay1, ax1, ay2, ax2] = cand.box;
+    let duplicate = false;
+    for (const prev of kept) {
+      const [by1, bx1, by2, bx2] = prev.box;
+      const candInsidePrev = ay1 >= by1 && ax1 >= bx1 && ay2 <= by2 && ax2 <= bx2;
+      const prevInsideCand = by1 >= ay1 && bx1 >= ax1 && by2 <= ay2 && bx2 <= ax2;
+      if (candInsidePrev || prevInsideCand) {
+        duplicate = true;
+        break;
+      }
+      const interY = Math.max(0, Math.min(ay2, by2) - Math.max(ay1, by1));
+      const interX = Math.max(0, Math.min(ax2, bx2) - Math.max(ax1, bx1));
+      const interArea = interX * interY;
+      const minArea = Math.min(cand.area, prev.area);
+      if (minArea > 0 && interArea / minArea > PIECE_BOX_OVERLAP_THRESHOLD) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (!duplicate) {
+      kept.push(cand);
+    }
+  }
+
+  return kept.map((entry) => entry.box);
+}
+
 /**
  * Parses optional multipart `hints` field safely for POST /api/analyze.
  * Trims, truncates each to 80 chars, deduplicates, and caps at 40 entries.
@@ -595,17 +650,52 @@ export function validatePortionOutput(parsed) {
     const appearance = sanitizeName(raw.appearance);
     const alternatives = sanitizeAlternatives(raw.alternatives, item);
     const validBox = validateBox2d(raw.box_2d);
+    const isNonCounted =
+      isKatoriDishName(item) ||
+      isCondimentDishName(item) ||
+      /\bfryums?\b/i.test(cleanDishName(item));
+
+    let finalCount = isKatoriDishName(item) ? 1 : raw.count;
+    let finalGrams = raw.grams;
+    let finalLow = raw.low;
+    let finalHigh = raw.high;
+    let finalConfidence = confidence;
+    let pieceBoxes = null;
+    let pieceBoxCount = 0;
+    let stackHidesMore = false;
+
+    if (!isNonCounted && Array.isArray(raw.pieces)) {
+      const deduped = dedupePieceBoxes(raw.pieces);
+      if (deduped.length > 0) {
+        pieceBoxes = deduped;
+        pieceBoxCount = deduped.length;
+        stackHidesMore = raw.stackHidesMore === true;
+        if (stackHidesMore && raw.count > pieceBoxCount) {
+          finalCount = pieceBoxCount + 1;
+          finalConfidence = confidence === 'low' ? 'low' : 'medium';
+        } else {
+          finalCount = pieceBoxCount;
+        }
+        if (finalCount !== raw.count && raw.count > 0) {
+          const ratio = finalCount / raw.count;
+          finalGrams = Math.min(MAX_GRAMS, Math.max(MIN_GRAMS, Math.round(raw.grams * ratio)));
+          finalLow = Math.min(finalGrams, Math.max(0, Math.round(raw.low * ratio)));
+          finalHigh = Math.max(finalGrams, Math.round(raw.high * ratio));
+        }
+      }
+    }
+
     const portionEntry = {
       item,
-      count: isKatoriDishName(item) ? 1 : raw.count,
-      grams: raw.grams,
-      low: raw.low,
-      high: raw.high,
+      count: finalCount,
+      grams: finalGrams,
+      low: finalLow,
+      high: finalHigh,
       kcalPer100g: raw.kcalPer100g,
       proteinPer100g: raw.proteinPer100g,
       carbsPer100g: raw.carbsPer100g,
       fatPer100g: raw.fatPer100g,
-      confidence,
+      confidence: finalConfidence,
     };
     if (menuMatch) {
       portionEntry.menuMatch = menuMatch;
@@ -619,6 +709,11 @@ export function validatePortionOutput(parsed) {
     if (validBox) {
       portionEntry.box_2d = validBox;
       portionEntry.labelPos = deriveLabelPosFromBox2d(validBox);
+    }
+    if (pieceBoxes && pieceBoxCount > 0) {
+      portionEntry.pieceBoxes = pieceBoxes;
+      portionEntry.pieceBoxCount = pieceBoxCount;
+      portionEntry.stackHidesMore = stackHidesMore;
     }
     valid.push(portionEntry);
 

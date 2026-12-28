@@ -1,3 +1,5 @@
+import { getCurrentMealType } from "../lib/dayBoundary.js";
+
 /**
  * Time-of-day and menu-aware command suggestions for the Ask screen.
  * Always grounded in real dishes from the user's menu when available.
@@ -62,10 +64,23 @@ function formatLogExample(slotDishes, slot) {
  * @param {Date | number | string} [now]
  * @returns {string[]}
  */
-export function buildTimeAwareSuggestions(menuDay = null, now = new Date()) {
-  const dateObj = now instanceof Date ? now : new Date(now ?? Date.now());
-  const hour = Number.isNaN(dateObj.getTime()) ? 13 : dateObj.getHours();
-  const currentSlot = resolveMealSlotByHour(hour);
+export function buildTimeAwareSuggestions(menuDayOrOpts = null, now = new Date(), dayMeals = []) {
+  let menuDay = menuDayOrOpts;
+  let refNow = now;
+  let refDayMeals = dayMeals;
+  if (
+    menuDayOrOpts &&
+    typeof menuDayOrOpts === "object" &&
+    !menuDayOrOpts.meals &&
+    ("now" in menuDayOrOpts || "dayMeals" in menuDayOrOpts || "menuDay" in menuDayOrOpts)
+  ) {
+    menuDay = menuDayOrOpts.menuDay || null;
+    refNow = menuDayOrOpts.now ?? new Date();
+    refDayMeals = Array.isArray(menuDayOrOpts.dayMeals) ? menuDayOrOpts.dayMeals : [];
+  }
+  const dateObj = refNow instanceof Date ? refNow : new Date(refNow ?? Date.now());
+  const validDate = Number.isNaN(dateObj.getTime()) ? new Date() : dateObj;
+  const currentSlot = getCurrentMealType(refDayMeals, validDate);
   const currentDishes = pickDishesFromSlot(menuDay, currentSlot, 3);
 
   // Pick a sensible swap suggestion from the next upcoming meal on the menu
@@ -87,11 +102,11 @@ export function buildTimeAwareSuggestions(menuDay = null, now = new Date()) {
       : "plan a light dinner";
 
   const adviceLine =
-    hour < 11
+    currentSlot === "breakfast"
       ? "what should I eat for breakfast?"
-      : hour < 16
+      : currentSlot === "lunch"
         ? "how much protein is left today?"
-        : hour < 19
+        : currentSlot === "snacks"
           ? "gym at 6, what should I eat?"
           : "₹60 and I missed dinner";
 

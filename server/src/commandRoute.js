@@ -90,6 +90,18 @@ const ALLOWED_TOP_LEVEL_KEYS = new Set([
 const MEDICAL_TEXT_RE =
   /\b(diagnos|doctor|medicine|tablet|pill|prescription|disease|diabetes|thyroid|symptom|cure|treat)\b/i;
 
+const TODAY_AMOUNTS_QUESTION_RE =
+  /\b(how\s+much\s+(?:protein|calories?|kcal|carbs?|fat)\s+(?:is|are)?\s*(?:left|remaining)|what(?:'s|\s+is)\s+left|kitn[ae]\s+(?:protein|calories?|kcal|carbs?|fat)\s+(?:bach[ae]|baki)|how\s+much\s+(?:have\s+i|did\s+i)\s+(?:eaten|logged|had)(?:\s+(?:today|tonight|so\s+far))?)\b/i;
+
+function isTodayAmountsQuestion(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  if (/\b(yesterday|tomorrow|last\s+week|this\s+week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|kal)\b/i.test(s)) {
+    return false;
+  }
+  return TODAY_AMOUNTS_QUESTION_RE.test(s);
+}
+
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -847,7 +859,25 @@ async function resolveSingleFoodItemWithProduct({
     resolved = null;
   }
 
-  if (!resolved || !resolved.product) {
+  if (!resolved) {
+    const genericNoBrand = isGenericPackagedFood(rawName, explicitBrand);
+    return {
+      ...withHandmade,
+      needsBrandChoice: genericNoBrand,
+      brandCandidates: [],
+    };
+  }
+
+  if (resolved.edible === 'no' || resolved.edible === 'cant_tell') {
+    return {
+      _rejected: true,
+      edible: resolved.edible,
+      message: resolved.message,
+      unknownTerm: resolved.unknownTerm || rawName,
+    };
+  }
+
+  if (!resolved.product) {
     const genericNoBrand = isGenericPackagedFood(rawName, explicitBrand);
     return {
       ...withHandmade,
@@ -865,11 +895,14 @@ async function resolveSingleFoodItemWithProduct({
   const brandCandidates = preferSavedCandidates(rawCandidates, savedProducts, rawName);
   const explicitBrandPresent = hasExplicitBrand(rawName, explicitBrand);
   const genericNoBrand = isGenericPackagedFood(rawName, explicitBrand);
-  const needsBrandChoice = explicitBrandPresent
-    ? false
-    : typeof resolved.needsBrandChoice === 'boolean'
-      ? resolved.needsBrandChoice || (genericNoBrand && brandCandidates.length > 0)
-      : genericNoBrand && brandCandidates.length > 0;
+  const brandMismatch = resolved.brandMismatch === true;
+  const needsBrandChoice = brandMismatch
+    ? true
+    : explicitBrandPresent
+      ? false
+      : typeof resolved.needsBrandChoice === 'boolean'
+        ? resolved.needsBrandChoice || (genericNoBrand && brandCandidates.length > 0)
+        : genericNoBrand && brandCandidates.length > 0;
 
   const effectiveUnit = resolved.item?.unit || requestedUnit || product.unit || 'pieces';
   const effectiveQty = Number.isFinite(resolved.item?.quantity) && resolved.item.quantity > 0
@@ -888,7 +921,11 @@ async function resolveSingleFoodItemWithProduct({
 
   const baseEnriched = {
     ...withHandmade,
-    item: needsBrandChoice ? rawName : (product.displayName || product.name || rawName),
+    item: brandMismatch
+      ? (resolved.readName || product.displayName || rawName)
+      : needsBrandChoice
+        ? rawName
+        : (product.displayName || product.name || rawName),
     unit: effectiveUnit,
     quantity: effectiveQty,
     count: effectiveUnit === 'pieces' || effectiveUnit === 'slice' ? Math.max(1, Math.round(effectiveQty)) : (effectiveQty || 1),
@@ -908,13 +945,18 @@ async function resolveSingleFoodItemWithProduct({
     ...(per100g ? { per100g: { ...per100g } } : {}),
     nutritionSource: resolved.nutritionSource || product.nutritionSource || withHandmade.nutritionSource || 'gemini-estimate',
     productId: needsBrandChoice ? null : product.id || null,
-    brand: needsBrandChoice ? '' : product.brand || explicitBrand || null,
+    brand: brandMismatch ? (resolved.readBrand || product.brand || explicitBrand || '') : needsBrandChoice ? '' : product.brand || explicitBrand || null,
     brandResolved: !needsBrandChoice,
     packGrams: Number.isFinite(resolved.item?.packGrams) ? resolved.item.packGrams : (Number.isFinite(product.packGrams) ? product.packGrams : null),
     packSizesG: Array.isArray(product.packSizesG) ? [...product.packSizesG] : [],
     allergens: Array.isArray(product.allergens) ? [...product.allergens] : [],
     allergensKnown: typeof product.allergensKnown === 'boolean' ? product.allergensKnown : false,
     needsBrandChoice,
+    ...(brandMismatch ? {
+      brandMismatch: true,
+      questionPrompt: resolved.questionPrompt || 'Which one?',
+      photoActionLabel: resolved.photoActionLabel || 'Photograph the nutrition table',
+    } : {}),
     brandCandidates: needsBrandChoice ? brandCandidates.slice(0, 6) : [],
     shapeRecipe,
   };
@@ -932,6 +974,7 @@ async function enrichPayloadWithProducts(payload, { productResolver, dishCatalog
   }
 
   const nextActions = [];
+  const rejectedItems = [];
   for (const act of payload.actions) {
     if (!act || typeof act !== 'object') {
       nextActions.push(act);
@@ -941,16 +984,22 @@ async function enrichPayloadWithProducts(payload, { productResolver, dishCatalog
     if (act.type === 'log_meal' && Array.isArray(act.nutrition?.items)) {
       const enrichedItems = [];
       for (const item of act.nutrition.items) {
-        enrichedItems.push(
-          await resolveSingleFoodItemWithProduct({
-            item,
-            productResolver,
-            dishCatalog,
-            savedProducts,
-            transcript: transcript || payload.transcript || '',
-            signal,
-          })
-        );
+        const res = await resolveSingleFoodItemWithProduct({
+          item,
+          productResolver,
+          dishCatalog,
+          savedProducts,
+          transcript: transcript || payload.transcript || '',
+          signal,
+        });
+        if (res?._rejected) {
+          rejectedItems.push(res);
+          continue;
+        }
+        enrichedItems.push(res);
+      }
+      if (enrichedItems.length === 0) {
+        continue;
       }
       const totals = {
         kcal: Math.round(enrichedItems.reduce((s, it) => s + (Number(it.kcal) || 0), 0)),
@@ -987,6 +1036,10 @@ async function enrichPayloadWithProducts(payload, { productResolver, dishCatalog
         transcript: transcript || payload.transcript || '',
         signal,
       });
+      if (enriched?._rejected) {
+        rejectedItems.push(enriched);
+        continue;
+      }
       nextActions.push({
         ...act,
         args: {
@@ -995,6 +1048,11 @@ async function enrichPayloadWithProducts(payload, { productResolver, dishCatalog
           productId: enriched.productId,
           brand: enriched.brand,
           brandResolved: enriched.brandResolved,
+          ...(enriched.brandMismatch ? {
+            brandMismatch: true,
+            questionPrompt: enriched.questionPrompt,
+            photoActionLabel: enriched.photoActionLabel,
+          } : {}),
           ...(enriched.form ? { form: enriched.form } : {}),
           ...(enriched.category ? { category: enriched.category } : {}),
           ...(enriched.unit ? { unit: enriched.unit } : {}),
@@ -1030,6 +1088,10 @@ async function enrichPayloadWithProducts(payload, { productResolver, dishCatalog
         transcript: transcript || payload.transcript || '',
         signal,
       });
+      if (enriched?._rejected) {
+        rejectedItems.push(enriched);
+        continue;
+      }
       if (enriched.per100g && Number.isFinite(enriched.kcal)) {
         nextActions.push({
           ...act,
@@ -1043,7 +1105,31 @@ async function enrichPayloadWithProducts(payload, { productResolver, dishCatalog
   }
 
   const nextPayload = { ...payload, actions: nextActions };
-  if (nextActions.length > 0 && nextActions[0].type === 'log_meal' && nextActions[0].nutrition) {
+  if (rejectedItems.length > 0 && nextActions.every((a) => a.type !== 'log_meal' && a.type !== 'draft_add_item')) {
+    const cantTell = rejectedItems.find((r) => r.edible === 'cant_tell');
+    if (cantTell) {
+      nextPayload.clarify = {
+        question: cantTell.message,
+        options: [],
+        allowFreeText: true,
+        unknownTerm: cantTell.unknownTerm || null,
+      };
+      nextPayload.answer = null;
+      nextPayload.items = [];
+      nextPayload.totals = { kcal: 0, protein: 0, carbs: 0, fat: 0 };
+    } else {
+      const nonFood = rejectedItems[0];
+      nextPayload.answer = {
+        kind: 'not_food',
+        heading: nonFood.message,
+        text: '',
+        isEstimate: false,
+      };
+      nextPayload.clarify = null;
+      nextPayload.items = [];
+      nextPayload.totals = { kcal: 0, protein: 0, carbs: 0, fat: 0 };
+    }
+  } else if (nextActions.length > 0 && nextActions[0].type === 'log_meal' && nextActions[0].nutrition) {
     nextPayload.items = nextActions[0].nutrition.items;
     nextPayload.totals = { ...nextActions[0].nutrition.totals };
   }
@@ -1503,6 +1589,23 @@ export function createCommandHandler({
               (a) => a.type !== 'general_food_answer' && a.type !== 'data_answer'
             );
           }
+        }
+      }
+
+      // Guarantee we NEVER compute today's remaining/logged amounts via the model:
+      // route through code-computed `what_is_left` on the phone using the 5 AM day key.
+      if (isTodayAmountsQuestion(result.transcript)) {
+        const hasWhatIsLeft = payload.actions.some((a) => a.type === 'what_is_left');
+        if (!hasWhatIsLeft) {
+          payload.actions = [
+            {
+              id: 'code-what-is-left',
+              type: 'what_is_left',
+              tier: 'answer',
+              args: { day: 'today' },
+            },
+          ];
+          payload.answer = null;
         }
       }
 

@@ -4,7 +4,7 @@ import {
   matchesUserAllergyOrDislike,
   matchesUserDislike
 } from "./allergens.js";
-import { getLogicalDayKey, MEAL_TYPES, shiftDayKey } from "./dayBoundary.js";
+import { getCurrentMealType, getLogicalDayKey, MEAL_TYPES, shiftDayKey } from "./dayBoundary.js";
 import { isDishAllowedForDiet } from "./dietFilter.js";
 import { formatAllergenDishesLabel, formatDishName, formatNumberUnit } from "./dishFormat.js";
 import { lookupTypicalDish } from "./nextBestBite.js";
@@ -625,7 +625,7 @@ const SNACK_FOOD_CUE_RE = /\b(samosa|kachori|pakor[ae]|pakoda|chai|tea|coffee|bi
  * @param {Date | number | string} [now]
  * @returns {"breakfast" | "lunch" | "snacks" | "dinner"}
  */
-export function inferContextualMealType(text, now = new Date()) {
+export function inferContextualMealType(text, now = new Date(), dayMeals = []) {
   const explicit = detectMealType(text);
   if (explicit) return explicit;
 
@@ -636,10 +636,7 @@ export function inferContextualMealType(text, now = new Date()) {
     return "snacks";
   }
 
-  if (hour >= 5 && hour < 11) return "breakfast";
-  if (hour >= 11 && hour < 16) return "lunch";
-  if (hour >= 16 && hour < 20) return "snacks";
-  return "dinner";
+  return getCurrentMealType(dayMeals, now);
 }
 
 /**
@@ -710,12 +707,12 @@ export function detectDayToken(text) {
   return detectDay(String(text || ""));
 }
 
-function detectDay(text) {
-  const lower = text.toLowerCase();
+export function detectDay(text) {
+  const lower = String(text || "").toLowerCase();
   if (/(?:\b(?:yesterday|yesterday's|yesterdays|beeta\s+kal)\b|बीता\s+कल)/.test(lower)) return "yesterday";
   if (/(?:\b(?:day\s+after\s+tomorrow|parso|parson)\b|परसों)/.test(lower)) return "parso";
   if (/(?:\b(?:tomorrow|tomorrow's|tomorrows|kal|agle\s+din)\b|कल)/.test(lower)) return "tomorrow";
-  if (/(?:\b(?:today|today's|todays|aaj|aj)\b|आज)/.test(lower)) return "today";
+  if (/(?:\b(?:today|today's|todays|tonight|aaj\s+raat|aaj|aj)\b|आज(?:\s*रात)?)/.test(lower)) return "today";
   const wd = /\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/.exec(lower);
   if (wd) return wd[1];
   return null;

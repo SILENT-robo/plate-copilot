@@ -878,10 +878,10 @@ function cleanEnum(value, allowedSet) {
   return allowedSet.has(normalized) ? normalized : null;
 }
 
-function cleanDay(value) {
+export function cleanDay(value) {
   if (typeof value !== 'string') return null;
   const normalized = value.trim().toLowerCase();
-  if (normalized === 'aaj') return 'today';
+  if (normalized === 'aaj' || normalized === 'tonight' || normalized === 'aaj raat' || normalized === 'आज' || normalized === 'आज रात') return 'today';
   if (normalized === 'kal') return 'tomorrow';
   if (RELATIVE_DAY_SET.has(normalized)) return normalized;
   if (WEEKDAY_SET.has(normalized)) {

@@ -450,6 +450,8 @@ export function createApp(options = {}) {
       hints,
       analyzer,
       dishCatalog,
+      readPacketPhoto: productResolver?.readPacketPhotoCombined || null,
+      hintBarcode: typeof req.body?.barcode === 'string' && req.body.barcode.trim() ? req.body.barcode.trim() : null,
       signal: abortController.signal,
       onStage: streamMode
         ? (stageEvent) => {
@@ -740,7 +742,69 @@ export function createApp(options = {}) {
         }
 
         const parsed = parseModelJson(rawText);
+        if (parsed?.edible === 'no') {
+          const cleanText = String(input.text || '').trim();
+          const cap = cleanText ? cleanText.charAt(0).toUpperCase() + cleanText.slice(1) : 'That';
+          res.status(200).json({
+            items: [],
+            totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+            edible: 'no',
+            message: `${cap} isn't a food I can log.`,
+            unknownTerm: null,
+          });
+          return;
+        }
+        if (parsed?.edible === 'cant_tell') {
+          const cleanText = String(input.text || '').trim();
+          res.status(200).json({
+            items: [],
+            totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+            edible: 'cant_tell',
+            message: `I don't know ${cleanText}. What is it?`,
+            unknownTerm: cleanText,
+          });
+          return;
+        }
         const validatedItems = validatePortionOutput(parsed);
+        if (options.productResolver?.resolveProduct && input.text) {
+          const queries = validatedItems.length > 0
+            ? validatedItems.map((it) => it.item)
+            : [input.text];
+          const kept = [];
+          let firstRejection = null;
+          for (let i = 0; i < queries.length; i += 1) {
+            const q = queries[i];
+            const inCatalog = Boolean(dishCatalog?.findExact?.(q));
+            if (inCatalog) {
+              if (validatedItems[i]) kept.push(validatedItems[i]);
+              continue;
+            }
+            const check = await options.productResolver.resolveProduct({
+              query: q,
+              allowGemini: true,
+              includeShape: false,
+              signal: abortController.signal,
+            });
+            if (check && (check.edible === 'no' || check.edible === 'cant_tell')) {
+              if (!firstRejection) firstRejection = check;
+              continue;
+            }
+            if (validatedItems[i]) kept.push(validatedItems[i]);
+          }
+          if (kept.length === 0 && firstRejection) {
+            res.status(200).json({
+              items: [],
+              totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+              edible: firstRejection.edible,
+              message: firstRejection.message,
+              unknownTerm: firstRejection.unknownTerm || null,
+            });
+            return;
+          }
+          const result = calculateMealNutrition(kept, [], { dishCatalog });
+          res.status(200).json(result);
+          return;
+        }
         const result = calculateMealNutrition(validatedItems, [], { dishCatalog });
         res.status(200).json(result);
       } catch (err) {
@@ -853,7 +917,69 @@ export function createApp(options = {}) {
         }
 
         const parsed = parseModelJson(rawText);
+        if (parsed?.edible === 'no' && describeParams.text) {
+          const cleanText = String(describeParams.text).trim();
+          const cap = cleanText ? cleanText.charAt(0).toUpperCase() + cleanText.slice(1) : 'That';
+          res.status(200).json({
+            items: [],
+            totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+            edible: 'no',
+            message: `${cap} isn't a food I can log.`,
+            unknownTerm: null,
+          });
+          return;
+        }
+        if (parsed?.edible === 'cant_tell' && describeParams.text) {
+          const cleanText = String(describeParams.text).trim();
+          res.status(200).json({
+            items: [],
+            totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+            edible: 'cant_tell',
+            message: `I don't know ${cleanText}. What is it?`,
+            unknownTerm: cleanText,
+          });
+          return;
+        }
         const validatedItems = validatePortionOutput(parsed);
+        if (options.productResolver?.resolveProduct && describeParams.text) {
+          const queries = validatedItems.length > 0
+            ? validatedItems.map((it) => it.item)
+            : [describeParams.text];
+          const kept = [];
+          let firstRejection = null;
+          for (let i = 0; i < queries.length; i += 1) {
+            const q = queries[i];
+            const inCatalog = Boolean(dishCatalog?.findExact?.(q));
+            if (inCatalog) {
+              if (validatedItems[i]) kept.push(validatedItems[i]);
+              continue;
+            }
+            const check = await options.productResolver.resolveProduct({
+              query: q,
+              allowGemini: true,
+              includeShape: false,
+              signal: abortController.signal,
+            });
+            if (check && (check.edible === 'no' || check.edible === 'cant_tell')) {
+              if (!firstRejection) firstRejection = check;
+              continue;
+            }
+            if (validatedItems[i]) kept.push(validatedItems[i]);
+          }
+          if (kept.length === 0 && firstRejection) {
+            res.status(200).json({
+              items: [],
+              totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+              edible: firstRejection.edible,
+              message: firstRejection.message,
+              unknownTerm: firstRejection.unknownTerm || null,
+            });
+            return;
+          }
+          const result = calculateMealNutrition(kept, [], { dishCatalog });
+          res.status(200).json(result);
+          return;
+        }
         const result = calculateMealNutrition(validatedItems, [], { dishCatalog });
         res.status(200).json(result);
       } catch (err) {

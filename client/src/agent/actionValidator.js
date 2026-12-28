@@ -161,7 +161,7 @@ function isFiniteInRange(val, min, max) {
 export function resolveDayToken(rawDay, todayKey = getLogicalDayKey(new Date())) {
   if (!rawDay) return todayKey;
   const s = String(rawDay).trim().toLowerCase();
-  if (!s || s === "today" || s === "aaj" || s === "आज") return todayKey;
+  if (!s || s === "today" || s === "tonight" || s === "aaj" || s === "aaj raat" || s === "आज" || s === "आज रात") return todayKey;
   if (s === "tomorrow" || s === "kal" || s === "कल") return shiftDayKey(todayKey, 1);
   if (s === "day after tomorrow" || s === "day_after_tomorrow" || s === "parso" || s === "parson" || s === "परसों") {
     return shiftDayKey(todayKey, 2);

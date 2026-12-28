@@ -5,7 +5,7 @@
 
 import { cleanDishName, findDishSpec } from '../../data/dishesTable.js';
 import { isCondimentDishName, matchDish, normalizeDishPhoneticKey } from '../../data/dishMatch.js';
-import { calculateMealNutrition, dedupeFindItems } from './calculate.js';
+import { calculateMealNutrition, dedupeFindItems, round1 } from './calculate.js';
 import { resolvePhotoItemNames } from './photoNameMatch.js';
 import {
   isKatoriDishName,
@@ -203,7 +203,119 @@ function areNamesSameDish(a, b) {
   return Boolean(pa && pb && pa === pb);
 }
 
-function mergeDisagreementsFromFast(carefulItems, fastItems) {
+function isCountablePhotoEntry(item, dishCatalog) {
+  if (!item || typeof item !== 'object') return false;
+  if (isKatoriDishName(item.item) || isCondimentDishName(item.item)) return false;
+  if (/\bfryums?\b/i.test(String(item.item || ''))) return false;
+  const spec = lookupSpec(item.item, dishCatalog);
+  if (spec?.unit === 'handful' || spec?.unit === 'katori' || spec?.unit === 'tablespoon') return false;
+  return Number.isInteger(item.count) && item.count >= 1;
+}
+
+function rescaleItemToCount(item, nextCount, dishCatalog) {
+  const safeCount = Math.max(1, Math.round(nextCount));
+  const oldCount = Number.isFinite(item.count) && item.count > 0 ? item.count : 1;
+  const spec = lookupSpec(item.item, dishCatalog);
+  let nextGrams;
+  if (
+    spec &&
+    (spec.unit === 'pieces' || spec.unit === 'slice') &&
+    Number.isFinite(spec.gramsPerUnit) &&
+    spec.gramsPerUnit > 0
+  ) {
+    nextGrams = Math.round(safeCount * spec.gramsPerUnit);
+  } else {
+    nextGrams = Math.max(1, Math.round((Number(item.grams) || 1) * (safeCount / oldCount)));
+  }
+  const scale = item.grams > 0 ? nextGrams / item.grams : 1;
+  const nextLow = Math.min(nextGrams, Math.max(0, Math.round((Number(item.low) || nextGrams) * scale)));
+  const nextHigh = Math.max(nextGrams, Math.round((Number(item.high) || nextGrams) * scale));
+  const per100g = item.per100g || {};
+  const factor = nextGrams / 100;
+  return {
+    ...item,
+    count: safeCount,
+    grams: nextGrams,
+    low: nextLow,
+    high: nextHigh,
+    kcal: Math.round(factor * (Number(per100g.kcal) || 0)),
+    protein: round1(factor * (Number(per100g.protein) || 0)),
+    carbs: round1(factor * (Number(per100g.carbs) || 0)),
+    fat: round1(factor * (Number(per100g.fat) || 0)),
+  };
+}
+
+function sumMealTotals(items = []) {
+  return {
+    kcal: Math.round(items.reduce((s, it) => s + (Number(it?.kcal) || 0), 0)),
+    protein: round1(items.reduce((s, it) => s + (Number(it?.protein) || 0), 0)),
+    carbs: round1(items.reduce((s, it) => s + (Number(it?.carbs) || 0), 0)),
+    fat: round1(items.reduce((s, it) => s + (Number(it?.fat) || 0), 0)),
+  };
+}
+
+function packetResultToAnalyzeResponse(packetRes) {
+  const product = packetRes?.product;
+  if (!product) return null;
+  const per100g = product.per100g || { kcal: 0, protein: 0, carbs: 0, fat: 0 };
+  const grams = Math.max(
+    1,
+    Math.round(
+      Number(product.gramsPerUnit) > 0
+        ? Number(product.gramsPerUnit)
+        : Number(product.packGrams) > 0
+          ? Number(product.packGrams)
+          : 100
+    )
+  );
+  const factor = grams / 100;
+  const kcal = Math.round(factor * (Number(per100g.kcal) || 0));
+  const protein = round1(factor * (Number(per100g.protein) || 0));
+  const carbs = round1(factor * (Number(per100g.carbs) || 0));
+  const fat = round1(factor * (Number(per100g.fat) || 0));
+  const brandMismatch = Boolean(packetRes.brandMismatch);
+  const needsBrandChoice = Boolean(packetRes.needsBrandChoice);
+  const item = {
+    item: product.displayName || product.name || 'Packaged food',
+    count: 1,
+    quantity: 1,
+    unit: product.unit || 'packet',
+    grams,
+    low: grams,
+    high: grams,
+    kcal,
+    protein,
+    carbs,
+    fat,
+    per100g: { ...per100g },
+    confidence: packetRes.needsConfirm || brandMismatch ? 'medium' : 'high',
+    nutritionSource: packetRes.nutritionSource || product.nutritionSource || 'from-packet',
+    brand: product.brand || '',
+    productId: brandMismatch ? null : (product.id || null),
+    barcode: packetRes.barcode || product.barcode || null,
+    packGrams: Number.isFinite(product.packGrams) ? product.packGrams : null,
+    packSizesG: Array.isArray(product.packSizesG) ? [...product.packSizesG] : [],
+    allergens: Array.isArray(product.allergens) ? [...product.allergens] : [],
+    allergensKnown: Boolean(product.allergensKnown),
+    shapeRecipe: product.shapeRecipe || null,
+    needsConfirm: Boolean(packetRes.needsConfirm),
+    plausibilityWarning: packetRes.plausibilityWarning || null,
+    needsBrandChoice,
+    brandMismatch,
+    brandCandidates: needsBrandChoice ? (Array.isArray(packetRes.candidates) ? packetRes.candidates.slice(0, 6) : []) : [],
+    questionPrompt: packetRes.questionPrompt || null,
+    photoActionLabel: packetRes.photoActionLabel || null,
+  };
+  return {
+    items: [item],
+    totals: { kcal, protein, carbs, fat },
+    checked: true,
+    showsPacketOrLabel: true,
+    fromPacketHandoff: true,
+  };
+}
+
+function mergeDisagreementsFromFast(carefulItems, fastItems, dishCatalog) {
   if (!Array.isArray(carefulItems) || !Array.isArray(fastItems) || fastItems.length === 0) {
     return carefulItems;
   }
@@ -217,12 +329,35 @@ function mergeDisagreementsFromFast(carefulItems, fastItems) {
         bestMatch = fItem;
       }
     }
-    if (!bestMatch || areNamesSameDish(cItem.item, bestMatch.item)) {
+    if (!bestMatch) {
+      bestMatch = fastItems.find((fItem) => areNamesSameDish(cItem.item, fItem.item)) || null;
+    }
+    if (!bestMatch) {
       return cItem;
     }
-    const seen = new Set([cleanDishName(cItem.item)]);
+
+    let nextItem = cItem;
+
+    // When quick and careful disagree on a countable food's count, use the lower one
+    // unless careful has separate piece boxes for each piece it claims.
+    if (
+      isCountablePhotoEntry(nextItem, dishCatalog) &&
+      isCountablePhotoEntry(bestMatch, dishCatalog) &&
+      nextItem.count > bestMatch.count
+    ) {
+      const hasSeparateBoxes =
+        Number.isInteger(nextItem.pieceBoxCount) && nextItem.pieceBoxCount >= nextItem.count;
+      if (!hasSeparateBoxes) {
+        nextItem = rescaleItemToCount(nextItem, bestMatch.count, dishCatalog);
+      }
+    }
+
+    if (areNamesSameDish(nextItem.item, bestMatch.item)) {
+      return nextItem;
+    }
+    const seen = new Set([cleanDishName(nextItem.item)]);
     const nextAlts = [];
-    for (const raw of [...(cItem.alternatives || []), bestMatch.item, ...(bestMatch.alternatives || [])]) {
+    for (const raw of [...(nextItem.alternatives || []), bestMatch.item, ...(bestMatch.alternatives || [])]) {
       if (typeof raw !== 'string' || !raw.trim()) continue;
       const key = cleanDishName(raw);
       if (!key || seen.has(key)) continue;
@@ -231,7 +366,7 @@ function mergeDisagreementsFromFast(carefulItems, fastItems) {
       if (nextAlts.length >= 3) break;
     }
     return {
-      ...cItem,
+      ...nextItem,
       twoCallsDisagree: true,
       otherCallName: bestMatch.item,
       ...(nextAlts.length > 0 ? { alternatives: nextAlts } : {}),
@@ -331,11 +466,57 @@ export async function analyzeTrayPhoto({
   hints = [],
   analyzer,
   dishCatalog,
+  readPacketPhoto = null,
+  hintBarcode = null,
   signal,
   onStage,
   onDraft,
 }) {
   const imageBase64 = imageBuffer.toString('base64');
+  let showsPacketOrLabel = false;
+  let packetHandoffAttempted = false;
+
+  async function maybeHandoffToPacketReader(baseResult) {
+    if (
+      !baseResult ||
+      !Array.isArray(baseResult.items) ||
+      baseResult.items.length > 0 ||
+      !showsPacketOrLabel
+    ) {
+      return baseResult;
+    }
+    if (typeof readPacketPhoto !== 'function' || packetHandoffAttempted) {
+      return {
+        ...baseResult,
+        showsPacketOrLabel: true,
+      };
+    }
+    packetHandoffAttempted = true;
+    onStage?.({
+      type: 'stage',
+      stage: 'reading_packet',
+      message: 'Reading the packet',
+    });
+    try {
+      const packetRes = await readPacketPhoto({
+        imageBuffer,
+        mimeType,
+        hintBarcode,
+        signal,
+      });
+      const converted = packetResultToAnalyzeResponse(packetRes);
+      if (converted) {
+        return converted;
+      }
+    } catch {
+      // Single automatic handoff only; return empty result without retrying.
+    }
+    return {
+      ...baseResult,
+      showsPacketOrLabel: true,
+      fromPacketHandoff: true,
+    };
+  }
 
   async function runFastPipeline(fastSignal, shouldEmitStage = () => true) {
     if (shouldEmitStage()) {
@@ -352,6 +533,9 @@ export async function analyzeTrayPhoto({
       signal: fastSignal,
     });
     const findParsed = parseModelJson(findRawText);
+    if (findParsed?.showsPacketOrLabel === true) {
+      showsPacketOrLabel = true;
+    }
     const rawFindItems = validateFindOutput(findParsed);
     const findItems = dedupeFindItems(rawFindItems, dishCatalog);
 
@@ -420,7 +604,8 @@ export async function analyzeTrayPhoto({
 
   // Backward-compatible path for unit tests providing only { findFood, estimatePortions }
   if (typeof analyzer.readPhotoCareful !== 'function') {
-    return runFastPipeline(signal, () => true);
+    const fastOnly = await runFastPipeline(signal, () => true);
+    return maybeHandoffToPacketReader(fastOnly);
   }
 
   const fastController = new AbortController();
@@ -459,6 +644,9 @@ export async function analyzeTrayPhoto({
         signal: fastController.signal,
       });
       const findParsed = parseModelJson(findRawText);
+      if (findParsed?.showsPacketOrLabel === true) {
+        showsPacketOrLabel = true;
+      }
       const rawFindItems = validateFindOutput(findParsed);
       const findItems = dedupeFindItems(rawFindItems, dishCatalog);
 
@@ -540,6 +728,9 @@ export async function analyzeTrayPhoto({
         signal: carefulController.signal,
       });
       const carefulParsed = parseModelJson(carefulRawText);
+      if (carefulParsed?.showsPacketOrLabel === true) {
+        showsPacketOrLabel = true;
+      }
       const rawCarefulItems = validatePortionOutput(carefulParsed);
 
       if (rawCarefulItems.length === 0) {
@@ -578,23 +769,26 @@ export async function analyzeTrayPhoto({
   try {
     const resCareful = await carefulPromise;
     if (resCareful) {
-      if (fastResult && Array.isArray(fastResult.items) && fastResult.items.length > 0) {
-        return {
+      let mergedResult = resCareful;
+      if (fastResult && Array.isArray(fastResult.items) && fastResult.items.length > 0 && resCareful.items.length > 0) {
+        const mergedItems = mergeDisagreementsFromFast(resCareful.items, fastResult.items, dishCatalog);
+        mergedResult = {
           ...resCareful,
-          items: mergeDisagreementsFromFast(resCareful.items, fastResult.items),
+          items: mergedItems,
+          totals: sumMealTotals(mergedItems),
         };
       }
-      return resCareful;
+      return maybeHandoffToPacketReader(mergedResult);
     }
     if (signal?.aborted) {
       throw signal.reason || new DOMException('Request cancelled', 'AbortError');
     }
     const resFast = await fastPromise;
     if (resFast) {
-      return {
+      return maybeHandoffToPacketReader({
         ...resFast,
         checked: false,
-      };
+      });
     }
     if (carefulError?.code === 'CAREFUL_COOLDOWN' && fastError) {
       throw fastError;

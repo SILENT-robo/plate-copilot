@@ -158,6 +158,7 @@ export function CheckLogScreen({
   const [isResolvingBrand, setIsResolvingBrand] = useState(false);
   const [packetStatus, setPacketStatus] = useState("");
   const [brandNotice, setBrandNotice] = useState("");
+  const [addRejection, setAddRejection] = useState(null);
   const [localProductResults, setLocalProductResults] = useState([]);
   const [isSearchingProducts, setIsSearchingProducts] = useState(false);
   const [justSavedFav, setJustSavedFav] = useState(false);
@@ -563,6 +564,27 @@ export function CheckLogScreen({
     setTypingBrandIndex(null);
     setTypedBrandText("");
     setPendingBrandAllergen(null);
+    if (current.brandMismatch) {
+      const typical = buildTypicalProductForFood(current);
+      pushEditHistory();
+      const updated = normalizePhotoItemForDisplay({
+        ...current,
+        item: current.item || typical?.displayName || "Food item",
+        per100g: current.per100g || typical?.per100g || null,
+        nutritionSource: "typical-value",
+        brandMismatch: false,
+        needsBrandChoice: false,
+        brandDismissed: true,
+        brandResolved: false,
+      });
+      const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
+      setDraftItems(nextItems);
+      emitDraftChange(draftMealType, nextItems, {
+        type: "change",
+        itemId: current.id || null,
+      });
+      return;
+    }
     const typical = buildTypicalProductForFood(current.item || current.dish || current.name || "");
     if (typical && (current.kcal === null || current.kcal === undefined)) {
       applyBrandProductToIndex(index, typical);
@@ -858,6 +880,17 @@ export function CheckLogScreen({
         signal: controller.signal
       });
       if (controller.signal.aborted) return;
+      if (result.rejected) {
+        setAddRejection(result.rejected);
+        if (result.rejected.edible === "cant_tell") {
+          setAddOpen(true);
+          setAddQuery("");
+        } else {
+          setAddQuery("");
+        }
+        return;
+      }
+      setAddRejection(null);
       if (result.items.length > 0) {
         pushEditHistory();
         const nextItems = [...draftItems, ...result.items];
@@ -1473,8 +1506,11 @@ export function CheckLogScreen({
                   enterKeyHint="send"
                   className="pc-check-search-input"
                   value={addQuery}
-                  onChange={(e) => setAddQuery(e.target.value)}
-                  placeholder="Search dishes or menu"
+                  onChange={(e) => {
+                    setAddQuery(e.target.value);
+                    if (addRejection) setAddRejection(null);
+                  }}
+                  placeholder={addRejection?.edible === "cant_tell" ? "What is it?" : "Search dishes or menu"}
                   aria-label="Search dishes to add"
                   autoFocus
                 />
@@ -1485,11 +1521,17 @@ export function CheckLogScreen({
                   onClick={() => {
                     setAddOpen(false);
                     setAddQuery("");
+                    setAddRejection(null);
                   }}
                 >
                   <CloseIcon size={18} />
                 </FirstTapButton>
               </form>
+              {addRejection ? (
+                <div className="pc-check-add-section-head" role="alert">
+                  {addRejection.message}
+                </div>
+              ) : null}
               <div className="pc-check-match-list">
                 {addMatches.map((entry) => (
                   <FirstTapButton

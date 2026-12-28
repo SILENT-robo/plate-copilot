@@ -122,7 +122,7 @@ export function ItemQuestionLine({
               disabled={disabled}
               onClick={() => onPhotoPacket?.()}
             >
-              {BRAND_ACTION_LABELS.photoPacket}
+              {question.photoActionLabel || BRAND_ACTION_LABELS.photoPacket}
             </button>
             <button
               type="button"

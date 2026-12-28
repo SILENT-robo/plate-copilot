@@ -122,6 +122,7 @@ async function main() {
     aiClient,
     findModel: config.findModel,
     portionModel: config.portionModel,
+    carefulModel: config.carefulModel,
     menuModel: config.menuModel,
     planModel: config.planModel,
     textLogModel: config.textLogModel,
@@ -158,6 +159,13 @@ async function main() {
         estimatePortions(params) {
           return baseAnalyzer.estimatePortions(params);
         },
+        ...(typeof baseAnalyzer.readPhotoCareful === 'function'
+          ? {
+              readPhotoCareful(params) {
+                return baseAnalyzer.readPhotoCareful(params);
+              },
+            }
+          : {}),
       };
 
       try {
@@ -196,7 +204,19 @@ async function main() {
       findCounts.set(name, (findCounts.get(name) ?? 0) + 1);
     }
 
-    console.log(`Run ${i + 1}: ${finalNames.length > 0 ? finalNames.join(', ') : '(none)'}`);
+    console.log(
+      `Run ${i + 1}: ${
+        result.items.length > 0
+          ? result.items
+              .map((item) =>
+                item.pieceBoxCount
+                  ? `${item.item} x${item.count} (boxes:${item.pieceBoxCount})`
+                  : `${item.item} x${item.count}`
+              )
+              .join(', ')
+          : '(none)'
+      }`
+    );
     for (const item of lastFindItems) {
       if (item.seenAs) {
         console.log(

@@ -1019,6 +1019,7 @@ export function AgentFlow({
   if (mode === "which") {
     const clarify = resultData?.clarify || {};
     const options = Array.isArray(clarify.options) ? clarify.options : [];
+    const allowFreeText = Boolean(clarify.allowFreeText);
 
     return (
       <ScreenFrame gap={22} screenKey={`agent-${mode}`}>
@@ -1050,18 +1051,31 @@ export function AgentFlow({
 
           <ButtonRow>
             <Button variant="secondary" onClick={onClose}>
-              Neither
+              {options.length === 0 ? "Cancel" : "Neither"}
             </Button>
           </ButtonRow>
         </div>
-        <CommandBar
-          mode="idle"
-          placeholder="Say or type anything"
-          onOpenAsk={handleIdleBarOpen}
-          onMic={onStartListening}
-          onCamera={onOpenCamera}
-          busy={isBusy}
-        />
+        {allowFreeText ? (
+          <CommandBar
+            mode="input"
+            value={draft}
+            onChange={setDraft}
+            placeholder="What is it?"
+            onSubmit={handleSend}
+            onMic={onStartListening}
+            onCamera={onOpenCamera}
+            busy={isBusy}
+          />
+        ) : (
+          <CommandBar
+            mode="idle"
+            placeholder="Say or type anything"
+            onOpenAsk={handleIdleBarOpen}
+            onMic={onStartListening}
+            onCamera={onOpenCamera}
+            busy={isBusy}
+          />
+        )}
       </ScreenFrame>
     );
   }

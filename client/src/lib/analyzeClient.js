@@ -74,6 +74,7 @@ export async function analyzePlatePhoto({
   deviceId,
   requestId,
   hints,
+  barcode,
   signal,
   onStage,
   onDraft,
@@ -88,6 +89,9 @@ export async function analyzePlatePhoto({
     formData.append("photo", blob, filename || "plate.jpg");
     if (safeHints.length > 0) {
       formData.append("hints", JSON.stringify(safeHints));
+    }
+    if (typeof barcode === "string" && barcode.trim()) {
+      formData.append("barcode", barcode.trim());
     }
     return formData;
   };
