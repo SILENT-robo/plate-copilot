@@ -111,6 +111,11 @@ export function extractItemsFromFoodAction(action) {
   if (args.count !== undefined) entry.count = args.count;
   if (args.unit !== undefined) entry.unit = args.unit;
   if (args.grams !== undefined) entry.grams = args.grams;
+  if (action.nutrition && !Array.isArray(action.nutrition.items) && typeof action.nutrition.kcal === "number") {
+    for (const key of ["kcal", "protein", "carbs", "fat", "per100g", "grams", "unit", "nutritionSource"]) {
+      if (action.nutrition[key] !== undefined) entry[key] = action.nutrition[key];
+    }
+  }
   for (const key of PRODUCT_META_KEYS) {
     if (args[key] !== undefined) entry[key] = args[key];
   }
@@ -186,7 +191,7 @@ export function resolveFoodAddActions(
       type === "add_item_to_logged_meal" ||
       type === "draft_add_item" ||
       (type === "log_meal" && (hasOpenDraft || addUtterance || isFutureDay)) ||
-      (type === "edit_logged_item" && addUtterance && args.replaceMeal !== true);
+      (type === "edit_logged_item" && (addUtterance || args.op === "add") && args.replaceMeal !== true);
 
     if (!isFoodAdd) {
       out.push(action);

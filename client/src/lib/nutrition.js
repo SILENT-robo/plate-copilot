@@ -82,6 +82,7 @@ export function formatNutritionSource(nutritionSource) {
  * @returns {object}
  */
 export function normalizeAnalyzedItem(rawItem, id) {
+  const isPendingLookup = rawItem.lookupStatus === "loading" || rawItem.lookupStatus === "failed";
   const normalizedName = capitalizeFoodName(rawItem.item || "Food item");
   const normalizedInput = { ...rawItem, item: normalizedName };
   const explicitUnit = normalizeUnitString(rawItem.unit);
@@ -90,7 +91,7 @@ export function normalizeAnalyzedItem(rawItem, id) {
   // Preserve explicit unit (e.g. packet, bottle, ml, slice, pieces) instead of letting mess spec overwrite it!
   const resolvedUnit =
     explicitUnit || spec?.unit || portionTypeToUnit(portionType) || undefined;
-  const grams = typeof rawItem.grams === "number" && Number.isFinite(rawItem.grams) ? rawItem.grams : 0;
+  const grams = typeof rawItem.grams === "number" && Number.isFinite(rawItem.grams) ? rawItem.grams : isPendingLookup ? null : 0;
   const count = typeof rawItem.count === "number" && Number.isFinite(rawItem.count) ? rawItem.count : 1;
   const quantity =
     resolvedUnit === "grams" && grams > 0
@@ -138,9 +139,14 @@ export function normalizeAnalyzedItem(rawItem, id) {
     fat: typeof rawItem.fat === "number" ? rawItem.fat : null,
     per100g: rawItem.per100g ? { ...rawItem.per100g } : null,
     confidence: rawItem.confidence || "medium",
-    nutritionSource: rawItem.nutritionSource || "gemini-estimate",
+    nutritionSource: rawItem.nutritionSource || (isPendingLookup ? null : "gemini-estimate"),
     portionType,
     gramsPerPiece,
+    ...(isPendingLookup ? { lookupStatus: rawItem.lookupStatus } : {}),
+    ...(typeof rawItem.lookupError === "string" && rawItem.lookupError ? { lookupError: rawItem.lookupError } : {}),
+    ...(typeof rawItem.lookupQuery === "string" && rawItem.lookupQuery ? { lookupQuery: rawItem.lookupQuery } : {}),
+    ...(typeof rawItem.lookupQuantity === "number" && Number.isFinite(rawItem.lookupQuantity) ? { lookupQuantity: rawItem.lookupQuantity } : {}),
+    ...(typeof rawItem.lookupUnit === "string" && rawItem.lookupUnit ? { lookupUnit: rawItem.lookupUnit } : {}),
     ...(rawItem.productId ? { productId: rawItem.productId } : {}),
     ...(rawItem.brand ? { brand: rawItem.brand } : {}),
     ...(rawItem.form ? { form: rawItem.form } : {}),
@@ -390,7 +396,9 @@ export function calculateMealTotals(items) {
     if (hasFat) fat += item.fat;
 
     if (!hasKcal || !hasProtein) {
-      uncountedCount += 1;
+      if (item.lookupStatus !== "loading" && item.lookupStatus !== "failed") {
+        uncountedCount += 1;
+      }
     }
   }
 

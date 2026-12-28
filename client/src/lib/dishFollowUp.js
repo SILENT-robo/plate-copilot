@@ -690,7 +690,7 @@ export function tagTranscriptPrepSpecificity(items = [], transcript = "") {
   if (!text) return safe;
 
   return safe.map((item) => {
-    if (!item || typeof item !== "object") return item;
+    if (!item || typeof item !== "object" || item.lookupStatus === "loading" || item.lookupStatus === "failed") return item;
     const name = getItemRawName(item);
     for (const def of PREP_GROUP_DEFS) {
       if (!def.matchRe.test(name)) continue;
@@ -1037,7 +1037,7 @@ export function selectOpenQuestionsForMeal(
   const candidates = [];
   for (let idx = 0; idx < items.length; idx += 1) {
     const item = items[idx];
-    if (!item || typeof item !== "object") continue;
+    if (!item || typeof item !== "object" || item.lookupStatus === "loading" || item.lookupStatus === "failed") continue;
     const itemKey = item.id || `${idx}:${cleanDishName(getItemRawName(item))}`;
     if (dismissed.has(itemKey)) continue;
 

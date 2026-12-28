@@ -350,6 +350,15 @@ export function normalizeUnquantifiedMealItems(items, transcript = "") {
             : null;
 
     if (explicit === false) {
+      if (!spec && !rawUnit) {
+        return {
+          ...raw,
+          item: name,
+          dish: name,
+          quantity: 1,
+          count: 1
+        };
+      }
       if (resolvedUnit === "grams") {
         const rawGrams = Number(raw.grams);
         const keptGrams = Number.isFinite(rawGrams) && rawGrams > 0 ? Math.round(rawGrams) : KATORI_GRAMS;

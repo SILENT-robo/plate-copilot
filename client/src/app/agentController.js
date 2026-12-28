@@ -28,6 +28,12 @@ import {
 import { applyProductToItem } from "../lib/brandFollowUp.js";
 import { detectMealType, dishMatchesNeedle, formatCleanPortion, normalizeUnquantifiedMealItems } from "../lib/commandRouter.js";
 import { getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
+import {
+  LOOKUP_FAILED_TEXT,
+  buildDraftItemsFromAction,
+  resolvePendingDraftItems
+} from "../agent/actionFoodLookup.js";
+import { hasUnresolvedLookupItems } from "../photo/checkLogLogic.js";
 import { extractItemsFromFoodAction, isAddFoodUtterance, resolveFoodAddActions } from "../agent/mealAddRouting.js";
 import { formatDishName } from "../lib/dishFormat.js";
 import { calculateMealTotals, normalizeAnalyzedItem } from "../lib/nutrition.js";
@@ -945,12 +951,29 @@ export async function applyDraftCommand({
   signal = undefined,
   sendCommand = null,
   fetchImpl = globalThis.fetch,
+  resolveProductFn = null,
+  isOffline = false,
   now = new Date()
 }) {
   const clean = String(text || "").trim();
   if (!clean) {
     return { ok: false, nextMealType: draftMealType, nextItems: draftItems, statusMessage: "" };
   }
+  const resolveActionDraftItems = async (act) => {
+    const built = buildDraftItemsFromAction(act, {
+      dishMemory: dishMemory || appState?.dishMemory,
+      allergies: allergies.length > 0 ? allergies : appState?.preferences?.allergies || [],
+      transcript: clean
+    });
+    if (built.length === 0) return [];
+    return resolvePendingDraftItems(built, {
+      resolveProductFn,
+      fetchImpl,
+      deviceId,
+      isOffline,
+      signal
+    });
+  };
 
   // Point 5: Answer active open follow-up question directly in code (e.g. "with ghee", "it's rajma", "fried")
   const openQuestions = selectOpenQuestionsForMeal(draftItems, {
@@ -1005,6 +1028,15 @@ export async function applyDraftCommand({
     };
   }
   if (/^(?:finish|log\s+it|log\s+this|save(?:\s+changes)?|done)[.!?]*$/i.test(lower)) {
+    if (hasUnresolvedLookupItems(draftItems)) {
+      return {
+        ok: false,
+        finished: false,
+        nextMealType: draftMealType,
+        nextItems: draftItems,
+        statusMessage: LOOKUP_FAILED_TEXT
+      };
+    }
     return {
       ok: true,
       finished: true,
@@ -1134,30 +1166,9 @@ export async function applyDraftCommand({
       continue;
     }
     if (type === "draft_step_item" || type === "edit_logged_item") {
-      if (type === "edit_logged_item" && isAddFoodUtterance(clean)) {
-        const extracted = extractItemsFromFoodAction(act);
-        if (extracted.length > 0) {
-          const normList = normalizeUnquantifiedMealItems(extracted, clean).map((raw) => {
-            const name = String(raw.item || raw.dish || raw.name || "").trim();
-            const qty = Number(raw.quantity ?? raw.count) || 1;
-            const c = computeDishNutrition(name, qty, raw.unit, raw.per100g);
-            return normalizeAnalyzedItem(
-              {
-                ...raw,
-                item: formatDishName(name),
-                quantity: c.quantity,
-                unit: c.unit,
-                count: c.unit === "pieces" || c.unit === "slice" ? Math.max(1, Math.round(c.quantity)) : 1,
-                grams: c.grams,
-                kcal: c.kcal,
-                protein: c.protein,
-                carbs: c.carbs,
-                fat: c.fat,
-                per100g: c.per100g
-              },
-              generateUuidV4()
-            );
-          });
+      if (type === "edit_logged_item" && (isAddFoodUtterance(clean) || args.op === "add")) {
+        const normList = await resolveActionDraftItems(act);
+        if (normList.length > 0) {
           nextItems = mergeMealItems(nextItems, normList);
           messages.push(`Added ${normList.map((it) => formatDishName(it.item)).join(", ")}.`);
         }
@@ -1215,29 +1226,8 @@ export async function applyDraftCommand({
       continue;
     }
     if (type === "draft_add_item" || type === "add_item_to_logged_meal") {
-      const extracted = extractItemsFromFoodAction(act);
-      if (extracted.length === 0) continue;
-      const normList = normalizeUnquantifiedMealItems(extracted, clean).map((raw) => {
-        const name = String(raw.item || raw.dish || raw.name || "").trim();
-        const qty = Number(raw.quantity ?? raw.count) || 1;
-        const c = computeDishNutrition(name, qty, raw.unit, raw.per100g);
-        return normalizeAnalyzedItem(
-          {
-            ...raw,
-            item: formatDishName(name),
-            quantity: c.quantity,
-            unit: c.unit,
-            count: c.unit === "pieces" || c.unit === "slice" ? Math.max(1, Math.round(c.quantity)) : 1,
-            grams: c.grams,
-            kcal: c.kcal,
-            protein: c.protein,
-            carbs: c.carbs,
-            fat: c.fat,
-            per100g: c.per100g
-          },
-          generateUuidV4()
-        );
-      });
+      const normList = await resolveActionDraftItems(act);
+      if (normList.length === 0) continue;
       nextItems = mergeMealItems(nextItems, normList);
       messages.push(`Added ${normList.map((it) => formatDishName(it.item)).join(", ")}.`);
       continue;
@@ -1285,29 +1275,8 @@ export async function applyDraftCommand({
       continue;
     }
     if (type === "log_meal") {
-      const extracted = extractItemsFromFoodAction(act);
-      if (extracted.length > 0) {
-        const normList = normalizeUnquantifiedMealItems(extracted, clean).map((raw) => {
-          const name = String(raw.item || raw.dish || raw.name || "").trim();
-          const qty = Number(raw.quantity ?? raw.count) || 1;
-          const c = computeDishNutrition(name, qty, raw.unit, raw.per100g);
-          return normalizeAnalyzedItem(
-            {
-              ...raw,
-              item: formatDishName(name),
-              quantity: c.quantity,
-              unit: c.unit,
-              count: c.unit === "pieces" || c.unit === "slice" ? Math.max(1, Math.round(c.quantity)) : 1,
-              grams: c.grams,
-              kcal: c.kcal,
-              protein: c.protein,
-              carbs: c.carbs,
-              fat: c.fat,
-              per100g: c.per100g
-            },
-            generateUuidV4()
-          );
-        });
+      const normList = await resolveActionDraftItems(act);
+      if (normList.length > 0) {
         nextItems = mergeMealItems(nextItems, normList);
         messages.push(`Added ${normList.map((it) => formatDishName(it.item)).join(", ")}.`);
       } else if (args.mealType && MEAL_TYPES.includes(args.mealType)) {
@@ -1315,6 +1284,17 @@ export async function applyDraftCommand({
         messages.push(`Moved to ${getMealLabel(args.mealType).toLowerCase()}.`);
       }
     }
+  }
+
+  if (finished && hasUnresolvedLookupItems(nextItems)) {
+    return {
+      ok: false,
+      nextMealType,
+      nextItems,
+      finished: false,
+      discarded,
+      statusMessage: LOOKUP_FAILED_TEXT
+    };
   }
 
   return {

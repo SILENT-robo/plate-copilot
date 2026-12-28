@@ -1695,6 +1695,17 @@ export function App() {
     [activeMealType, selectedDayKey, todayKey, handleRecordOutsideFood, handleOpenMealDraft]
   );
 
+  const handleUpdateMealDraftItem = useCallback((itemId, resolvedItem) => {
+    setPhotoFlow((prev) => {
+      if (!prev || prev.mode !== "check" || !Array.isArray(prev.items)) return prev;
+      if (!prev.items.some((it) => it?.id === itemId)) return prev;
+      return {
+        ...prev,
+        items: prev.items.map((it) => (it?.id === itemId ? resolvedItem : it))
+      };
+    });
+  }, []);
+
   const handleFinishMealDraft = useCallback(
     (draftOverride) => {
       const draft = draftOverride || getActiveMealDraft(stateRef.current, todayKey);
@@ -1966,9 +1977,11 @@ export function App() {
           if (payload?.message) showTargetDiffNotice(payload.message);
         },
         onOpenMealDraft: handleOpenMealDraft,
+        onUpdateMealDraftItem: handleUpdateMealDraftItem,
         onCancelDraftOpen: closePhotoFlow,
         onFinishMealDraft: handleFinishMealDraft,
-        onDiscardMealDraft: handleDiscardMealDraft
+        onDiscardMealDraft: handleDiscardMealDraft,
+        isOffline
       }),
     [
       todayKey, tomorrowKey, screenDayKey, activeMealType, appendMealWithNotice, persistState,
@@ -1979,7 +1992,7 @@ export function App() {
       handleSaveProfileFromYou, handleUpdatePreferences, handleRemoveFavourite,
       handleUpdatePlanMealItems, handleUpdateMenu, handleDeleteMeals,
       handleSetWaterMl, handleSkipMeal, handleSkipDay, handleUpdateCanteen,
-      handleOpenMealDraft, closePhotoFlow, handleFinishMealDraft, handleDiscardMealDraft, undoEntry, showTargetDiffNotice
+      handleOpenMealDraft, handleUpdateMealDraftItem, closePhotoFlow, handleFinishMealDraft, handleDiscardMealDraft, isOffline, undoEntry, showTargetDiffNotice
     ]
   );
 
@@ -2318,7 +2331,8 @@ export function App() {
           appState: latest,
           context,
           memory: conversationMemoryRef.current,
-          deviceId: latest.deviceId
+          deviceId: latest.deviceId,
+          isOffline
         });
         if (res.answeredQuestion?.memoryUpdate) {
           handleRecordDishMemory(res.answeredQuestion.memoryUpdate);

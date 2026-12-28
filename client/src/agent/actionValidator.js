@@ -391,8 +391,10 @@ export function validateProposedAction(action, stateContext = {}) {
       const spec = lookupDishPortion(dish);
       normalizedArgs.dish = dish;
       normalizedArgs.item = dish;
-      const unit = args.unit ? normalizeUnitAlias(args.unit) : spec?.unit || "katori";
-      normalizedArgs.unit = VALID_UNITS.has(unit) ? unit : "katori";
+      const rawUnit = args.unit ? normalizeUnitAlias(args.unit) : spec?.unit || "";
+      if (rawUnit && VALID_UNITS.has(rawUnit)) {
+        normalizedArgs.unit = rawUnit;
+      }
       const maxQty = normalizedArgs.unit === "grams" || normalizedArgs.unit === "ml" ? MAX_ITEM_GRAMS : 20;
       const qty = args.quantity ?? args.count;
       normalizedArgs.quantity = qty !== undefined && isFiniteInRange(Number(qty), 0.25, maxQty) ? Number(qty) : 1;
@@ -607,6 +609,7 @@ export function validateProposedAction(action, stateContext = {}) {
       if (qty !== undefined) normalizedArgs.quantity = qty;
       if (grams !== undefined) normalizedArgs.grams = grams;
       if (unitAlias) normalizedArgs.unit = unitAlias;
+      if (args.op === "add") normalizedArgs.op = "add";
       if (args.replaceMeal === true) normalizedArgs.replaceMeal = true;
       copyProductMeta(args, normalizedArgs);
       normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
@@ -629,8 +632,10 @@ export function validateProposedAction(action, stateContext = {}) {
       normalizedArgs.targetLastMeal = Boolean(args.targetLastMeal || args.mealType === "last" || !rawMealType);
       normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
       normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
-      const unit = args.unit ? normalizeUnitAlias(args.unit) : spec?.unit || "katori";
-      normalizedArgs.unit = VALID_UNITS.has(unit) ? unit : "katori";
+      const rawUnit = args.unit ? normalizeUnitAlias(args.unit) : spec?.unit || "";
+      if (rawUnit && VALID_UNITS.has(rawUnit)) {
+        normalizedArgs.unit = rawUnit;
+      }
       const maxQty = normalizedArgs.unit === "grams" || normalizedArgs.unit === "ml" ? MAX_ITEM_GRAMS : 20;
       const qty = args.quantity ?? args.count;
       normalizedArgs.quantity = qty !== undefined && isFiniteInRange(Number(qty), 0.25, maxQty) ? Number(qty) : 1;

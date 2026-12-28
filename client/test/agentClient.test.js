@@ -832,7 +832,21 @@ function createHarness(initialState = {}) {
         }));
       },
       handleUpdateMenu: (menu) => persistState((prev) => ({ ...prev, menu })),
-      handleDeleteMeals
+      handleDeleteMeals,
+      resolveProductFn: async ({ query, unit }) => ({
+        product: {
+          id: `fake:${query}`,
+          name: query,
+          displayName: query,
+          unit: unit || "katori",
+          gramsPerUnit: 150,
+          per100g: { kcal: 140, protein: 5, carbs: 18, fat: 5 },
+          allergens: [],
+          allergensKnown: false,
+          nutritionSource: "gemini-estimate"
+        },
+        nutritionSource: "gemini-estimate"
+      })
     });
 
   return { stateRef, navigated, toasts, lastActionUndoRef, makeHandlers, todayKey, tomorrowKey };
