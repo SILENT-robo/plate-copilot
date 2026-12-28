@@ -40,6 +40,7 @@ after(async () => {
 function makeFakeEvent(overrides = {}) {
   let defaultPrevented = false;
   let propagationStopped = false;
+  let immediatePropagationStopped = false;
   return {
     pointerId: 1,
     button: 0,
@@ -52,13 +53,90 @@ function makeFakeEvent(overrides = {}) {
     get propagationStopped() {
       return propagationStopped;
     },
+    get immediatePropagationStopped() {
+      return immediatePropagationStopped;
+    },
     preventDefault() {
       defaultPrevented = true;
     },
     stopPropagation() {
       propagationStopped = true;
+    },
+    stopImmediatePropagation() {
+      propagationStopped = true;
+      immediatePropagationStopped = true;
     }
   };
+}
+
+function createFakeDocument() {
+  const listeners = new Map();
+
+  const normalizeCapture = (options) =>
+    typeof options === "boolean" ? options : Boolean(options?.capture);
+
+  return {
+    addEventListener(type, fn, options) {
+      const capture = normalizeCapture(options);
+      if (!listeners.has(type)) {
+        listeners.set(type, []);
+      }
+      const list = listeners.get(type);
+      if (!list.some((entry) => entry.fn === fn && entry.capture === capture)) {
+        list.push({ fn, capture });
+      }
+    },
+    removeEventListener(type, fn, options) {
+      const capture = normalizeCapture(options);
+      const list = listeners.get(type);
+      if (!list) return;
+      const idx = list.findIndex((entry) => entry.fn === fn && entry.capture === capture);
+      if (idx !== -1) {
+        list.splice(idx, 1);
+      }
+    },
+    dispatch(type, event, targetHandler) {
+      const snapshot = [...(listeners.get(type) ?? [])];
+      for (const entry of snapshot) {
+        if (!entry.capture) continue;
+        entry.fn(event);
+        if (event.immediatePropagationStopped) return event;
+      }
+      if (!event.propagationStopped && !event.immediatePropagationStopped) {
+        targetHandler?.(event);
+      }
+      if (!event.propagationStopped && !event.immediatePropagationStopped) {
+        for (const entry of snapshot) {
+          if (entry.capture) continue;
+          entry.fn(event);
+          if (event.immediatePropagationStopped) return event;
+        }
+      }
+      return event;
+    },
+    listenerCount(type) {
+      return listeners.get(type)?.length ?? 0;
+    }
+  };
+}
+
+function withFakeDocument(t) {
+  const hasPrev = Object.prototype.hasOwnProperty.call(globalThis, "document");
+  const prevDescriptor = hasPrev ? Object.getOwnPropertyDescriptor(globalThis, "document") : null;
+  const fakeDoc = createFakeDocument();
+  Object.defineProperty(globalThis, "document", {
+    value: fakeDoc,
+    configurable: true,
+    writable: true
+  });
+  t.after(() => {
+    if (hasPrev && prevDescriptor) {
+      Object.defineProperty(globalThis, "document", prevDescriptor);
+    } else {
+      delete globalThis.document;
+    }
+  });
+  return fakeDoc;
 }
 
 test("createFormSendController sends once on pointerdown -> blur -> resize -> pointerup with NO click", () => {
@@ -333,4 +411,138 @@ test("FixScreen and CheckLogScreen search panels use form and enterKeyHint=send"
   assert.match(fixSrc, /<form[^>]*className="pc-check-panel-search-row"/);
   assert.match(fixSrc, /enterKeyHint="send"/);
   assert.match(fixSrc, /FirstTapButton/);
+});
+
+test("document click guard blocks stale click on newly mounted button after pointerup", (t) => {
+  const fakeDoc = withFakeDocument(t);
+  const { createFirstTapController } = firstTapMod;
+  let sendActivations = 0;
+  let cancelClicks = 0;
+
+  const sendCtrl = createFirstTapController({
+    onActivate: () => {
+      sendActivations += 1;
+    }
+  });
+  const onCancelClick = () => {
+    cancelClicks += 1;
+  };
+
+  sendCtrl.onPointerDown(makeFakeEvent());
+  sendCtrl.onPointerUp(makeFakeEvent());
+
+  assert.equal(sendActivations, 1);
+  assert.equal(fakeDoc.listenerCount("click"), 1);
+  assert.equal(fakeDoc.listenerCount("pointerdown"), 1);
+
+  const staleClick = fakeDoc.dispatch("click", makeFakeEvent(), onCancelClick);
+  assert.equal(staleClick.defaultPrevented, true);
+  assert.equal(staleClick.immediatePropagationStopped, true);
+  assert.equal(cancelClicks, 0);
+  assert.equal(sendActivations, 1);
+  assert.equal(fakeDoc.listenerCount("click"), 0);
+  assert.equal(fakeDoc.listenerCount("pointerdown"), 0);
+});
+
+test("after the guard, a new pointerdown, pointerup and click on the new button works (and only one guard exists at a time)", (t) => {
+  const fakeDoc = withFakeDocument(t);
+  const { createFirstTapController } = firstTapMod;
+  let sendActivations = 0;
+  let cancelClicks = 0;
+
+  const sendCtrl = createFirstTapController({
+    onActivate: () => {
+      sendActivations += 1;
+    }
+  });
+  const secondCtrl = createFirstTapController({
+    onActivate: () => {}
+  });
+  const onCancelClick = () => {
+    cancelClicks += 1;
+  };
+
+  // Subcase A: no click arrived, guard is still armed -> next pointerdown clears it
+  sendCtrl.onPointerDown(makeFakeEvent());
+  sendCtrl.onPointerUp(makeFakeEvent());
+  assert.equal(fakeDoc.listenerCount("click"), 1);
+
+  // Single-guard invariant: arming another guard replaces the existing one
+  secondCtrl.onPointerDown(makeFakeEvent({ pointerId: 2 }));
+  secondCtrl.onPointerUp(makeFakeEvent({ pointerId: 2 }));
+  assert.equal(fakeDoc.listenerCount("click"), 1);
+  assert.equal(fakeDoc.listenerCount("pointerdown"), 1);
+
+  fakeDoc.dispatch("pointerdown", makeFakeEvent({ pointerId: 3 }));
+  assert.equal(fakeDoc.listenerCount("click"), 0);
+  assert.equal(fakeDoc.listenerCount("pointerdown"), 0);
+  const clickA = fakeDoc.dispatch("click", makeFakeEvent({ pointerId: 3 }), onCancelClick);
+  assert.equal(clickA.defaultPrevented, false);
+  assert.equal(cancelClicks, 1);
+
+  // Subcase B: stale click was swallowed -> next real tap on new button works
+  sendCtrl.onPointerDown(makeFakeEvent({ pointerId: 4 }));
+  sendCtrl.onPointerUp(makeFakeEvent({ pointerId: 4 }));
+  fakeDoc.dispatch("click", makeFakeEvent({ pointerId: 4 }), onCancelClick);
+  assert.equal(cancelClicks, 1);
+
+  fakeDoc.dispatch("pointerdown", makeFakeEvent({ pointerId: 5 }));
+  const clickB = fakeDoc.dispatch("click", makeFakeEvent({ pointerId: 5 }), onCancelClick);
+  assert.equal(clickB.defaultPrevented, false);
+  assert.equal(cancelClicks, 2);
+  assert.equal(sendActivations, 2);
+  assert.equal(fakeDoc.listenerCount("click"), 0);
+  assert.equal(fakeDoc.listenerCount("pointerdown"), 0);
+});
+
+test("when no click arrives, the document click guard removes itself after 500 ms", (t) => {
+  const fakeDoc = withFakeDocument(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { createFirstTapController } = firstTapMod;
+  let activations = 0;
+  let cancelClicks = 0;
+
+  const ctrl = createFirstTapController({
+    onActivate: () => {
+      activations += 1;
+    }
+  });
+
+  ctrl.onPointerDown(makeFakeEvent());
+  ctrl.onPointerUp(makeFakeEvent());
+  assert.equal(activations, 1);
+  assert.equal(fakeDoc.listenerCount("click"), 1);
+  assert.equal(fakeDoc.listenerCount("pointerdown"), 1);
+
+  t.mock.timers.tick(499);
+  assert.equal(fakeDoc.listenerCount("click"), 1);
+  assert.equal(fakeDoc.listenerCount("pointerdown"), 1);
+
+  t.mock.timers.tick(1);
+  assert.equal(fakeDoc.listenerCount("click"), 0);
+  assert.equal(fakeDoc.listenerCount("pointerdown"), 0);
+
+  const lateClick = fakeDoc.dispatch("click", makeFakeEvent(), () => {
+    cancelClicks += 1;
+  });
+  assert.equal(lateClick.defaultPrevented, false);
+  assert.equal(cancelClicks, 1);
+});
+
+test("click without pointer events activates once and arms no guard", (t) => {
+  const fakeDoc = withFakeDocument(t);
+  const { createFirstTapController } = firstTapMod;
+  let activations = 0;
+
+  const ctrl = createFirstTapController({
+    onActivate: () => {
+      activations += 1;
+    }
+  });
+
+  const clickEv = fakeDoc.dispatch("click", makeFakeEvent(), (e) => ctrl.onClick(e));
+  assert.equal(activations, 1);
+  assert.equal(clickEv.defaultPrevented, false);
+  assert.equal(fakeDoc.listenerCount("click"), 0);
+  assert.equal(fakeDoc.listenerCount("pointerdown"), 0);
 });
