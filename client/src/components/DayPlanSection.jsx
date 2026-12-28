@@ -1,5 +1,6 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
+import { filterPlanForPreferences } from "../lib/dietFilter.js";
 import { capitalizeFoodName, formatNumber, formatNutritionSource } from "../lib/nutrition.js";
 import { formatCanteenAddonDetail, formatPlannedPortion } from "../lib/planAdjust.js";
 import { AlertIcon, ChevronIcon, RefreshIcon } from "./Icons.jsx";
@@ -9,22 +10,43 @@ export function DayPlanSection({
   isGenerating,
   planError,
   onRegenerate,
+  allergies = [],
+  dislikes = [],
+  diet = "nonveg",
+  menu = null,
+  canteen = null,
   title = "Full day plan",
   remakeLabel = "Remake today's plan",
   defaultExpanded = false
 }) {
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
 
-  if (!plan) {
+  const filteredResult = useMemo(
+    () =>
+      filterPlanForPreferences(plan, {
+        allergies,
+        dislikes,
+        diet,
+        menu,
+        canteen
+      }),
+    [plan, allergies, dislikes, diet, menu, canteen]
+  );
+
+  const activePlan = filteredResult.plan;
+  if (!activePlan) {
     return null;
   }
 
-  const targetKcal = Number(plan.targets?.kcal) || 0;
-  const planKcal = Number(plan.totals?.kcal) || 0;
+  const targetKcal = Number(activePlan.targets?.kcal) || 0;
+  const planKcal = Number(activePlan.totals?.kcal) || 0;
   const isOffTarget =
-    Boolean(plan.offTarget) ||
+    Boolean(activePlan.offTarget) ||
     (targetKcal > 0 && Math.abs(planKcal - targetKcal) / targetKcal > 0.1);
-  const hasCanteenAddOns = Array.isArray(plan.canteenAddOns) && plan.canteenAddOns.length > 0;
+  const hasCanteenAddOns =
+    Array.isArray(activePlan.canteenAddOns) && activePlan.canteenAddOns.length > 0;
+  const showAllergyRemovedNotice =
+    Boolean(activePlan.removedBecauseOfAllergies) && !isGenerating;
 
   return (
     <section className="plan-section" aria-label={title}>
@@ -37,7 +59,8 @@ export function DayPlanSection({
         <span>{title}</span>
         <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
           <span className="plan-fold-meta num">
-            {formatNumber(plan.totals?.kcal || 0)} kcal · {formatNumber(plan.totals?.protein || 0)} g protein
+            {formatNumber(activePlan.totals?.kcal || 0)} kcal ·{" "}
+            {formatNumber(activePlan.totals?.protein || 0)} g protein
           </span>
           <ChevronIcon expanded={isExpanded} size={18} />
         </span>
@@ -45,13 +68,23 @@ export function DayPlanSection({
 
       {isExpanded && (
         <div className="plan-body">
+          {showAllergyRemovedNotice && (
+            <div className="notice notice-warning" role="status" style={{ marginBottom: 0 }}>
+              <div className="notice-body">
+                <AlertIcon size={18} />
+                <span>Some dishes were removed because of your allergies</span>
+              </div>
+            </div>
+          )}
+
           {isOffTarget && (
             <div className="notice notice-warning" role="note" style={{ marginBottom: 0 }}>
               <div className="notice-body">
                 <AlertIcon size={18} />
                 <span>
-                  This plan is more than 10% from your daily target ({formatNumber(plan.totals?.kcal || 0)} vs{" "}
-                  {formatNumber(plan.targets?.kcal || 0)} kcal) based on the mess dishes.
+                  This plan is more than 10% from your daily target (
+                  {formatNumber(activePlan.totals?.kcal || 0)} vs{" "}
+                  {formatNumber(activePlan.targets?.kcal || 0)} kcal) based on the mess dishes.
                 </span>
               </div>
             </div>
@@ -63,13 +96,13 @@ export function DayPlanSection({
             </p>
           )}
 
-          {plan.excludedUnknownCount > 0 && (
+          {activePlan.excludedUnknownCount > 0 && (
             <div className="notice notice-info" role="note" style={{ marginBottom: 0 }}>
               <div className="notice-body">
                 <span>
-                  {plan.excludedUnknownCount}{" "}
-                  {plan.excludedUnknownCount === 1 ? "dish" : "dishes"} with unknown veg/non-veg type{" "}
-                  {plan.excludedUnknownCount === 1 ? "was" : "were"} left out for your diet.
+                  {activePlan.excludedUnknownCount}{" "}
+                  {activePlan.excludedUnknownCount === 1 ? "dish" : "dishes"} with unknown veg/non-veg type{" "}
+                  {activePlan.excludedUnknownCount === 1 ? "was" : "were"} left out for your diet.
                 </span>
               </div>
             </div>
@@ -85,9 +118,9 @@ export function DayPlanSection({
           )}
 
           {MEAL_TYPES.map((type) => {
-            const items = plan.meals?.[type] || [];
-            const addOns = (plan.canteenAddOns || []).filter((a) => a.meal === type);
-            const mealTotal = plan.mealTotals?.[type] || { kcal: 0, protein: 0 };
+            const items = activePlan.meals?.[type] || [];
+            const addOns = (activePlan.canteenAddOns || []).filter((a) => a.meal === type);
+            const mealTotal = activePlan.mealTotals?.[type] || { kcal: 0, protein: 0 };
 
             return (
               <div key={type} className="plan-meal-block">

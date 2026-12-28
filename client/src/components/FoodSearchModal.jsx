@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { getDishAllergenInfo, normalizeAllergies } from "../lib/allergens.js";
+import { getDishAllergenInfo, getMealAllergenInfo, normalizeAllergies } from "../lib/allergens.js";
 import { getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
 import { prioritizeMenuDishes, searchFoods } from "../lib/foodsClient.js";
 import {
@@ -12,7 +12,7 @@ import {
 import { generateUuidV4 } from "../lib/uuid.js";
 import { AccessibleSheet } from "./AccessibleSheet.jsx";
 import { AddItemForm } from "./AddItemForm.jsx";
-import { AllergyBadge, AllergyDisclaimerBanner } from "./AllergyBadge.jsx";
+import { AllergyBadge, AllergyDisclaimerBanner, MealAllergyBadge } from "./AllergyBadge.jsx";
 import { PlusIcon, SearchIcon, StarIcon } from "./Icons.jsx";
 
 export function FoodSearchModal({
@@ -81,9 +81,7 @@ export function FoodSearchModal({
   const anyAllergyInResults =
     allergies.length > 0 &&
     (results.some((m) => Boolean(getDishAllergenInfo(m.dish, allergies).badgeText)) ||
-      favourites.some((fav) =>
-        (fav.items || []).some((it) => Boolean(getDishAllergenInfo(it?.item, allergies).badgeText))
-      ));
+      favourites.some((fav) => Boolean(getMealAllergenInfo(fav.items || [], allergies).badgeText)));
 
   const handleSelectMatch = (match) => {
     const item = createItemFromFoodMatch(match, generateUuidV4());
@@ -195,9 +193,6 @@ export function FoodSearchModal({
                     <ul className="picker-list">
                       {favourites.map((fav) => {
                         const favTotals = calculateMealTotals(fav.items || []);
-                        const flaggedItems = (fav.items || []).filter((it) =>
-                          Boolean(getDishAllergenInfo(it?.item, allergies).badgeText)
-                        );
                         return (
                           <li key={fav.id}>
                             <button
@@ -216,13 +211,7 @@ export function FoodSearchModal({
                                   <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                                     {fav.name}
                                   </strong>
-                                  {flaggedItems.map((it, idx) => (
-                                    <AllergyBadge
-                                      key={it.id || `${it.item}-${idx}`}
-                                      dishName={it.item}
-                                      allergies={allergies}
-                                    />
-                                  ))}
+                                  <MealAllergyBadge items={fav.items} allergies={allergies} />
                                 </span>
                               </span>
                               <span className="section-meta num" style={{ flexShrink: 0 }}>

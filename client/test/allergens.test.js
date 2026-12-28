@@ -11,6 +11,7 @@ import {
   cleanDishName,
   getAllergenLabel,
   getDishAllergenInfo,
+  getMealAllergenInfo,
   matchesUserAllergyOrDislike
 } from "../src/lib/allergens.js";
 import { analyzePlatePhoto } from "../src/lib/analyzeClient.js";
@@ -180,6 +181,57 @@ test("matchesUserAllergyOrDislike excludes matching allergens, unknown dishes (w
   assert.equal(matchesUserAllergyOrDislike("Yellow Dal", ["milk"], []), false);
   assert.equal(matchesUserAllergyOrDislike("Yellow Dal", ["milk"], ["dal"]), true);
   assert.equal(matchesUserAllergyOrDislike("Mystery Mess Sabzi", [], []), false);
+});
+
+test("getMealAllergenInfo flags favourites and Same-as-last-time meals with Contains or Ingredients not known", () => {
+  // Known allergen in meal -> "Contains Milk"
+  const milkMeal = getMealAllergenInfo(
+    [{ item: "Chapati" }, { item: "Dal Makhani" }],
+    ["milk"]
+  );
+  assert.deepEqual(milkMeal.matchedAllergens, ["milk"]);
+  assert.equal(milkMeal.badgeText, "Contains Milk");
+
+  // Unknown-ingredient dish -> "Ingredients not known"
+  const unknownMeal = getMealAllergenInfo(
+    [{ item: "Steamed Rice" }, { item: "Hostel Special Mystery Gravy" }],
+    ["milk"]
+  );
+  assert.deepEqual(unknownMeal.matchedAllergens, []);
+  assert.equal(unknownMeal.isUnknownIngredients, true);
+  assert.equal(unknownMeal.badgeText, "Ingredients not known");
+
+  // Inferred allergen in unknown dish (Paneer Curry) -> "May contain Milk"
+  const inferredMeal = getMealAllergenInfo(
+    [{ item: "Chapati" }, { item: "Paneer Curry" }],
+    ["milk"]
+  );
+  assert.deepEqual(inferredMeal.matchedAllergens, ["milk"]);
+  assert.equal(inferredMeal.badgeText, "May contain Milk");
+
+  // Safe meal -> null
+  const safeMeal = getMealAllergenInfo(
+    [{ item: "Chapati" }, { item: "Yellow Dal" }],
+    ["milk"]
+  );
+  assert.equal(safeMeal.badgeText, null);
+
+  // No allergies -> null
+  assert.equal(
+    getMealAllergenInfo([{ item: "Dal Makhani" }], []).badgeText,
+    null
+  );
+});
+
+test("reviewed dishes.csv allergen rules cover curries, sweets, battered foods, and tempered dishes", () => {
+  assert.equal(getDishAllergenInfo("Chicken Curry", ["milk"]).badgeText, "Contains Milk");
+  assert.equal(getDishAllergenInfo("Dum Aloo", ["milk"]).badgeText, "Contains Milk");
+  assert.equal(getDishAllergenInfo("Boondi Laddu", ["milk", "tree_nuts"]).badgeText, "Contains Milk, Tree nuts");
+  assert.equal(getDishAllergenInfo("Fish Fry", ["fish", "wheat"]).badgeText, "Contains Wheat, Fish");
+  assert.equal(getDishAllergenInfo("Kootu", ["mustard"]).badgeText, "Contains Mustard");
+  assert.equal(getDishAllergenInfo("Masala Dosa", ["mustard"]).badgeText, "Contains Mustard");
+  assert.equal(getDishAllergenInfo("Aloo Bonda", ["mustard"]).badgeText, "Contains Mustard");
+  assert.equal(getDishAllergenInfo("Tomato Rice", ["mustard"]).badgeText, "Contains Mustard");
 });
 
 test("no client network helper sends allergies or dislikes in any HTTP request", async () => {

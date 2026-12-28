@@ -589,3 +589,58 @@ test("createTapLock prevents rapid double taps and concurrent in-flight runs", a
   assert.equal(await a3.promise, "next");
   assert.equal(asyncCalls, 2);
 });
+
+test("Point 2 guard: Ate as planned filters allergens, unknown ingredients, and dislikes, and hides when nothing is left", () => {
+  const stalePlan = {
+    dateKey: "2026-12-28",
+    meals: {
+      breakfast: [{ dish: "Hostel Mystery Bowl", quantity: 1, unit: "katori", grams: 150, kcal: 200, protein: 5 }],
+      lunch: [{ dish: "Karela Sabzi", quantity: 1, unit: "katori", grams: 150, kcal: 120, protein: 3 }],
+      snacks: [],
+      dinner: [
+        { dish: "Chapati", quantity: 2, unit: "pieces", grams: 60, kcal: 180, protein: 6 },
+        { dish: "Paneer Curry", quantity: 1, unit: "katori", grams: 150, kcal: 300, protein: 12 },
+        { dish: "Dal Makhani", quantity: 1, unit: "katori", grams: 150, kcal: 225, protein: 8 }
+      ]
+    },
+    canteenAddOns: [
+      { name: "Milk", meal: "dinner", quantity: 1, unit: "cup", grams: 150, kcal: 93, protein: 5 }
+    ]
+  };
+  const now = new Date(2026, 11, 28, 20, 0);
+  const filterOpts = {
+    allergies: ["milk"],
+    dislikes: ["karela"],
+    diet: "veg"
+  };
+
+  // Dinner still has Chapati -> Ate as planned is available, and logs ONLY Chapati
+  assert.equal(canUseAteAsPlanned(stalePlan, [], "dinner", now, filterOpts), true);
+  const loggedDinner = buildAteAsPlannedMeal(stalePlan, [], "dinner", now, filterOpts);
+  assert.ok(loggedDinner);
+  assert.deepEqual(
+    loggedDinner.items.map((it) => it.item),
+    ["Chapati"]
+  );
+
+  // Breakfast only has unknown-ingredient dish for allergic user -> Ate as planned NOT shown
+  assert.equal(canUseAteAsPlanned(stalePlan, [], "breakfast", now, filterOpts), false);
+  assert.equal(buildAteAsPlannedMeal(stalePlan, [], "breakfast", now, filterOpts), null);
+
+  // Lunch only has disliked dish -> Ate as planned NOT shown
+  assert.equal(canUseAteAsPlanned(stalePlan, [], "lunch", now, filterOpts), false);
+
+  // If dinner only had Paneer Curry + Dal Makhani, nothing is left -> Ate as planned NOT shown
+  const milkOnlyDinnerPlan = {
+    ...stalePlan,
+    meals: {
+      ...stalePlan.meals,
+      dinner: [
+        { dish: "Paneer Curry", quantity: 1, unit: "katori", grams: 150, kcal: 300, protein: 12 },
+        { dish: "Dal Makhani", quantity: 1, unit: "katori", grams: 150, kcal: 225, protein: 8 }
+      ]
+    }
+  };
+  assert.equal(canUseAteAsPlanned(milkOnlyDinnerPlan, [], "dinner", now, filterOpts), false);
+  assert.equal(buildAteAsPlannedMeal(milkOnlyDinnerPlan, [], "dinner", now, filterOpts), null);
+});

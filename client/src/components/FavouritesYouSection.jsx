@@ -2,10 +2,12 @@ import React from "react";
 import { getMealLabel } from "../lib/dayBoundary.js";
 import { calculateMealTotals, capitalizeFoodName, formatNumber } from "../lib/nutrition.js";
 import { MAX_FAVOURITES } from "../lib/quickLog.js";
+import { MealAllergyBadge } from "./AllergyBadge.jsx";
 import { StarIcon, TrashIcon } from "./Icons.jsx";
 
 export function FavouritesYouSection({
   favourites = [],
+  allergies = [],
   onRemoveFavourite
 }) {
   const safeFavourites = Array.isArray(favourites) ? favourites : [];
@@ -40,7 +42,10 @@ export function FavouritesYouSection({
                 <li key={fav.id} className="meal-card">
                   <div className="meal-card-open" style={{ cursor: "default" }}>
                     <div className="meal-card-top">
-                      <span className="meal-card-title">{fav.name}</span>
+                      <span className="meal-card-title" style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                        <span>{fav.name}</span>
+                        <MealAllergyBadge items={fav.items || []} allergies={allergies} />
+                      </span>
                       <span className="meal-card-stats num">
                         {formatNumber(totals.kcal)} kcal · {formatNumber(totals.protein)} g protein
                       </span>

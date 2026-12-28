@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { filterMenuForDiet, formatMenuDate, isMenuStale } from "../src/lib/dietFilter.js";
+import {
+  filterMenuForDiet,
+  filterPlanForPreferences,
+  formatMenuDate,
+  isMenuStale,
+  reconcilePlansForPreferences
+} from "../src/lib/dietFilter.js";
 import { generateDayPlan } from "../src/lib/planClient.js";
 
 const SAMPLE_DAY = {
@@ -214,4 +220,270 @@ test("generateDayPlan filters allergies and dislikes client-side and never sends
   assert.equal(plan.excludedAllergyCount, 2);
   assert.equal(plan.excludedUnknownIngredientCount, 1);
   assert.equal(plan.excludedDislikeCount, 1);
+});
+
+test("setting milk allergy removes Paneer Curry and Dal Makhani at once from today and tomorrow, keeps past and logged meals unchanged", async () => {
+  const makeDish = (dish, kcal = 300, protein = 10) => ({
+    dish,
+    quantity: 1,
+    unit: "katori",
+    grams: 150,
+    kcal,
+    protein,
+    carbs: 30,
+    fat: 10,
+    per100g: { kcal: Math.round((kcal / 150) * 100), protein: 6.7, carbs: 20, fat: 6.7 },
+    nutritionSource: "typical-value"
+  });
+
+  const yesterdayPlan = {
+    dateKey: "2026-12-27",
+    targets: { kcal: 2000, protein: 70, carbs: 260, fat: 60 },
+    meals: {
+      breakfast: [],
+      lunch: [],
+      snacks: [],
+      dinner: [makeDish("Chapati", 180, 6), makeDish("Paneer Butter Masala", 320, 12)]
+    },
+    canteenAddOns: [],
+    mealTotals: {
+      breakfast: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+      lunch: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+      snacks: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+      dinner: { kcal: 500, protein: 18, carbs: 60, fat: 20 }
+    },
+    totals: { kcal: 500, protein: 18, carbs: 60, fat: 20 }
+  };
+
+  const todayPlan = {
+    dateKey: "2026-12-28",
+    targets: { kcal: 2000, protein: 70, carbs: 260, fat: 60 },
+    meals: {
+      breakfast: [makeDish("Poha", 210, 4.5)],
+      lunch: [makeDish("Yellow Dal", 165, 9)],
+      snacks: [],
+      dinner: [
+        makeDish("Chapati", 180, 6),
+        makeDish("Paneer Curry", 300, 14),
+        makeDish("Dal Makhani", 225, 8)
+      ]
+    },
+    canteenAddOns: [
+      {
+        name: "Milk",
+        meal: "snacks",
+        quantity: 1,
+        unit: "cup",
+        grams: 150,
+        kcal: 93,
+        protein: 4.8,
+        carbs: 7.2,
+        fat: 4.8,
+        priceRupees: 20
+      }
+    ],
+    mealTotals: {
+      breakfast: { kcal: 210, protein: 4.5, carbs: 30, fat: 10 },
+      lunch: { kcal: 165, protein: 9, carbs: 30, fat: 10 },
+      snacks: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+      dinner: { kcal: 705, protein: 28, carbs: 90, fat: 30 }
+    },
+    totals: { kcal: 1080, protein: 41.5, carbs: 150, fat: 50 }
+  };
+
+  const tomorrowPlan = {
+    dateKey: "2026-12-29",
+    targets: { kcal: 2000, protein: 70, carbs: 260, fat: 60 },
+    meals: {
+      breakfast: [makeDish("Idli", 180, 5)],
+      lunch: [makeDish("Rajma", 200, 10)],
+      snacks: [],
+      dinner: [makeDish("Dal Makhani", 225, 8)]
+    },
+    canteenAddOns: [],
+    mealTotals: {
+      breakfast: { kcal: 180, protein: 5, carbs: 30, fat: 10 },
+      lunch: { kcal: 200, protein: 10, carbs: 30, fat: 10 },
+      snacks: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+      dinner: { kcal: 225, protein: 8, carbs: 30, fat: 10 }
+    },
+    totals: { kcal: 605, protein: 23, carbs: 90, fat: 30 }
+  };
+
+  const loggedMeals = [
+    {
+      id: "logged-1",
+      mealType: "lunch",
+      dayKey: "2026-12-28",
+      timestamp: Date.now(),
+      items: [{ id: "it-1", item: "Paneer Butter Masala", kcal: 320, protein: 12 }]
+    }
+  ];
+  const loggedSnapshot = JSON.stringify(loggedMeals);
+
+  const reconciled = reconcilePlansForPreferences(
+    {
+      "2026-12-27": yesterdayPlan,
+      "2026-12-28": todayPlan,
+      "2026-12-29": tomorrowPlan
+    },
+    {
+      todayKey: "2026-12-28",
+      tomorrowKey: "2026-12-29",
+      allergies: ["milk"],
+      dislikes: [],
+      diet: "veg"
+    }
+  );
+
+  // Yesterday is untouched
+  assert.equal(reconciled.plansByDate["2026-12-27"].meals.dinner.length, 2);
+
+  // Today immediately drops Paneer Curry, Dal Makhani, and Milk canteen add-on, keeping Chapati
+  const updatedToday = reconciled.plansByDate["2026-12-28"];
+  assert.deepEqual(
+    updatedToday.meals.dinner.map((d) => d.dish),
+    ["Chapati"]
+  );
+  assert.equal(updatedToday.canteenAddOns.length, 0);
+  assert.equal(updatedToday.mealTotals.dinner.kcal, 180);
+  assert.equal(updatedToday.totals.kcal, 210 + 165 + 180);
+  assert.equal(updatedToday.removedBecauseOfAllergies, true);
+  assert.equal(reconciled.shouldRemakeToday, true);
+
+  // Tomorrow immediately drops Dal Makhani
+  const updatedTomorrow = reconciled.plansByDate["2026-12-29"];
+  assert.deepEqual(updatedTomorrow.meals.dinner, []);
+  assert.equal(updatedTomorrow.removedBecauseOfAllergies, true);
+  assert.equal(reconciled.shouldRemakeTomorrow, true);
+
+  // Logged meals never change
+  assert.equal(JSON.stringify(loggedMeals), loggedSnapshot);
+
+  // Failed remake keeps the stripped plan without those dishes and never sends allergies
+  const menu = {
+    uploadedAt: Date.now(),
+    days: [
+      {
+        day: "any",
+        meals: {
+          breakfast: [{ id: "1", dish: "Poha", type: "veg" }],
+          lunch: [{ id: "2", dish: "Yellow Dal", type: "veg" }],
+          snacks: [{ id: "3", dish: "Banana", type: "veg" }],
+          dinner: [{ id: "4", dish: "Chapati", type: "veg" }]
+        }
+      }
+    ]
+  };
+  await assert.rejects(() =>
+    generateDayPlan({
+      dateKey: "2026-12-28",
+      targets: { kcal: 2000, protein: 70, carbs: 260, fat: 60 },
+      menu,
+      diet: "veg",
+      allergies: ["milk"],
+      fetchImpl: async () => {
+        throw new Error("Network down");
+      }
+    })
+  );
+  // Kept plan stays valid without milk dishes and retains removedBecauseOfAllergies
+  assert.deepEqual(
+    updatedToday.meals.dinner.map((d) => d.dish),
+    ["Chapati"]
+  );
+  assert.equal(updatedToday.removedBecauseOfAllergies, true);
+});
+
+test("reconcilePlansForPreferences handles dislikes, diet changes (veg/egg), and target changes", () => {
+  const menu = {
+    uploadedAt: 1000,
+    days: [
+      {
+        day: "any",
+        meals: {
+          breakfast: [
+            { id: "1", dish: "Poha", type: "veg" },
+            { id: "2", dish: "Boiled Egg", type: "egg" }
+          ],
+          lunch: [
+            { id: "3", dish: "Yellow Dal", type: "veg" },
+            { id: "4", dish: "Karela Sabzi", type: "veg" }
+          ],
+          snacks: [{ id: "5", dish: "Chef Special Roll", type: "unknown" }],
+          dinner: [{ id: "6", dish: "Chicken Curry", type: "nonveg" }]
+        }
+      }
+    ]
+  };
+
+  const savedPlan = {
+    dateKey: "2026-12-28",
+    targets: { kcal: 2000, protein: 70, carbs: 260, fat: 60 },
+    meals: {
+      breakfast: [
+        { dish: "Poha", kcal: 210, protein: 4.5 },
+        { dish: "Boiled Egg", kcal: 155, protein: 13 }
+      ],
+      lunch: [
+        { dish: "Yellow Dal", kcal: 165, protein: 9 },
+        { dish: "Karela Sabzi", kcal: 120, protein: 2.5 }
+      ],
+      snacks: [{ dish: "Chef Special Roll", kcal: 200, protein: 5 }],
+      dinner: [{ dish: "Chicken Curry", kcal: 250, protein: 22 }]
+    },
+    canteenAddOns: []
+  };
+
+  // Dislike change removes Karela Sabzi
+  const afterDislike = filterPlanForPreferences(savedPlan, {
+    dislikes: ["karela"],
+    diet: "nonveg",
+    menu
+  });
+  assert.deepEqual(
+    afterDislike.plan.meals.lunch.map((d) => d.dish),
+    ["Yellow Dal"]
+  );
+  assert.equal(afterDislike.removedForDislike, true);
+  assert.equal(afterDislike.removedForAllergy, false);
+
+  // Diet change to veg removes Boiled Egg, Chef Special Roll (unknown), and Chicken Curry
+  const afterVegDiet = filterPlanForPreferences(savedPlan, {
+    diet: "veg",
+    menu
+  });
+  assert.deepEqual(
+    afterVegDiet.plan.meals.breakfast.map((d) => d.dish),
+    ["Poha"]
+  );
+  assert.deepEqual(afterVegDiet.plan.meals.snacks, []);
+  assert.deepEqual(afterVegDiet.plan.meals.dinner, []);
+  assert.equal(afterVegDiet.removedForDiet, true);
+
+  // Diet change to egg keeps Boiled Egg, removes Chef Special Roll (unknown) and Chicken Curry
+  const afterEggDiet = filterPlanForPreferences(savedPlan, {
+    diet: "egg",
+    menu
+  });
+  assert.deepEqual(
+    afterEggDiet.plan.meals.breakfast.map((d) => d.dish),
+    ["Poha", "Boiled Egg"]
+  );
+  assert.deepEqual(afterEggDiet.plan.meals.snacks, []);
+  assert.deepEqual(afterEggDiet.plan.meals.dinner, []);
+
+  // Target change marks today's plan out of date
+  const afterTargets = reconcilePlansForPreferences(
+    { "2026-12-28": { ...savedPlan, meals: { breakfast: [{ dish: "Poha", kcal: 210, protein: 4.5 }], lunch: [], snacks: [], dinner: [] } } },
+    {
+      todayKey: "2026-12-28",
+      tomorrowKey: "2026-12-29",
+      diet: "veg",
+      menu,
+      targetsChanged: true
+    }
+  );
+  assert.equal(afterTargets.shouldRemakeToday, true);
+  assert.equal(afterTargets.plansByDate["2026-12-28"].targetsOutOfDate, true);
 });

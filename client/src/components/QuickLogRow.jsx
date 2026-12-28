@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { getDefaultMealType, getLogicalDayKey, getMealLabel } from "../lib/dayBoundary.js";
-import { filterMenuForDiet } from "../lib/dietFilter.js";
+import { filterMenuForDiet, filterPlanForPreferences } from "../lib/dietFilter.js";
 import { findMenuDayForDate } from "../lib/planClient.js";
 import {
   buildAteAsPlannedMeal,
@@ -14,6 +14,7 @@ import {
   getNextPlannedMealForQuickLog
 } from "../lib/quickLog.js";
 import { getMealsForLogicalDay } from "../lib/storage.js";
+import { MealAllergyBadge } from "./AllergyBadge.jsx";
 import { DescribeSheet } from "./DescribeSheet.jsx";
 import { CheckIcon, ListCheckIcon, MicIcon, RefreshIcon, StarIcon } from "./Icons.jsx";
 import { MenuPickerSheet } from "./MenuPickerSheet.jsx";
@@ -42,19 +43,36 @@ export function QuickLogRow({
   const effectiveDayKey = dayKey || getLogicalDayKey(new Date());
   const dayMeals = useMemo(() => getMealsForLogicalDay(meals, effectiveDayKey), [meals, effectiveDayKey]);
 
+  const safeAllergies = Array.isArray(preferences?.allergies) ? preferences.allergies : [];
+  const safeDislikes = Array.isArray(preferences?.dislikes) ? preferences.dislikes : [];
+  const filterOptions = useMemo(
+    () => ({
+      allergies: safeAllergies,
+      dislikes: safeDislikes,
+      diet,
+      menu
+    }),
+    [safeAllergies, safeDislikes, diet, menu]
+  );
+
+  const filteredPlan = useMemo(
+    () => filterPlanForPreferences(plan, filterOptions).plan,
+    [plan, filterOptions]
+  );
+
   const nextPlanned = useMemo(
-    () => getNextPlannedMealForQuickLog(plan, dayMeals),
-    [plan, dayMeals]
+    () => getNextPlannedMealForQuickLog(filteredPlan, dayMeals, new Date(), filterOptions),
+    [filteredPlan, dayMeals, filterOptions]
   );
 
   const targetMealType = mealType || nextPlanned?.mealType || getDefaultMealType(new Date());
 
   const ateAsPlannedAvailable = useMemo(() => {
     if (mealType) {
-      return canUseAteAsPlanned(plan, dayMeals, mealType);
+      return canUseAteAsPlanned(filteredPlan, dayMeals, mealType, new Date(), filterOptions);
     }
     return Boolean(nextPlanned);
-  }, [mealType, plan, dayMeals, nextPlanned]);
+  }, [mealType, filteredPlan, dayMeals, nextPlanned, filterOptions]);
 
   const ateAsPlannedType = mealType || nextPlanned?.mealType || targetMealType;
 
@@ -66,9 +84,9 @@ export function QuickLogRow({
   const menuDay = useMemo(() => findMenuDayForDate(menu, effectiveDayKey), [menu, effectiveDayKey]);
   const menuDishes = useMemo(() => {
     if (!menuDay) return [];
-    const filtered = filterMenuForDiet(menuDay, [], diet, preferences?.dislikes || []);
+    const filtered = filterMenuForDiet(menuDay, [], diet, safeDislikes, safeAllergies);
     return filtered.meals[targetMealType] || [];
-  }, [menuDay, diet, preferences?.dislikes, targetMealType]);
+  }, [menuDay, diet, safeDislikes, safeAllergies, targetMealType]);
 
   const [openSheet, setOpenSheet] = useState(null); // "menu" | "describe" | null
   const [quickUndo, setQuickUndo] = useState(null); // { mealId, message }
@@ -119,7 +137,13 @@ export function QuickLogRow({
   const handleAteAsPlanned = () => {
     if (disabled || !ateAsPlannedAvailable) return;
     tapLockRef.current.run(() => {
-      const meal = buildAteAsPlannedMeal(plan, dayMeals, ateAsPlannedType, new Date());
+      const meal = buildAteAsPlannedMeal(
+        filteredPlan,
+        dayMeals,
+        ateAsPlannedType,
+        new Date(),
+        filterOptions
+      );
       if (meal) {
         commitQuickMeal(meal, "ate-as-planned", { allowUndo: true });
       }
@@ -217,6 +241,7 @@ export function QuickLogRow({
           >
             <RefreshIcon size={15} />
             <span>Same as last time ({repeatCandidate.label})</span>
+            <MealAllergyBadge items={repeatCandidate.meal?.items} allergies={safeAllergies} />
           </button>
         )}
 
@@ -252,6 +277,7 @@ export function QuickLogRow({
           >
             <StarIcon size={14} filled />
             <span>{fav.name}</span>
+            <MealAllergyBadge items={fav.items} allergies={safeAllergies} />
           </button>
         ))}
       </div>

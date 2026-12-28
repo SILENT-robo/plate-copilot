@@ -23,13 +23,13 @@ Steamed Rice,plain rice|boiled rice|chawal|rice|white rice,130,2.7,28.2,0.3,
 Jeera Rice,cumin rice,165,3.2,29,4,
 Veg Pulao,vegetable pulao|veg pulav|pulao,160,3.5,27,4.2,
 Peas Pulao,matar pulao|mattar pulao,160,3.8,27.5,3.8,
-Veg Biryani,vegetable biryani,175,4,27,5.5,
+Veg Biryani,vegetable biryani,175,4,27,5.5,milk
 Chicken Biryani,murgh biryani,195,11,22,7,milk
-Egg Biryani,anda biryani,185,7.5,23,6.8,egg
+Egg Biryani,anda biryani,185,7.5,23,6.8,egg|milk
 Curd Rice,dahi chawal|thayir sadam,125,3.5,19,3.8,milk|mustard
 Lemon Rice,chitranna|nimbu chawal,170,3,29,4.5,peanut|mustard
 Tamarind Rice,puliyogare|pulihora,180,3.2,31,4.8,peanut|sesame|mustard
-Tomato Rice,tamatar chawal,155,3,26,4.2,
+Tomato Rice,tamatar chawal,155,3,26,4.2,mustard
 Khichdi,dal khichdi|moong dal khichdi|masala khichdi,125,4.2,20.5,2.8,
 Veg Fried Rice,fried rice|chinese fried rice,175,3.5,27,5.8,soya
 Egg Fried Rice,anda fried rice,190,6.5,25,7,egg|soya
@@ -45,11 +45,11 @@ Kala Chana,black chana curry|desi chana,140,7.5,19,3.8,
 Sambar,sambhar|south indian sambar,75,3.2,11,2,mustard
 Rasam,tomato rasam,40,1.2,6.5,1,mustard
 Kadhi Pakora,kadhi|punjabi kadhi|besan kadhi,120,4,11.5,6.5,milk|mustard
-Kootu,vegetable kootu,95,4,12,3.5,
+Kootu,vegetable kootu,95,4,12,3.5,mustard
 Aloo Gobi,aloo gobhi|potato cauliflower,115,2.5,14.5,5.2,
 Aloo Matar,aloo mutter|potato peas curry,110,3,14,4.5,
 Aloo Jeera,jeera aloo|cumin potatoes,135,2.5,19.5,5.2,
-Dum Aloo,kashmiri dum aloo|aloo dum,145,2.5,16,7.8,
+Dum Aloo,kashmiri dum aloo|aloo dum,145,2.5,16,7.8,milk
 Aloo Palak,spinach potato,100,2.8,12,4.5,
 Bhindi Masala,aloo bhindi|bhindi do pyaza|okra fry,125,2.5,11,8,
 Mix Veg,mixed vegetable curry|mix veg sabzi|veg jalfrezi,115,3,11.5,6.2,
@@ -86,7 +86,7 @@ Egg Curry,anda curry,155,9.5,6.5,10,egg
 Egg Bhurji,anda bhurji|scrambled eggs,175,11,4.5,12.5,egg
 Plain Omelette,omelette|egg omelette|masala omelette,185,11.5,3,14,egg
 Bread Omelette,egg sandwich|omelette bread,235,10.5,24,10.8,egg|wheat
-Chicken Curry,murgh curry|home style chicken curry,165,15,5,9.5,
+Chicken Curry,murgh curry|home style chicken curry,165,15,5,9.5,milk
 Butter Chicken,murgh makhani,195,13.5,7.5,12.2,milk|tree_nuts
 Kadai Chicken,karahi chicken,175,15.5,5.5,10,
 Chicken Tikka,tandoori chicken,180,21,3.5,9,milk
@@ -94,13 +94,13 @@ Chilli Chicken,chicken manchurian,185,14.5,11,9.2,wheat|soya
 Chicken Roll,chicken kathi roll|chicken wrap,235,13.5,24,9.5,wheat
 Egg Roll,anda roll|egg kathi roll,225,9.5,25,9.5,egg|wheat
 Fish Curry,machli curry,145,14.5,4.5,7.5,fish|mustard
-Fish Fry,fried fish,215,18,7,12.8,fish
+Fish Fry,fried fish,215,18,7,12.8,fish|wheat
 Poha,kanda poha|aloo poha|flattened rice,140,3,25,3.2,peanut|mustard
 Upma,suji upma|rava upma,145,3.5,23.5,4,wheat|mustard
 Idli,plain idli|steamed idli|rava idli,145,4.5,29,1.2,
 Medu Vada,vada|uzhunnu vada|sambar vada,270,7,28,14.5,
 Plain Dosa,sada dosa,215,5,36,5.5,
-Masala Dosa,aloo masala dosa,195,4.2,30,6.5,
+Masala Dosa,aloo masala dosa,195,4.2,30,6.5,mustard
 Uttapam,onion uttapam|veg uttapam|uthappam,175,4.8,28,4.8,
 Besan Chilla,besan cheela|gram flour pancake,185,9,21,7,
 Moong Dal Chilla,moong chilla,165,9.5,19,5.5,
@@ -117,7 +117,7 @@ Samosa,aloo samosa|punjabi samosa,275,4.5,32,14.2,wheat
 Kachori,dal kachori|pyaz kachori,310,6,33,17,wheat
 Bread Pakora,bread pakoda,265,6,28,14.2,wheat
 Onion Pakora,pyaz pakoda|bhajiya|kanda bhaji,285,5.5,28,16.8,
-Aloo Bonda,batata vada|aloo vada,235,4.2,28,11.8,
+Aloo Bonda,batata vada|aloo vada,235,4.2,28,11.8,mustard
 Veg Cutlet,vegetable cutlet|aloo tikki,215,4.5,27,10,wheat
 Veg Sandwich,grilled veg sandwich|club sandwich,195,5.5,26,7.5,wheat
 Cheese Sandwich,grilled cheese sandwich,265,9,24,14.8,milk|wheat
@@ -167,7 +167,7 @@ Suji Halwa,sheera|rava kesari,245,3,38,9,milk|tree_nuts|wheat
 Gajar Halwa,carrot halwa,225,3.5,30,10,milk|tree_nuts
 Jalebi,crispy jalebi,365,3.2,62,11.5,wheat
 Besan Laddu,besan ladoo,450,9,52,23,milk
-Boondi Laddu,motichoor laddu,390,5.5,61,14,tree_nuts
+Boondi Laddu,motichoor laddu,390,5.5,61,14,milk|tree_nuts
 Vermicelli Kheer,seviyan kheer|semiya payasam,145,3.8,23,4.2,milk|tree_nuts|wheat
 Custard,fruit custard,115,3,19,3,milk
 Ice Cream,vanilla ice cream,205,3.5,24,10.5,milk

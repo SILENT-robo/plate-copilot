@@ -1,6 +1,10 @@
 import React from "react";
 import { ShieldAlertIcon } from "./Icons.jsx";
-import { ALLERGY_BANNER_TEXT, getDishAllergenInfo } from "../lib/allergens.js";
+import {
+  ALLERGY_BANNER_TEXT,
+  getDishAllergenInfo,
+  getMealAllergenInfo
+} from "../lib/allergens.js";
 
 /**
  * Render an allergy warning pill for a dish ("Contains ...", "May contain ...", or "Ingredients not known").
@@ -9,6 +13,25 @@ import { ALLERGY_BANNER_TEXT, getDishAllergenInfo } from "../lib/allergens.js";
  */
 export function AllergyBadge({ dishName, allergies = [] }) {
   const info = getDishAllergenInfo(dishName, allergies);
+  if (!info.badgeText) return null;
+
+  const isMatchedAllergen = info.matchedAllergens.length > 0;
+  return (
+    <span
+      className={isMatchedAllergen ? "allergy-badge" : "allergy-badge allergy-badge-unknown"}
+    >
+      <ShieldAlertIcon size={12} />
+      <span>{info.badgeText}</span>
+    </span>
+  );
+}
+
+/**
+ * Render an allergy warning pill for a multi-item meal or favourite.
+ * Renders nothing when no items match the user's allergies and none have unknown ingredients.
+ */
+export function MealAllergyBadge({ items = [], allergies = [] }) {
+  const info = getMealAllergenInfo(items, allergies);
   if (!info.badgeText) return null;
 
   const isMatchedAllergen = info.matchedAllergens.length > 0;

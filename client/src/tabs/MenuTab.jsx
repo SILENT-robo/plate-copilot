@@ -3,7 +3,7 @@ import { AllergyBadge, AllergyDisclaimerBanner } from "../components/AllergyBadg
 import { AlertIcon, CloseIcon, PlusIcon, RefreshIcon, TrashIcon, UserIcon } from "../components/Icons.jsx";
 import { normalizeAllergies } from "../lib/allergens.js";
 import { formatDayKey, MEAL_LABELS, MEAL_TYPES } from "../lib/dayBoundary.js";
-import { formatMenuDate, isMenuStale } from "../lib/dietFilter.js";
+import { formatMenuDate, filterPlanForPreferences, isMenuStale } from "../lib/dietFilter.js";
 import {
   normalizeCanteenForStorage,
   normalizeMenuForStorage,
@@ -88,6 +88,8 @@ export function MenuTab({
   menu,
   canteen,
   allergies = [],
+  dislikes = [],
+  diet = "nonveg",
   onUpdateMenu,
   onUpdateCanteen,
   tomorrowKey,
@@ -99,6 +101,18 @@ export function MenuTab({
   onOpenMore
 }) {
   const normalizedAllergies = useMemo(() => normalizeAllergies(allergies), [allergies]);
+  const safeDislikes = useMemo(() => (Array.isArray(dislikes) ? dislikes : []), [dislikes]);
+  const filteredTomorrowPlan = useMemo(
+    () =>
+      filterPlanForPreferences(tomorrowPlan, {
+        allergies: normalizedAllergies,
+        dislikes: safeDislikes,
+        diet,
+        menu,
+        canteen
+      }).plan,
+    [tomorrowPlan, normalizedAllergies, safeDislikes, diet, menu, canteen]
+  );
   const [selectedDay, setSelectedDay] = useState(() => pickInitialDay(menu));
   const [menuUploading, setMenuUploading] = useState(false);
   const [menuMessage, setMenuMessage] = useState("");
@@ -950,7 +964,7 @@ export function MenuTab({
               <p className="menu-card-desc">{formatDayKey(tomorrowKey)}</p>
             )}
           </div>
-          {tomorrowPlan && onGenerateTomorrow && (
+          {filteredTomorrowPlan && onGenerateTomorrow && (
             <button
               type="button"
               className="btn btn-secondary menu-upload-small"
@@ -973,6 +987,15 @@ export function MenuTab({
           </div>
         )}
 
+        {filteredTomorrowPlan?.removedBecauseOfAllergies && !isGeneratingTomorrow && (
+          <div className="notice notice-warning" role="status">
+            <div className="notice-body">
+              <AlertIcon size={18} />
+              <span>Some dishes were removed because of your allergies</span>
+            </div>
+          </div>
+        )}
+
         {tomorrowError && (
           <div className="notice notice-error" role="alert">
             <div className="notice-body">
@@ -982,33 +1005,33 @@ export function MenuTab({
           </div>
         )}
 
-        {tomorrowPlan ? (
+        {filteredTomorrowPlan ? (
           <div className="menu-tomorrow-body">
-            {tomorrowPlan.totals && (
+            {filteredTomorrowPlan.totals && (
               <div className="menu-tomorrow-totals num">
                 <span className="menu-tomorrow-kcal">
-                  {formatNumber(tomorrowPlan.totals.kcal || 0)} kcal
+                  {formatNumber(filteredTomorrowPlan.totals.kcal || 0)} kcal
                 </span>
                 <span className="menu-tomorrow-macros">
-                  {formatNumber(tomorrowPlan.totals.protein || 0)} g protein ·{" "}
-                  {formatNumber(tomorrowPlan.totals.carbs || 0)} g carbs ·{" "}
-                  {formatNumber(tomorrowPlan.totals.fat || 0)} g fat
+                  {formatNumber(filteredTomorrowPlan.totals.protein || 0)} g protein ·{" "}
+                  {formatNumber(filteredTomorrowPlan.totals.carbs || 0)} g carbs ·{" "}
+                  {formatNumber(filteredTomorrowPlan.totals.fat || 0)} g fat
                 </span>
               </div>
             )}
 
             <div className="menu-tomorrow-meals">
               {MEAL_TYPES.map((mealType) => {
-                const items = Array.isArray(tomorrowPlan.meals?.[mealType])
-                  ? tomorrowPlan.meals[mealType]
+                const items = Array.isArray(filteredTomorrowPlan.meals?.[mealType])
+                  ? filteredTomorrowPlan.meals[mealType]
                   : [];
-                const addOns = Array.isArray(tomorrowPlan.canteenAddOns)
-                  ? tomorrowPlan.canteenAddOns.filter((a) => a && a.meal === mealType)
+                const addOns = Array.isArray(filteredTomorrowPlan.canteenAddOns)
+                  ? filteredTomorrowPlan.canteenAddOns.filter((a) => a && a.meal === mealType)
                   : [];
                 const combined = [...items, ...addOns];
                 if (combined.length === 0) return null;
 
-                const slotTotals = tomorrowPlan.mealTotals?.[mealType];
+                const slotTotals = filteredTomorrowPlan.mealTotals?.[mealType];
 
                 return (
                   <div key={mealType} className="menu-tomorrow-meal-block">

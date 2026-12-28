@@ -80,8 +80,8 @@ export function MenuPickerSheet({
 
   const menuDay = useMemo(() => findMenuDayForDate(menu, effectiveDayKey), [menu, effectiveDayKey]);
   const filteredMenu = useMemo(
-    () => filterMenuForDiet(menuDay, [], diet, dislikes),
-    [menuDay, diet, dislikes]
+    () => filterMenuForDiet(menuDay, [], diet, dislikes, allergies),
+    [menuDay, diet, dislikes, allergies]
   );
 
   const dishes = filteredMenu.meals[activeMealType] || [];
@@ -225,7 +225,7 @@ export function MenuPickerSheet({
         ))}
       </div>
 
-      {hasAnyAllergyBadge && <AllergyDisclaimerBanner />}
+      {(allergies.length > 0 || hasAnyAllergyBadge) && <AllergyDisclaimerBanner />}
 
       {dishes.length === 0 ? (
         <div className="empty-state" style={{ marginBottom: "12px" }}>

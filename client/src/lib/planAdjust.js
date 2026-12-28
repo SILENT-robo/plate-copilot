@@ -1,4 +1,5 @@
 import { DAY_START_HOUR, MEAL_TYPES } from "./dayBoundary.js";
+import { filterPlanForPreferences } from "./dietFilter.js";
 import { calculateMealTotals, capitalizeFoodName, formatNumber } from "./nutrition.js";
 import { formatFractionNumber, round1 } from "./portions.js";
 
@@ -255,13 +256,14 @@ export function getStillToComeMeals(plan, todayMeals, now = new Date()) {
  *   loggedByType: Record<string, number>
  * }}
  */
-export function detectMealDeviation(plan, todayMeals, now = new Date()) {
+export function detectMealDeviation(plan, todayMeals, now = new Date(), filterOptions = null) {
+  const activePlan = filterOptions && plan ? filterPlanForPreferences(plan, filterOptions).plan : plan;
   const empty = {
     shouldOffer: false,
     triggerMealType: null,
     deviationKcal: 0,
     projectedKcal: 0,
-    targetKcal: Number(plan?.targets?.kcal) || 0,
+    targetKcal: Number(activePlan?.targets?.kcal) || 0,
     eatenKcal: 0,
     stillToComeKcal: 0,
     stillToComeMealTypes: [],
@@ -270,17 +272,17 @@ export function detectMealDeviation(plan, todayMeals, now = new Date()) {
     currentRemainingKcal: 0,
     loggedByType: {}
   };
-  if (!plan || !plan.meals || !Array.isArray(todayMeals) || todayMeals.length === 0) {
+  if (!activePlan || !activePlan.meals || !Array.isArray(todayMeals) || todayMeals.length === 0) {
     return empty;
   }
 
-  const targetKcal = Number(plan.targets?.kcal) || 0;
+  const targetKcal = Number(activePlan.targets?.kcal) || 0;
   if (targetKcal <= 0) {
     return empty;
   }
 
   const signature = getLoggedSignature(todayMeals);
-  if (plan.adjustedLoggedSignature && plan.adjustedLoggedSignature === signature) {
+  if (activePlan.adjustedLoggedSignature && activePlan.adjustedLoggedSignature === signature) {
     return empty;
   }
 
@@ -289,7 +291,7 @@ export function detectMealDeviation(plan, todayMeals, now = new Date()) {
     loggedByType,
     totalLoggedKcal,
     latestLoggedIdx
-  } = getStillToComeMeals(plan, todayMeals, now);
+  } = getStillToComeMeals(activePlan, todayMeals, now);
 
   if (stillToComeMealTypes.length === 0) {
     return {
@@ -301,7 +303,7 @@ export function detectMealDeviation(plan, todayMeals, now = new Date()) {
   }
 
   const stillToComeKcal = stillToComeMealTypes.reduce((sum, type) => {
-    const items = Array.isArray(plan.meals[type]) ? plan.meals[type] : [];
+    const items = Array.isArray(activePlan.meals[type]) ? activePlan.meals[type] : [];
     return sum + computePlannedMealTotals(items).kcal;
   }, 0);
 
@@ -353,30 +355,31 @@ export function detectMealDeviation(plan, todayMeals, now = new Date()) {
  * @param {Date | number | string} [now]
  * @returns {{ adjusted: boolean, nextPlan: object, previousPlan: object | null }}
  */
-export function adjustRemainingPlan(plan, todayMeals, now = new Date()) {
-  if (!plan || !plan.meals) {
+export function adjustRemainingPlan(plan, todayMeals, now = new Date(), filterOptions = null) {
+  const activePlan = filterOptions && plan ? filterPlanForPreferences(plan, filterOptions).plan : plan;
+  if (!activePlan || !activePlan.meals) {
     return { adjusted: false, nextPlan: plan, previousPlan: null };
   }
 
-  const { stillToComeMealTypes, totalLoggedKcal } = getStillToComeMeals(plan, todayMeals, now);
+  const { stillToComeMealTypes, totalLoggedKcal } = getStillToComeMeals(activePlan, todayMeals, now);
 
   if (stillToComeMealTypes.length === 0) {
-    return { adjusted: false, nextPlan: plan, previousPlan: null };
+    return { adjusted: false, nextPlan: activePlan, previousPlan: null };
   }
 
-  const targetKcal = Number(plan.targets?.kcal) || 1500;
+  const targetKcal = Number(activePlan.targets?.kcal) || 1500;
   const totalMinimumsSum = MEAL_TYPES.reduce((s, t) => s + MEAL_MIN_KCAL[t], 0);
   const enforceMinimums = targetKcal >= totalMinimumsSum;
 
-  const previousPlan = structuredClone(plan);
+  const previousPlan = structuredClone(activePlan);
   const nextMeals = {};
   for (const type of MEAL_TYPES) {
-    nextMeals[type] = (plan.meals[type] || []).map((item) => ({
+    nextMeals[type] = (activePlan.meals[type] || []).map((item) => ({
       ...item,
       baseQuantity: item.baseQuantity ?? item.quantity
     }));
   }
-  const nextAddOns = (plan.canteenAddOns || []).map((a) => ({ ...a }));
+  const nextAddOns = (activePlan.canteenAddOns || []).map((a) => ({ ...a }));
 
   const currentRemainingKcal = stillToComeMealTypes.reduce(
     (sum, type) => sum + computePlannedMealTotals(nextMeals[type]).kcal,
@@ -384,7 +387,7 @@ export function adjustRemainingPlan(plan, todayMeals, now = new Date()) {
   );
 
   if (currentRemainingKcal <= 0) {
-    return { adjusted: false, nextPlan: plan, previousPlan: null };
+    return { adjusted: false, nextPlan: activePlan, previousPlan: null };
   }
 
   const desiredRemainingKcal = Math.max(0, targetKcal - totalLoggedKcal);
@@ -480,7 +483,7 @@ export function adjustRemainingPlan(plan, todayMeals, now = new Date()) {
     targetKcal > 0 ? Math.abs(totals.kcal - targetKcal) / targetKcal > 0.1 : false;
 
   const nextPlan = {
-    ...plan,
+    ...activePlan,
     meals: nextMeals,
     canteenAddOns: nextAddOns,
     mealTotals: nextMealTotals,

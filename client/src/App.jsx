@@ -13,13 +13,18 @@ import { SetupScreen } from "./components/SetupScreen.jsx";
 import { UndoBanner } from "./components/UndoBanner.jsx";
 import { WaterModal } from "./components/WaterModal.jsx";
 import { NoteModal, WeightModal } from "./components/WeightNoteModals.jsx";
+import { normalizeAllergies, normalizeDislikes } from "./lib/allergens.js";
 import { analyzePlatePhoto } from "./lib/analyzeClient.js";
 import {
   getDefaultMealType,
   getLogicalDayKey,
   shiftDayKey
 } from "./lib/dayBoundary.js";
-import { filterMenuForDiet } from "./lib/dietFilter.js";
+import {
+  filterMenuForDiet,
+  filterPlanForPreferences,
+  reconcilePlansForPreferences
+} from "./lib/dietFilter.js";
 import { preparePhotoForUpload } from "./lib/imageResize.js";
 import { calculateMealTotals, normalizeAnalyzedItem } from "./lib/nutrition.js";
 import {
@@ -62,7 +67,29 @@ function getLatestWeightKg(weightLog) {
 
 export function App() {
   const storage = useMemo(() => createStorage(), []);
-  const initialLoad = useMemo(() => storage.loadState(), [storage]);
+  const initialLoad = useMemo(() => {
+    const loaded = storage.loadState();
+    const todayKeyInit = getLogicalDayKey(new Date());
+    const tomorrowKeyInit = shiftDayKey(todayKeyInit, 1);
+    const reconciled = reconcilePlansForPreferences(loaded.state?.plansByDate, {
+      todayKey: todayKeyInit,
+      tomorrowKey: tomorrowKeyInit,
+      allergies: loaded.state?.preferences?.allergies || [],
+      dislikes: loaded.state?.preferences?.dislikes || [],
+      diet: loaded.state?.profile?.diet || "nonveg",
+      menu: loaded.state?.menu || null,
+      canteen: loaded.state?.canteen || null
+    });
+    if (reconciled.changed) {
+      const nextInitial = {
+        ...loaded.state,
+        plansByDate: reconciled.plansByDate
+      };
+      storage.saveState(nextInitial);
+      return { ...loaded, state: nextInitial };
+    }
+    return loaded;
+  }, [storage]);
 
   const [appState, setAppState] = useState(initialLoad.state);
   const stateRef = useRef(initialLoad.state);
@@ -84,7 +111,10 @@ export function App() {
   const [weightModalOpen, setWeightModalOpen] = useState(false);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
 
-  // Tomorrow plan generation state (shared between TodayTab & MenuTab)
+  // Today & Tomorrow plan generation state
+  const [isGeneratingToday, setIsGeneratingToday] = useState(false);
+  const [todayPlanError, setTodayPlanError] = useState("");
+  const todayAbortRef = useRef(null);
   const [isGeneratingTomorrow, setIsGeneratingTomorrow] = useState(false);
   const [tomorrowError, setTomorrowError] = useState("");
   const tomorrowAbortRef = useRef(null);
@@ -121,6 +151,7 @@ export function App() {
         window.clearTimeout(undoTimerRef.current);
       }
       analyzeAbortRef.current?.abort();
+      todayAbortRef.current?.abort();
       tomorrowAbortRef.current?.abort();
     };
   }, []);
@@ -187,61 +218,6 @@ export function App() {
     [appState.notesByDate]
   );
 
-  const handleConfirmAge = () => {
-    persistState((prev) => ({ ...prev, ageConfirmed: true }));
-  };
-
-  const handleSaveOnboardingSetup = (profile) => {
-    persistState((prev) => ({
-      ...prev,
-      profile,
-      setupDismissed: true
-    }));
-    setShowAllergyOnboarding(true);
-  };
-
-  const handleSkipOnboardingSetup = () => {
-    persistState((prev) => ({
-      ...prev,
-      setupDismissed: true
-    }));
-    setShowAllergyOnboarding(false);
-  };
-
-  const handleSaveOnboardingAllergies = (prefs) => {
-    persistState((prev) => ({
-      ...prev,
-      preferences: prefs
-    }));
-    setShowAllergyOnboarding(false);
-  };
-
-  const handleSaveProfileFromYou = (profile) => {
-    persistState((prev) => ({
-      ...prev,
-      profile,
-      setupDismissed: true
-    }));
-  };
-
-  const handleUpdatePreferences = (nextPrefs) => {
-    persistState((prev) => ({
-      ...prev,
-      preferences: {
-        allergies: Array.isArray(nextPrefs?.allergies) ? nextPrefs.allergies : [],
-        dislikes: Array.isArray(nextPrefs?.dislikes) ? nextPrefs.dislikes : []
-      }
-    }));
-  };
-
-  const handleUpdateMenu = (menu) => {
-    persistState((prev) => ({ ...prev, menu }));
-  };
-
-  const handleUpdateCanteen = (canteen) => {
-    persistState((prev) => ({ ...prev, canteen }));
-  };
-
   const handleSavePlanForDate = useCallback(
     (dateKey, plan) => {
       persistState((prev) => ({
@@ -255,51 +231,237 @@ export function App() {
     [persistState]
   );
 
-  const handleGenerateTomorrowPlan = useCallback(async () => {
-    if (!targetsResult?.valid) return;
-    const tomorrowMenuDay = findMenuDayForDate(stateRef.current.menu, tomorrowKey);
-    if (!tomorrowMenuDay) {
-      setTomorrowError("No mess menu found for tomorrow.");
-      return;
-    }
+  const generateAndSavePlanForDate = useCallback(
+    async ({
+      dateKey,
+      abortRef,
+      setGenerating,
+      setError,
+      missingMenuMessage,
+      fallbackErrorMessage,
+      profileOverride,
+      preferencesOverride,
+      targetsOverride
+    }) => {
+      const latestState = stateRef.current;
+      const activeProfile = profileOverride ?? latestState.profile;
+      const activeTargets =
+        targetsOverride ?? (activeProfile ? computeTargets(activeProfile) : null);
+      if (!activeTargets?.valid) return;
 
-    tomorrowAbortRef.current?.abort();
-    const controller = new AbortController();
-    tomorrowAbortRef.current = controller;
+      const activeMenuDay = findMenuDayForDate(latestState.menu, dateKey);
+      if (!activeMenuDay) {
+        setError(missingMenuMessage);
+        return;
+      }
 
-    setIsGeneratingTomorrow(true);
-    setTomorrowError("");
-    try {
-      const nextPlan = await generateDayPlan({
-        dateKey: tomorrowKey,
-        targets: {
-          kcal: targetsResult.kcal,
-          protein: targetsResult.protein,
-          carbs: targetsResult.carbs,
-          fat: targetsResult.fat
-        },
-        menu: stateRef.current.menu,
-        canteen: stateRef.current.canteen,
-        diet: stateRef.current.profile?.diet || "nonveg",
-        dislikes: stateRef.current.preferences?.dislikes || [],
-        allergies: stateRef.current.preferences?.allergies || [],
-        deviceId: stateRef.current.deviceId,
-        signal: controller.signal
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        setError("No internet connection.");
+        return;
+      }
+
+      const activePrefs = preferencesOverride ?? latestState.preferences ?? {
+        allergies: [],
+        dislikes: []
+      };
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setGenerating(true);
+      setError("");
+      try {
+        const rawPlan = await generateDayPlan({
+          dateKey,
+          targets: {
+            kcal: activeTargets.kcal,
+            protein: activeTargets.protein,
+            carbs: activeTargets.carbs,
+            fat: activeTargets.fat
+          },
+          menu: latestState.menu,
+          canteen: latestState.canteen,
+          diet: activeProfile?.diet || "nonveg",
+          dislikes: activePrefs.dislikes || [],
+          allergies: activePrefs.allergies || [],
+          deviceId: latestState.deviceId,
+          signal: controller.signal
+        });
+        if (!controller.signal.aborted) {
+          const currentLatest = stateRef.current;
+          const currentPrefs = currentLatest.preferences || activePrefs;
+          const currentDiet = currentLatest.profile?.diet || activeProfile?.diet || "nonveg";
+          const filtered = filterPlanForPreferences(rawPlan, {
+            allergies: currentPrefs.allergies || [],
+            dislikes: currentPrefs.dislikes || [],
+            diet: currentDiet,
+            menu: currentLatest.menu,
+            canteen: currentLatest.canteen
+          });
+          const finalPlan = {
+            ...(filtered.plan || rawPlan),
+            outOfDate: false,
+            targetsOutOfDate: false,
+            removedBecauseOfAllergies: Boolean(filtered.removedForAllergy)
+          };
+          handleSavePlanForDate(dateKey, finalPlan);
+        }
+      } catch (err) {
+        if (err?.name !== "AbortError" && !controller.signal.aborted) {
+          setError(err?.message || fallbackErrorMessage);
+        }
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+          setGenerating(false);
+        }
+      }
+    },
+    [handleSavePlanForDate]
+  );
+
+  const handleGenerateTodayPlan = useCallback(
+    (overrides = {}) =>
+      generateAndSavePlanForDate({
+        dateKey: getLogicalDayKey(new Date()),
+        abortRef: todayAbortRef,
+        setGenerating: setIsGeneratingToday,
+        setError: setTodayPlanError,
+        missingMenuMessage: "No mess menu found for today.",
+        fallbackErrorMessage: "Could not build today's plan.",
+        ...overrides
+      }),
+    [generateAndSavePlanForDate]
+  );
+
+  const handleGenerateTomorrowPlan = useCallback(
+    (overrides = {}) => {
+      const currentTomorrow = shiftDayKey(getLogicalDayKey(new Date()), 1);
+      return generateAndSavePlanForDate({
+        dateKey: currentTomorrow,
+        abortRef: tomorrowAbortRef,
+        setGenerating: setIsGeneratingTomorrow,
+        setError: setTomorrowError,
+        missingMenuMessage: "No mess menu found for tomorrow.",
+        fallbackErrorMessage: "Could not build tomorrow's plan.",
+        ...overrides
       });
-      if (!controller.signal.aborted) {
-        handleSavePlanForDate(tomorrowKey, nextPlan);
+    },
+    [generateAndSavePlanForDate]
+  );
+
+  const applyProfileAndPrefsUpdate = useCallback(
+    ({ nextProfile, nextPrefs, extraState = {} }) => {
+      const prev = stateRef.current;
+      const resolvedProfile = nextProfile !== undefined ? nextProfile : prev.profile;
+      const resolvedPrefs = nextPrefs !== undefined ? nextPrefs : prev.preferences || {
+        allergies: [],
+        dislikes: []
+      };
+
+      const prevTargets = prev.profile ? computeTargets(prev.profile) : null;
+      const nextTargets = resolvedProfile ? computeTargets(resolvedProfile) : null;
+      const targetsChanged = Boolean(
+        nextTargets?.valid &&
+          (!prevTargets?.valid ||
+            prevTargets.kcal !== nextTargets.kcal ||
+            prevTargets.protein !== nextTargets.protein ||
+            prevTargets.carbs !== nextTargets.carbs ||
+            prevTargets.fat !== nextTargets.fat)
+      );
+
+      const currentTodayKey = getLogicalDayKey(new Date());
+      const currentTomorrowKey = shiftDayKey(currentTodayKey, 1);
+
+      const reconciled = reconcilePlansForPreferences(prev.plansByDate, {
+        todayKey: currentTodayKey,
+        tomorrowKey: currentTomorrowKey,
+        allergies: resolvedPrefs.allergies || [],
+        dislikes: resolvedPrefs.dislikes || [],
+        diet: resolvedProfile?.diet || "nonveg",
+        menu: prev.menu,
+        canteen: prev.canteen,
+        targetsChanged
+      });
+
+      persistState((cur) => ({
+        ...cur,
+        ...extraState,
+        profile: resolvedProfile,
+        preferences: resolvedPrefs,
+        plansByDate: reconciled.plansByDate
+      }));
+
+      if (reconciled.shouldRemakeToday && nextTargets?.valid) {
+        handleGenerateTodayPlan({
+          profileOverride: resolvedProfile,
+          preferencesOverride: resolvedPrefs,
+          targetsOverride: nextTargets
+        });
       }
-    } catch (err) {
-      if (err?.name !== "AbortError" && !controller.signal.aborted) {
-        setTomorrowError(err?.message || "Could not build tomorrow's plan.");
+      if (reconciled.shouldRemakeTomorrow && nextTargets?.valid) {
+        handleGenerateTomorrowPlan({
+          profileOverride: resolvedProfile,
+          preferencesOverride: resolvedPrefs,
+          targetsOverride: nextTargets
+        });
       }
-    } finally {
-      if (tomorrowAbortRef.current === controller) {
-        tomorrowAbortRef.current = null;
-        setIsGeneratingTomorrow(false);
-      }
-    }
-  }, [targetsResult, tomorrowKey, handleSavePlanForDate]);
+    },
+    [persistState, handleGenerateTodayPlan, handleGenerateTomorrowPlan]
+  );
+
+  const handleConfirmAge = () => {
+    persistState((prev) => ({ ...prev, ageConfirmed: true }));
+  };
+
+  const handleSaveOnboardingSetup = (profile) => {
+    applyProfileAndPrefsUpdate({
+      nextProfile: profile,
+      extraState: { setupDismissed: true }
+    });
+    setShowAllergyOnboarding(true);
+  };
+
+  const handleSkipOnboardingSetup = () => {
+    persistState((prev) => ({
+      ...prev,
+      setupDismissed: true
+    }));
+    setShowAllergyOnboarding(false);
+  };
+
+  const handleSaveOnboardingAllergies = (prefs) => {
+    const cleanPrefs = {
+      allergies: normalizeAllergies(prefs?.allergies),
+      dislikes: normalizeDislikes(prefs?.dislikes)
+    };
+    applyProfileAndPrefsUpdate({ nextPrefs: cleanPrefs });
+    setShowAllergyOnboarding(false);
+  };
+
+  const handleSaveProfileFromYou = (profile) => {
+    applyProfileAndPrefsUpdate({
+      nextProfile: profile,
+      extraState: { setupDismissed: true }
+    });
+  };
+
+  const handleUpdatePreferences = (nextPrefs) => {
+    const cleanPrefs = {
+      allergies: normalizeAllergies(nextPrefs?.allergies),
+      dislikes: Array.isArray(nextPrefs?.dislikes) ? nextPrefs.dislikes : []
+    };
+    applyProfileAndPrefsUpdate({ nextPrefs: cleanPrefs });
+  };
+
+  const handleUpdateMenu = (menu) => {
+    persistState((prev) => ({ ...prev, menu }));
+  };
+
+  const handleUpdateCanteen = (canteen) => {
+    persistState((prev) => ({ ...prev, canteen }));
+  };
 
   const appendMealWithNotice = useCallback(
     (newMeal, { openEditor = false, offerUndo = false } = {}) => {
@@ -493,9 +655,17 @@ export function App() {
   // Quick-log actions
   const handleAteAsPlanned = (mealType) => {
     tapLockRef.current.run(() => {
-      const dayMeals = getMealsForLogicalDay(stateRef.current.meals, todayKey);
-      const todayPlan = stateRef.current.plansByDate?.[todayKey] || null;
-      const newMeal = buildAteAsPlannedMeal(todayPlan, dayMeals, mealType, new Date());
+      const latest = stateRef.current;
+      const dayMeals = getMealsForLogicalDay(latest.meals, todayKey);
+      const todayPlan = latest.plansByDate?.[todayKey] || null;
+      const filterOpts = {
+        allergies: latest.preferences?.allergies || [],
+        dislikes: latest.preferences?.dislikes || [],
+        diet: latest.profile?.diet || "nonveg",
+        menu: latest.menu,
+        canteen: latest.canteen
+      };
+      const newMeal = buildAteAsPlannedMeal(todayPlan, dayMeals, mealType, new Date(), filterOpts);
       if (newMeal) {
         appendMealWithNotice(newMeal, { openEditor: false, offerUndo: true });
       }
@@ -590,7 +760,12 @@ export function App() {
 
   const handleDeleteAllData = () => {
     analyzeAbortRef.current?.abort();
+    todayAbortRef.current?.abort();
     tomorrowAbortRef.current?.abort();
+    setTodayPlanError("");
+    setTomorrowError("");
+    setIsGeneratingToday(false);
+    setIsGeneratingTomorrow(false);
     setPreviewUrl("");
     setLastPhotoFile(null);
     setAnalyzeError("");
@@ -747,7 +922,20 @@ export function App() {
   const activeDayMeals = getMealsForLogicalDay(appState.meals, selectedDayKey);
   const activeDayTotals = calculateMealTotals(activeDayMeals.flatMap((m) => m.items || []));
   const todayMeals = getMealsForLogicalDay(appState.meals, todayKey);
-  const hasPlanForQuickLog = canUseAteAsPlanned(todayPlan, todayMeals, quickLogMealType, new Date());
+  const quickLogFilterOptions = {
+    allergies: safePreferences.allergies,
+    dislikes: safePreferences.dislikes,
+    diet: appState.profile?.diet || "nonveg",
+    menu: appState.menu,
+    canteen: appState.canteen
+  };
+  const hasPlanForQuickLog = canUseAteAsPlanned(
+    todayPlan,
+    todayMeals,
+    quickLogMealType,
+    new Date(),
+    quickLogFilterOptions
+  );
   const lastLogCandidate = findSameAsLastTimeCandidate(
     appState.meals,
     quickLogMealType,
@@ -755,13 +943,13 @@ export function App() {
   );
   const hasLastLogForQuickLog = Boolean(lastLogCandidate);
   const lastLogLabelForQuickLog = lastLogCandidate?.label || "";
-  const quickLogMenuDishes = getMenuDishNames(appState.menu, todayKey, quickLogMealType);
   const quickLogFilteredMenuDishes = todayMenuDay
     ? filterMenuForDiet(
         todayMenuDay,
         [],
         appState.profile?.diet || "nonveg",
-        safePreferences.dislikes
+        safePreferences.dislikes,
+        safePreferences.allergies
       ).meals[quickLogMealType] || []
     : [];
   const latestWeightKg = getLatestWeightKg(safeWeightLog);
@@ -879,6 +1067,9 @@ export function App() {
                 isGeneratingTomorrow={isGeneratingTomorrow}
                 tomorrowError={tomorrowError}
                 onGenerateTomorrow={handleGenerateTomorrowPlan}
+                isGeneratingPlan={isGeneratingToday}
+                planError={todayPlanError}
+                onGenerateTodayPlan={handleGenerateTodayPlan}
               />
             )}
 
@@ -888,6 +1079,8 @@ export function App() {
                 menu={appState.menu}
                 canteen={appState.canteen}
                 allergies={safePreferences.allergies}
+                dislikes={safePreferences.dislikes}
+                diet={appState.profile?.diet || "nonveg"}
                 onUpdateMenu={handleUpdateMenu}
                 onUpdateCanteen={handleUpdateCanteen}
                 tomorrowKey={tomorrowKey}
@@ -983,9 +1176,11 @@ export function App() {
             hasPlanForMeal={hasPlanForQuickLog}
             hasLastLogForMeal={hasLastLogForQuickLog}
             lastLogLabel={lastLogLabelForQuickLog}
+            lastLogItems={lastLogCandidate?.meal?.items || []}
             hasMenuForMeal={quickLogFilteredMenuDishes.length > 0}
             todayMenuDishes={quickLogFilteredMenuDishes}
             favourites={safeFavourites}
+            allergies={safePreferences.allergies}
             onClose={() => setQuickLogOpen(false)}
             onPickPhoto={handlePickPhotoFromSheet}
             onPickHinglish={(mealType) => {
@@ -1056,7 +1251,7 @@ export function App() {
             isOpen={searchModalOpen}
             mealType={quickLogMealType}
             onChangeMealType={setQuickLogMealType}
-            todayMenuDishes={quickLogMenuDishes}
+            todayMenuDishes={quickLogFilteredMenuDishes}
             favourites={safeFavourites}
             preferences={safePreferences}
             onClose={() => setSearchModalOpen(false)}

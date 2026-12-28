@@ -91,13 +91,13 @@ const DISH_ALLERGEN_ROWS = [
   ["Jeera Rice", "cumin rice", []],
   ["Veg Pulao", "vegetable pulao|veg pulav|pulao", []],
   ["Peas Pulao", "matar pulao|mattar pulao", []],
-  ["Veg Biryani", "vegetable biryani", []],
+  ["Veg Biryani", "vegetable biryani", ["milk"]],
   ["Chicken Biryani", "murgh biryani", ["milk"]],
-  ["Egg Biryani", "anda biryani", ["egg"]],
+  ["Egg Biryani", "anda biryani", ["egg", "milk"]],
   ["Curd Rice", "dahi chawal|thayir sadam", ["milk", "mustard"]],
   ["Lemon Rice", "chitranna|nimbu chawal", ["peanut", "mustard"]],
   ["Tamarind Rice", "puliyogare|pulihora", ["peanut", "sesame", "mustard"]],
-  ["Tomato Rice", "tamatar chawal", []],
+  ["Tomato Rice", "tamatar chawal", ["mustard"]],
   ["Khichdi", "dal khichdi|moong dal khichdi|masala khichdi", []],
   ["Veg Fried Rice", "fried rice|chinese fried rice", ["soya"]],
   ["Egg Fried Rice", "anda fried rice", ["egg", "soya"]],
@@ -113,11 +113,11 @@ const DISH_ALLERGEN_ROWS = [
   ["Sambar", "sambhar|south indian sambar", ["mustard"]],
   ["Rasam", "tomato rasam", ["mustard"]],
   ["Kadhi Pakora", "kadhi|punjabi kadhi|besan kadhi", ["milk", "mustard"]],
-  ["Kootu", "vegetable kootu", []],
+  ["Kootu", "vegetable kootu", ["mustard"]],
   ["Aloo Gobi", "aloo gobhi|potato cauliflower", []],
   ["Aloo Matar", "aloo mutter|potato peas curry", []],
   ["Aloo Jeera", "jeera aloo|cumin potatoes", []],
-  ["Dum Aloo", "kashmiri dum aloo|aloo dum", []],
+  ["Dum Aloo", "kashmiri dum aloo|aloo dum", ["milk"]],
   ["Aloo Palak", "spinach potato", []],
   ["Bhindi Masala", "aloo bhindi|bhindi do pyaza|okra fry", []],
   ["Mix Veg", "mixed vegetable curry|mix veg sabzi|veg jalfrezi", []],
@@ -154,7 +154,7 @@ const DISH_ALLERGEN_ROWS = [
   ["Egg Bhurji", "anda bhurji|scrambled eggs", ["egg"]],
   ["Plain Omelette", "omelette|egg omelette|masala omelette", ["egg"]],
   ["Bread Omelette", "egg sandwich|omelette bread", ["egg", "wheat"]],
-  ["Chicken Curry", "murgh curry|home style chicken curry", []],
+  ["Chicken Curry", "murgh curry|home style chicken curry", ["milk"]],
   ["Butter Chicken", "murgh makhani", ["milk", "tree_nuts"]],
   ["Kadai Chicken", "karahi chicken", []],
   ["Chicken Tikka", "tandoori chicken", ["milk"]],
@@ -162,13 +162,13 @@ const DISH_ALLERGEN_ROWS = [
   ["Chicken Roll", "chicken kathi roll|chicken wrap", ["wheat"]],
   ["Egg Roll", "anda roll|egg kathi roll", ["egg", "wheat"]],
   ["Fish Curry", "machli curry", ["fish", "mustard"]],
-  ["Fish Fry", "fried fish", ["fish"]],
+  ["Fish Fry", "fried fish", ["fish", "wheat"]],
   ["Poha", "kanda poha|aloo poha|flattened rice", ["peanut", "mustard"]],
   ["Upma", "suji upma|rava upma", ["wheat", "mustard"]],
   ["Idli", "plain idli|steamed idli|rava idli", []],
   ["Medu Vada", "vada|uzhunnu vada|sambar vada", []],
   ["Plain Dosa", "sada dosa", []],
-  ["Masala Dosa", "aloo masala dosa", []],
+  ["Masala Dosa", "aloo masala dosa", ["mustard"]],
   ["Uttapam", "onion uttapam|veg uttapam|uthappam", []],
   ["Besan Chilla", "besan cheela|gram flour pancake", []],
   ["Moong Dal Chilla", "moong chilla", []],
@@ -185,7 +185,7 @@ const DISH_ALLERGEN_ROWS = [
   ["Kachori", "dal kachori|pyaz kachori", ["wheat"]],
   ["Bread Pakora", "bread pakoda", ["wheat"]],
   ["Onion Pakora", "pyaz pakoda|bhajiya|kanda bhaji", []],
-  ["Aloo Bonda", "batata vada|aloo vada", []],
+  ["Aloo Bonda", "batata vada|aloo vada", ["mustard"]],
   ["Veg Cutlet", "vegetable cutlet|aloo tikki", ["wheat"]],
   ["Veg Sandwich", "grilled veg sandwich|club sandwich", ["wheat"]],
   ["Cheese Sandwich", "grilled cheese sandwich", ["milk", "wheat"]],
@@ -235,7 +235,7 @@ const DISH_ALLERGEN_ROWS = [
   ["Gajar Halwa", "carrot halwa", ["milk", "tree_nuts"]],
   ["Jalebi", "crispy jalebi", ["wheat"]],
   ["Besan Laddu", "besan ladoo", ["milk"]],
-  ["Boondi Laddu", "motichoor laddu", ["tree_nuts"]],
+  ["Boondi Laddu", "motichoor laddu", ["milk", "tree_nuts"]],
   ["Vermicelli Kheer", "seviyan kheer|semiya payasam", ["milk", "tree_nuts", "wheat"]],
   ["Custard", "fruit custard", ["milk"]],
   ["Ice Cream", "vanilla ice cream", ["milk"]]
@@ -447,4 +447,77 @@ export function matchesUserAllergyOrDislike(dishName, userAllergies = [], userDi
   if (matchesUserDislike(dishName, userDislikes)) return true;
   const info = getDishAllergenInfo(dishName, userAllergies);
   return info.matchedAllergens.length > 0 || info.isUnknownIngredients;
+}
+
+/**
+ * Inspect all items in a saved meal or favourite against the user's allergen list.
+ * Never says a meal is safe.
+ * @param {Array<object | string>} items
+ * @param {Array<string>} [userAllergies]
+ * @returns {{
+ *   matchedAllergens: string[],
+ *   isUnknownIngredients: boolean,
+ *   badgeText: string | null,
+ *   labels: string[]
+ * }}
+ */
+export function getMealAllergenInfo(items = [], userAllergies = []) {
+  const normalizedUser = normalizeAllergies(userAllergies);
+  if (normalizedUser.length === 0 || !Array.isArray(items) || items.length === 0) {
+    return {
+      matchedAllergens: [],
+      isUnknownIngredients: false,
+      badgeText: null,
+      labels: []
+    };
+  }
+
+  const matchedSet = new Set();
+  let hasConfirmedMatch = false;
+  let hasUnknownIngredients = false;
+
+  for (const entry of items) {
+    const rawName =
+      typeof entry === "string"
+        ? entry
+        : typeof entry?.item === "string"
+          ? entry.item
+          : typeof entry?.dish === "string"
+            ? entry.dish
+            : typeof entry?.name === "string"
+              ? entry.name
+              : "";
+    if (!rawName.trim()) continue;
+    const info = getDishAllergenInfo(rawName, normalizedUser);
+    for (const id of info.matchedAllergens) {
+      matchedSet.add(id);
+    }
+    if (info.inTable && info.matchedAllergens.length > 0) {
+      hasConfirmedMatch = true;
+    }
+    if (info.isUnknownIngredients) {
+      hasUnknownIngredients = true;
+    }
+  }
+
+  const matchedAllergens = ALLERGEN_OPTIONS.map((opt) => opt.id).filter((id) =>
+    matchedSet.has(id)
+  );
+  const labels = matchedAllergens.map(getAllergenLabel);
+
+  let badgeText = null;
+  if (labels.length > 0) {
+    badgeText = hasConfirmedMatch
+      ? `Contains ${labels.join(", ")}`
+      : `May contain ${labels.join(", ")}`;
+  } else if (hasUnknownIngredients) {
+    badgeText = "Ingredients not known";
+  }
+
+  return {
+    matchedAllergens,
+    isUnknownIngredients: hasUnknownIngredients,
+    badgeText,
+    labels
+  };
 }

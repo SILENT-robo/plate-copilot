@@ -2,6 +2,7 @@ import React, { useRef } from "react";
 import { getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
 import { createTapLock } from "../lib/quickLog.js";
 import { AccessibleSheet } from "./AccessibleSheet.jsx";
+import { MealAllergyBadge } from "./AllergyBadge.jsx";
 import {
   CameraIcon,
   CheckIcon,
@@ -21,9 +22,11 @@ export function QuickLogSheet({
   hasPlanForMeal = false,
   hasLastLogForMeal = false,
   lastLogLabel = "",
+  lastLogItems = [],
   hasMenuForMeal,
   todayMenuDishes = [],
   favourites = [],
+  allergies = [],
   onClose,
   onPickPhoto,
   onPickHinglish,
@@ -87,11 +90,12 @@ export function QuickLogSheet({
             className="quick-row-btn"
             onClick={() => tapLockRef.current.run(() => onSameAsLastTime(mealType))}
           >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "10px" }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
               <RefreshIcon size={18} />
               <span>
                 Same as last time{lastLogLabel ? ` (${lastLogLabel})` : ""}
               </span>
+              <MealAllergyBadge items={lastLogItems} allergies={allergies} />
             </span>
             <span className="section-meta">{getMealLabel(mealType)}</span>
           </button>
@@ -132,9 +136,10 @@ export function QuickLogSheet({
             className="quick-row-btn"
             onClick={() => tapLockRef.current.run(() => onLogFavourite(mealType, fav))}
           >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "10px" }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
               <StarIcon size={16} filled />
               <span>{fav.name}</span>
+              <MealAllergyBadge items={fav.items} allergies={allergies} />
             </span>
             <span className="section-meta">Favourite</span>
           </button>

@@ -54,6 +54,11 @@ test('data/dishes.csv has ~150+ unique dishes with valid 4/4/9 macro agreement',
   assert.deepEqual(catalog.findExact('Sambar')?.allergens, ['mustard']);
   assert.deepEqual(catalog.findExact('Paneer Butter Masala')?.allergens, ['milk', 'tree_nuts']);
   assert.deepEqual(catalog.findExact('Steamed Rice')?.allergens, []);
+  assert.deepEqual(catalog.findExact('Chicken Curry')?.allergens, ['milk']);
+  assert.deepEqual(catalog.findExact('Boondi Laddu')?.allergens, ['milk', 'tree_nuts']);
+  assert.deepEqual(catalog.findExact('Fish Fry')?.allergens, ['fish', 'wheat']);
+  assert.deepEqual(catalog.findExact('Kootu')?.allergens, ['mustard']);
+  assert.deepEqual(catalog.findExact('Masala Dosa')?.allergens, ['mustard']);
 });
 
 test('findExact performs exact cleaned-name matching only and never substring matching', () => {

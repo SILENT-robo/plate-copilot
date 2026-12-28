@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { MealAllergyBadge } from "../components/AllergyBadge.jsx";
 import { AllergyPreferencesFields } from "../components/AllergyStep.jsx";
 import { SetupScreen } from "../components/SetupScreen.jsx";
 import {
@@ -209,6 +210,7 @@ export function YouTab({
                       <div className="you-fav-title-line">
                         <span className="you-fav-name">{capitalizeFoodName(fav.name)}</span>
                         <span className="you-fav-badge">{mealLabel}</span>
+                        <MealAllergyBadge items={items} allergies={activePrefs.allergies} />
                       </div>
                       <span className="you-fav-meta num">
                         {itemCountText} · {formatNumber(totals.kcal)} kcal ·{" "}

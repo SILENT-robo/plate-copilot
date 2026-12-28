@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AllergyBadge, AllergyDisclaimerBanner } from "../components/AllergyBadge.jsx";
+import {
+  AllergyBadge,
+  AllergyDisclaimerBanner,
+  MealAllergyBadge
+} from "../components/AllergyBadge.jsx";
 import { DayPlanSection } from "../components/DayPlanSection.jsx";
 import {
+  AlertIcon,
   BackIcon,
   BreakfastIcon,
   DinnerIcon,
@@ -30,6 +35,7 @@ import {
   MEAL_TYPES,
   shiftDayKey
 } from "../lib/dayBoundary.js";
+import { filterPlanForPreferences } from "../lib/dietFilter.js";
 import { computeNextBestBite } from "../lib/nextBestBite.js";
 import {
   calculateMealTotals,
@@ -118,17 +124,24 @@ export function TodayTab({
   tomorrowPlan = null,
   isGeneratingTomorrow = false,
   tomorrowError = "",
-  onGenerateTomorrow
+  onGenerateTomorrow,
+  isGeneratingPlan: isGeneratingPlanProp,
+  planError: planErrorProp,
+  onGenerateTodayPlan
 }) {
   const [, setClockTick] = useState(0);
-  const [isGeneratingPlan, setIsGeneratingPlan] = useState(false);
-  const [planError, setPlanError] = useState("");
+  const [localIsGeneratingPlan, setLocalIsGeneratingPlan] = useState(false);
+  const [localPlanError, setLocalPlanError] = useState("");
   const [planUndoSnapshot, setPlanUndoSnapshot] = useState(null);
   const [openMenuMealType, setOpenMenuMealType] = useState(null);
   const [localDismissedIds, setLocalDismissedIds] = useState([]);
 
   const autoAttemptKeyRef = useRef("");
   const planAbortRef = useRef(null);
+
+  const isGeneratingPlan =
+    typeof isGeneratingPlanProp === "boolean" ? isGeneratingPlanProp : localIsGeneratingPlan;
+  const planError = typeof planErrorProp === "string" ? planErrorProp : localPlanError;
 
   useEffect(() => {
     const refresh = () => setClockTick((n) => n + 1);
@@ -194,17 +207,36 @@ export function TodayTab({
   const hasTargets = Boolean(targetsResult?.valid);
   const todayMenuDay = findMenuDayForDate(menu, todayKey);
   const tomorrowMenuDay = findMenuDayForDate(menu, tomorrowKey);
-  const todayPlan = plansByDate?.[todayKey] || null;
+  const rawTodayPlan = plansByDate?.[todayKey] || null;
+  const filterOptions = useMemo(
+    () => ({
+      allergies: safeAllergies,
+      dislikes: safeDislikes,
+      diet: profile?.diet || "nonveg",
+      menu,
+      canteen
+    }),
+    [safeAllergies, safeDislikes, profile?.diet, menu, canteen]
+  );
+  const filteredTodayPlanResult = useMemo(
+    () => filterPlanForPreferences(rawTodayPlan, filterOptions),
+    [rawTodayPlan, filterOptions]
+  );
+  const todayPlan = filteredTodayPlanResult.plan;
   const activeTomorrowPlan = tomorrowPlan || plansByDate?.[tomorrowKey] || null;
 
   const runGenerateTodayPlan = useCallback(async () => {
     if (!hasTargets || !todayMenuDay) return;
+    if (typeof onGenerateTodayPlan === "function") {
+      setPlanUndoSnapshot(null);
+      return onGenerateTodayPlan();
+    }
     planAbortRef.current?.abort();
     const controller = new AbortController();
     planAbortRef.current = controller;
 
-    setIsGeneratingPlan(true);
-    setPlanError("");
+    setLocalIsGeneratingPlan(true);
+    setLocalPlanError("");
     try {
       const nextPlan = await generateDayPlan({
         dateKey: todayKey,
@@ -228,17 +260,18 @@ export function TodayTab({
       }
     } catch (err) {
       if (err?.name !== "AbortError" && !controller.signal.aborted) {
-        setPlanError(err?.message || "Could not build today's plan.");
+        setLocalPlanError(err?.message || "Could not build today's plan.");
       }
     } finally {
       if (planAbortRef.current === controller) {
         planAbortRef.current = null;
-        setIsGeneratingPlan(false);
+        setLocalIsGeneratingPlan(false);
       }
     }
   }, [
     hasTargets,
     todayMenuDay,
+    onGenerateTodayPlan,
     todayKey,
     targetsResult,
     menu,
@@ -251,7 +284,7 @@ export function TodayTab({
   ]);
 
   useEffect(() => {
-    if (!isToday || !hasTargets || !todayMenuDay || todayPlan || isGeneratingPlan) {
+    if (!isToday || !hasTargets || !todayMenuDay || rawTodayPlan || isGeneratingPlan) {
       return;
     }
     const attemptKey = `${todayKey}:${menu?.uploadedAt || 0}:${targetsResult.kcal}:${profile?.diet || ""}:${safeAllergies.join(",")}:${safeDislikes.join(",")}`;
@@ -264,7 +297,7 @@ export function TodayTab({
     isToday,
     hasTargets,
     todayMenuDay,
-    todayPlan,
+    rawTodayPlan,
     isGeneratingPlan,
     todayKey,
     menu?.uploadedAt,
@@ -306,7 +339,10 @@ export function TodayTab({
       meal: targetMealForNbb,
       dayMeals: mealsForDay,
       menu,
-      todayPlan: plansByDate?.[mealDayKey] || null,
+      todayPlan:
+        mealDayKey === todayKey
+          ? todayPlan
+          : filterPlanForPreferences(plansByDate?.[mealDayKey], filterOptions).plan,
       targets: targetsResult,
       diet: profile?.diet || "nonveg",
       preferences,
@@ -316,6 +352,8 @@ export function TodayTab({
     targetMealForNbb,
     hasTargets,
     todayKey,
+    todayPlan,
+    filterOptions,
     meals,
     menu,
     plansByDate,
@@ -359,10 +397,12 @@ export function TodayTab({
     );
   }
 
-  const deviation = isToday ? detectMealDeviation(todayPlan, dayMeals, now) : { shouldOffer: false };
+  const deviation = isToday
+    ? detectMealDeviation(todayPlan, dayMeals, now, filterOptions)
+    : { shouldOffer: false };
   const handleAdjustRestOfDay = () => {
     if (!todayPlan) return;
-    const result = adjustRemainingPlan(todayPlan, dayMeals, now);
+    const result = adjustRemainingPlan(todayPlan, dayMeals, now, filterOptions);
     if (!result.adjusted) return;
     setPlanUndoSnapshot(result.previousPlan);
     onSavePlanForDate?.(todayKey, result.nextPlan);
@@ -462,6 +502,10 @@ export function TodayTab({
           tomorrowPlan={activeTomorrowPlan}
           hasTargets={hasTargets}
           allergies={safeAllergies}
+          dislikes={safeDislikes}
+          diet={profile?.diet || "nonveg"}
+          menu={menu}
+          canteen={canteen}
           isGeneratingPlan={isGeneratingTomorrow}
           planError={tomorrowError}
           onPlanTomorrow={() => onGenerateTomorrow?.()}
@@ -545,6 +589,15 @@ export function TodayTab({
               <AllergyDisclaimerBanner show className="mb-2" />
             )}
 
+            {isToday && todayPlan?.removedBecauseOfAllergies && !isGeneratingPlan && (
+              <div className="notice notice-warning" role="status" style={{ marginBottom: "8px" }}>
+                <div className="notice-body">
+                  <AlertIcon size={18} />
+                  <span>Some dishes were removed because of your allergies</span>
+                </div>
+              </div>
+            )}
+
             <div style={{ display: "grid", gap: "8px" }}>
               {MEAL_TYPES.map((type) => {
                 const IconComponent = MEAL_ICONS[type];
@@ -553,7 +606,8 @@ export function TodayTab({
                 const planSlotItems = Array.isArray(todayPlan?.meals?.[type])
                   ? todayPlan.meals[type]
                   : [];
-                const showAteAsPlanned = isToday && canUseAteAsPlanned(todayPlan, dayMeals, type, now);
+                const showAteAsPlanned =
+                  isToday && canUseAteAsPlanned(todayPlan, dayMeals, type, now, filterOptions);
                 const repeatCandidate = isToday
                   ? findSameAsLastTimeCandidate(meals, type, todayKey)
                   : null;
@@ -639,7 +693,13 @@ export function TodayTab({
                               onSameAsLastTime?.(type, repeatCandidate.meal);
                             }}
                           >
-                            Same as last time: {repeatCandidate.label}
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                              <span>Same as last time: {repeatCandidate.label}</span>
+                              <MealAllergyBadge
+                                items={repeatCandidate.meal?.items}
+                                allergies={safeAllergies}
+                              />
+                            </span>
                           </button>
                         )}
                         <button
@@ -779,7 +839,8 @@ export function TodayTab({
                       className="mfp-chip-btn"
                       onClick={() => onLogFavourite?.(fav)}
                     >
-                      + {capitalizeFoodName(fav.name)}
+                      <span>+ {capitalizeFoodName(fav.name)}</span>
+                      <MealAllergyBadge items={fav.items} allergies={safeAllergies} />
                     </button>
                   ))}
                 </div>
@@ -806,6 +867,11 @@ export function TodayTab({
                 plan={todayPlan}
                 isGenerating={isGeneratingPlan}
                 planError={planError}
+                allergies={safeAllergies}
+                dislikes={safeDislikes}
+                diet={profile?.diet || "nonveg"}
+                menu={menu}
+                canteen={canteen}
                 onRegenerate={runGenerateTodayPlan}
               />
             </div>

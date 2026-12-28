@@ -632,3 +632,39 @@ test("generateDayPlan sends strict payload with no weight, height, age, sex, or 
   assert.equal("weightKg" in directBody.targets, false);
   assert.equal("age" in directBody.targets, false);
 });
+
+test("Point 2 guard: detectMealDeviation and adjustRemainingPlan filter allergies, unknown dishes, dislikes, and diet", () => {
+  const plan = makeSamplePlan();
+  const breakfastTime = new Date(2026, 11, 28, 9, 0, 0);
+  const todayMeals = [
+    {
+      id: "m-bf",
+      mealType: "breakfast",
+      timestamp: breakfastTime.getTime(),
+      items: [{ id: "i1", item: "Poha", kcal: 200, protein: 5 }]
+    }
+  ];
+
+  const filterOpts = {
+    allergies: ["milk"],
+    dislikes: ["samosa"],
+    diet: "veg"
+  };
+
+  const deviation = detectMealDeviation(plan, todayMeals, breakfastTime, filterOpts);
+  // Lunch: Yellow Dal (330) + Chapati (360) = 690
+  // Snacks: Samosa excluded (dislike), Peanut Butter (180) kept
+  // Dinner: Steamed Rice (390) kept, Paneer Butter Masala excluded (milk)
+  // stillToCome = 690 + 180 + 390 = 1260
+  assert.equal(deviation.stillToComeKcal, 1260);
+  assert.equal(deviation.projectedKcal, 1460);
+  assert.equal(deviation.shouldOffer, true);
+
+  const adjusted = adjustRemainingPlan(plan, todayMeals, breakfastTime, filterOpts);
+  assert.equal(adjusted.adjusted, true);
+  const dinnerDishes = adjusted.nextPlan.meals.dinner.map((d) => d.dish);
+  assert.equal(dinnerDishes.includes("Paneer Butter Masala"), false);
+  assert.deepEqual(dinnerDishes, ["Steamed Rice"]);
+  const snacksDishes = adjusted.nextPlan.meals.snacks.map((d) => d.dish);
+  assert.equal(snacksDishes.includes("Samosa"), false);
+});

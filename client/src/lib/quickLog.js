@@ -1,3 +1,4 @@
+import { matchesUserAllergyOrDislike } from "./allergens.js";
 import {
   getDefaultMealType,
   getLogicalDayKey,
@@ -5,7 +6,7 @@ import {
   getWeekdayName,
   MEAL_TYPES
 } from "./dayBoundary.js";
-import { filterMenuForDiet } from "./dietFilter.js";
+import { filterMenuForDiet, filterPlanForPreferences } from "./dietFilter.js";
 import {
   calculateMealTotals,
   capitalizeFoodName,
@@ -254,12 +255,15 @@ function mapPlanEntryToItem(entry) {
  * @param {Date | number} [now]
  * @returns {object | null}
  */
-export function buildMealFromPlan(plan, mealType, now = new Date()) {
-  if (!plan || !MEAL_TYPES.includes(mealType)) return null;
+export function buildMealFromPlan(plan, mealType, now = new Date(), filterOptions = null) {
+  const effectivePlan = filterOptions && plan ? filterPlanForPreferences(plan, filterOptions).plan : plan;
+  if (!effectivePlan || !MEAL_TYPES.includes(mealType)) return null;
 
-  const slotEntries = Array.isArray(plan.meals?.[mealType]) ? plan.meals[mealType] : [];
-  const addOns = Array.isArray(plan.canteenAddOns)
-    ? plan.canteenAddOns.filter((addon) => addon && addon.meal === mealType)
+  const slotEntries = Array.isArray(effectivePlan.meals?.[mealType])
+    ? effectivePlan.meals[mealType]
+    : [];
+  const addOns = Array.isArray(effectivePlan.canteenAddOns)
+    ? effectivePlan.canteenAddOns.filter((addon) => addon && addon.meal === mealType)
     : [];
 
   const items = [...slotEntries, ...addOns].map(mapPlanEntryToItem).filter(Boolean);
@@ -399,8 +403,9 @@ export function isMealTypeLoggedOnDay(meals, mealType, dayKey = getLogicalDayKey
  * @param {Date | number} [now]
  * @returns {{ mealType: string, items: Array<object>, addOns: Array<object> } | null}
  */
-export function getNextPlannedMealForQuickLog(plan, dayMeals = [], now = new Date()) {
-  if (!plan || !plan.meals) return null;
+export function getNextPlannedMealForQuickLog(plan, dayMeals = [], now = new Date(), filterOptions = null) {
+  const effectivePlan = filterOptions && plan ? filterPlanForPreferences(plan, filterOptions).plan : plan;
+  if (!effectivePlan || !effectivePlan.meals) return null;
   const loggedSet = new Set((dayMeals || []).map((m) => m?.mealType).filter(Boolean));
   const currentMeal = getDefaultMealType(now);
   const startIdx = Math.max(0, MEAL_TYPES.indexOf(currentMeal));
@@ -408,9 +413,9 @@ export function getNextPlannedMealForQuickLog(plan, dayMeals = [], now = new Dat
 
   for (const type of ordered) {
     if (loggedSet.has(type)) continue;
-    const items = Array.isArray(plan.meals[type]) ? plan.meals[type] : [];
-    const addOns = Array.isArray(plan.canteenAddOns)
-      ? plan.canteenAddOns.filter((a) => a && a.meal === type)
+    const items = Array.isArray(effectivePlan.meals[type]) ? effectivePlan.meals[type] : [];
+    const addOns = Array.isArray(effectivePlan.canteenAddOns)
+      ? effectivePlan.canteenAddOns.filter((a) => a && a.meal === type)
       : [];
     if (items.length > 0 || addOns.length > 0) {
       return { mealType: type, items, addOns };
@@ -426,21 +431,23 @@ export function getNextPlannedMealForQuickLog(plan, dayMeals = [], now = new Dat
  * @param {Array<object>} [dayMeals]
  * @param {string} [mealType]
  * @param {Date | number} [now]
+ * @param {object | null} [filterOptions]
  * @returns {boolean}
  */
-export function canUseAteAsPlanned(plan, dayMeals = [], mealType, now = new Date()) {
-  if (!plan || !plan.meals) return false;
+export function canUseAteAsPlanned(plan, dayMeals = [], mealType, now = new Date(), filterOptions = null) {
+  const effectivePlan = filterOptions && plan ? filterPlanForPreferences(plan, filterOptions).plan : plan;
+  if (!effectivePlan || !effectivePlan.meals) return false;
   if (mealType) {
     if (!MEAL_TYPES.includes(mealType)) return false;
     const alreadyLogged = (dayMeals || []).some((m) => m && m.mealType === mealType);
     if (alreadyLogged) return false;
-    const items = Array.isArray(plan.meals[mealType]) ? plan.meals[mealType] : [];
-    const addOns = Array.isArray(plan.canteenAddOns)
-      ? plan.canteenAddOns.filter((a) => a && a.meal === mealType)
+    const items = Array.isArray(effectivePlan.meals[mealType]) ? effectivePlan.meals[mealType] : [];
+    const addOns = Array.isArray(effectivePlan.canteenAddOns)
+      ? effectivePlan.canteenAddOns.filter((a) => a && a.meal === mealType)
       : [];
     return items.length > 0 || addOns.length > 0;
   }
-  return Boolean(getNextPlannedMealForQuickLog(plan, dayMeals, now));
+  return Boolean(getNextPlannedMealForQuickLog(effectivePlan, dayMeals, now));
 }
 
 /**
@@ -449,14 +456,16 @@ export function canUseAteAsPlanned(plan, dayMeals = [], mealType, now = new Date
  * @param {Array<object>} [dayMeals]
  * @param {string} [mealType]
  * @param {Date | number} [now]
+ * @param {object | null} [filterOptions]
  * @returns {object | null}
  */
-export function buildAteAsPlannedMeal(plan, dayMeals = [], mealType, now = new Date()) {
-  const targetType = mealType || getNextPlannedMealForQuickLog(plan, dayMeals, now)?.mealType;
-  if (!targetType || !canUseAteAsPlanned(plan, dayMeals, targetType, now)) {
+export function buildAteAsPlannedMeal(plan, dayMeals = [], mealType, now = new Date(), filterOptions = null) {
+  const effectivePlan = filterOptions && plan ? filterPlanForPreferences(plan, filterOptions).plan : plan;
+  const targetType = mealType || getNextPlannedMealForQuickLog(effectivePlan, dayMeals, now)?.mealType;
+  if (!targetType || !canUseAteAsPlanned(effectivePlan, dayMeals, targetType, now)) {
     return null;
   }
-  return buildMealFromPlan(plan, targetType, now);
+  return buildMealFromPlan(effectivePlan, targetType, now);
 }
 
 /**
@@ -803,13 +812,15 @@ export function computeNextBestBite({
         if (!dish) continue;
         const key = cleanDishText(dish);
         if (!key || eatenNames.has(key) || isDislikedDish(dish, dislikes)) continue;
+        if (matchesUserAllergyOrDislike(dish, allergies, dislikes)) continue;
+        const allergyMatches = checkAllergyMatches(dish, allergies);
+        if (allergyMatches.length > 0) continue;
         const uniqueKey = `plan:${mealType}:${key}`;
         if (seenKeys.has(uniqueKey)) continue;
         seenKeys.add(uniqueKey);
 
         const kcal = typeof entry.kcal === "number" && Number.isFinite(entry.kcal) ? Math.round(entry.kcal) : null;
         const protein = typeof entry.protein === "number" && Number.isFinite(entry.protein) ? Math.round(entry.protein) : null;
-        const allergyMatches = checkAllergyMatches(dish, allergies);
         const proteinPerKcal = kcal && kcal > 0 && protein !== null ? protein / kcal : 0;
 
         candidates.push({
@@ -821,7 +832,7 @@ export function computeNextBestBite({
           protein,
           isCanteen: false,
           priceRupees: null,
-          allergyMatches,
+          allergyMatches: [],
           proteinPerKcal,
           isUneatenSlot: !eatenMealTypes.has(mealType),
           itemPayload: mapPlanEntryToItem(entry)
@@ -835,6 +846,9 @@ export function computeNextBestBite({
       if (!dish) continue;
       const key = cleanDishText(dish);
       if (!key || eatenNames.has(key) || isDislikedDish(dish, dislikes)) continue;
+      if (matchesUserAllergyOrDislike(dish, allergies, dislikes)) continue;
+      const allergyMatches = checkAllergyMatches(dish, allergies);
+      if (allergyMatches.length > 0) continue;
       const mealType = MEAL_TYPES.includes(addon.meal) ? addon.meal : "snacks";
       const uniqueKey = `plan-canteen:${mealType}:${key}`;
       if (seenKeys.has(uniqueKey)) continue;
@@ -842,7 +856,6 @@ export function computeNextBestBite({
 
       const kcal = typeof addon.kcal === "number" && Number.isFinite(addon.kcal) ? Math.round(addon.kcal) : null;
       const protein = typeof addon.protein === "number" && Number.isFinite(addon.protein) ? Math.round(addon.protein) : null;
-      const allergyMatches = checkAllergyMatches(dish, allergies);
       const proteinPerKcal = kcal && kcal > 0 && protein !== null ? protein / kcal : 0;
 
       candidates.push({
@@ -857,7 +870,7 @@ export function computeNextBestBite({
           typeof addon.priceRupees === "number" && Number.isFinite(addon.priceRupees) && addon.priceRupees >= 0
             ? addon.priceRupees
             : null,
-        allergyMatches,
+        allergyMatches: [],
         proteinPerKcal,
         isUneatenSlot: !eatenMealTypes.has(mealType),
         itemPayload: mapPlanEntryToItem(addon)
@@ -866,16 +879,17 @@ export function computeNextBestBite({
   }
 
   // (b) & (c) Diet & dislike-filtered canteen items and menuDay dishes (no invented nutrition)
-  const filtered = filterMenuForDiet(menuDay, canteenItems, diet, dislikes);
+  const filtered = filterMenuForDiet(menuDay, canteenItems, diet, dislikes, allergies);
 
   for (const item of filtered.canteenItems) {
     const key = cleanDishText(item.name);
     if (!key || eatenNames.has(key)) continue;
+    const allergyMatches = checkAllergyMatches(item.name, allergies);
+    if (allergyMatches.length > 0) continue;
     const uniqueKey = `canteen:${key}`;
     if (seenKeys.has(uniqueKey)) continue;
     seenKeys.add(uniqueKey);
 
-    const allergyMatches = checkAllergyMatches(item.name, allergies);
     candidates.push({
       sourceRank: 2,
       dish: item.name,
@@ -885,7 +899,7 @@ export function computeNextBestBite({
       protein: null,
       isCanteen: true,
       priceRupees: item.priceRupees,
-      allergyMatches,
+      allergyMatches: [],
       proteinPerKcal: 0,
       isUneatenSlot: !eatenMealTypes.has("snacks"),
       itemPayload: createManualItem({
@@ -907,11 +921,12 @@ export function computeNextBestBite({
     for (const dish of dishes) {
       const key = cleanDishText(dish);
       if (!key || eatenNames.has(key)) continue;
+      const allergyMatches = checkAllergyMatches(dish, allergies);
+      if (allergyMatches.length > 0) continue;
       const uniqueKey = `menu:${mealType}:${key}`;
       if (seenKeys.has(uniqueKey)) continue;
       seenKeys.add(uniqueKey);
 
-      const allergyMatches = checkAllergyMatches(dish, allergies);
       candidates.push({
         sourceRank: 1,
         dish,
@@ -921,7 +936,7 @@ export function computeNextBestBite({
         protein: null,
         isCanteen: false,
         priceRupees: null,
-        allergyMatches,
+        allergyMatches: [],
         proteinPerKcal: 0,
         isUneatenSlot: !eatenMealTypes.has(mealType),
         itemPayload: createManualItem({

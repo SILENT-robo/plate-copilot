@@ -1,5 +1,6 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { formatDayKey, getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
+import { filterPlanForPreferences } from "../lib/dietFilter.js";
 import { capitalizeFoodName } from "../lib/nutrition.js";
 import { AllergyBadge, AllergyDisclaimerBanner } from "./AllergyBadge.jsx";
 import { DayPlanSection } from "./DayPlanSection.jsx";
@@ -18,6 +19,10 @@ export function TomorrowView({
   tomorrowPlan,
   hasTargets,
   allergies = [],
+  dislikes = [],
+  diet = "nonveg",
+  menu = null,
+  canteen = null,
   isGeneratingPlan,
   planError,
   onPlanTomorrow,
@@ -26,6 +31,18 @@ export function TomorrowView({
 }) {
   const formattedDate = formatDayKey(tomorrowKey);
   const safeAllergies = Array.isArray(allergies) ? allergies : [];
+  const safeDislikes = Array.isArray(dislikes) ? dislikes : [];
+  const filteredTomorrowPlan = useMemo(
+    () =>
+      filterPlanForPreferences(tomorrowPlan, {
+        allergies: safeAllergies,
+        dislikes: safeDislikes,
+        diet,
+        menu,
+        canteen
+      }).plan,
+    [tomorrowPlan, safeAllergies, safeDislikes, diet, menu, canteen]
+  );
 
   return (
     <div aria-label={`Tomorrow's menu and plan for ${formattedDate}`}>
@@ -152,11 +169,16 @@ export function TomorrowView({
         )}
       </section>
 
-      {hasTargets && tomorrowPlan && (
+      {hasTargets && filteredTomorrowPlan && (
         <DayPlanSection
-          plan={tomorrowPlan}
+          plan={filteredTomorrowPlan}
           isGenerating={isGeneratingPlan}
           planError={planError}
+          allergies={safeAllergies}
+          dislikes={safeDislikes}
+          diet={diet}
+          menu={menu}
+          canteen={canteen}
           onRegenerate={onPlanTomorrow}
           title="Tomorrow's plan"
           remakeLabel="Remake tomorrow's plan"
