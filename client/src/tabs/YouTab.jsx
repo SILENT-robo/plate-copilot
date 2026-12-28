@@ -5,6 +5,7 @@ import { SetupScreen } from "../components/SetupScreen.jsx";
 import {
   AlertIcon,
   BackIcon,
+  CloudIcon,
   StarIcon,
   TrashIcon
 } from "../components/Icons.jsx";
@@ -19,6 +20,55 @@ function getOptionLabel(options, value) {
   return match ? match.label : "";
 }
 
+function formatLastSynced(lastSyncedAt) {
+  if (!lastSyncedAt) return "Not synced yet";
+  const date = lastSyncedAt instanceof Date ? lastSyncedAt : new Date(lastSyncedAt);
+  if (Number.isNaN(date.getTime())) return "Not synced yet";
+  try {
+    return date.toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit"
+    });
+  } catch {
+    return date.toLocaleTimeString();
+  }
+}
+
+function getSyncBadgeMeta(syncStatus) {
+  switch (syncStatus) {
+    case "synced":
+      return {
+        label: "Synced",
+        backgroundColor: "var(--color-bg-success-soft)",
+        color: "var(--color-success)",
+        borderColor: "#b9e4c7"
+      };
+    case "syncing":
+      return {
+        label: "Syncing...",
+        backgroundColor: "var(--color-accent-soft)",
+        color: "var(--color-accent)",
+        borderColor: "#c9dffe"
+      };
+    case "error":
+      return {
+        label: "Sync error",
+        backgroundColor: "var(--color-bg-danger-soft)",
+        color: "var(--color-danger)",
+        borderColor: "#f4b7b4"
+      };
+    default:
+      return {
+        label: "Idle",
+        backgroundColor: "var(--color-bg-steel-muted)",
+        color: "var(--color-text-secondary)",
+        borderColor: "var(--color-border-subtle)"
+      };
+  }
+}
+
 export function YouTab({
   profile,
   targetsResult,
@@ -31,7 +81,13 @@ export function YouTab({
   onSavePreferences,
   onLogFavourite,
   onRemoveFavourite,
-  onDeleteAllData
+  onDeleteAllData,
+  user = null,
+  syncStatus = "idle",
+  lastSyncedAt = null,
+  onOpenAccount,
+  onSyncNow,
+  onLogout
 }) {
   const [isEditing, setIsEditing] = useState(false);
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
@@ -92,6 +148,7 @@ export function YouTab({
   const dietLabel = getOptionLabel(DIET_OPTIONS, profile?.diet);
   const goalLabel = getOptionLabel(GOAL_OPTIONS, targetsResult?.effectiveGoal || profile?.goal);
   const activityLabel = getOptionLabel(ACTIVITY_OPTIONS, profile?.activity);
+  const syncBadge = getSyncBadgeMeta(syncStatus);
 
   return (
     <div className="you-tab">
@@ -111,6 +168,99 @@ export function YouTab({
           <h1 className="you-title">Profile &amp; settings</h1>
         </div>
       </header>
+
+      <section className="you-card" aria-labelledby="you-account-heading">
+        <div className="you-section-head">
+          <h2 id="you-account-heading" className="you-section-title" style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+            <CloudIcon size={18} />
+            <span>Account &amp; cloud sync</span>
+          </h2>
+          {user && (
+            <span
+              role="status"
+              aria-live="polite"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "5px",
+                padding: "3px 10px",
+                borderRadius: "var(--radius-pill)",
+                border: `1px solid ${syncBadge.borderColor}`,
+                backgroundColor: syncBadge.backgroundColor,
+                color: syncBadge.color,
+                fontSize: "var(--text-xs)",
+                fontWeight: 800,
+                whiteSpace: "nowrap"
+              }}
+            >
+              <CloudIcon size={13} />
+              <span>{syncBadge.label}</span>
+            </span>
+          )}
+        </div>
+
+        {!user ? (
+          <>
+            <p className="you-empty-text">
+              Guest mode — data stays on this device.
+            </p>
+            <div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => onOpenAccount?.()}
+                style={{ minHeight: "44px" }}
+              >
+                Sign in / Create account
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+              <strong style={{ fontSize: "var(--text-sm)", color: "var(--color-text-primary)", overflowWrap: "anywhere" }}>
+                {user.displayName || user.email}
+              </strong>
+              {user.displayName && user.email && (
+                <span style={{ fontSize: "var(--text-xs)", color: "var(--color-text-secondary)", overflowWrap: "anywhere" }}>
+                  {user.email}
+                </span>
+              )}
+              <span className="num" style={{ fontSize: "var(--text-xs)", color: "var(--color-text-secondary)" }}>
+                Last synced: {formatLastSynced(lastSyncedAt)}
+              </span>
+            </div>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => onOpenAccount?.()}
+                style={{ minHeight: "44px" }}
+              >
+                Manage account
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={syncStatus === "syncing"}
+                onClick={() => onSyncNow?.()}
+                style={{ minHeight: "44px" }}
+              >
+                {syncStatus === "syncing" ? "Syncing..." : "Sync now"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger-outline"
+                onClick={() => onLogout?.()}
+                style={{ minHeight: "44px" }}
+              >
+                Sign out
+              </button>
+            </div>
+          </>
+        )}
+      </section>
 
       <section className="you-card" aria-labelledby="you-targets-heading">
         <div className="you-section-head">

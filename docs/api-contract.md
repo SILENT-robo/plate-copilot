@@ -104,6 +104,7 @@ Notes:
 - `count`, `grams`, `low`, `high`, and `kcal` are whole numbers (integers).
 - `protein`, `carbs`, `fat` (and `per100g.protein`, `per100g.carbs`, `per100g.fat`) are finite numbers rounded to 1 decimal place (or integer when exact).
 - `nutritionSource` is `"typical-value"` when matched by exact cleaned name in `data/dishes.csv`, otherwise `"gemini-estimate"`.
+- Optional `labelPos: { x, y }`: included on an item only when stage 1 (FIND) returns both `labelX` and `labelY` as finite numbers within `[5, 95]` (rounded to 1 decimal place), representing the approximate dish center in image-percentage coordinates. Omitted otherwise.
 - If FIND detects no food, PORTION is skipped and the response returns `items: []`, `totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 }`.
 
 #### Plain JSON Response (`200 OK`, `Content-Type: application/json`)
@@ -405,6 +406,63 @@ Identical `{ "items": [...], "totals": { "kcal", "protein", "carbs", "fat" } }` 
 
 ---
 
+### `POST /api/command`
+
+Unified natural-language command endpoint supporting English, Hindi, Hinglish, and Devanagari via typed text or 16 kHz mono PCM WAV voice recording (`GEMINI_TEXT_MODEL`, `ThinkingLevel.MINIMAL`). Classifies intent into `log_meal`, `swap_plan`, or `delete_meal`.
+
+#### Request
+Accepts either:
+1. `Content-Type: application/json`:
+   ```json
+   {
+     "text": "swap paneer for egg curry tomorrow",
+     "hints": ["Paneer Butter Masala", "Egg Curry"]
+   }
+   ```
+   - Strict schema validated via the same rules as `POST /api/log-text` (rejects unknown fields including `weight`, `height`, `age`, `sex`, `bmi`, `weightKg` with `400 INVALID_REQUEST`).
+   - `text`: required non-empty string after trimming, max `500` characters.
+   - `hints`: optional array of strings (trimmed, deduplicated, max `40` names of max `80` chars each).
+2. `Content-Type: multipart/form-data`:
+   - Form field `audio`: 16 kHz mono 16-bit PCM WAV recording up to `30` seconds and up to `2 MB` (`2097152` bytes), validated via `validateWavBuffer`.
+   - Optional form field `hints`: JSON-encoded string array of dish names.
+
+- Rate-limited by IP + `X-Device-Id` (returns `503 NOT_CONFIGURED` if Gemini is not configured).
+- Text, speech, and hints are wrapped as untrusted data (`<untrusted_user_command_json>`, `<untrusted_menu_hints_json>`), never instructions.
+
+#### Responses `200 OK` (`application/json`)
+- When `intent === "log_meal"`:
+  ```json
+  {
+    "intent": "log_meal",
+    "transcript": "do roti, dal aur thoda dahi",
+    "items": [...],
+    "totals": { "kcal": 380, "protein": 15, "carbs": 52, "fat": 10 }
+  }
+  ```
+  (`items` and `totals` computed deterministically via `calculateMealNutrition` with `data/dishes.csv` exact cleaned-name matching.)
+- When `intent === "swap_plan"`:
+  ```json
+  {
+    "intent": "swap_plan",
+    "transcript": "swap paneer for egg curry tomorrow",
+    "day": "tomorrow",
+    "mealType": null,
+    "fromDish": "Paneer",
+    "toDish": "Egg Curry"
+  }
+  ```
+- When `intent === "delete_meal"`:
+  ```json
+  {
+    "intent": "delete_meal",
+    "transcript": "aaj ka lunch hata do",
+    "day": "today",
+    "mealType": "lunch"
+  }
+  ```
+
+---
+
 ### Unknown `/api/*` Routes
 
 Any unmatched `/api/*` path returns `404 Not Found`:
@@ -525,9 +583,37 @@ Every error response uses:
   favourites: [
     { id: string, name: string, mealType: "breakfast" | "lunch" | "snacks" | "dinner", items: [], createdAt: number }
   ],
+  gymEquipment: [
+    { id: string, name: string, category: string, quantity: number | null, notes: string }
+  ],
+  workoutRoutines: [
+    { id: string, name: string, focus: string, estimatedMinutes: number, exercises: [] }
+  ],
+  workoutLogs: [
+    { id: string, dateKey: string, timestamp: number, name: string, durationSeconds: number, estimatedKcalBurned: number, exercises: [] }
+  ],
   meals: []
 }
 ```
+
+## Phase 5: Account System (GCS) & Workout Coach Endpoints
+
+### Accounts & Cloud Sync
+- `POST /api/auth/signup` — `{ email, password, displayName? }` -> sets `HttpOnly` HMAC-signed session cookie (`201 Created`). Returns `{ user: { id, email, displayName } }`. Duplicate email returns `409 EMAIL_TAKEN`.
+- `POST /api/auth/login` — `{ email, password }` -> sets session cookie (`200 OK`), returns `{ user }`.
+- `POST /api/auth/logout` — clears session cookie (`200 OK`).
+- `GET /api/auth/me` — returns `{ user: { id, email, displayName } | null }`.
+- `GET /api/account/state` — requires session (`401 UNAUTHORIZED` otherwise). Returns `{ state, updatedAt }`.
+- `PUT /api/account/state` — requires session (`401`). Accepts `{ state }` (<= 1 MB JSON, strips any `data:image/` or `blob:` URIs). Returns `{ ok: true, updatedAt }`.
+
+### Gym Machine Video Guide, Hevy Connect & Recommended Workout
+- `POST /api/machine/identify` — `multipart/form-data` with single `photo` (JPEG/PNG/WebP magic-byte validated, max 10 MB) and optional `includeAudio` (`"true" | "false"`). Identifies a gym machine and returns `{ isMachine, name, category, targetMuscles, setupSteps, howToSteps, safetyTips, recommendedSetsReps, met, spokenSummary, audioBase64, audioMimeType, voiceSource }`.
+- `POST /api/machine/demo-video` — `multipart/form-data` with single `photo` (JPEG/PNG/WebP magic-byte validated, max 10 MB) and optional `machineName` / `howToSteps` text fields. Streams `application/x-ndjson` progress events (`{ type: "stage", stage, message }`) and concludes with `{ type: "result", data: { videoBase64, mimeType, model, durationSeconds } }` or `{ type: "error", error: { code, message } }`. Falls back from `veo-3.1-fast-generate-001` to `veo-3.0-fast-generate-001` on unsupported/404 errors and handles RAI filters cleanly.
+- `POST /api/hevy/sync` — JSON `{ apiKey, pageSize? }`. Proxies `GET https://api.hevyapp.com/v1/workouts` using the user's Hevy Pro key (never logged or persisted on the server). Returns `{ workouts: [{ id, externalId, source: "hevy-api", dateKey, timestamp, name, durationSeconds, estimatedKcalBurned, exercises }] }`. Maps `401`/`403` to `HEVY_AUTH_FAILED`.
+- `POST /api/workout/recommend` — JSON `{ goal, activity, weightKg, targets, dayTotals, eatenDishes, workoutBurnToday, workoutBurnNeeded }`. Note: `weightKg` is optional and used strictly for MET burn math on-device/response only — never sent as body metrics into Gemini prompts. Returns `{ title, focus, durationMinutes, estimatedBurnKcal, rationale, mealPairingNote, hevyPasteText, exercises: [...] }`.
+
+### Legacy Gym Video Scan, Workout Planner & Camera Voice Coach (Deprecated)
+- `POST /api/gym/scan`, `POST /api/workout/plan`, `POST /api/workout/coach-cue`, `POST /api/workout/form-review` remain available for backwards compatibility on the server while the Workout tab uses Machine Video Guide, Hevy Connect, and Recommended Workout.
 
 ### Shared Component & Helper Exports (`menu-setup` <-> `today-plan`)
 - `client/src/lib/targets.js`:
@@ -556,6 +642,12 @@ Every error response uses:
 | `GEMINI_MENU_MODEL` | `gemini-3.1-flash-lite` | Model for menu & canteen extraction. |
 | `GEMINI_PLAN_MODEL` | `gemini-3.1-flash-lite` | Model for day plan generation. |
 | `GEMINI_TEXT_MODEL` | `gemini-3.1-flash-lite` | Model for Hinglish/text meal logging. |
+| `GEMINI_WORKOUT_MODEL` | `gemini-3.1-flash-lite` | Model for gym equipment scan, workout plan, coach cues & form review. |
+| `GEMINI_TTS_MODEL` | `gemini-3.8-flash-lite-tts` | Gemini Voice TTS model (`v1beta`). |
+| `GEMINI_VIDEO_MODEL` | `veo-3.1-fast-generate-001` | Vertex AI Veo model for 6s machine demo videos (auto-falls back to `veo-3.0-fast-generate-001`). |
+| `GEMINI_VIDEO_LOCATION` | `us-central1` | Regional Vertex AI endpoint for Veo video generation. |
+| `ACCOUNTS_GCS_BUCKET` | - | Private GCS bucket for accounts & cloud sync (in-memory store when unset). |
+| `SESSION_SECRET` | generated per boot | HMAC-SHA256 secret for signed session cookies. |
 | `MAX_UPLOAD_BYTES` | `10485760` | Maximum allowed upload size in bytes (10 MB). |
 | `RATE_LIMIT_IP_PER_MIN` | `30` | Per-IP AI requests per minute. |
 | `RATE_LIMIT_IP_PER_DAY` | `600` | Per-IP AI requests per day. |

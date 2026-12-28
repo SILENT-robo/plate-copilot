@@ -4,12 +4,14 @@ import {
   AllergyDisclaimerBanner,
   MealAllergyBadge
 } from "../components/AllergyBadge.jsx";
+import { CalorieBalancePie } from "../components/CalorieBalancePie.jsx";
 import { DayPlanSection } from "../components/DayPlanSection.jsx";
 import {
   AlertIcon,
   BackIcon,
   BreakfastIcon,
   DinnerIcon,
+  DumbbellIcon,
   ForwardIcon,
   LunchIcon,
   MoreDotsIcon,
@@ -27,6 +29,7 @@ import { NextBestBiteCard } from "../components/NextBestBiteCard.jsx";
 import { TomorrowView } from "../components/TomorrowView.jsx";
 import { WeekStrip } from "../components/WeekStrip.jsx";
 import { getDishAllergenInfo } from "../lib/allergens.js";
+import { estimateWorkoutBurnKcal, getWorkoutsForDay } from "../lib/calorieBalance.js";
 import {
   formatDayKey,
   formatMealTime,
@@ -127,7 +130,10 @@ export function TodayTab({
   onGenerateTomorrow,
   isGeneratingPlan: isGeneratingPlanProp,
   planError: planErrorProp,
-  onGenerateTodayPlan
+  onGenerateTodayPlan,
+  workoutLogs = [],
+  calorieBalance = null,
+  onOpenWorkout
 }) {
   const [, setClockTick] = useState(0);
   const [localIsGeneratingPlan, setLocalIsGeneratingPlan] = useState(false);
@@ -185,6 +191,27 @@ export function TodayTab({
     () => (isTomorrow ? [] : getMealsForLogicalDay(meals, activeDayKey)),
     [isTomorrow, meals, activeDayKey]
   );
+
+  const dayWorkouts = useMemo(
+    () => (isTomorrow ? [] : getWorkoutsForDay(workoutLogs, activeDayKey)),
+    [isTomorrow, workoutLogs, activeDayKey]
+  );
+
+  const dayWorkoutBurnKcal = useMemo(() => {
+    let total = 0;
+    for (const log of dayWorkouts) {
+      if (
+        typeof log?.estimatedKcalBurned === "number" &&
+        Number.isFinite(log.estimatedKcalBurned) &&
+        log.estimatedKcalBurned > 0
+      ) {
+        total += Math.round(log.estimatedKcalBurned);
+      } else {
+        total += estimateWorkoutBurnKcal(log, profile?.weightKg);
+      }
+    }
+    return total;
+  }, [dayWorkouts, profile?.weightKg]);
 
   const mealsByType = useMemo(() => {
     const map = { breakfast: [], lunch: [], snacks: [], dinner: [] };
@@ -421,6 +448,13 @@ export function TodayTab({
   const activeNote = typeof notesByDate?.[activeDayKey] === "string" ? notesByDate[activeDayKey] : "";
   const headerTitle = isToday ? "Today" : isTomorrow ? "Tomorrow" : formatDayKey(activeDayKey);
 
+  const effectiveTargets =
+    hasTargets && calorieBalance && calorieBalance.effectiveIntakeBudgetKcal > 0
+      ? { ...targetsResult, kcal: calorieBalance.effectiveIntakeBudgetKcal }
+      : hasTargets
+        ? targetsResult
+        : null;
+
   return (
     <>
       <header className="mfp-header">
@@ -526,11 +560,45 @@ export function TodayTab({
 
           <MfpSummaryCards
             dayTotals={dayTotals}
-            targets={hasTargets ? targetsResult : null}
+            targets={effectiveTargets}
             loggedMeals={dayMeals}
             isToday={isToday}
             onOpenSetup={onOpenSetup}
           />
+
+          {calorieBalance && calorieBalance.workoutBurnKcal > 0 && (
+            <div style={{ margin: "0 0 10px", display: "flex", justifyContent: "flex-start" }}>
+              <span
+                className="num"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
+                  padding: "4px 10px",
+                  borderRadius: "999px",
+                  backgroundColor: "var(--color-bg-success-soft)",
+                  border: "1px solid #b9e4c7",
+                  color: "var(--color-success)",
+                  fontSize: "0.75rem",
+                  fontWeight: 700
+                }}
+              >
+                <DumbbellIcon size={13} />
+                <span>
+                  +{formatNumber(calorieBalance.workoutBurnKcal)} workout kcal added to{" "}
+                  {isToday ? "today\u2019s" : "this day\u2019s"} budget
+                </span>
+              </span>
+            </div>
+          )}
+
+          {isToday && calorieBalance && (
+            <CalorieBalancePie
+              balance={calorieBalance}
+              compact
+              onOpenWorkout={onOpenWorkout}
+            />
+          )}
 
           {isToday && planUndoSnapshot && (
             <div className="adjust-banner" role="status" aria-live="polite">
@@ -935,6 +1003,28 @@ export function TodayTab({
                     )}
                   </div>
                 )}
+              </div>
+
+              <div className="habit-card">
+                <button
+                  type="button"
+                  className="habit-row"
+                  aria-label="Open workout log and camera coach"
+                  onClick={() => onOpenWorkout?.()}
+                >
+                  <span className="habit-icon" style={{ color: "var(--color-coriander)" }} aria-hidden="true">
+                    <DumbbellIcon size={20} />
+                  </span>
+                  <span className="habit-text">
+                    <strong>Workout</strong>
+                    <span className="num">
+                      {dayWorkouts.length > 0
+                        ? `${dayWorkouts.length} ${dayWorkouts.length === 1 ? "workout" : "workouts"} · ${formatNumber(dayWorkoutBurnKcal)} kcal burned`
+                        : "Start a workout or camera coach"}
+                    </span>
+                  </span>
+                  <ForwardIcon size={18} />
+                </button>
               </div>
 
               <div className="habit-card">

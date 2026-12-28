@@ -5,6 +5,7 @@ import {
   getMealsForLogicalDay,
   migrateV1ToV2,
   migrateV2ToV3,
+  migrateV3ToV4,
   STORAGE_KEY,
   STORAGE_VERSION
 } from "../src/lib/storage.js";
@@ -22,14 +23,14 @@ function makeMemoryBackend(initial = {}) {
   };
 }
 
-test("storage initializes fresh v3 state with valid UUID v4 deviceId", () => {
+test("storage initializes fresh v4 state with valid UUID v4 deviceId", () => {
   const backend = makeMemoryBackend();
   const storage = createStorage(backend);
   const { state, error } = storage.loadState();
 
   assert.equal(error, null);
   assert.equal(state.version, STORAGE_VERSION);
-  assert.equal(STORAGE_VERSION, 3);
+  assert.equal(STORAGE_VERSION, 4);
   assert.equal(state.ageConfirmed, false);
   assert.equal(state.setupDismissed, false);
   assert.equal(state.profile, null);
@@ -41,11 +42,14 @@ test("storage initializes fresh v3 state with valid UUID v4 deviceId", () => {
   assert.deepEqual(state.notesByDate, {});
   assert.deepEqual(state.preferences, { allergies: [], dislikes: [] });
   assert.deepEqual(state.favourites, []);
+  assert.deepEqual(state.gymEquipment, []);
+  assert.deepEqual(state.workoutRoutines, []);
+  assert.deepEqual(state.workoutLogs, []);
   assert.equal(isValidUuidV4(state.deviceId), true);
   assert.deepEqual(state.meals, []);
 });
 
-test("storage migrates Phase 1 v1 state directly to v3 cleanly without losing data", () => {
+test("storage migrates Phase 1 v1 state directly to v4 cleanly without losing data", () => {
   const v1Payload = {
     version: 1,
     ageConfirmed: true,
@@ -75,7 +79,7 @@ test("storage migrates Phase 1 v1 state directly to v3 cleanly without losing da
   const { state, error } = storage.loadState();
 
   assert.equal(error, null);
-  assert.equal(state.version, 3);
+  assert.equal(state.version, 4);
   assert.equal(state.ageConfirmed, true);
   assert.equal(state.setupDismissed, false);
   assert.equal(state.deviceId, "550e8400-e29b-41d4-a716-446655440000");
@@ -86,18 +90,21 @@ test("storage migrates Phase 1 v1 state directly to v3 cleanly without losing da
   assert.deepEqual(state.notesByDate, {});
   assert.deepEqual(state.preferences, { allergies: [], dislikes: [] });
   assert.deepEqual(state.favourites, []);
+  assert.deepEqual(state.gymEquipment, []);
+  assert.deepEqual(state.workoutRoutines, []);
+  assert.deepEqual(state.workoutLogs, []);
 
   // Also test direct export
   const direct = migrateV1ToV2(v1Payload);
-  assert.equal(direct.version, 3);
+  assert.equal(direct.version, 4);
   assert.equal(direct.meals.length, 1);
 
   const persisted = JSON.parse(backend.getItem(STORAGE_KEY));
-  assert.equal(persisted.version, 3);
+  assert.equal(persisted.version, 4);
   assert.equal(persisted.meals.length, 1);
 });
 
-test("storage migrates v2 state to v3 cleanly preserving profile, menu, canteen, plans, and meals", () => {
+test("storage migrates v2 state to v4 cleanly preserving profile, menu, canteen, plans, and meals", () => {
   const v2Payload = {
     version: 2,
     ageConfirmed: true,
@@ -149,7 +156,7 @@ test("storage migrates v2 state to v3 cleanly preserving profile, menu, canteen,
   const { state, error } = storage.loadState();
 
   assert.equal(error, null);
-  assert.equal(state.version, 3);
+  assert.equal(state.version, 4);
   assert.equal(state.ageConfirmed, true);
   assert.equal(state.setupDismissed, true);
   assert.equal(state.profile.weightKg, 68);
@@ -162,13 +169,177 @@ test("storage migrates v2 state to v3 cleanly preserving profile, menu, canteen,
   assert.deepEqual(state.notesByDate, {});
   assert.deepEqual(state.preferences, { allergies: [], dislikes: [] });
   assert.deepEqual(state.favourites, []);
+  assert.deepEqual(state.gymEquipment, []);
+  assert.deepEqual(state.workoutRoutines, []);
+  assert.deepEqual(state.workoutLogs, []);
 
   const direct = migrateV2ToV3(v2Payload);
-  assert.equal(direct.version, 3);
+  assert.equal(direct.version, 4);
   assert.equal(direct.profile.diet, "veg");
 
   const persisted = JSON.parse(backend.getItem(STORAGE_KEY));
-  assert.equal(persisted.version, 3);
+  assert.equal(persisted.version, 4);
+});
+
+test("storage migrates v3 state to v4 cleanly preserving all v3 fields", () => {
+  const v3Payload = {
+    version: 3,
+    ageConfirmed: true,
+    setupDismissed: true,
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    profile: {
+      weightKg: 70,
+      heightCm: 178,
+      age: 21,
+      sex: "male",
+      activity: "sport",
+      goal: "gain",
+      diet: "egg"
+    },
+    menu: null,
+    canteen: null,
+    plansByDate: { "2026-12-28": { dateKey: "2026-12-28" } },
+    waterByDate: { "2026-12-28": { ml: 1500, goalMl: 3000 } },
+    weightLog: [{ id: "w1", dateKey: "2026-12-28", weightKg: 70, timestamp: 1700000000000 }],
+    notesByDate: { "2026-12-28": "Good energy" },
+    preferences: { allergies: ["Peanuts"], dislikes: ["Karela"] },
+    favourites: [
+      {
+        id: "fav1",
+        name: "Egg Breakfast",
+        mealType: "breakfast",
+        items: [{ id: "fi1", item: "Boiled Egg", kcal: 155, protein: 13 }],
+        createdAt: 1700000000000
+      }
+    ],
+    meals: [
+      {
+        id: "m1",
+        mealType: "breakfast",
+        timestamp: 1700000000000,
+        dayKey: "2026-12-28",
+        items: [{ id: "i1", item: "Boiled Egg", kcal: 155, protein: 13 }]
+      }
+    ]
+  };
+
+  const backend = makeMemoryBackend({ [STORAGE_KEY]: JSON.stringify(v3Payload) });
+  const storage = createStorage(backend);
+  const { state, error } = storage.loadState();
+
+  assert.equal(error, null);
+  assert.equal(state.version, 4);
+  assert.equal(state.waterByDate["2026-12-28"].ml, 1500);
+  assert.equal(state.weightLog.length, 1);
+  assert.equal(state.notesByDate["2026-12-28"], "Good energy");
+  assert.deepEqual(state.preferences.allergies, ["Peanuts"]);
+  assert.equal(state.favourites.length, 1);
+  assert.equal(state.meals.length, 1);
+  assert.deepEqual(state.gymEquipment, []);
+  assert.deepEqual(state.workoutRoutines, []);
+  assert.deepEqual(state.workoutLogs, []);
+
+  const direct = migrateV3ToV4(v3Payload);
+  assert.equal(direct.version, 4);
+  assert.equal(direct.profile.goal, "gain");
+});
+
+test("storage sanitizes gymEquipment, workoutRoutines, and workoutLogs and strips photos/URIs", () => {
+  const backend = makeMemoryBackend();
+  const storage = createStorage(backend);
+
+  const equipmentInput = Array.from({ length: 70 }, (_, i) => ({
+    id: `eq-${i}`,
+    name: `  Dumbbells ${i} `.padEnd(95, "x"),
+    category: i % 2 === 0 ? "free_weights" : "unknown_cat",
+    quantity: i === 0 ? 0 : i === 1 ? 2.6 : null,
+    notes: `  Note ${i} `.padEnd(140, "n"),
+    photo: "secret-photo"
+  }));
+  equipmentInput.unshift({
+    id: "eq-bad-uri",
+    name: "data:image/png;base64,abc",
+    category: "free_weights"
+  });
+
+  const routinesInput = Array.from({ length: 35 }, (_, i) => ({
+    id: `rt-${i}`,
+    name: `  Routine ${i} `.padEnd(95, "r"),
+    focus: `  Focus ${i} `.padEnd(95, "f"),
+    estimatedMinutes: i === 0 ? 1 : i === 1 ? 999 : 45,
+    exercises: Array.from({ length: 25 }, (_, j) => ({
+      id: `ex-${j}`,
+      name: `Exercise ${j}`,
+      sets: 3,
+      reps: 10,
+      imageUrl: "blob:http://localhost/x",
+      note: j === 0 ? "data:image/jpeg;base64,xyz" : "Clean form"
+    }))
+  }));
+
+  const logsInput = Array.from({ length: 375 }, (_, i) => ({
+    id: `wl-${i}`,
+    dateKey: "2026-12-28",
+    timestamp: 1700000000000 + i,
+    name: `  Session ${i} `.padEnd(95, "s"),
+    durationSeconds: i === 0 ? -50 : i === 1 ? 99999 : 1800,
+    estimatedKcalBurned: i === 0 ? -20 : i === 1 ? 9999 : 250,
+    exercises: Array.from({ length: 30 }, (_, j) => ({
+      id: `lex-${j}`,
+      name: `Move ${j}`,
+      previewUrl: "blob:http://localhost/frame",
+      dataUrl: "data:image/png;base64,secret"
+    }))
+  }));
+
+  const res = storage.saveState({
+    version: STORAGE_VERSION,
+    ageConfirmed: true,
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    gymEquipment: equipmentInput,
+    workoutRoutines: routinesInput,
+    workoutLogs: logsInput,
+    meals: []
+  });
+
+  assert.equal(res.ok, true);
+  const saved = res.state;
+  const raw = backend.getItem(STORAGE_KEY);
+  assert.equal(raw.includes("data:image"), false);
+  assert.equal(raw.includes("blob:"), false);
+  assert.equal(raw.includes("secret-photo"), false);
+
+  // gymEquipment caps and validation
+  assert.equal(saved.gymEquipment.length, 60);
+  assert.equal(saved.gymEquipment[0].name.length, 80);
+  assert.equal(saved.gymEquipment[0].category, "free_weights");
+  assert.equal(saved.gymEquipment[0].quantity, null);
+  assert.equal(saved.gymEquipment[0].notes.length, 120);
+  assert.equal(saved.gymEquipment[1].category, "other");
+  assert.equal(saved.gymEquipment[1].quantity, 3);
+
+  // workoutRoutines caps and validation
+  assert.equal(saved.workoutRoutines.length, 30);
+  assert.equal(saved.workoutRoutines[0].name.length, 80);
+  assert.equal(saved.workoutRoutines[0].focus.length, 80);
+  assert.equal(saved.workoutRoutines[0].estimatedMinutes, 5);
+  assert.equal(saved.workoutRoutines[1].estimatedMinutes, 240);
+  assert.equal(saved.workoutRoutines[0].exercises.length, 20);
+  assert.equal(saved.workoutRoutines[0].exercises[0].note, undefined);
+
+  // workoutLogs caps and validation
+  assert.equal(saved.workoutLogs.length, 365);
+  assert.equal(saved.workoutLogs[0].name.length, 80);
+  assert.equal(saved.workoutLogs[0].durationSeconds, 0);
+  assert.equal(saved.workoutLogs[0].estimatedKcalBurned, 0);
+  assert.equal(saved.workoutLogs[1].durationSeconds, 18000);
+  assert.equal(saved.workoutLogs[1].estimatedKcalBurned, 5000);
+  assert.equal(saved.workoutLogs[0].exercises.length, 25);
+
+  const cleared = storage.clearState();
+  assert.deepEqual(cleared.gymEquipment, []);
+  assert.deepEqual(cleared.workoutRoutines, []);
+  assert.deepEqual(cleared.workoutLogs, []);
 });
 
 test("storage sanitizes waterByDate, weightLog, notesByDate, preferences, and favourites", () => {

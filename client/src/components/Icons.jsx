@@ -346,3 +346,104 @@ export function ListCheckIcon({ size = 20 }) {
     </svg>
   );
 }
+
+export function DumbbellIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M6.5 8.5V15.5M4 10V14M17.5 8.5V15.5M20 10V14M6.5 12H17.5" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function VideoIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="3.5" y="6.5" width="12.5" height="11" rx="2.2" stroke="currentColor" strokeWidth="2" />
+      <path d="M16 10.2L20.5 7.5V16.5L16 13.8" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function VolumeIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M4.5 9.5H8L12.5 5.5V18.5L8 14.5H4.5V9.5Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      <path d="M15.8 9C16.8 10.1 16.8 13.9 15.8 15M18.4 6.5C20.5 9.1 20.5 14.9 18.4 17.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function VolumeOffIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M4.5 9.5H8L12.5 5.5V18.5L8 14.5H4.5V9.5Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      <path d="M16 9.5L20.5 14.5M20.5 9.5L16 14.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function CloudIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M7 18.5H17.5C19.4 18.5 21 17 21 15C21 13.2 19.7 11.7 17.9 11.5C17.4 8.4 14.8 6 11.6 6C8.1 6 5.2 8.9 5.2 12.4C3.9 13 3 14.3 3 15.7C3 17.3 4.3 18.5 7 18.5Z"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function TimerIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="13.5" r="7.5" stroke="currentColor" strokeWidth="2" />
+      <path d="M9.5 3.5H14.5M12 3.5V6M12 10V13.5L14.5 15" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function FlipCameraIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M4.5 9.5C5.7 6.6 8.6 4.5 12 4.5C15.1 4.5 17.8 6.2 19.2 8.8M19.5 14.5C18.3 17.4 15.4 19.5 12 19.5C8.9 19.5 6.2 17.8 4.8 15.2"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <path d="M19.5 5.2V9H15.8M4.5 18.8V15H8.2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function SparklesIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M12 3L13.8 8.7L19.5 10.5L13.8 12.3L12 18L10.2 12.3L4.5 10.5L10.2 8.7L12 3Z"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinejoin="round"
+      />
+      <path d="M18.5 16L19.2 18L21.2 18.7L19.2 19.4L18.5 21.4L17.8 19.4L15.8 18.7L17.8 18L18.5 16Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function PlayIcon({ size = 18 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M7 5.2L18.5 12L7 18.8V5.2Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function StopIcon({ size = 18 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="6" y="6" width="12" height="12" rx="2" stroke="currentColor" strokeWidth="2" fill="currentColor" />
+    </svg>
+  );
+}

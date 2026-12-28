@@ -6,6 +6,7 @@ import { MealAllergyBadge } from "./AllergyBadge.jsx";
 import {
   CameraIcon,
   CheckIcon,
+  DumbbellIcon,
   ListCheckIcon,
   MicIcon,
   RefreshIcon,
@@ -35,6 +36,7 @@ export function QuickLogSheet({
   onAteAsPlanned,
   onSameAsLastTime,
   onLogFavourite,
+  onPickWorkout,
   onPickWater,
   onPickWeight
 }) {
@@ -172,8 +174,24 @@ export function QuickLogSheet({
         </div>
       )}
 
-      {(typeof onPickWater === "function" || typeof onPickWeight === "function") && (
+      {(typeof onPickWorkout === "function" ||
+        typeof onPickWater === "function" ||
+        typeof onPickWeight === "function") && (
         <div className="quick-row-list">
+          {typeof onPickWorkout === "function" && (
+            <button
+              type="button"
+              className="quick-row-btn"
+              onClick={() => onPickWorkout()}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "10px" }}>
+                <DumbbellIcon size={18} />
+                <span>Machine Guide / Log Workout</span>
+              </span>
+              <span className="section-meta">Track burn</span>
+            </button>
+          )}
+
           {typeof onPickWater === "function" && (
             <button
               type="button"

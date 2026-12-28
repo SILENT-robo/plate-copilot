@@ -1,0 +1,30 @@
+.steel-thali {
+  display: block;
+  width: 100%;
+  line-height: 0;
+}
+
+.steel-thali--full {
+  max-width: 360px;
+  margin: 0 auto;
+}
+
+.steel-thali--compact {
+  max-width: 220px;
+  margin: 0 auto;
+}
+
+.steel-thali--mini {
+  max-width: 120px;
+}
+
+.steel-thali__svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.steel-thali__highlight {
+  filter: drop-shadow(0 0 8px rgba(246, 220, 67, 0.72));
+}

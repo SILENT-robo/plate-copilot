@@ -91,12 +91,13 @@ export function resolvePer100g(itemData, dishCatalog = getDefaultDishCatalog()) 
 export function calculateItemNutrition(
   portionItem,
   findConfidence,
-  dishCatalog = getDefaultDishCatalog()
+  dishCatalog = getDefaultDishCatalog(),
+  labelPos = undefined
 ) {
   const { per100g, nutritionSource } = resolvePer100g(portionItem, dishCatalog);
   const factor = portionItem.grams / 100;
 
-  return {
+  const result = {
     item: portionItem.item,
     count: portionItem.count,
     grams: portionItem.grams,
@@ -110,6 +111,10 @@ export function calculateItemNutrition(
     confidence: combineConfidence(findConfidence, portionItem.confidence),
     nutritionSource,
   };
+  if (labelPos) {
+    result.labelPos = labelPos;
+  }
+  return result;
 }
 
 /**
@@ -122,16 +127,21 @@ export function calculateItemNutrition(
 export function calculateMealNutrition(portionItems, findItems = [], options = {}) {
   const dishCatalog = options.dishCatalog ?? getDefaultDishCatalog();
   const findConfidenceByName = new Map();
+  const findLabelPosByName = new Map();
   for (const found of findItems) {
     const key = found.item.trim().toLowerCase();
     const existing = findConfidenceByName.get(key);
     findConfidenceByName.set(key, combineConfidence(existing, found.confidence));
+    if (found.labelPos && !findLabelPosByName.has(key)) {
+      findLabelPosByName.set(key, found.labelPos);
+    }
   }
 
   const items = portionItems.map((portionItem) => {
     const key = portionItem.item.trim().toLowerCase();
     const findConfidence = findConfidenceByName.get(key);
-    return calculateItemNutrition(portionItem, findConfidence, dishCatalog);
+    const labelPos = findLabelPosByName.get(key);
+    return calculateItemNutrition(portionItem, findConfidence, dishCatalog, labelPos);
   });
 
   let totalKcal = 0;

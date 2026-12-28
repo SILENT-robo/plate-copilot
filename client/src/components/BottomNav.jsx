@@ -1,5 +1,5 @@
 import React from "react";
-import { ChartIcon, HomeIcon, MenuIcon, PlusIcon } from "./Icons.jsx";
+import { ChartIcon, DumbbellIcon, HomeIcon, MenuIcon, PlusIcon } from "./Icons.jsx";
 import "./BottomNav.css";
 
 export function BottomNav({ activeTab, isAnalyzing = false, onSelectTab, onTapPlus }) {
@@ -14,6 +14,16 @@ export function BottomNav({ activeTab, isAnalyzing = false, onSelectTab, onTapPl
         >
           <HomeIcon size={20} />
           <span>Today</span>
+        </button>
+
+        <button
+          type="button"
+          className="nav-item-btn"
+          aria-current={activeTab === "workout" ? "page" : undefined}
+          onClick={() => onSelectTab?.("workout")}
+        >
+          <DumbbellIcon size={20} />
+          <span>Workout</span>
         </button>
 
         <button

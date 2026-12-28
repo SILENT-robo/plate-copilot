@@ -10,6 +10,9 @@ export const MAX_NAME_LENGTH = 80;
 export const MAX_HINTS = 40;
 export const MAX_FOOD_RESOLVE_NAMES = 40;
 export const MAX_TEXT_LOG_LENGTH = 500;
+export const MAX_COMMAND_TRANSCRIPT_LENGTH = 500;
+export const VALID_COMMAND_INTENTS = new Set(['log_meal', 'swap_plan', 'delete_meal']);
+export const VALID_COMMAND_DAYS = new Set(['today', 'tomorrow']);
 export const MAX_MENU_DISHES_PER_MEAL = 40;
 export const MAX_CANTEEN_ITEMS = 60;
 export const MAX_CANTEEN_ADDONS = 3;
@@ -186,11 +189,25 @@ export function validateFindOutput(parsed) {
     if (!isFiniteInteger(raw.count) || raw.count < 1) {
       continue;
     }
-    valid.push({
+    const entry = {
       item,
       count: raw.count,
       confidence,
-    });
+    };
+    if (
+      isFiniteNumber(raw.labelX) &&
+      isFiniteNumber(raw.labelY) &&
+      raw.labelX >= 5 &&
+      raw.labelX <= 95 &&
+      raw.labelY >= 5 &&
+      raw.labelY <= 95
+    ) {
+      entry.labelPos = {
+        x: Math.round(raw.labelX * 10) / 10,
+        y: Math.round(raw.labelY * 10) / 10,
+      };
+    }
+    valid.push(entry);
     if (valid.length >= MAX_ITEMS) {
       break;
     }
@@ -808,5 +825,70 @@ export function validatePlanOutput(parsed, requestPayload) {
   return {
     meals,
     canteenAddOns: cappedAddOns,
+  };
+}
+
+/**
+ * Validates Gemini output for POST /api/command.
+ * @param {unknown} parsed
+ */
+export function validateCommandOutput(parsed) {
+  if (!isPlainObject(parsed)) {
+    throw unreadableError('Could not read the command clearly. Please try again.');
+  }
+
+  const intent = typeof parsed.intent === 'string' ? parsed.intent.trim().toLowerCase() : '';
+  if (!VALID_COMMAND_INTENTS.has(intent)) {
+    throw unreadableError('Could not read the command clearly. Please try again.');
+  }
+
+  const transcript =
+    typeof parsed.transcript === 'string'
+      ? parsed.transcript.trim().slice(0, MAX_COMMAND_TRANSCRIPT_LENGTH).trim()
+      : '';
+
+  const rawDay = typeof parsed.day === 'string' ? parsed.day.trim().toLowerCase() : '';
+  const day = VALID_COMMAND_DAYS.has(rawDay) ? rawDay : null;
+
+  const rawMealType =
+    typeof parsed.mealType === 'string' ? parsed.mealType.trim().toLowerCase() : '';
+  const mealType = MEAL_TYPE_SET.has(rawMealType) ? rawMealType : null;
+
+  const fromDish = sanitizeName(parsed.fromDish);
+  const toDish = sanitizeName(parsed.toDish);
+
+  if (intent === 'log_meal') {
+    const items = validatePortionOutput({ items: parsed.items ?? [] });
+    return {
+      intent: 'log_meal',
+      transcript,
+      day,
+      mealType,
+      fromDish: null,
+      toDish: null,
+      items,
+    };
+  }
+
+  if (intent === 'swap_plan') {
+    return {
+      intent: 'swap_plan',
+      transcript,
+      day,
+      mealType,
+      fromDish,
+      toDish,
+      items: [],
+    };
+  }
+
+  return {
+    intent: 'delete_meal',
+    transcript,
+    day,
+    mealType,
+    fromDish: null,
+    toDish: null,
+    items: [],
   };
 }

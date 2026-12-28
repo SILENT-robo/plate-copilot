@@ -1,45 +1,49 @@
 :root {
-  /* Palette: crisp MyFitnessPal-inspired cobalt-blue & white */
-  --color-bg-canvas: #f2f4f8;
+  /* Palette: Minimalist Steel Thali — pure white, ink #1A1A1A, warm yellow #F6DC43 */
+  --color-bg-canvas: #ffffff;
   --color-bg-surface: #ffffff;
-  --color-bg-muted: #f7f9fc;
-  --color-bg-steel: #e6ebf2;
-  --color-bg-steel-muted: #f1f4f9;
-  --color-bg-steel-sheen: linear-gradient(160deg, #f8fafd 0%, #eef3fa 100%);
-  --color-bg-header: #0f172a;
-  --color-bg-warm: #fef5d8;
-  --color-bg-success-soft: #e7f6ec;
-  --color-bg-danger-soft: #fdeceb;
+  --color-bg-muted: #f4f4f4;
+  --color-bg-steel: #ebebeb;
+  --color-bg-steel-muted: #f2f2f2;
+  --color-bg-steel-sheen: #f7f7f7;
+  --color-bg-header: #1a1a1a;
+  --color-bg-warm: #fff8cc;
+  --color-bg-success-soft: #eef7f0;
+  --color-bg-danger-soft: #fdecec;
 
-  --color-text-primary: #111827;
-  --color-text-secondary: #526071;
+  --color-text-primary: #1a1a1a;
+  --color-text-secondary: #5a5f66;
   --color-text-on-dark: #ffffff;
   --color-text-on-accent: #ffffff;
 
-  /* Cobalt primary accent, macro palette, semantic status */
-  --color-accent: #0066ee;
-  --color-accent-hover: #0052cc;
-  --color-accent-soft: #ebf3ff;
-  --color-accent-pill: #dcebff;
+  /* Ink primary accent, warm yellow highlight, macro palette, semantic status */
+  --color-accent: #1a1a1a;
+  --color-accent-hover: #333333;
+  --color-accent-soft: #fff8cc;
+  --color-accent-pill: #f6dc43;
 
-  --color-carbs: #0099a8;
-  --color-fat: #e59a00;
-  --color-protein: #6d4aff;
+  --color-highlight: #f6dc43;
+  --color-highlight-hover: #ebd02e;
+  --color-highlight-soft: #fff8cc;
 
-  --color-haldi: #e59a00;
-  --color-haldi-soft: #fef5d8;
-  --color-haldi-text: #7a4b00;
-  --color-coriander: #16803c;
-  --color-coriander-soft: #e7f6ec;
+  --color-carbs: #6b7280;
+  --color-fat: #d4a700;
+  --color-protein: #1a1a1a;
 
-  --color-success: #16803c;
-  --color-warning: #854d00;
-  --color-danger: #c62828;
-  --color-danger-hover: #9e1f1f;
+  --color-haldi: #f6dc43;
+  --color-haldi-soft: #fff8cc;
+  --color-haldi-text: #1a1a1a;
+  --color-coriander: #1f6b3a;
+  --color-coriander-soft: #eef7f0;
 
-  --color-border-steel: #d0d7e2;
-  --color-border-subtle: #e4e8f0;
-  --color-focus-ring: #0066ee;
+  --color-success: #1f6b3a;
+  --color-warning: #7a5c00;
+  --color-danger: #b3261e;
+  --color-danger-hover: #8f1d17;
+
+  --color-border-steel: #e0e0e0;
+  --color-border-subtle: #ebebeb;
+  --color-focus-ring: #1a1a1a;
 
   /* Spacing scale */
   --space-1: 4px;
@@ -59,15 +63,15 @@
   --text-xl: 1.375rem;
   --text-2xl: 1.75rem;
 
-  /* Radii & Shadows */
+  /* Radii & Shadows (minimalist hairline aesthetic, zero heavy drop shadows) */
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
   --radius-pill: 999px;
 
-  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-toast: 0 8px 24px rgba(15, 23, 42, 0.24);
-  --shadow-nav: 0 -2px 12px rgba(15, 23, 42, 0.08);
+  --shadow-card: none;
+  --shadow-toast: 0 4px 16px rgba(26, 26, 26, 0.16);
+  --shadow-nav: none;
 
   /* Touch target minimum */
   --touch-min: 44px;

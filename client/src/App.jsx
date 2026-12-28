@@ -1,20 +1,42 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AccountModal } from "./components/AccountModal.jsx";
 import { AgeGate } from "./components/AgeGate.jsx";
 import { AllergyStep } from "./components/AllergyStep.jsx";
+import { AppDrawer } from "./components/AppDrawer.jsx";
 import { BottomNav } from "./components/BottomNav.jsx";
 import { DescribeSheet } from "./components/DescribeSheet.jsx";
 import { DiaryView } from "./components/DiaryView.jsx";
 import { DisclaimerBanner } from "./components/DisclaimerBanner.jsx";
 import { FoodSearchModal } from "./components/FoodSearchModal.jsx";
 import { AlertIcon, CloseIcon } from "./components/Icons.jsx";
+import { MealEditorView } from "./components/MealEditorView.jsx";
 import { MenuPickerSheet } from "./components/MenuPickerSheet.jsx";
+import { MessReportCardView } from "./components/MessReportCardView.jsx";
+import { PlateHomeView } from "./components/PlateHomeView.jsx";
 import { QuickLogSheet } from "./components/QuickLogSheet.jsx";
 import { SetupScreen } from "./components/SetupScreen.jsx";
+import { ThisWeekView } from "./components/ThisWeekView.jsx";
 import { UndoBanner } from "./components/UndoBanner.jsx";
 import { WaterModal } from "./components/WaterModal.jsx";
 import { NoteModal, WeightModal } from "./components/WeightNoteModals.jsx";
 import { normalizeAllergies, normalizeDislikes } from "./lib/allergens.js";
+import {
+  fetchAccountState,
+  fetchMe,
+  logoutAccount,
+  saveAccountState
+} from "./lib/accountClient.js";
 import { analyzePlatePhoto } from "./lib/analyzeClient.js";
+import {
+  computeDailyCalorieBalance,
+  getWorkoutsForDay
+} from "./lib/calorieBalance.js";
+import { resolveDishByName, sendVoiceOrTextCommand } from "./lib/commandClient.js";
+import {
+  findMealToDelete,
+  parseLocalCommand,
+  resolvePlanSwap
+} from "./lib/commandRouter.js";
 import {
   getDefaultMealType,
   getLogicalDayKey,
@@ -25,8 +47,12 @@ import {
   filterPlanForPreferences,
   reconcilePlansForPreferences
 } from "./lib/dietFilter.js";
+import { mergeImportedWorkouts } from "./lib/hevyImport.js";
 import { preparePhotoForUpload } from "./lib/imageResize.js";
-import { calculateMealTotals, normalizeAnalyzedItem } from "./lib/nutrition.js";
+import { computeMessReportCard } from "./lib/messReportCard.js";
+import { computeNextBestBite } from "./lib/nextBestBite.js";
+import { calculateMealTotals, formatNumber, normalizeAnalyzedItem } from "./lib/nutrition.js";
+import { adjustRemainingPlan, detectMealDeviation } from "./lib/planAdjust.js";
 import {
   findMenuDayForDate,
   generateDayPlan,
@@ -52,6 +78,7 @@ import { MenuTab } from "./tabs/MenuTab.jsx";
 import { PhotoTab } from "./tabs/PhotoTab.jsx";
 import { ProgressTab } from "./tabs/ProgressTab.jsx";
 import { TodayTab } from "./tabs/TodayTab.jsx";
+import { WorkoutTab } from "./tabs/WorkoutTab.jsx";
 import { YouTab } from "./tabs/YouTab.jsx";
 
 function getLatestWeightKg(weightLog) {
@@ -99,7 +126,18 @@ export function App() {
   const [activeTab, setActiveTab] = useState("today");
   const previousTabRef = useRef("today");
   const [selectedDayKey, setSelectedDayKey] = useState(() => getLogicalDayKey(new Date()));
+  const [activeMealType, setActiveMealType] = useState(() => getDefaultMealType(new Date()));
   const [editingMealId, setEditingMealId] = useState(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  // Plate Home overlay state (Screens 2..6)
+  const [plateOverlay, setPlateOverlay] = useState(null);
+  const [isCommandBusy, setIsCommandBusy] = useState(false);
+  const [commandBusyLabel, setCommandBusyLabel] = useState("");
+  const [commandError, setCommandError] = useState("");
+  const [planUndoSnapshot, setPlanUndoSnapshot] = useState(null);
+  const [overlayPhotoUrl, setOverlayPhotoUrl] = useState("");
+  const commandAbortRef = useRef(null);
 
   // Quick-log sheets & modals
   const [quickLogOpen, setQuickLogOpen] = useState(false);
@@ -110,6 +148,14 @@ export function App() {
   const [waterModalOpen, setWaterModalOpen] = useState(false);
   const [weightModalOpen, setWeightModalOpen] = useState(false);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+
+  // Account & GCS cloud sync state
+  const [accountUser, setAccountUser] = useState(null);
+  const [syncStatus, setSyncStatus] = useState("idle");
+  const [lastSyncedAt, setLastSyncedAt] = useState(null);
+  const syncTimerRef = useRef(null);
+  const hydratingCloudRef = useRef(false);
 
   // Today & Tomorrow plan generation state
   const [isGeneratingToday, setIsGeneratingToday] = useState(false);
@@ -150,11 +196,27 @@ export function App() {
       if (undoTimerRef.current) {
         window.clearTimeout(undoTimerRef.current);
       }
+      if (syncTimerRef.current) {
+        window.clearTimeout(syncTimerRef.current);
+      }
       analyzeAbortRef.current?.abort();
       todayAbortRef.current?.abort();
       tomorrowAbortRef.current?.abort();
+      commandAbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [activeTab, plateOverlay?.mode]);
+
+  useEffect(() => {
+    return () => {
+      if (overlayPhotoUrl) {
+        URL.revokeObjectURL(overlayPhotoUrl);
+      }
+    };
+  }, [overlayPhotoUrl]);
 
   useEffect(() => {
     return () => {
@@ -216,6 +278,212 @@ export function App() {
   const safeNotesByDate = useMemo(
     () => appState.notesByDate || {},
     [appState.notesByDate]
+  );
+  const safeGymEquipment = useMemo(
+    () => (Array.isArray(appState.gymEquipment) ? appState.gymEquipment : []),
+    [appState.gymEquipment]
+  );
+  const safeWorkoutRoutines = useMemo(
+    () => (Array.isArray(appState.workoutRoutines) ? appState.workoutRoutines : []),
+    [appState.workoutRoutines]
+  );
+  const safeWorkoutLogs = useMemo(
+    () => (Array.isArray(appState.workoutLogs) ? appState.workoutLogs : []),
+    [appState.workoutLogs]
+  );
+
+  // Sync helpers
+  const runCloudSync = useCallback(async (stateToSync) => {
+    setSyncStatus("syncing");
+    try {
+      const result = await saveAccountState(stateToSync);
+      setLastSyncedAt(result?.updatedAt || Date.now());
+      setSyncStatus("synced");
+    } catch {
+      setSyncStatus("error");
+    }
+  }, []);
+
+  const hydrateFromCloud = useCallback(async () => {
+    try {
+      const cloud = await fetchAccountState();
+      if (cloud?.state && typeof cloud.state === "object") {
+        const localMeals = Array.isArray(stateRef.current.meals) ? stateRef.current.meals.length : 0;
+        const localWorkouts = Array.isArray(stateRef.current.workoutLogs)
+          ? stateRef.current.workoutLogs.length
+          : 0;
+        const hasLocalData = Boolean(stateRef.current.profile) || localMeals > 0 || localWorkouts > 0;
+        const cloudMeals = Array.isArray(cloud.state.meals) ? cloud.state.meals.length : 0;
+        const cloudWorkouts = Array.isArray(cloud.state.workoutLogs)
+          ? cloud.state.workoutLogs.length
+          : 0;
+        const hasCloudData = Boolean(cloud.state.profile) || cloudMeals > 0 || cloudWorkouts > 0;
+
+        if (hasCloudData && !hasLocalData) {
+          hydratingCloudRef.current = true;
+          persistState(() => ({
+            ...stateRef.current,
+            ...cloud.state,
+            ageConfirmed: true
+          }));
+          setLastSyncedAt(cloud.updatedAt || Date.now());
+          setSyncStatus("synced");
+          window.setTimeout(() => {
+            hydratingCloudRef.current = false;
+          }, 50);
+          return;
+        }
+        setLastSyncedAt(cloud.updatedAt || Date.now());
+      }
+      await runCloudSync(stateRef.current);
+    } catch {
+      setSyncStatus("error");
+    }
+  }, [persistState, runCloudSync]);
+
+  // Check active session cookie on initial load
+  useEffect(() => {
+    let active = true;
+    fetchMe()
+      .then((res) => {
+        if (!active || !res?.user) return;
+        setAccountUser(res.user);
+        hydrateFromCloud();
+      })
+      .catch(() => {
+        // Guest mode fallback when offline or unauthenticated
+      });
+    return () => {
+      active = false;
+    };
+  }, [hydrateFromCloud]);
+
+  // Debounced cloud sync whenever signed in and state changes
+  useEffect(() => {
+    if (!accountUser || hydratingCloudRef.current) return undefined;
+    if (syncTimerRef.current) {
+      window.clearTimeout(syncTimerRef.current);
+    }
+    syncTimerRef.current = window.setTimeout(() => {
+      runCloudSync(stateRef.current);
+    }, 1200);
+    return () => {
+      if (syncTimerRef.current) {
+        window.clearTimeout(syncTimerRef.current);
+      }
+    };
+  }, [accountUser, appState, runCloudSync]);
+
+  const handleAuthSuccess = async (user) => {
+    if (!user) return;
+    setAccountUser(user);
+    await hydrateFromCloud();
+  };
+
+  const handleLogout = async () => {
+    try {
+      await logoutAccount();
+    } catch {
+      // Proceed clearing local session view even if request fails
+    }
+    if (syncTimerRef.current) {
+      window.clearTimeout(syncTimerRef.current);
+    }
+    setAccountUser(null);
+    setSyncStatus("idle");
+    setLastSyncedAt(null);
+  };
+
+  const handleSyncNow = () => {
+    if (!accountUser) return;
+    runCloudSync(stateRef.current);
+  };
+
+  // Workout handlers
+  const handleUpdateEquipment = (equipment) => {
+    persistState((prev) => ({
+      ...prev,
+      gymEquipment: Array.isArray(equipment) ? equipment : []
+    }));
+  };
+
+  const handleSaveRoutines = (newRoutines) => {
+    if (!Array.isArray(newRoutines) || newRoutines.length === 0) return;
+    persistState((prev) => ({
+      ...prev,
+      workoutRoutines: [
+        ...newRoutines,
+        ...(Array.isArray(prev.workoutRoutines) ? prev.workoutRoutines : [])
+      ].slice(0, 30)
+    }));
+  };
+
+  const handleDeleteRoutine = (routineId) => {
+    persistState((prev) => ({
+      ...prev,
+      workoutRoutines: (Array.isArray(prev.workoutRoutines) ? prev.workoutRoutines : []).filter(
+        (r) => r && r.id !== routineId
+      )
+    }));
+  };
+
+  const handleSaveWorkoutLog = (workoutLog) => {
+    if (!workoutLog) return;
+    persistState((prev) => ({
+      ...prev,
+      workoutLogs: [
+        workoutLog,
+        ...(Array.isArray(prev.workoutLogs) ? prev.workoutLogs : [])
+      ].slice(0, 365)
+    }));
+    showUndoToast({
+      kind: "added-workout",
+      workoutId: workoutLog.id,
+      message: `${workoutLog.name || "Workout"} logged · ${workoutLog.estimatedKcalBurned || 0} kcal`
+    });
+  };
+
+  const handleMergeWorkoutLogs = (incomingLogs) => {
+    const prevLogs = Array.isArray(stateRef.current.workoutLogs)
+      ? stateRef.current.workoutLogs
+      : [];
+    const { merged, addedCount, skippedCount } = mergeImportedWorkouts(prevLogs, incomingLogs);
+    if (addedCount > 0) {
+      persistState((prev) => ({
+        ...prev,
+        workoutLogs: merged
+      }));
+    }
+    return { addedCount, skippedCount };
+  };
+
+  const handleDeleteWorkoutLog = (workoutId) => {
+    if (!workoutId) return;
+    persistState((prev) => ({
+      ...prev,
+      workoutLogs: (Array.isArray(prev.workoutLogs) ? prev.workoutLogs : []).filter(
+        (w) => w && w.id !== workoutId
+      )
+    }));
+  };
+
+  const todayMealsForBalance = useMemo(
+    () => getMealsForLogicalDay(appState.meals, todayKey),
+    [appState.meals, todayKey]
+  );
+  const todayWorkoutsForBalance = useMemo(
+    () => getWorkoutsForDay(safeWorkoutLogs, todayKey),
+    [safeWorkoutLogs, todayKey]
+  );
+  const todayCalorieBalance = useMemo(
+    () =>
+      computeDailyCalorieBalance({
+        targetsResult: targetsResult?.valid ? targetsResult : null,
+        dayMeals: todayMealsForBalance,
+        dayWorkouts: todayWorkoutsForBalance,
+        profile: appState.profile
+      }),
+    [targetsResult, todayMealsForBalance, todayWorkoutsForBalance, appState.profile]
   );
 
   const handleSavePlanForDate = useCallback(
@@ -535,6 +803,16 @@ export function App() {
       return;
     }
 
+    if (entry.kind === "added-workout" && entry.workoutId) {
+      persistState((prev) => ({
+        ...prev,
+        workoutLogs: (Array.isArray(prev.workoutLogs) ? prev.workoutLogs : []).filter(
+          (w) => w && w.id !== entry.workoutId
+        )
+      }));
+      return;
+    }
+
     if (entry.kind === "copy-yesterday" && Array.isArray(entry.addedIds)) {
       const idSet = new Set(entry.addedIds);
       persistState((prev) => ({
@@ -818,17 +1096,42 @@ export function App() {
 
       const now = new Date();
       const logDayKey = getLogicalDayKey(now);
+      const rawItems = Array.isArray(result.items) ? result.items : [];
       const newMeal = {
         id: generateUuidV4(),
         mealType: chosenMealType,
         timestamp: now.getTime(),
         dayKey: logDayKey,
-        items: (result.items || []).map((item) =>
-          normalizeAnalyzedItem(item, generateUuidV4())
-        )
+        items: rawItems.map((item) => normalizeAnalyzedItem(item, generateUuidV4()))
       };
+      const annotatedItems = newMeal.items.map((norm, idx) =>
+        rawItems[idx]?.labelPos ? { ...norm, labelPos: rawItems[idx].labelPos } : norm
+      );
 
-      appendMealWithNotice(newMeal, { openEditor: true, offerUndo: false });
+      appendMealWithNotice(newMeal, { openEditor: false, offerUndo: false });
+      setActiveMealType(chosenMealType);
+      setActiveTab("today");
+
+      const mealTotals = calculateMealTotals(newMeal.items);
+      const existingProtein = calculateMealTotals(
+        getMealsForLogicalDay(stateRef.current.meals, logDayKey).flatMap((m) => m.items || [])
+      ).protein;
+      const targetProtein = targetsResult?.valid ? targetsResult.protein : 0;
+      const remainingProtein = targetProtein > 0 ? Math.max(0, Math.round(targetProtein - existingProtein)) : 0;
+      const reactionText =
+        targetProtein > 0 && remainingProtein === 0
+          ? `${Math.round(mealTotals.protein)} g protein, ${formatNumber(mealTotals.kcal)} kcal. That's your protein done for today.`
+          : `${Math.round(mealTotals.protein)} g protein, ${formatNumber(mealTotals.kcal)} kcal logged.`;
+
+      setOverlayPhotoUrl(objectUrl);
+      setPlateOverlay({
+        mode: "photo-logged",
+        data: {
+          photoUrl: objectUrl,
+          meal: { ...newMeal, items: annotatedItems },
+          reactionText
+        }
+      });
       setLastPhotoFile(null);
       setPreviewUrl("");
     } catch (err) {
@@ -952,11 +1255,431 @@ export function App() {
         safePreferences.allergies
       ).meals[quickLogMealType] || []
     : [];
-  const latestWeightKg = getLatestWeightKg(safeWeightLog);
+    const latestWeightKg = getLatestWeightKg(safeWeightLog);
+
+  // Helpers for Screens 1..8
+  const dismissPlateOverlay = useCallback(() => {
+    setPlateOverlay(null);
+    setOverlayPhotoUrl("");
+    setCommandError("");
+  }, []);
+
+  const handleUndoPlateOverlay = useCallback(() => {
+    const mode = plateOverlay?.mode;
+    const meal = plateOverlay?.data?.meal;
+    if ((mode === "photo-logged" || mode === "next-bite" || mode === "voice-logged") && meal?.id) {
+      persistState((prev) => ({
+        ...prev,
+        meals: prev.meals.filter((m) => m.id !== meal.id)
+      }));
+    }
+    dismissPlateOverlay();
+  }, [plateOverlay, persistState, dismissPlateOverlay]);
+
+  const buildNextBiteForMeal = useCallback((meal) => {
+    if (!meal) return null;
+    const latest = stateRef.current;
+    const activeTargets = latest.profile ? computeTargets(latest.profile) : null;
+    if (!activeTargets?.valid) return null;
+    const nowDt = new Date();
+    const mealsNow = getMealsForLogicalDay(latest.meals, todayKey);
+    const hasMealInList = mealsNow.some((m) => m.id === meal.id);
+    const dayMealsForCalc = hasMealInList ? mealsNow : [meal, ...mealsNow];
+    const totalsNow = calculateMealTotals(dayMealsForCalc.flatMap((m) => m.items || []));
+    const proteinGap = Math.max(0, activeTargets.protein - totalsNow.protein);
+    if (proteinGap < 5) return null;
+    const menuDayNow = findMenuDayForDate(latest.menu, todayKey);
+    if (!menuDayNow) return null;
+    const nb = computeNextBestBite({
+      meal,
+      dayMeals: dayMealsForCalc,
+      menuDay: menuDayNow,
+      canteen: latest.canteen,
+      diet: latest.profile?.diet || "nonveg",
+      allergies: latest.preferences?.allergies || [],
+      dislikes: latest.preferences?.dislikes || [],
+      targets: activeTargets,
+      now: nowDt,
+      dismissedIds: dismissedNextBestBiteIds
+    });
+    if (!nb || !nb.dishName) return null;
+    const mealProteinNow = Math.round(calculateMealTotals(meal.items || []).protein);
+    const addProtein = Math.round(nb.proteinGain || nb.itemPayload?.protein || 0);
+    return {
+      ...nb,
+      dish: nb.dishName,
+      count: nb.itemPayload?.count || 2,
+      qtyLabel: nb.itemPayload?.count ? `take ${nb.itemPayload.count}` : "add 1",
+      reasonText:
+        nb.message ||
+        `${meal.items?.[0]?.item || "This meal"} gives ${mealProteinNow} g protein. ${nb.dishName} makes it ${mealProteinNow + addProtein} g.`
+    };
+  }, [todayKey, dismissedNextBestBiteIds]);
+
+  const handleAtePlannedFromPlate = useCallback((mealType, plannedItems) => {
+    tapLockRef.current.run(() => {
+      const latest = stateRef.current;
+      const dayMealsNow = getMealsForLogicalDay(latest.meals, selectedDayKey);
+      const activePlanNow = latest.plansByDate?.[selectedDayKey] || null;
+      const filterOpts = {
+        allergies: latest.preferences?.allergies || [],
+        dislikes: latest.preferences?.dislikes || [],
+        diet: latest.profile?.diet || "nonveg",
+        menu: latest.menu,
+        canteen: latest.canteen
+      };
+      let newMeal = buildAteAsPlannedMeal(
+        activePlanNow,
+        dayMealsNow,
+        mealType,
+        new Date(),
+        filterOpts
+      );
+      if (!newMeal && Array.isArray(plannedItems) && plannedItems.length > 0) {
+        const nowTs = Date.now();
+        newMeal = {
+          id: generateUuidV4(),
+          mealType,
+          timestamp: nowTs,
+          dayKey: selectedDayKey,
+          items: plannedItems.map((it) =>
+            normalizeAnalyzedItem(
+              {
+                ...it,
+                item: it.dish || it.item || it.name,
+                count: it.quantity || 1
+              },
+              generateUuidV4()
+            )
+          )
+        };
+      }
+      if (!newMeal) return;
+      appendMealWithNotice(newMeal, { openEditor: false, offerUndo: false });
+      const suggestion = buildNextBiteForMeal(newMeal);
+      if (suggestion) {
+        setPlateOverlay({
+          mode: "next-bite",
+          data: { meal: newMeal, suggestion }
+        });
+      } else {
+        const mealTotals = calculateMealTotals(newMeal.items);
+        setPlateOverlay({
+          mode: "photo-logged",
+          data: {
+            photoUrl: "",
+            meal: newMeal,
+            reactionText: `${Math.round(mealTotals.protein)} g protein, ${formatNumber(mealTotals.kcal)} kcal logged.`
+          }
+        });
+      }
+    });
+  }, [selectedDayKey, appendMealWithNotice, buildNextBiteForMeal]);
+
+  const handleAcceptNextBiteOverlay = useCallback((suggestion) => {
+    handleAddNextBestBite(suggestion);
+    dismissPlateOverlay();
+  }, [handleAddNextBestBite, dismissPlateOverlay]);
+
+  const handleRejectNextBiteOverlay = useCallback(() => {
+    const mealId = plateOverlay?.data?.meal?.id;
+    if (mealId) handleDismissNextBestBite(mealId);
+    dismissPlateOverlay();
+  }, [plateOverlay, handleDismissNextBestBite, dismissPlateOverlay]);
+
+  const handleConfirmSwapOverlay = useCallback((swap) => {
+    if (!swap?.ok || !swap.targetDayKey || !swap.updatedPlan) {
+      dismissPlateOverlay();
+      return;
+    }
+    handleSavePlanForDate(swap.targetDayKey, swap.updatedPlan);
+    setSelectedDayKey(swap.targetDayKey);
+    if (swap.mealType) setActiveMealType(swap.mealType);
+    dismissPlateOverlay();
+    showUndoToast({
+      kind: "plan-swap",
+      message: `Swapped to ${swap.newItem?.dish || "new dish"}`
+    });
+  }, [handleSavePlanForDate, dismissPlateOverlay, showUndoToast]);
+
+  const handleConfirmDeleteOverlay = useCallback((meal) => {
+    if (!meal?.id) {
+      dismissPlateOverlay();
+      return;
+    }
+    handleDeleteMeal(meal.id);
+    if (meal.mealType) setActiveMealType(meal.mealType);
+    dismissPlateOverlay();
+    // Refresh remaining plan if meal was on today/tomorrow and menu exists
+    const latest = stateRef.current;
+    if (latest.menu && targetsResult?.valid && meal.dayKey === todayKey) {
+      handleGenerateTodayPlan();
+    }
+  }, [dismissPlateOverlay, targetsResult, todayKey, handleGenerateTodayPlan]);
+
+  const runSwapProposal = useCallback(async ({ transcript, day, mealType, fromDish, toDish }) => {
+    const latest = stateRef.current;
+    let resolvedFood = null;
+    if (toDish) {
+      try {
+        const res = await resolveDishByName({ names: [toDish] });
+        resolvedFood = res?.items?.[0] || null;
+      } catch {
+        // Fallback to local catalog lookup in resolvePlanSwap
+      }
+    }
+    const swap = resolvePlanSwap({
+      plansByDate: latest.plansByDate,
+      todayKey,
+      tomorrowKey,
+      menu: latest.menu,
+      canteen: latest.canteen,
+      diet: latest.profile?.diet || "nonveg",
+      allergies: latest.preferences?.allergies || [],
+      dislikes: latest.preferences?.dislikes || [],
+      fromDish,
+      toDish,
+      day: day || "tomorrow",
+      mealType,
+      resolvedFood
+    });
+    if (!swap.ok) {
+      setCommandError(swap.reason || "Could not find that dish in your plan.");
+      return;
+    }
+    setPlateOverlay({
+      mode: "swap-confirm",
+      data: { transcript, swap }
+    });
+  }, [todayKey, tomorrowKey]);
+
+  const handleCommandResult = useCallback(async (cmd, fallbackTranscript = "") => {
+    const transcript = cmd?.transcript || fallbackTranscript || "";
+    if (cmd?.intent === "delete_meal") {
+      const target = findMealToDelete({
+        meals: stateRef.current.meals,
+        todayKey,
+        day: cmd.day || "today",
+        mealType: cmd.mealType || activeMealType
+      });
+      if (!target) {
+        setCommandError("Could not find a logged meal matching that request.");
+        return;
+      }
+      setPlateOverlay({
+        mode: "delete-confirm",
+        data: { transcript, meal: target }
+      });
+      return;
+    }
+    if (cmd?.intent === "swap_plan") {
+      await runSwapProposal({
+        transcript,
+        day: cmd.day || "tomorrow",
+        mealType: cmd.mealType,
+        fromDish: cmd.fromDish,
+        toDish: cmd.toDish
+      });
+      return;
+    }
+    const rawItems = Array.isArray(cmd?.items) ? cmd.items : [];
+    if (rawItems.length === 0) {
+      setCommandError("Could not find any food items in that message.");
+      return;
+    }
+    const chosenSlot = cmd?.mealType || activeMealType || getDefaultMealType(new Date());
+    const nowTs = Date.now();
+    const editingVoiceMealId =
+      plateOverlay?.mode === "voice-logged" ? plateOverlay?.data?.meal?.id : null;
+    const normalizedItems = rawItems.map((it) => normalizeAnalyzedItem(it, generateUuidV4()));
+    if (editingVoiceMealId) {
+      const updatedMeal = {
+        id: editingVoiceMealId,
+        mealType: chosenSlot,
+        timestamp: plateOverlay.data.meal.timestamp || nowTs,
+        dayKey: plateOverlay.data.meal.dayKey || todayKey,
+        items: normalizedItems
+      };
+      handleUpdateMeal(updatedMeal);
+      setPlateOverlay({ mode: "voice-logged", data: { transcript, meal: updatedMeal } });
+      return;
+    }
+    const newMeal = {
+      id: generateUuidV4(),
+      mealType: chosenSlot,
+      timestamp: nowTs,
+      dayKey: todayKey,
+      items: normalizedItems
+    };
+    appendMealWithNotice(newMeal, { openEditor: false, offerUndo: false });
+    setActiveMealType(chosenSlot);
+    setPlateOverlay({ mode: "voice-logged", data: { transcript, meal: newMeal } });
+  }, [todayKey, activeMealType, plateOverlay, runSwapProposal, appendMealWithNotice]);
+
+  const handleSubmitCommandText = useCallback(async (text) => {
+    const clean = String(text || "").trim();
+    if (!clean) return;
+    setCommandError("");
+    const local = parseLocalCommand(clean);
+    if (local.intent === "delete_meal") {
+      await handleCommandResult(local, clean);
+      return;
+    }
+    if (local.intent === "swap_plan" && local.fromDish && local.toDish) {
+      setIsCommandBusy(true);
+      setCommandBusyLabel("Checking swap...");
+      try {
+        await handleCommandResult(local, clean);
+      } finally {
+        setIsCommandBusy(false);
+        setCommandBusyLabel("");
+      }
+      return;
+    }
+    commandAbortRef.current?.abort();
+    const controller = new AbortController();
+    commandAbortRef.current = controller;
+    setIsCommandBusy(true);
+    setCommandBusyLabel("Understanding...");
+    try {
+      const hints = getMenuDishNames(stateRef.current.menu, todayKey, activeMealType);
+      const res = await sendVoiceOrTextCommand({
+        text: clean,
+        hints,
+        deviceId: stateRef.current.deviceId,
+        signal: controller.signal
+      });
+      if (!controller.signal.aborted) {
+        await handleCommandResult(res, clean);
+      }
+    } catch (err) {
+      if (err?.name !== "AbortError") {
+        setCommandError(err?.message || "Could not process that request.");
+      }
+    } finally {
+      if (commandAbortRef.current === controller) {
+        commandAbortRef.current = null;
+        setIsCommandBusy(false);
+        setCommandBusyLabel("");
+      }
+    }
+  }, [todayKey, activeMealType, handleCommandResult]);
+
+  const handleSubmitCommandAudio = useCallback(async (audioBlob) => {
+    if (!audioBlob) return;
+    setCommandError("");
+    commandAbortRef.current?.abort();
+    const controller = new AbortController();
+    commandAbortRef.current = controller;
+    setIsCommandBusy(true);
+    setCommandBusyLabel("Listening...");
+    try {
+      const hints = getMenuDishNames(stateRef.current.menu, todayKey, activeMealType);
+      const res = await sendVoiceOrTextCommand({
+        audioBlob,
+        hints,
+        deviceId: stateRef.current.deviceId,
+        signal: controller.signal
+      });
+      if (!controller.signal.aborted) {
+        await handleCommandResult(res, res?.transcript || "");
+      }
+    } catch (err) {
+      if (err?.name !== "AbortError") {
+        setCommandError(err?.message || "Could not understand that recording.");
+      }
+    } finally {
+      if (commandAbortRef.current === controller) {
+        commandAbortRef.current = null;
+        setIsCommandBusy(false);
+        setCommandBusyLabel("");
+      }
+    }
+  }, [todayKey, activeMealType, handleCommandResult]);
+
+  const handlePickPlatePhoto = useCallback((file) => {
+    if (!file) return;
+    setPhotoMealType(activeMealType);
+    runPhotoAnalysis(file, activeMealType);
+  }, [activeMealType]);
+
+  const activePlatePlan = useMemo(() => {
+    const raw = appState.plansByDate?.[selectedDayKey] || null;
+    if (!raw) return null;
+    return filterPlanForPreferences(raw, {
+      allergies: safePreferences.allergies,
+      dislikes: safePreferences.dislikes,
+      diet: appState.profile?.diet || "nonveg",
+      menu: appState.menu,
+      canteen: appState.canteen
+    }).plan || raw;
+  }, [appState.plansByDate, selectedDayKey, safePreferences, appState.profile?.diet, appState.menu, appState.canteen]);
+
+  const activePlateMenuDay = useMemo(
+    () => findMenuDayForDate(appState.menu, selectedDayKey),
+    [appState.menu, selectedDayKey]
+  );
+
+  const deviationBanner = useMemo(() => {
+    if (selectedDayKey !== todayKey || !activePlatePlan || !targetsResult?.valid) {
+      return null;
+    }
+    const dev = detectMealDeviation(todayMeals, activePlatePlan, targetsResult, new Date());
+    if (planUndoSnapshot) {
+      return {
+        message: "Remaining meals adjusted for today.",
+        canUndo: true,
+        onUndo: () => {
+          handleSavePlanForDate(todayKey, planUndoSnapshot);
+          setPlanUndoSnapshot(null);
+        },
+        onDismiss: () => setPlanUndoSnapshot(null)
+      };
+    }
+    if (!dev?.needsAdjustment) return null;
+    return {
+      message: dev.message || `Projected day is off by ${Math.round(Math.abs(dev.deltaKcal || 0))} kcal.`,
+      onAdjust: () => {
+        const snapshot = activePlatePlan;
+        const adjusted = adjustRemainingPlan(
+          activePlatePlan,
+          todayMeals,
+          targetsResult,
+          new Date()
+        );
+        if (adjusted?.updatedPlan) {
+          setPlanUndoSnapshot(snapshot);
+          handleSavePlanForDate(todayKey, adjusted.updatedPlan);
+        }
+      },
+      onDismiss: () => setPlanUndoSnapshot(null)
+    };
+  }, [selectedDayKey, todayKey, activePlatePlan, targetsResult, todayMeals, planUndoSnapshot, handleSavePlanForDate]);
+
+  const messReportCard = useMemo(
+    () =>
+      computeMessReportCard({
+        meals: appState.meals,
+        menu: appState.menu,
+        targets: targetsResult?.valid ? targetsResult : null,
+        profile: appState.profile,
+        preferences: safePreferences,
+        todayKey
+      }),
+    [appState.meals, appState.menu, targetsResult, appState.profile, safePreferences, todayKey]
+  );
+
+  const editingMeal = useMemo(
+    () => (editingMealId ? appState.meals.find((m) => m.id === editingMealId) || null : null),
+    [editingMealId, appState.meals]
+  );
+
+  const hideLegacyChrome =
+    activeTab === "today" || activeTab === "week" || activeTab === "report-card";
 
   return (
     <div className="app-shell">
-      <DisclaimerBanner />
+      {!hideLegacyChrome && <DisclaimerBanner />}
 
       <input
         ref={globalPhotoInputRef}
@@ -988,7 +1711,14 @@ export function App() {
         </main>
       ) : (
         <>
-          <main className="app-main">
+          <main
+            className="app-main"
+            style={
+              activeTab === "report-card"
+                ? { padding: 0, maxWidth: "none" }
+                : undefined
+            }
+          >
             {storageNotice && (
               <div className="notice notice-warning" role="alert">
                 <div className="notice-body">
@@ -1015,61 +1745,106 @@ export function App() {
               </div>
             )}
 
-            {activeTab === "today" && (
-              <TodayTab
-                deviceId={appState.deviceId}
-                meals={appState.meals}
-                menu={appState.menu}
-                canteen={appState.canteen}
-                profile={appState.profile}
-                targetsResult={targetsResult}
-                plansByDate={appState.plansByDate}
-                selectedDayKey={selectedDayKey}
-                onSelectDayKey={setSelectedDayKey}
-                editingMealId={editingMealId}
-                onOpenMeal={(mealId) => setEditingMealId(mealId)}
-                onCloseMeal={() => setEditingMealId(null)}
+            {activeTab === "today" && editingMeal && (
+              <MealEditorView
+                meal={editingMeal}
+                onBack={() => setEditingMealId(null)}
                 onUpdateMeal={handleUpdateMeal}
-                onDeleteMeal={handleDeleteMeal}
-                onSavePlanForDate={handleSavePlanForDate}
-                onOpenSetup={handleOpenMore}
-                onOpenMenu={() => setActiveTab("menu")}
-                onOpenMore={handleOpenMore}
-                onOpenDiary={handleOpenDiary}
-                onOpenQuickLog={handleOpenQuickLog}
-                onAteAsPlanned={handleAteAsPlanned}
-                onSameAsLastTime={handleSameAsLastTime}
-                onOpenMenuPicker={(mealType) => {
-                  setQuickLogMealType(mealType);
-                  setMenuPickerOpen(true);
-                }}
-                onOpenDescribe={(mealType) => {
-                  setQuickLogMealType(mealType);
-                  setDescribeOpen(true);
+                onDeleteMeal={(id) => {
+                  handleDeleteMeal(id);
+                  setEditingMealId(null);
                 }}
                 preferences={safePreferences}
-                waterByDate={safeWaterByDate}
-                lastWaterDelta={lastWaterDelta}
-                onAddWater={handleAddWater}
-                onUndoWater={handleUndoWater}
-                onOpenWater={() => setWaterModalOpen(true)}
-                weightLog={safeWeightLog}
-                onOpenWeight={() => setWeightModalOpen(true)}
-                notesByDate={safeNotesByDate}
-                onOpenNote={() => setNoteModalOpen(true)}
-                favourites={safeFavourites}
                 onSaveFavourite={handleSaveFavourite}
-                onLogFavourite={handleLogFavourite}
-                onAddNextBestBite={handleAddNextBestBite}
-                dismissedNextBestBiteIds={dismissedNextBestBiteIds}
-                onDismissNextBestBite={handleDismissNextBestBite}
-                tomorrowPlan={tomorrowPlan}
-                isGeneratingTomorrow={isGeneratingTomorrow}
-                tomorrowError={tomorrowError}
-                onGenerateTomorrow={handleGenerateTomorrowPlan}
+                canSaveFavourite={safeFavourites.length < MAX_FAVOURITES}
+              />
+            )}
+
+            {activeTab === "today" && !editingMeal && (
+              <PlateHomeView
+                selectedDayKey={selectedDayKey}
+                todayKey={todayKey}
+                tomorrowKey={tomorrowKey}
+                activeMealType={activeMealType}
+                onChangeMealType={(slot) => {
+                  setActiveMealType(slot);
+                  if (plateOverlay) dismissPlateOverlay();
+                }}
+                onOpenDrawer={() => setDrawerOpen(true)}
+                dayMeals={activeDayMeals}
+                activePlan={activePlatePlan}
+                menuDay={activePlateMenuDay}
+                hasMenu={Boolean(appState.menu)}
+                hasTargets={Boolean(targetsResult?.valid)}
+                targets={targetsResult?.valid ? targetsResult : null}
+                dayTotals={activeDayTotals}
+                allergies={safePreferences.allergies}
                 isGeneratingPlan={isGeneratingToday}
                 planError={todayPlanError}
-                onGenerateTodayPlan={handleGenerateTodayPlan}
+                onGeneratePlan={() => handleGenerateTodayPlan()}
+                deviationBanner={deviationBanner}
+                overlayMode={plateOverlay?.mode || null}
+                overlayData={plateOverlay?.data || null}
+                onAtePlannedMeal={handleAtePlannedFromPlate}
+                onOpenMealEditor={(mealId) => {
+                  dismissPlateOverlay();
+                  setEditingMealId(mealId);
+                }}
+                onUndoOverlay={handleUndoPlateOverlay}
+                onDismissOverlay={dismissPlateOverlay}
+                onAcceptNextBite={handleAcceptNextBiteOverlay}
+                onRejectNextBite={handleRejectNextBiteOverlay}
+                onConfirmSwap={handleConfirmSwapOverlay}
+                onConfirmDelete={handleConfirmDeleteOverlay}
+                onOpenMenuUpload={() => setActiveTab("menu")}
+                onOpenSetup={handleOpenMore}
+                onOpenQuickLog={() => handleOpenQuickLog(activeMealType)}
+                onPickPhotoFile={handlePickPlatePhoto}
+                onSubmitCommandText={handleSubmitCommandText}
+                onSubmitCommandAudio={handleSubmitCommandAudio}
+                isCommandBusy={isCommandBusy || isAnalyzing}
+                commandBusyLabel={isAnalyzing ? stageMessage || "Analyzing photo..." : commandBusyLabel}
+                commandError={commandError || analyzeError}
+                onDismissCommandError={() => {
+                  setCommandError("");
+                  setAnalyzeError("");
+                }}
+              />
+            )}
+
+            {activeTab === "week" && (
+              <ThisWeekView
+                reportCard={messReportCard}
+                onBack={() => setActiveTab("today")}
+                onSelectDay={(dayKey) => {
+                  setSelectedDayKey(dayKey);
+                  setActiveTab("today");
+                }}
+                onOpenReportCard={() => setActiveTab("report-card")}
+                onOpenMoreNumbers={() => setActiveTab("progress")}
+              />
+            )}
+
+            {activeTab === "report-card" && (
+              <MessReportCardView
+                reportCard={messReportCard}
+                onClose={() => setActiveTab("week")}
+              />
+            )}
+
+            {activeTab === "workout" && (
+              <WorkoutTab
+                deviceId={appState.deviceId}
+                profile={appState.profile}
+                targetsResult={targetsResult?.valid ? targetsResult : null}
+                dayMeals={todayMealsForBalance}
+                workoutLogs={safeWorkoutLogs}
+                todayKey={todayKey}
+                balance={todayCalorieBalance}
+                onSaveWorkoutLog={handleSaveWorkoutLog}
+                onMergeWorkoutLogs={handleMergeWorkoutLogs}
+                onDeleteWorkoutLog={handleDeleteWorkoutLog}
+                onOpenMore={handleOpenMore}
               />
             )}
 
@@ -1158,15 +1933,39 @@ export function App() {
                 }}
                 onRemoveFavourite={handleRemoveFavourite}
                 onDeleteAllData={handleDeleteAllData}
+                user={accountUser}
+                syncStatus={syncStatus}
+                lastSyncedAt={lastSyncedAt}
+                onOpenAccount={() => setAccountModalOpen(true)}
+                onSyncNow={handleSyncNow}
+                onLogout={handleLogout}
               />
             )}
           </main>
 
-          <BottomNav
-            activeTab={activeTab}
-            isAnalyzing={isAnalyzing}
-            onSelectTab={handleSelectTab}
-            onTapPlus={() => handleOpenQuickLog()}
+          {!hideLegacyChrome && (
+            <BottomNav
+              activeTab={activeTab}
+              isAnalyzing={isAnalyzing}
+              onSelectTab={handleSelectTab}
+              onTapPlus={() => handleOpenQuickLog()}
+            />
+          )}
+
+          <AppDrawer
+            isOpen={drawerOpen}
+            user={accountUser}
+            onClose={() => setDrawerOpen(false)}
+            onNavigate={(tab) => {
+              setEditingMealId(null);
+              dismissPlateOverlay();
+              setActiveTab(tab);
+            }}
+            onOpenWater={() => setWaterModalOpen(true)}
+            onOpenWeight={() => setWeightModalOpen(true)}
+            onOpenAccount={() => setAccountModalOpen(true)}
+            onOpenSearch={() => setSearchModalOpen(true)}
+            onOpenMenuPicker={() => setMenuPickerOpen(true)}
           />
 
           <QuickLogSheet
@@ -1218,6 +2017,21 @@ export function App() {
               setQuickLogOpen(false);
               setWeightModalOpen(true);
             }}
+            onPickWorkout={() => {
+              setQuickLogOpen(false);
+              setActiveTab("workout");
+            }}
+          />
+
+          <AccountModal
+            isOpen={accountModalOpen}
+            user={accountUser}
+            syncStatus={syncStatus}
+            lastSyncedAt={lastSyncedAt}
+            onClose={() => setAccountModalOpen(false)}
+            onAuthSuccess={handleAuthSuccess}
+            onLogout={handleLogout}
+            onSyncNow={handleSyncNow}
           />
 
           <DescribeSheet

@@ -63,15 +63,15 @@ test('Permissions-Policy: microphone=(self) is set on API, error, and static res
   });
 
   const healthRes = await fetch(`${baseUrl}/api/health`);
-  assert.equal(healthRes.headers.get('permissions-policy'), 'microphone=(self)');
+  assert.equal(healthRes.headers.get('permissions-policy'), 'camera=(self), microphone=(self)');
 
   const errRes = await fetch(`${baseUrl}/api/unknown-route`);
   assert.equal(errRes.status, 404);
-  assert.equal(errRes.headers.get('permissions-policy'), 'microphone=(self)');
+  assert.equal(errRes.headers.get('permissions-policy'), 'camera=(self), microphone=(self)');
 
   const staticRes = await fetch(`${baseUrl}/`);
   assert.equal(staticRes.status, 200);
-  assert.equal(staticRes.headers.get('permissions-policy'), 'microphone=(self)');
+  assert.equal(staticRes.headers.get('permissions-policy'), 'camera=(self), microphone=(self)');
 });
 
 test('Fix 0.3: calculateDayPlan excludes canteenAddOns from mealTotals, totals, scaling, and offTarget (> 10%)', () => {

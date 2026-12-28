@@ -10,18 +10,18 @@
   padding: 4px var(--space-2) max(6px, env(safe-area-inset-bottom));
 }
 
-.bottom-nav-inner {
+.bottom-nav .bottom-nav-inner {
   max-width: var(--container-max);
   margin: 0 auto;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 
 .bottom-nav .nav-item-btn {
   min-height: 50px;
-  min-width: var(--touch-min);
+  min-width: 0;
   width: 100%;
   padding: 4px 2px;
   border: 0;
@@ -33,10 +33,12 @@
   align-items: center;
   justify-content: center;
   gap: 2px;
-  font-size: var(--text-xs);
+  font-size: 0.65rem;
   font-weight: 600;
   line-height: 1.1;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .bottom-nav .nav-item-btn:hover {
