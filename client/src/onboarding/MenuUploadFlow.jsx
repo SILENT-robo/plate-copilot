@@ -1,7 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazyWithReload } from "../lib/chunkReload.js";
 import { MenuAskScreen } from "./MenuAskScreen.jsx";
-import { MenuReadScreen } from "./MenuReadScreen.jsx";
 import { createStepHistoryController } from "./onboardingHelpers.js";
+
+const MenuReadScreen = lazyWithReload(() =>
+  import("./MenuReadScreen.jsx").then((m) => ({ default: m.MenuReadScreen }))
+);
 
 export function MenuUploadFlow({
   deviceId,
@@ -58,27 +62,29 @@ export function MenuUploadFlow({
 
   if (step === "read" && selectedFile) {
     return (
-      <MenuReadScreen
-        file={selectedFile}
-        deviceId={deviceId}
-        uploadFn={uploadFn}
-        normalizeFn={normalizeFn}
-        allowSkip={allowSkip}
-        autoContinueMs={autoContinueMs}
-        screenKey="menu-upload-read"
-        onSuccess={(menu) => {
-          onMenuSaved?.(menu);
-        }}
-        onCancel={goBackToAsk}
-        onRetry={() => {
-          setErrorMessage("");
-          goBackToAsk();
-        }}
-        onSkip={() => {
-          setSelectedFile(null);
-          onCancel?.();
-        }}
-      />
+      <Suspense fallback={<div className="pc-screen" aria-busy="true" />}>
+        <MenuReadScreen
+          file={selectedFile}
+          deviceId={deviceId}
+          uploadFn={uploadFn}
+          normalizeFn={normalizeFn}
+          allowSkip={allowSkip}
+          autoContinueMs={autoContinueMs}
+          screenKey="menu-upload-read"
+          onSuccess={(menu) => {
+            onMenuSaved?.(menu);
+          }}
+          onCancel={goBackToAsk}
+          onRetry={() => {
+            setErrorMessage("");
+            goBackToAsk();
+          }}
+          onSkip={() => {
+            setSelectedFile(null);
+            onCancel?.();
+          }}
+        />
+      </Suspense>
     );
   }
 

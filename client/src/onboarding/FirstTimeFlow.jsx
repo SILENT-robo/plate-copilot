@@ -1,11 +1,25 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { normalizeAllergies } from "../lib/allergens.js";
-import { MenuAskScreen } from "./MenuAskScreen.jsx";
-import { MenuReadScreen } from "./MenuReadScreen.jsx";
+import { lazyWithReload } from "../lib/chunkReload.js";
 import { createStepHistoryController } from "./onboardingHelpers.js";
-import { Under18Screen } from "./Under18Screen.jsx";
 import { WelcomeScreen } from "./WelcomeScreen.jsx";
-import { YouOnboardingScreen } from "./YouOnboardingScreen.jsx";
+
+const MenuAskScreen = lazyWithReload(() =>
+  import("./MenuAskScreen.jsx").then((m) => ({ default: m.MenuAskScreen }))
+);
+const MenuReadScreen = lazyWithReload(() =>
+  import("./MenuReadScreen.jsx").then((m) => ({ default: m.MenuReadScreen }))
+);
+const Under18Screen = lazyWithReload(() =>
+  import("./Under18Screen.jsx").then((m) => ({ default: m.Under18Screen }))
+);
+const YouOnboardingScreen = lazyWithReload(() =>
+  import("./YouOnboardingScreen.jsx").then((m) => ({ default: m.YouOnboardingScreen }))
+);
+
+function StepLoadingFallback() {
+  return <div className="pc-screen" aria-busy="true" />;
+}
 
 export function FirstTimeFlow({
   initialStep = "welcome",
@@ -77,97 +91,105 @@ export function FirstTimeFlow({
 
   if (step === "under18") {
     return (
-      <Under18Screen
-        screenKey="onb-under18"
-        onBack={() => goBackTo("welcome")}
-      />
+      <Suspense fallback={<StepLoadingFallback />}>
+        <Under18Screen
+          screenKey="onb-under18"
+          onBack={() => goBackTo("welcome")}
+        />
+      </Suspense>
     );
   }
 
   if (step === "menu-ask" || (step === "menu-read" && !selectedFile)) {
     return (
-      <MenuAskScreen
-        allowSkip
-        sampleAvailable={sampleAvailable}
-        fetchImpl={fetchImpl}
-        screenKey="onb-menu-ask"
-        onSelectFile={(file) => {
-          setSelectedFile(file);
-          goToStep("menu-read");
-        }}
-        onSkip={() => {
-          onSkipMenu?.({ menu: savedMenu });
-          goToStep("you");
-        }}
-      />
+      <Suspense fallback={<StepLoadingFallback />}>
+        <MenuAskScreen
+          allowSkip
+          sampleAvailable={sampleAvailable}
+          fetchImpl={fetchImpl}
+          screenKey="onb-menu-ask"
+          onSelectFile={(file) => {
+            setSelectedFile(file);
+            goToStep("menu-read");
+          }}
+          onSkip={() => {
+            onSkipMenu?.({ menu: savedMenu });
+            goToStep("you");
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (step === "menu-read" && selectedFile) {
     return (
-      <MenuReadScreen
-        file={selectedFile}
-        deviceId={deviceId}
-        uploadFn={uploadFn}
-        normalizeFn={normalizeFn}
-        allowSkip
-        autoContinueMs={autoContinueMenuMs}
-        screenKey="onb-menu-read"
-        onSuccess={(menu) => {
-          setSavedMenu(menu);
-          onMenuSaved?.(menu);
-          setSelectedFile(null);
-          // Replace transient upload step so Back from You lands directly on menu-ask (no dead press)
-          goToStep("you", { replace: true });
-        }}
-        onCancel={() => {
-          setSelectedFile(null);
-          goBackTo("menu-ask");
-        }}
-        onRetry={() => {
-          setSelectedFile(null);
-          goBackTo("menu-ask");
-        }}
-        onSkip={() => {
-          setSelectedFile(null);
-          onSkipMenu?.({ menu: savedMenu });
-          goToStep("you", { replace: true });
-        }}
-      />
+      <Suspense fallback={<StepLoadingFallback />}>
+        <MenuReadScreen
+          file={selectedFile}
+          deviceId={deviceId}
+          uploadFn={uploadFn}
+          normalizeFn={normalizeFn}
+          allowSkip
+          autoContinueMs={autoContinueMenuMs}
+          screenKey="onb-menu-read"
+          onSuccess={(menu) => {
+            setSavedMenu(menu);
+            onMenuSaved?.(menu);
+            setSelectedFile(null);
+            // Replace transient upload step so Back from You lands directly on menu-ask (no dead press)
+            goToStep("you", { replace: true });
+          }}
+          onCancel={() => {
+            setSelectedFile(null);
+            goBackTo("menu-ask");
+          }}
+          onRetry={() => {
+            setSelectedFile(null);
+            goBackTo("menu-ask");
+          }}
+          onSkip={() => {
+            setSelectedFile(null);
+            onSkipMenu?.({ menu: savedMenu });
+            goToStep("you", { replace: true });
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (step === "you") {
     return (
-      <YouOnboardingScreen
-        initialProfile={initialProfile}
-        initialPreferences={safePreferences}
-        screenKey="onb-you"
-        onComplete={({ profile, preferences, targets }) => {
-          onComplete?.({
-            profile,
-            preferences,
-            menu: savedMenu,
-            targets
-          });
-        }}
-        onSkip={() => {
-          if (onSkipAll) {
-            onSkipAll({
-              profile: null,
-              preferences: safePreferences,
-              menu: savedMenu
-            });
-          } else {
+      <Suspense fallback={<StepLoadingFallback />}>
+        <YouOnboardingScreen
+          initialProfile={initialProfile}
+          initialPreferences={safePreferences}
+          screenKey="onb-you"
+          onComplete={({ profile, preferences, targets }) => {
             onComplete?.({
-              profile: null,
-              preferences: safePreferences,
+              profile,
+              preferences,
               menu: savedMenu,
-              targets: null
+              targets
             });
-          }
-        }}
-      />
+          }}
+          onSkip={() => {
+            if (onSkipAll) {
+              onSkipAll({
+                profile: null,
+                preferences: safePreferences,
+                menu: savedMenu
+              });
+            } else {
+              onComplete?.({
+                profile: null,
+                preferences: safePreferences,
+                menu: savedMenu,
+                targets: null
+              });
+            }
+          }}
+        />
+      </Suspense>
     );
   }
 

@@ -3,7 +3,8 @@ import { getMealLabel } from "../lib/dayBoundary.js";
 import { formatCleanPortion } from "../lib/commandRouter.js";
 import { formatAllergenDishesLabel, formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import { formatNumber } from "../lib/nutrition.js";
-import { TrayView } from "../tray/index.js";
+import { TrayView } from "../tray/TrayView.jsx";
+import { buildTimeAwareSuggestions } from "./suggestions.js";
 import {
   Button,
   ButtonRow,
@@ -469,7 +470,8 @@ export function AgentFlow({
   mode = "ask",
   initialText = "",
   transcript = "",
-  suggestions = [],
+  suggestions = null,
+  menuDay = null,
   resultData = null,
   isBusy = false,
   isOffline = false,
@@ -508,7 +510,9 @@ export function AgentFlow({
   }, [mode, pendingActionId]);
 
   const quote = transcript || initialText || resultData?.transcript || "";
-  const safeSuggestions = Array.isArray(suggestions) ? suggestions.slice(0, 5) : [];
+  const safeSuggestions = Array.isArray(suggestions)
+    ? suggestions.slice(0, 5)
+    : buildTimeAwareSuggestions(menuDay, new Date()).slice(0, 5);
 
   function handleSend(submitted) {
     const trimmed = String(submitted !== undefined ? submitted : draft || "").trim();

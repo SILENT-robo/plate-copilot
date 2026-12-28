@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { TrayView } from "../tray/index.js";
+import { TrayView } from "../tray/TrayView.jsx";
 import { Button, ButtonRow, Disclaimer, ScreenFrame, TopBar } from "../ui/index.js";
 import {
   checkSampleMenuAvailable,

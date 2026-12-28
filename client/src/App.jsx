@@ -1,23 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  AgentFlow,
-  buildCodeAnswer,
-  buildTimeAwareSuggestions,
-  confirmPendingAction,
-  confirmPendingBatch,
-  createActionLock,
-  createConversationMemory,
-  executeAgentActions,
-  interceptPrivateCommand,
-  needsPlanBeforeSwap,
-  resolveAgentOutcomeScreen,
-  runAgentLoop
-} from "./agent/index.js";
-import {
-  buildCommandContextForState,
-  computeEffectiveTodayTargets,
-  createAgentHandlers
-} from "./app/agentHandlers.js";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppRouter, StorageNoticeBar, UndoToastBar } from "./app/AppRouter.jsx";
 import {
   clampFuturePlans,
@@ -26,7 +7,7 @@ import {
   pushHistoryState,
   resolveAgentNavigation
 } from "./app/navigation.js";
-import { enforcePlanLimits } from "./home/index.js";
+import { enforcePlanLimits } from "./home/homeLogic.js";
 import {
   deleteAccountState,
   fetchAccountState,
@@ -35,8 +16,7 @@ import {
   saveAccountState
 } from "./lib/accountClient.js";
 import { normalizeAllergies, normalizeDislikes } from "./lib/allergens.js";
-import { analyzePlatePhoto } from "./lib/analyzeClient.js";
-import { createAudioRecorder } from "./lib/audioRecorder.js";
+import { importWithReload, lazyWithReload } from "./lib/chunkReload.js";
 import {
   getDefaultMealType,
   getLogicalDayKey,
@@ -50,18 +30,12 @@ import {
   reconcilePlansForPreferences,
   reconcileTodayPlanWithMenuChange
 } from "./lib/dietFilter.js";
-import { preparePhotoForUpload } from "./lib/imageResize.js";
-import { computeMessReportCard } from "./lib/messReportCard.js";
-import { computeNextBestBite } from "./lib/nextBestBite.js";
+import { prefetchWhenIdle } from "./lib/idlePrefetch.js";
 import {
   calculateMealTotals,
   normalizeAnalyzedItem
 } from "./lib/nutrition.js";
-import {
-  adjustRemainingPlan,
-  detectMealDeviation,
-  splitPlanMealAndExtras
-} from "./lib/planAdjust.js";
+import { splitPlanMealAndExtras } from "./lib/planSplit.js";
 import {
   findMenuDayForDate,
   generateDayPlan,
@@ -79,13 +53,7 @@ import {
   MAX_FAVOURITES
 } from "./lib/quickLog.js";
 import { createStorage, getActiveMealDraft, getMealsForLogicalDay } from "./lib/storage.js";
-import {
-  detectSyncConflict,
-  hasMeaningfulState,
-  mergeLocalAndCloudState,
-  summarizeSyncState
-} from "./lib/syncConflict.js";
-import { computeTargets } from "./lib/targets.js";
+import { computeTargetDiff, computeTargets } from "./lib/targets.js";
 import {
   applyMealItemsUpdate,
   applyUndoEntry,
@@ -104,10 +72,38 @@ import {
   setWaterForDay,
   undoWaterFromDate
 } from "./lib/water.js";
-import { FirstTimeFlow } from "./onboarding/index.js";
-import { SyncConflictPrompt } from "./pages/AccountScreen.jsx";
-import { computeTargetDiff } from "./pages/pagesHelpers.js";
-import { getMealMenuDishesForSlot, isFavouriteDuplicate, isWrongFileError, PhotoFlow } from "./photo/index.js";
+import { FirstTimeFlow } from "./onboarding/FirstTimeFlow.jsx";
+import { getMealMenuDishesForSlot, isFavouriteDuplicate, isWrongFileError } from "./photo/photoMeta.js";
+
+const PhotoFlow = lazyWithReload(() =>
+  import("./photo/PhotoFlow.jsx").then((m) => ({ default: m.PhotoFlow }))
+);
+const AgentFlow = lazyWithReload(() =>
+  import("./agent/AgentFlow.jsx").then((m) => ({ default: m.AgentFlow }))
+);
+const SyncConflictPrompt = lazyWithReload(() =>
+  import("./pages/AccountScreen.jsx").then((m) => ({ default: m.SyncConflictPrompt }))
+);
+
+let agentRuntimePromise = null;
+function loadAgentRuntime() {
+  if (!agentRuntimePromise) {
+    agentRuntimePromise = importWithReload(() => import("./app/agentRuntime.js")).catch((err) => {
+      agentRuntimePromise = null;
+      throw err;
+    });
+  }
+  return agentRuntimePromise;
+}
+
+function computeEffectiveTodayTargets(latestState) {
+  const baseTargets = latestState?.profile ? computeTargets(latestState.profile) : null;
+  return baseTargets?.valid ? baseTargets : null;
+}
+
+function OverlayLoadingFallback() {
+  return <div className="pc-screen" aria-busy="true" />;
+}
 
 export function App() {
   const storage = useMemo(() => createStorage(), []);
@@ -183,9 +179,7 @@ export function App() {
   const [commandError, setCommandError] = useState("");
   const commandAbortRef = useRef(null);
   const agentLockRef = useRef(null);
-  if (!agentLockRef.current) agentLockRef.current = createActionLock();
   const conversationMemoryRef = useRef(null);
-  if (!conversationMemoryRef.current) conversationMemoryRef.current = createConversationMemory({ maxTurns: 4 });
   const audioRecorderRef = useRef(null);
   const hasPickedInitialMealRef = useRef(false);
   const photoFlowUrlRef = useRef("");
@@ -325,6 +319,16 @@ export function App() {
     };
   }, []);
 
+  // Prefetch secondary photo flow and 3D tray chunk when the phone is idle
+  useEffect(() => {
+    return prefetchWhenIdle({
+      loaders: [
+        { load: () => import("./photo/PhotoFlow.jsx") },
+        { load: () => import("./tray/trayController.js") }
+      ]
+    });
+  }, []);
+
   useEffect(() => {
     if (hasPickedInitialMealRef.current) return;
     hasPickedInitialMealRef.current = true;
@@ -390,6 +394,11 @@ export function App() {
     try {
       const cloud = await fetchAccountState();
       if (cloud?.state && typeof cloud.state === "object") {
+        const {
+          detectSyncConflict,
+          hasMeaningfulState,
+          summarizeSyncState
+        } = await importWithReload(() => import("./lib/syncConflict.js"));
         const hasLocal = hasMeaningfulState(stateRef.current);
         const hasCloud = hasMeaningfulState(cloud.state);
 
@@ -436,6 +445,9 @@ export function App() {
           persistState(() => nextState);
           setOnboardingActive(false);
         } else if (choice === "merge") {
+          const { mergeLocalAndCloudState } = await importWithReload(
+            () => import("./lib/syncConflict.js")
+          );
           nextState = mergeLocalAndCloudState(stateRef.current, syncConflict.cloudState, {
             cloudUpdatedAt: syncConflict.cloudUpdatedAt
           });
@@ -908,19 +920,24 @@ export function App() {
         })
       );
       if (key === todayKey && stateRef.current.plansByDate?.[todayKey]) {
-        const latest = stateRef.current;
-        const planNow = latest.plansByDate[todayKey];
-        const remainingMeals = getMealsForLogicalDay(latest.meals, todayKey);
-        const adjusted = adjustRemainingPlan(planNow, remainingMeals, new Date(), {
-          allergies: latest.preferences?.allergies || [],
-          dislikes: latest.preferences?.dislikes || [],
-          diet: latest.profile?.diet || "nonveg",
-          menu: latest.menu,
-          canteen: latest.canteen
-        });
-        if (adjusted?.nextPlan) {
-          handleSavePlanForDate(todayKey, adjusted.nextPlan);
-        }
+        importWithReload(() => import("./lib/planAdjust.js"))
+          .then(({ adjustRemainingPlan }) => {
+            const latest = stateRef.current;
+            const planNow = latest.plansByDate?.[todayKey];
+            if (!planNow) return;
+            const remainingMeals = getMealsForLogicalDay(latest.meals, todayKey);
+            const adjusted = adjustRemainingPlan(planNow, remainingMeals, new Date(), {
+              allergies: latest.preferences?.allergies || [],
+              dislikes: latest.preferences?.dislikes || [],
+              diet: latest.profile?.diet || "nonveg",
+              menu: latest.menu,
+              canteen: latest.canteen
+            });
+            if (adjusted?.nextPlan) {
+              handleSavePlanForDate(todayKey, adjusted.nextPlan);
+            }
+          })
+          .catch(() => {});
       }
     },
     [activeMealType, selectedDayKey, todayKey, persistState, showUndoToast, handleSavePlanForDate]
@@ -1100,8 +1117,8 @@ export function App() {
   );
 
   const buildNextBiteForMeal = useCallback(
-    (meal) => {
-      if (!meal) return null;
+    (meal, computeNextBestBiteFn) => {
+      if (!meal || typeof computeNextBestBiteFn !== "function") return null;
       const latest = stateRef.current;
       const activeTargets = latest.profile ? computeTargets(latest.profile) : null;
       if (!activeTargets?.valid || !latest.menu) return null;
@@ -1109,7 +1126,7 @@ export function App() {
       const dayMealsForCalc = mealsNow.some((m) => m.id === meal.id) ? mealsNow : [meal, ...mealsNow];
       const proteinGap = Math.max(0, activeTargets.protein - calculateMealTotals(dayMealsForCalc.flatMap((m) => m.items || [])).protein);
       if (proteinGap < 5) return null;
-      const nb = computeNextBestBite({
+      const nb = computeNextBestBiteFn({
         meal, dayMeals: dayMealsForCalc, menu: latest.menu,
         todayPlan: latest.plansByDate?.[todayKey] || null, targets: activeTargets,
         diet: latest.profile?.diet || "nonveg",
@@ -1132,48 +1149,61 @@ export function App() {
   );
 
   const computePostLogNudges = useCallback(
-    (loggedMeal) => {
+    async (loggedMeal) => {
       if (!loggedMeal) return;
-      const latest = stateRef.current;
-      const activeTargets = latest.profile ? computeTargets(latest.profile) : null;
-      if (!activeTargets?.valid || (loggedMeal.dayKey || todayKey) !== todayKey) {
+      const initialLatest = stateRef.current;
+      const initialTargets = initialLatest.profile ? computeTargets(initialLatest.profile) : null;
+      if (!initialTargets?.valid || (loggedMeal.dayKey || todayKey) !== todayKey) {
         setActiveAddBite(null); return;
       }
-      const mealsNow = getMealsForLogicalDay(latest.meals, todayKey);
-      const allMeals = mealsNow.some((m) => m.id === loggedMeal.id) ? mealsNow : [loggedMeal, ...mealsNow];
-      const proteinGap = Math.max(0, activeTargets.protein - calculateMealTotals(allMeals.flatMap((m) => m.items || [])).protein);
-      const bite = buildNextBiteForMeal(loggedMeal);
-      if (bite && proteinGap >= 5) {
-        setActiveAddBite({
-          meal: loggedMeal, loggedItems: loggedMeal.items || [], dish: bite.dish,
-          quantity: bite.quantity || bite.itemPayload?.count || 1,
-          unit: bite.unit || bite.itemPayload?.unit || "pieces",
-          sentence: bite.reasonText || bite.text || "",
-          acceptLabel: `I took the ${String(bite.dish || "").toLowerCase()}`,
-          itemPayload: bite.itemPayload, suggestion: bite
-        });
-        setActiveAdjust(null);
-        return;
-      }
-      const planNow = latest.plansByDate?.[todayKey] || null;
-      if (planNow) {
-        const filterOpts = {
-          allergies: latest.preferences?.allergies || [],
-          dislikes: latest.preferences?.dislikes || [],
-          diet: latest.profile?.diet || "nonveg",
-          menu: latest.menu, canteen: latest.canteen
-        };
-        const dev = detectMealDeviation(planNow, allMeals, new Date(), filterOpts);
-        if (dev?.shouldOffer) {
-          const adjusted = adjustRemainingPlan(planNow, allMeals, new Date(), filterOpts);
-          if (adjusted?.nextPlan) {
-            setActiveAdjust({ ...adjusted, nextPlan: adjusted.nextPlan, snapshotPlan: planNow });
-            setActiveAddBite(null);
-            return;
+      try {
+        const [{ computeNextBestBite }, { adjustRemainingPlan, detectMealDeviation }] = await Promise.all([
+          importWithReload(() => import("./lib/nextBestBite.js")),
+          importWithReload(() => import("./lib/planAdjust.js"))
+        ]);
+        const latest = stateRef.current;
+        const activeTargets = latest.profile ? computeTargets(latest.profile) : null;
+        if (!activeTargets?.valid || (loggedMeal.dayKey || todayKey) !== todayKey) {
+          setActiveAddBite(null); return;
+        }
+        const mealsNow = getMealsForLogicalDay(latest.meals, todayKey);
+        const allMeals = mealsNow.some((m) => m.id === loggedMeal.id) ? mealsNow : [loggedMeal, ...mealsNow];
+        const proteinGap = Math.max(0, activeTargets.protein - calculateMealTotals(allMeals.flatMap((m) => m.items || [])).protein);
+        const bite = buildNextBiteForMeal(loggedMeal, computeNextBestBite);
+        if (bite && proteinGap >= 5) {
+          setActiveAddBite({
+            meal: loggedMeal, loggedItems: loggedMeal.items || [], dish: bite.dish,
+            quantity: bite.quantity || bite.itemPayload?.count || 1,
+            unit: bite.unit || bite.itemPayload?.unit || "pieces",
+            sentence: bite.reasonText || bite.text || "",
+            acceptLabel: `I took the ${String(bite.dish || "").toLowerCase()}`,
+            itemPayload: bite.itemPayload, suggestion: bite
+          });
+          setActiveAdjust(null);
+          return;
+        }
+        const planNow = latest.plansByDate?.[todayKey] || null;
+        if (planNow) {
+          const filterOpts = {
+            allergies: latest.preferences?.allergies || [],
+            dislikes: latest.preferences?.dislikes || [],
+            diet: latest.profile?.diet || "nonveg",
+            menu: latest.menu, canteen: latest.canteen
+          };
+          const dev = detectMealDeviation(planNow, allMeals, new Date(), filterOpts);
+          if (dev?.shouldOffer) {
+            const adjusted = adjustRemainingPlan(planNow, allMeals, new Date(), filterOpts);
+            if (adjusted?.nextPlan) {
+              setActiveAdjust({ ...adjusted, nextPlan: adjusted.nextPlan, snapshotPlan: planNow });
+              setActiveAddBite(null);
+              return;
+            }
           }
         }
+        setActiveAddBite(null);
+      } catch {
+        setActiveAddBite(null);
       }
-      setActiveAddBite(null);
     },
     [todayKey, buildNextBiteForMeal]
   );
@@ -1194,6 +1224,11 @@ export function App() {
       setLastPhotoFile(file); setAnalyzeError(""); setIsAnalyzing(true); setStageMessage("Finding the food");
       setPhotoFlow({ mode: "reading", mealType: chosenMealType, dayKey: targetDayKey, targetDayKey, returnToDayKey, noFoodFound: false, isWrongFile: false, photoUrl: objectUrl, foundItems: [], loggedMeal: null, initialSelectedIndex: 0 });
       try {
+        const [{ preparePhotoForUpload }, { analyzePlatePhoto }] = await Promise.all([
+          importWithReload(() => import("./lib/imageResize.js")),
+          importWithReload(() => import("./lib/analyzeClient.js"))
+        ]);
+        if (controller.signal.aborted) return;
         const prepared = await preparePhotoForUpload(file);
         if (controller.signal.aborted) return;
         const result = await analyzePlatePhoto({
@@ -1572,9 +1607,18 @@ export function App() {
   const handleUndoToastActionRef = useRef(null);
   handleUndoToastActionRef.current = handleUndoToastAction;
 
+  const getAgentRuntime = useCallback(async () => {
+    const rt = await loadAgentRuntime();
+    if (!agentLockRef.current) agentLockRef.current = rt.createActionLock();
+    if (!conversationMemoryRef.current) {
+      conversationMemoryRef.current = rt.createConversationMemory({ maxTurns: 4 });
+    }
+    return rt;
+  }, []);
+
   const buildAgentHandlers = useCallback(
-    () =>
-      createAgentHandlers({
+    (runtime) =>
+      runtime.createAgentHandlers({
         stateRef, todayKey, tomorrowKey, activeMealType, lastActionUndoRef,
         appendMealWithNotice, persistState, setActiveMealType, setSelectedDayKey,
         setActiveAddBite, setWaterToast, handleAtePlannedHome, handleLogFavourite,
@@ -1630,7 +1674,15 @@ export function App() {
   );
 
   const processAgentResponse = useCallback(
-    async (res, transcript) => {
+    async (res, transcript, runtimeOverride = null) => {
+      const rt = runtimeOverride || (await getAgentRuntime());
+      const {
+        buildCodeAnswer,
+        executeAgentActions,
+        interceptPrivateCommand,
+        needsPlanBeforeSwap,
+        resolveAgentOutcomeScreen
+      } = rt;
       const cleanTranscript = String(res?.transcript || transcript || "").trim();
       const batchKey = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const transcriptPrivacy = interceptPrivateCommand(cleanTranscript);
@@ -1807,7 +1859,7 @@ export function App() {
         }
       };
 
-      const outcome = await executeAgentActions(actions, buildAgentHandlers(), {
+      const outcome = await executeAgentActions(actions, buildAgentHandlers(rt), {
         lock: agentLockRef.current,
         batchKey,
         stateContext: { todayKey, activeMealType, transcript: cleanTranscript }
@@ -1869,7 +1921,7 @@ export function App() {
       }
       await applyResolvedOutcome(outcome, cleanTranscript, batchKey);
     },
-    [buildAgentHandlers, todayKey, tomorrowKey, activeMealType, handleGenerateTodayPlan, handleGenerateTomorrowPlan, persistState]
+    [getAgentRuntime, buildAgentHandlers, todayKey, tomorrowKey, activeMealType, handleGenerateTodayPlan, handleGenerateTomorrowPlan, persistState]
   );
 
   const handleOpenAsk = useCallback((initialText = "") => {
@@ -1878,6 +1930,7 @@ export function App() {
     setCommandError("");
     setWorkingSteps([]);
     pushHistoryState("ask");
+    loadAgentRuntime().catch(() => {});
     setAgentFlow({ mode: "ask", initialText: String(initialText || ""), transcript: "", resultData: null });
   }, []);
 
@@ -1885,13 +1938,14 @@ export function App() {
     async (text) => {
       const clean = String(text || "").trim();
       if (!clean) return;
-      const privacy = interceptPrivateCommand(clean);
+      const rt = await getAgentRuntime();
+      const privacy = rt.interceptPrivateCommand(clean);
       if (privacy?.matched && !privacy.isCompound) {
         setAgentFlow({ mode: "private", initialText: clean, transcript: clean, resultData: { transcript: clean, privateChange: privacy } });
         return;
       }
       if (privacy?.matched && privacy.isCompound && Array.isArray(privacy.actions)) {
-        const handlers = buildAgentHandlers();
+        const handlers = buildAgentHandlers(rt);
         for (const privAct of privacy.actions) {
           if (typeof handlers[privAct.type] === "function") {
             await handlers[privAct.type](privAct);
@@ -1913,7 +1967,7 @@ export function App() {
       setIsCommandBusy(true); setCommandError(""); setWorkingSteps([]);
       try {
         const latest = stateRef.current;
-        const context = buildCommandContextForState({
+        const context = rt.buildCommandContextForState({
           latestState: latest,
           todayKey,
           activeMealType,
@@ -1923,7 +1977,7 @@ export function App() {
           draftMealType: getActiveMealDraft(latest, todayKey)?.mealType || ""
         });
         const hints = getMenuDishNames(latest.menu, todayKey, activeMealType);
-        const loopRes = await runAgentLoop({
+        const loopRes = await rt.runAgentLoop({
           text: textToSend,
           hints,
           context,
@@ -1942,7 +1996,7 @@ export function App() {
           if (loopRes?.status === "private") {
             setAgentFlow({ mode: "private", initialText: clean, transcript: clean, resultData: { transcript: clean, privateChange: loopRes.privateChange } });
           } else {
-            await processAgentResponse(loopRes, textToSend);
+            await processAgentResponse(loopRes, textToSend, rt);
           }
         }
       } catch (err) {
@@ -1953,7 +2007,7 @@ export function App() {
         if (commandAbortRef.current === controller) { commandAbortRef.current = null; setIsCommandBusy(false); setWorkingSteps([]); }
       }
     },
-    [isOffline, todayKey, activeMealType, currentPage, selectedDayKey, buildAgentHandlers, processAgentResponse]
+    [getAgentRuntime, isOffline, todayKey, activeMealType, currentPage, selectedDayKey, buildAgentHandlers, processAgentResponse]
   );
 
   const handleSubmitAgentAudio = useCallback(
@@ -1968,8 +2022,9 @@ export function App() {
       commandAbortRef.current = controller;
       setIsCommandBusy(true); setCommandError(""); setWorkingSteps([]);
       try {
+        const rt = await getAgentRuntime();
         const latest = stateRef.current;
-        const context = buildCommandContextForState({
+        const context = rt.buildCommandContextForState({
           latestState: latest,
           todayKey,
           activeMealType,
@@ -1979,7 +2034,7 @@ export function App() {
           draftMealType: getActiveMealDraft(latest, todayKey)?.mealType || ""
         });
         const hints = getMenuDishNames(latest.menu, todayKey, activeMealType);
-        const loopRes = await runAgentLoop({
+        const loopRes = await rt.runAgentLoop({
           audioBlob,
           hints,
           context,
@@ -1998,7 +2053,7 @@ export function App() {
           if (loopRes?.status === "private") {
             setAgentFlow({ mode: "private", initialText: loopRes.transcript || "", transcript: loopRes.transcript || "", resultData: { transcript: loopRes.transcript || "", privateChange: loopRes.privateChange } });
           } else {
-            await processAgentResponse(loopRes, loopRes?.transcript || "");
+            await processAgentResponse(loopRes, loopRes?.transcript || "", rt);
           }
         }
       } catch (err) {
@@ -2009,7 +2064,7 @@ export function App() {
         if (commandAbortRef.current === controller) { commandAbortRef.current = null; setIsCommandBusy(false); setWorkingSteps([]); }
       }
     },
-    [isOffline, todayKey, activeMealType, currentPage, selectedDayKey, processAgentResponse]
+    [getAgentRuntime, isOffline, todayKey, activeMealType, currentPage, selectedDayKey, processAgentResponse]
   );
 
   const handleStartListening = useCallback(async () => {
@@ -2017,7 +2072,8 @@ export function App() {
     pushHistoryState("listening");
     setAgentFlow({ mode: "listening", initialText: "", transcript: "", resultData: null });
     try {
-      const recorder = createAudioRecorder({
+      const rt = await getAgentRuntime();
+      const recorder = rt.createAudioRecorder({
         onAutoStop: (recorded) => { if (recorded?.blob) handleSubmitAgentAudio(recorded.blob); },
         onError: (err) => setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: err?.message || "Could not access microphone. You can type instead." } })
       });
@@ -2026,7 +2082,7 @@ export function App() {
     } catch (err) {
       setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: err?.message || "Could not access microphone. You can type instead." } });
     }
-  }, [handleSubmitAgentAudio]);
+  }, [getAgentRuntime, handleSubmitAgentAudio]);
 
   const handleStopListening = useCallback(async () => {
     const recorder = audioRecorderRef.current;
@@ -2043,8 +2099,9 @@ export function App() {
   const handleConfirmAgentAction = useCallback(
     async (action) => {
       if (!action) { setAgentFlow(null); return; }
+      const rt = await getAgentRuntime();
       if (action.type === "batch_confirm" && Array.isArray(action.actions)) {
-        const batchRes = await confirmPendingBatch(action.actions, buildAgentHandlers(), {
+        const batchRes = await rt.confirmPendingBatch(action.actions, buildAgentHandlers(rt), {
           lock: agentLockRef.current,
           batchKey: agentFlow?.batchKey || `batch-${Date.now()}`
         });
@@ -2065,7 +2122,7 @@ export function App() {
         setAgentFlow(null);
         return;
       }
-      const confirmResult = await confirmPendingAction(action, buildAgentHandlers(), {
+      const confirmResult = await rt.confirmPendingAction(action, buildAgentHandlers(rt), {
         lock: agentLockRef.current, batchKey: agentFlow?.batchKey || `confirm-${Date.now()}`
       });
       if (!confirmResult.ok && !confirmResult.skipped) {
@@ -2074,7 +2131,7 @@ export function App() {
       }
       setAgentFlow(null);
     },
-    [agentFlow?.batchKey, buildAgentHandlers]
+    [getAgentRuntime, agentFlow?.batchKey, buildAgentHandlers]
   );
 
   const handleUndoAgentAction = useCallback(() => {
@@ -2085,7 +2142,6 @@ export function App() {
     setAgentFlow(null);
   }, []);
 
-  const agentSuggestions = useMemo(() => buildTimeAwareSuggestions(activePlateMenuDay, new Date()), [activePlateMenuDay]);
   const agentAppContext = useMemo(
     () => ({
       meals: appState.meals, plansByDate: appState.plansByDate, menu: appState.menu,
@@ -2094,10 +2150,6 @@ export function App() {
       preferences: safePreferences, activeMealType
     }),
     [appState.meals, appState.plansByDate, appState.menu, appState.canteen, todayKey, tomorrowKey, appState.profile, effectiveTodayTargets, safePreferences, activeMealType]
-  );
-  const messReportCard = useMemo(
-    () => computeMessReportCard({ meals: appState.meals, menu: appState.menu, targets: targetsResult?.valid ? targetsResult : null, profile: appState.profile, preferences: safePreferences, todayKey }),
-    [appState.meals, appState.menu, targetsResult, appState.profile, safePreferences, todayKey]
   );
   const currentTrayItems = useMemo(() => {
     const mealLogs = (activeDayMeals || []).filter((m) => m.mealType === activeMealType);
@@ -2150,6 +2202,7 @@ export function App() {
     const flowMenuDay = findMenuDayForDate(appState.menu, flowDayKey);
     const flowMealMenuDishes = getMealMenuDishesForSlot(flowMenuDay, photoFlow.mealType || activeMealType);
     activeContent = (
+      <Suspense fallback={<OverlayLoadingFallback />}>
       <PhotoFlow
         mode={photoFlow.mode}
         checkMode={photoFlow.checkMode}
@@ -2331,12 +2384,14 @@ export function App() {
         errorMessage={analyzeError}
         onRetry={() => lastPhotoFile && handleSelectPhotoFlowFile(lastPhotoFile)}
       />
+      </Suspense>
     );
   } else if (agentFlow) {
     activeContent = (
+      <Suspense fallback={<OverlayLoadingFallback />}>
       <AgentFlow
         mode={agentFlow.mode} initialText={agentFlow.initialText} transcript={agentFlow.transcript}
-        suggestions={agentSuggestions} resultData={agentFlow.resultData} appContext={agentAppContext}
+        menuDay={activePlateMenuDay} resultData={agentFlow.resultData} appContext={agentAppContext}
         isBusy={isCommandBusy} isOffline={isOffline} isSignedIn={Boolean(accountUser)}
         workingSteps={workingSteps}
         onCancel={() => { audioRecorderRef.current?.cancel?.(); commandAbortRef.current?.abort(); setIsCommandBusy(false); setWorkingSteps([]); setAgentFlow((prev) => (prev ? { ...prev, mode: "ask" } : null)); }}
@@ -2346,19 +2401,20 @@ export function App() {
         onUndoAction={handleUndoAgentAction}
         onPickClarifyOption={async (option) => {
           if (option && typeof option === "object" && option.action) {
+            const rt = await getAgentRuntime();
             const pickBatchKey = `pick-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
             const cleanText = String(option.label || option.value || agentFlow?.transcript || "").trim();
-            const outcome = await executeAgentActions([option.action], buildAgentHandlers(), {
+            const outcome = await rt.executeAgentActions([option.action], buildAgentHandlers(rt), {
               lock: agentLockRef.current,
               batchKey: pickBatchKey,
               stateContext: { todayKey, activeMealType, transcript: cleanText }
             });
-            const next = resolveAgentOutcomeScreen(outcome);
+            const next = rt.resolveAgentOutcomeScreen(outcome);
             if (next.action === "dismiss") {
               setAgentFlow(null);
             } else if (next.action === "answer") {
               const latest = stateRef.current;
-              const answerData = buildCodeAnswer(next.answerAction, {
+              const answerData = rt.buildCodeAnswer(next.answerAction, {
                 dayMeals: getMealsForLogicalDay(latest.meals, todayKey),
                 meals: latest.meals,
                 targets: computeEffectiveTodayTargets(latest, todayKey),
@@ -2404,6 +2460,7 @@ export function App() {
         onFixDish={(dish, meal, index) => { setAgentFlow(null); handleOpenFixDish(dish, meal, index); }}
         onRetry={() => { if (agentFlow.initialText) handleSubmitAgentText(agentFlow.initialText); }}
       />
+      </Suspense>
     );
   } else {
     activeContent = (
@@ -2414,7 +2471,7 @@ export function App() {
         safeFavourites={safeFavourites} safeWaterByDate={safeWaterByDate}
         activeDayMeals={activeDayMeals}
         activeDayTotals={activeDayTotals} activePlatePlan={activePlatePlan} activePlateMenuDay={activePlateMenuDay}
-        messReportCard={messReportCard} currentTrayItems={currentTrayItems}
+        messReportCard={null} currentTrayItems={currentTrayItems}
         accountUser={accountUser} syncStatus={syncStatus} lastSyncedAt={lastSyncedAt} isOffline={isOffline}
         syncConflict={syncConflict} onResolveSyncConflict={handleResolveSyncConflict}
         externalTargetChange={externalTargetChange}
@@ -2480,12 +2537,14 @@ export function App() {
             padding: "20px 16px"
           }}
         >
-          <SyncConflictPrompt
-            localSummary={syncConflict.localSummary}
-            cloudSummary={syncConflict.cloudSummary}
-            busy={syncConflictBusy}
-            onResolve={handleResolveSyncConflict}
-          />
+          <Suspense fallback={<OverlayLoadingFallback />}>
+            <SyncConflictPrompt
+              localSummary={syncConflict.localSummary}
+              cloudSummary={syncConflict.cloudSummary}
+              busy={syncConflictBusy}
+              onResolve={handleResolveSyncConflict}
+            />
+          </Suspense>
         </div>
       ) : null}
       {activeContent}

@@ -1,20 +1,54 @@
-import React from "react";
-import { HomeView } from "../home/index.js";
-import { MenuUploadFlow } from "../onboarding/index.js";
-import {
-  AccountScreen,
-  AllergiesDislikesScreen,
-  CanteenScreen,
-  FavouritesScreen,
-  MessMenuScreen,
-  MoreScreen,
-  SourcesScreen,
-  WipeScreen,
-  YouTargetsScreen
-} from "../pages/index.js";
-import { TrayScreen } from "../tray/index.js";
+import React, { Suspense } from "react";
+import { HomeView } from "../home/HomeView.jsx";
+import { lazyWithReload } from "../lib/chunkReload.js";
 import { CloseIcon, CommandBar } from "../ui/index.js";
-import { DayScreen, ReportScreen, WeekScreen } from "../week/index.js";
+
+const MenuUploadFlow = lazyWithReload(() =>
+  import("../onboarding/MenuUploadFlow.jsx").then((m) => ({ default: m.MenuUploadFlow }))
+);
+const TrayScreen = lazyWithReload(() =>
+  import("../tray/TrayScreen.jsx").then((m) => ({ default: m.TrayScreen }))
+);
+const WeekScreen = lazyWithReload(() =>
+  import("../week/WeekScreen.jsx").then((m) => ({ default: m.WeekScreen }))
+);
+const DayScreen = lazyWithReload(() =>
+  import("../week/DayScreen.jsx").then((m) => ({ default: m.DayScreen }))
+);
+const ReportScreen = lazyWithReload(() =>
+  import("../week/ReportScreen.jsx").then((m) => ({ default: m.ReportScreen }))
+);
+const MoreScreen = lazyWithReload(() =>
+  import("../pages/MoreScreen.jsx").then((m) => ({ default: m.MoreScreen }))
+);
+const MessMenuScreen = lazyWithReload(() =>
+  import("../pages/MessMenuScreen.jsx").then((m) => ({ default: m.MessMenuScreen }))
+);
+const YouTargetsScreen = lazyWithReload(() =>
+  import("../pages/YouTargetsScreen.jsx").then((m) => ({ default: m.YouTargetsScreen }))
+);
+const AllergiesDislikesScreen = lazyWithReload(() =>
+  import("../pages/AllergiesDislikesScreen.jsx").then((m) => ({ default: m.AllergiesDislikesScreen }))
+);
+const FavouritesScreen = lazyWithReload(() =>
+  import("../pages/FavouritesScreen.jsx").then((m) => ({ default: m.FavouritesScreen }))
+);
+const CanteenScreen = lazyWithReload(() =>
+  import("../pages/CanteenScreen.jsx").then((m) => ({ default: m.CanteenScreen }))
+);
+const SourcesScreen = lazyWithReload(() =>
+  import("../pages/SourcesScreen.jsx").then((m) => ({ default: m.SourcesScreen }))
+);
+const AccountScreen = lazyWithReload(() =>
+  import("../pages/AccountScreen.jsx").then((m) => ({ default: m.AccountScreen }))
+);
+const WipeScreen = lazyWithReload(() =>
+  import("../pages/WipeScreen.jsx").then((m) => ({ default: m.WipeScreen }))
+);
+
+function RouteLoadingFallback() {
+  return <div className="pc-screen" aria-busy="true" />;
+}
 
 function PageWithCommandBar({ children, commandBar }) {
   if (!commandBar) return children;
@@ -178,244 +212,272 @@ export function AppRouter({
   switch (currentPage) {
     case "tray":
       return (
-        <PageWithCommandBar commandBar={globalCommandBar}>
-          <TrayScreen
-            mealLabel={
-              activeMealType
-                ? activeMealType.charAt(0).toUpperCase() + activeMealType.slice(1)
-                : "Dinner"
-            }
-            items={currentTrayItems}
-            suggestedDish={activeAddBite?.dish || ""}
-            onBack={popOne}
-          />
-        </PageWithCommandBar>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <PageWithCommandBar commandBar={globalCommandBar}>
+            <TrayScreen
+              mealLabel={
+                activeMealType
+                  ? activeMealType.charAt(0).toUpperCase() + activeMealType.slice(1)
+                  : "Dinner"
+              }
+              items={currentTrayItems}
+              suggestedDish={activeAddBite?.dish || ""}
+              onBack={popOne}
+            />
+          </PageWithCommandBar>
+        </Suspense>
       );
 
     case "week":
       return (
-        <WeekScreen
-          reportCard={messReportCard}
-          meals={appState.meals}
-          menu={appState.menu}
-          targets={targetsResult?.valid ? targetsResult : null}
-          profile={appState.profile}
-          preferences={safePreferences}
-          waterByDate={safeWaterByDate}
-          skippedMealsByDate={appState.skippedMealsByDate || {}}
-          todayKey={todayKey}
-          initialSection={currentRoute.params?.section || "today"}
-          onBack={popOne}
-          onSelectDay={(dayKey) => pushPage("day", { dayKey })}
-          onEditMeal={(meal) => handleEditLoggedMeal?.(meal)}
-          onSetWaterMl={(nextMl) => handleSetWaterMl?.(todayKey, nextMl)}
-          onUndoSkipMeal={(mealType, dk) => onUndoSkipMeal?.(mealType, dk || todayKey)}
-          onLogFirstMeal={() => handleOpenCameraFlow(activeMealType)}
-          onOpenReport={() => pushPage("report")}
-          commandBar={globalCommandBar}
-        />
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <WeekScreen
+            reportCard={messReportCard}
+            meals={appState.meals}
+            menu={appState.menu}
+            targets={targetsResult?.valid ? targetsResult : null}
+            profile={appState.profile}
+            preferences={safePreferences}
+            waterByDate={safeWaterByDate}
+            skippedMealsByDate={appState.skippedMealsByDate || {}}
+            todayKey={todayKey}
+            initialSection={currentRoute.params?.section || "today"}
+            onBack={popOne}
+            onSelectDay={(dayKey) => pushPage("day", { dayKey })}
+            onEditMeal={(meal) => handleEditLoggedMeal?.(meal)}
+            onSetWaterMl={(nextMl) => handleSetWaterMl?.(todayKey, nextMl)}
+            onUndoSkipMeal={(mealType, dk) => onUndoSkipMeal?.(mealType, dk || todayKey)}
+            onLogFirstMeal={() => handleOpenCameraFlow(activeMealType)}
+            onOpenReport={() => pushPage("report")}
+            commandBar={globalCommandBar}
+          />
+        </Suspense>
       );
 
     case "day": {
       const dayKey = currentRoute.params?.dayKey || selectedDayKey || todayKey;
       return (
-        <DayScreen
-          dayKey={dayKey}
-          meals={appState.meals}
-          skippedMeals={appState.skippedMealsByDate?.[dayKey] || {}}
-          onBack={popOne}
-          onBackToToday={onBackToToday}
-          onUndoSkip={(mealType) => onUndoSkipMeal?.(mealType, dayKey)}
-          onOpenMeal={(meal) => {
-            if (!meal) return;
-            handleOpenFixDish(meal.items?.[0], meal, 0);
-          }}
-          onAddMeal={(targetKey) => {
-            const resolvedDay = targetKey || dayKey;
-            setSelectedDayKey(resolvedDay);
-            handleOpenCameraFlow(activeMealType, resolvedDay, { returnToDayKey: resolvedDay });
-          }}
-          commandBar={globalCommandBar}
-        />
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <DayScreen
+            dayKey={dayKey}
+            meals={appState.meals}
+            skippedMeals={appState.skippedMealsByDate?.[dayKey] || {}}
+            onBack={popOne}
+            onBackToToday={onBackToToday}
+            onUndoSkip={(mealType) => onUndoSkipMeal?.(mealType, dayKey)}
+            onOpenMeal={(meal) => {
+              if (!meal) return;
+              handleOpenFixDish(meal.items?.[0], meal, 0);
+            }}
+            onAddMeal={(targetKey) => {
+              const resolvedDay = targetKey || dayKey;
+              setSelectedDayKey(resolvedDay);
+              handleOpenCameraFlow(activeMealType, resolvedDay, { returnToDayKey: resolvedDay });
+            }}
+            commandBar={globalCommandBar}
+          />
+        </Suspense>
       );
     }
 
     case "report":
       return (
-        <ReportScreen
-          reportCard={messReportCard}
-          meals={appState.meals}
-          menu={appState.menu}
-          targets={targetsResult?.valid ? targetsResult : null}
-          profile={appState.profile}
-          preferences={safePreferences}
-          todayKey={todayKey}
-          onClose={popOne}
-          commandBar={globalCommandBar}
-        />
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <ReportScreen
+            reportCard={messReportCard}
+            meals={appState.meals}
+            menu={appState.menu}
+            targets={targetsResult?.valid ? targetsResult : null}
+            profile={appState.profile}
+            preferences={safePreferences}
+            todayKey={todayKey}
+            onClose={popOne}
+            commandBar={globalCommandBar}
+          />
+        </Suspense>
       );
 
     case "more":
       return (
-        <MoreScreen
-          onBack={popOne}
-          onNavigate={(page) => navigateAgentPage(page)}
-          onOpenMenu={() => pushPage("menu")}
-          onOpenYou={() => pushPage("you")}
-          onOpenAllergies={() => pushPage("allergies")}
-          onOpenFavourites={() => pushPage("favourites")}
-          onOpenAccount={() => pushPage("account")}
-          onOpenSources={() => pushPage("sources")}
-          onOpenWipe={() => pushPage("wipe")}
-          onOpenAsk={() => handleOpenAsk("")}
-          onMic={handleStartListening}
-          onCamera={() => handleOpenCameraFlow(activeMealType)}
-          isCommandBusy={isCommandBusy}
-          commandBusyLabel={commandBusyLabel}
-          menu={appState.menu}
-          targetsResult={targetsResult?.valid ? targetsResult : null}
-          allergies={safePreferences.allergies}
-          dislikes={safePreferences.dislikes}
-          favourites={safeFavourites}
-          user={accountUser}
-          syncStatus={syncStatus}
-        />
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <MoreScreen
+            onBack={popOne}
+            onNavigate={(page) => navigateAgentPage(page)}
+            onOpenMenu={() => pushPage("menu")}
+            onOpenYou={() => pushPage("you")}
+            onOpenAllergies={() => pushPage("allergies")}
+            onOpenFavourites={() => pushPage("favourites")}
+            onOpenAccount={() => pushPage("account")}
+            onOpenSources={() => pushPage("sources")}
+            onOpenWipe={() => pushPage("wipe")}
+            onOpenAsk={() => handleOpenAsk("")}
+            onMic={handleStartListening}
+            onCamera={() => handleOpenCameraFlow(activeMealType)}
+            isCommandBusy={isCommandBusy}
+            commandBusyLabel={commandBusyLabel}
+            menu={appState.menu}
+            targetsResult={targetsResult?.valid ? targetsResult : null}
+            allergies={safePreferences.allergies}
+            dislikes={safePreferences.dislikes}
+            favourites={safeFavourites}
+            user={accountUser}
+            syncStatus={syncStatus}
+          />
+        </Suspense>
       );
 
     case "menu":
       return (
-        <PageWithCommandBar commandBar={globalCommandBar}>
-          <MessMenuScreen
-            menu={appState.menu}
-            allergies={safePreferences.allergies}
-            menuPlanNeedsRefresh={menuPlanNeedsRefresh}
-            onPlanAgain={handleGenerateTodayPlan}
-            onBack={popOne}
-            onUpdateMenu={handleUpdateMenu}
-            onReplaceMenu={() => pushPage("menu-upload")}
-            onOpenCanteen={() => pushPage("canteen")}
-          />
-        </PageWithCommandBar>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <PageWithCommandBar commandBar={globalCommandBar}>
+            <MessMenuScreen
+              menu={appState.menu}
+              allergies={safePreferences.allergies}
+              menuPlanNeedsRefresh={menuPlanNeedsRefresh}
+              onPlanAgain={handleGenerateTodayPlan}
+              onBack={popOne}
+              onUpdateMenu={handleUpdateMenu}
+              onReplaceMenu={() => pushPage("menu-upload")}
+              onOpenCanteen={() => pushPage("canteen")}
+            />
+          </PageWithCommandBar>
+        </Suspense>
       );
 
     case "menu-upload":
       return (
-        <MenuUploadFlow
-          deviceId={appState.deviceId}
-          allowSkip={false}
-          onMenuSaved={(menu) => {
-            handleUpdateMenu(menu);
-            popOne();
-          }}
-          onCancel={popOne}
-        />
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <MenuUploadFlow
+            deviceId={appState.deviceId}
+            allowSkip={false}
+            onMenuSaved={(menu) => {
+              handleUpdateMenu(menu);
+              popOne();
+            }}
+            onCancel={popOne}
+          />
+        </Suspense>
       );
 
     case "you":
       return (
-        <PageWithCommandBar commandBar={globalCommandBar}>
-          <YouTargetsScreen
-            profile={appState.profile}
-            preferences={safePreferences}
-            isSignedIn={isSignedIn}
-            externalTargetChange={externalTargetChange}
-            onBack={popOne}
-            onSaveProfile={(nextProfile, _prefs, meta) => {
-              handleSaveProfileFromYou(nextProfile, meta);
-            }}
-            onUpdatePreferences={handleUpdatePreferences}
-          />
-        </PageWithCommandBar>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <PageWithCommandBar commandBar={globalCommandBar}>
+            <YouTargetsScreen
+              profile={appState.profile}
+              preferences={safePreferences}
+              isSignedIn={isSignedIn}
+              externalTargetChange={externalTargetChange}
+              onBack={popOne}
+              onSaveProfile={(nextProfile, _prefs, meta) => {
+                handleSaveProfileFromYou(nextProfile, meta);
+              }}
+              onUpdatePreferences={handleUpdatePreferences}
+            />
+          </PageWithCommandBar>
+        </Suspense>
       );
 
     case "allergies":
       return (
-        <PageWithCommandBar commandBar={globalCommandBar}>
-          <AllergiesDislikesScreen
-            allergies={safePreferences.allergies}
-            dislikes={safePreferences.dislikes}
-            isSignedIn={isSignedIn}
-            onBack={popOne}
-            onChangePreferences={handleUpdatePreferences}
-          />
-        </PageWithCommandBar>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <PageWithCommandBar commandBar={globalCommandBar}>
+            <AllergiesDislikesScreen
+              allergies={safePreferences.allergies}
+              dislikes={safePreferences.dislikes}
+              isSignedIn={isSignedIn}
+              onBack={popOne}
+              onChangePreferences={handleUpdatePreferences}
+            />
+          </PageWithCommandBar>
+        </Suspense>
       );
 
     case "favourites":
       return (
-        <PageWithCommandBar commandBar={globalCommandBar}>
-          <FavouritesScreen
-            favourites={safeFavourites}
-            allergies={safePreferences.allergies}
-            dislikes={safePreferences.dislikes}
-            diet={appState.profile?.diet || "nonveg"}
-            defaultMealType={activeMealType}
-            onBack={popOne}
-            onLogFavourite={(fav, chosenMealType) => {
-              handleLogFavourite(fav, chosenMealType || activeMealType);
-              resetToHome();
-            }}
-            onRenameFavourite={handleRenameFavourite}
-            onRemoveFavourite={handleRemoveFavourite}
-          />
-        </PageWithCommandBar>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <PageWithCommandBar commandBar={globalCommandBar}>
+            <FavouritesScreen
+              favourites={safeFavourites}
+              allergies={safePreferences.allergies}
+              dislikes={safePreferences.dislikes}
+              diet={appState.profile?.diet || "nonveg"}
+              defaultMealType={activeMealType}
+              onBack={popOne}
+              onLogFavourite={(fav, chosenMealType) => {
+                handleLogFavourite(fav, chosenMealType || activeMealType);
+                resetToHome();
+              }}
+              onRenameFavourite={handleRenameFavourite}
+              onRemoveFavourite={handleRemoveFavourite}
+            />
+          </PageWithCommandBar>
+        </Suspense>
       );
 
     case "canteen":
       return (
-        <PageWithCommandBar commandBar={globalCommandBar}>
-          <CanteenScreen
-            deviceId={appState.deviceId}
-            canteen={appState.canteen}
-            allergies={safePreferences.allergies}
-            dislikes={safePreferences.dislikes}
-            diet={appState.profile?.diet || "nonveg"}
-            onBack={popOne}
-            onUpdateCanteen={handleUpdateCanteen}
-          />
-        </PageWithCommandBar>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <PageWithCommandBar commandBar={globalCommandBar}>
+            <CanteenScreen
+              deviceId={appState.deviceId}
+              canteen={appState.canteen}
+              allergies={safePreferences.allergies}
+              dislikes={safePreferences.dislikes}
+              diet={appState.profile?.diet || "nonveg"}
+              onBack={popOne}
+              onUpdateCanteen={handleUpdateCanteen}
+            />
+          </PageWithCommandBar>
+        </Suspense>
       );
 
     case "sources":
       return (
-        <PageWithCommandBar commandBar={globalCommandBar}>
-          <SourcesScreen isSignedIn={isSignedIn} onBack={popOne} />
-        </PageWithCommandBar>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <PageWithCommandBar commandBar={globalCommandBar}>
+            <SourcesScreen isSignedIn={isSignedIn} onBack={popOne} />
+          </PageWithCommandBar>
+        </Suspense>
       );
 
     case "account":
       return (
-        <PageWithCommandBar commandBar={globalCommandBar}>
-          <AccountScreen
-            user={accountUser}
-            isSignedIn={isSignedIn}
-            syncStatus={syncStatus}
-            lastSyncedAt={lastSyncedAt}
-            syncConflict={syncConflict}
-            onResolveSyncConflict={onResolveSyncConflict}
-            onBack={popOne}
-            onAuthSuccess={handleAuthSuccess}
-            onSyncNow={handleSyncNow}
-            onLogout={handleLogout}
-          />
-        </PageWithCommandBar>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <PageWithCommandBar commandBar={globalCommandBar}>
+            <AccountScreen
+              user={accountUser}
+              isSignedIn={isSignedIn}
+              syncStatus={syncStatus}
+              lastSyncedAt={lastSyncedAt}
+              syncConflict={syncConflict}
+              onResolveSyncConflict={onResolveSyncConflict}
+              onBack={popOne}
+              onAuthSuccess={handleAuthSuccess}
+              onSyncNow={handleSyncNow}
+              onLogout={handleLogout}
+            />
+          </PageWithCommandBar>
+        </Suspense>
       );
 
     case "wipe":
       return (
-        <PageWithCommandBar commandBar={globalCommandBar}>
-          <WipeScreen
-            isSignedIn={isSignedIn}
-            onBack={popOne}
-            onKeepData={popOne}
-            onDeleteAllData={handleDeleteAllData}
-            meals={appState.meals}
-            menu={appState.menu}
-            plansByDate={appState.plansByDate}
-            favourites={safeFavourites}
-            canteen={appState.canteen}
-          />
-        </PageWithCommandBar>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <PageWithCommandBar commandBar={globalCommandBar}>
+            <WipeScreen
+              isSignedIn={isSignedIn}
+              onBack={popOne}
+              onKeepData={popOne}
+              onDeleteAllData={handleDeleteAllData}
+              meals={appState.meals}
+              menu={appState.menu}
+              plansByDate={appState.plansByDate}
+              favourites={safeFavourites}
+              canteen={appState.canteen}
+            />
+          </PageWithCommandBar>
+        </Suspense>
       );
 
     case "home":

@@ -1,4 +1,4 @@
-import { enforcePlanLimits } from "../home/index.js";
+import { enforcePlanLimits } from "../home/homeLogic.js";
 
 /**
  * Pure navigation, onboarding, and future-plan clamping helpers for App.

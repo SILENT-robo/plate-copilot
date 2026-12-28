@@ -12,8 +12,8 @@ import {
 } from "../lib/dayBoundary.js";
 import { formatMenuDate, isMenuStale } from "../lib/dietFilter.js";
 import { formatDishName } from "../lib/dishFormat.js";
-import { TrayView } from "../tray/index.js";
-import { WaterLine } from "../water/index.js";
+import { TrayView } from "../tray/TrayView.jsx";
+import { WaterLine } from "../water/WaterLine.jsx";
 import {
   Button,
   ButtonRow,

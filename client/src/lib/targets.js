@@ -28,6 +28,67 @@ export const HEIGHT_MIN_CM = 100;
 export const HEIGHT_MAX_CM = 250;
 export const AGE_MIN = 18;
 export const AGE_MAX = 100;
+import { formatNumber } from "./nutrition.js";
+
+/**
+ * Format a single clear target diff sentence for YouTargetsScreen.
+ * Example: "Target updated: 2,450 → 2,520 kcal, 82 → 84 g protein."
+ */
+export function formatTargetDiffMessage(oldKcal, newKcal, oldProtein, newProtein) {
+  const prevK = Math.round(Number(oldKcal));
+  const nextK = Math.round(Number(newKcal));
+  const prevP = Math.round(Number(oldProtein));
+  const nextP = Math.round(Number(newProtein));
+
+  const kcalChanged = Number.isFinite(prevK) && Number.isFinite(nextK) && prevK !== nextK;
+  const proteinChanged = Number.isFinite(prevP) && Number.isFinite(nextP) && prevP !== nextP;
+
+  if (!kcalChanged && !proteinChanged) return "";
+
+  const parts = [];
+  if (kcalChanged) {
+    parts.push(`${formatNumber(prevK)} → ${formatNumber(nextK)} kcal`);
+  }
+  if (proteinChanged) {
+    parts.push(`${formatNumber(prevP)} → ${formatNumber(nextP)} g protein`);
+  }
+  return `Target updated: ${parts.join(", ")}.`;
+}
+
+/**
+ * Compute calorie/protein target difference between previous and updated targets.
+ * Returns null if either side is invalid or neither value changed.
+ */
+export function computeTargetDiff(prevTargets, nextTargets) {
+  if (!prevTargets || !nextTargets) return null;
+  if (prevTargets.valid === false || nextTargets.valid === false) return null;
+
+  const oldKcal = Math.round(Number(prevTargets.kcal));
+  const newKcal = Math.round(Number(nextTargets.kcal));
+  const oldProtein = Math.round(Number(prevTargets.protein));
+  const newProtein = Math.round(Number(nextTargets.protein));
+
+  if (
+    !Number.isFinite(oldKcal) ||
+    !Number.isFinite(newKcal) ||
+    !Number.isFinite(oldProtein) ||
+    !Number.isFinite(newProtein)
+  ) {
+    return null;
+  }
+
+  const message = formatTargetDiffMessage(oldKcal, newKcal, oldProtein, newProtein);
+  if (!message) return null;
+
+  return {
+    oldKcal,
+    newKcal,
+    oldProtein,
+    newProtein,
+    message
+  };
+}
+
 export const MIN_DAILY_KCAL = 1500;
 export const BMI_MIN_REF = 18.5;
 export const BMI_MAX_REF = 25;

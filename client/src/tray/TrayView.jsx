@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { buildTrayAriaLabel } from "./dishMapper.js";
+import { formatTrayAriaLabel } from "./trayAria.js";
 import "./tray.css";
 
 function isSaveDataEnabled() {
@@ -52,7 +52,7 @@ export function TrayView({
   const [fallback, setFallback] = useState(() => isSaveDataEnabled() || !hasWebGLSupport());
   const useStillOnly = forceStill || fallback;
 
-  const ariaLabel = useMemo(() => buildTrayAriaLabel(items), [items]);
+  const ariaLabel = useMemo(() => formatTrayAriaLabel(items), [items]);
   const itemsKey = useMemo(() => buildItemsKey(items, suggestedDish), [items, suggestedDish]);
   const prevKeyRef = useRef(itemsKey);
   const prevTriggerRef = useRef(animationTrigger);

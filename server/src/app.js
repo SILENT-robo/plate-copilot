@@ -22,6 +22,7 @@ import { createCommandHandler } from './commandRoute.js';
 import { isGeminiConfigured, loadConfig } from './config.js';
 import { getDefaultDishCatalog } from './dishes.js';
 import { AppError, formatErrorBody, isAbortError, mapToAppError } from './errors.js';
+import { createSpaFallbackHandler, createStaticAssetMiddleware } from './staticAssets.js';
 import { createGeminiAnalyzer, createGenAIClient } from './gemini.js';
 import { detectImageMimeType, detectUploadMimeType } from './imageValidation.js';
 import { createIpMinuteRateLimiter, createRateLimiter } from './rateLimit.js';
@@ -890,17 +891,10 @@ export function createApp(options = {}) {
     res.status(404).json(formatErrorBody('NOT_FOUND', 'API endpoint not found.'));
   });
 
-  // Static client bundle + SPA fallback.
-  app.use(express.static(clientDistDir));
+  // Static client bundle + SPA fallback (pre-compressed .br/.gz, safe paths, cache headers).
+  app.use(createStaticAssetMiddleware(clientDistDir));
 
-  app.get('/{*splat}', (req, res) => {
-    const indexPath = path.join(clientDistDir, 'index.html');
-    res.sendFile(indexPath, (err) => {
-      if (err && !res.headersSent) {
-        res.status(404).json(formatErrorBody('NOT_FOUND', 'Page not found.'));
-      }
-    });
-  });
+  app.get('/{*splat}', createSpaFallbackHandler(clientDistDir));
 
   // Safe fallback error handler.
   app.use((err, req, res, _next) => {

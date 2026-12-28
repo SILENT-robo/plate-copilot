@@ -41,20 +41,23 @@ const DEVANAGARI_RE = /[\u0900-\u097F]/;
 
 export const MEAL_TYPE_OPTIONS = Object.freeze([...MEAL_TYPES]);
 
+import {
+  buildFavouriteSignature,
+  getMealMenuDishesForSlot,
+  isFavouriteDuplicate,
+  isWrongFileError,
+  normalizeMenuDishes
+} from "./photoMeta.js";
+
+export {
+  buildFavouriteSignature,
+  getMealMenuDishesForSlot,
+  isFavouriteDuplicate,
+  isWrongFileError,
+  normalizeMenuDishes
+};
+
 export const NO_FOOD_MESSAGE = "No food found. Try again closer.";
-
-const WRONG_FILE_ERROR_RE =
-  /not a photo|wrong file|invalid file|choose a photo|unsupported|image file|jpeg|png|webp|heic|gif|svg|file type/i;
-
-/**
- * Return true when an error message indicates the user picked a non-photo or invalid file.
- * @param {string} errorMessage
- * @returns {boolean}
- */
-export function isWrongFileError(errorMessage) {
-  if (typeof errorMessage !== "string" || !errorMessage.trim()) return false;
-  return WRONG_FILE_ERROR_RE.test(errorMessage);
-}
 
 /**
  * Format the tappable meal heading with weekday name when logging to another day
@@ -84,55 +87,6 @@ export function formatMealHeaderLabel(mealType, targetDayKey = "", todayKey = ""
     }
   }
   return base;
-}
-
-/**
- * Build a stable deduplication signature for a favourite meal using mealType + sorted dish names.
- * @param {string} mealType
- * @param {Array<object | string>} items
- * @returns {string}
- */
-export function buildFavouriteSignature(mealType, items = []) {
-  const slot = String(mealType || "").trim().toLowerCase() || "meal";
-  const names = (Array.isArray(items) ? items : [])
-    .map((entry) => {
-      if (typeof entry === "string") return cleanDishName(entry);
-      if (entry && typeof entry === "object") {
-        return cleanDishName(entry.item || entry.dish || entry.name || "");
-      }
-      return "";
-    })
-    .filter(Boolean)
-    .sort();
-  return `${slot}::${names.join("|")}`;
-}
-
-/**
- * Return true if `favourites` already contains a favourite with the same mealType and dish names.
- * @param {Array<object>} favourites
- * @param {{ mealType?: string, items?: Array<object | string> } | null} meal
- * @returns {boolean}
- */
-export function isFavouriteDuplicate(favourites, meal) {
-  if (!Array.isArray(favourites) || favourites.length === 0 || !meal) return false;
-  const sig = buildFavouriteSignature(meal.mealType, meal.items);
-  if (sig.endsWith("::")) return false;
-  return favourites.some((fav) => fav && buildFavouriteSignature(fav.mealType, fav.items) === sig);
-}
-
-/**
- * Extract the dishes for a specific meal slot from `menuDay` (item 36).
- * @param {object | null} menuDay
- * @param {string} mealType
- * @param {Array<string | object>} [fallbackMenuDishes]
- * @returns {string[]}
- */
-export function getMealMenuDishesForSlot(menuDay, mealType, fallbackMenuDishes = []) {
-  const slotRaw = Array.isArray(menuDay?.meals?.[mealType]) ? menuDay.meals[mealType] : [];
-  if (slotRaw.length > 0) {
-    return normalizeMenuDishes(slotRaw);
-  }
-  return normalizeMenuDishes(fallbackMenuDishes);
 }
 
 /**
@@ -417,33 +371,6 @@ export function formatRemovedNotice(removed) {
     "item";
   const display = DEVANAGARI_RE.test(raw) ? raw : raw.toLowerCase();
   return `Removed ${display}.`;
-}
-
-/**
- * Normalize `menuDishes` prop (strings or `{ dish | item | name }` objects) into
- * a deduplicated array of clean dish names.
- * @param {Array<string | object>} menuDishes
- * @returns {string[]}
- */
-export function normalizeMenuDishes(menuDishes) {
-  if (!Array.isArray(menuDishes)) return [];
-  const seen = new Set();
-  const result = [];
-  for (const entry of menuDishes) {
-    const raw =
-      typeof entry === "string"
-        ? entry
-        : entry && typeof entry === "object"
-          ? entry.dish || entry.item || entry.name || ""
-          : "";
-    const trimmed = String(raw || "").trim();
-    if (!trimmed) continue;
-    const key = cleanDishName(trimmed);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    result.push(trimmed);
-  }
-  return result;
 }
 
 /**

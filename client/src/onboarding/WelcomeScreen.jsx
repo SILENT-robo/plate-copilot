@@ -1,5 +1,5 @@
 import React from "react";
-import { TrayView } from "../tray/index.js";
+import { TrayView } from "../tray/TrayView.jsx";
 import { Button, ButtonRow, Disclaimer, ScreenFrame } from "../ui/index.js";
 import { WELCOME_TRAY_ITEMS } from "./onboardingHelpers.js";
 import "./onboarding.css";
