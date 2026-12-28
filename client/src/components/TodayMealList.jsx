@@ -1,27 +1,41 @@
 import React from "react";
-import { formatMealTime, getMealLabel } from "../lib/dayBoundary.js";
-import { calculateMealTotals, formatUncountedNotice } from "../lib/nutrition.js";
+import { formatDayKey, formatMealTime, getMealLabel } from "../lib/dayBoundary.js";
+import {
+  calculateMealTotals,
+  capitalizeFoodName,
+  formatNumber,
+  formatUncountedNotice
+} from "../lib/nutrition.js";
 import { TrashIcon } from "./Icons.jsx";
 
-export function TodayMealList({ meals, dayKey, onOpenMeal, onDeleteMeal }) {
+export function TodayMealList({
+  meals,
+  dayKey,
+  isToday = true,
+  onOpenMeal,
+  onDeleteMeal
+}) {
   const dayTotals = calculateMealTotals(meals.flatMap((m) => m.items || []));
+  const headingText = isToday ? "Today's meals" : `Meals on ${formatDayKey(dayKey)}`;
 
   return (
     <section aria-labelledby="today-meals-heading">
       <div className="section-header">
         <h2 id="today-meals-heading" className="section-title">
-          Today&apos;s meals
+          {headingText}
         </h2>
         <span className="section-meta num">
           {meals.length > 0
-            ? `${dayTotals.kcal} kcal · ${dayTotals.protein} g protein`
-            : dayKey}
+            ? `${formatNumber(dayTotals.kcal)} kcal · ${formatNumber(dayTotals.protein)} g protein`
+            : formatDayKey(dayKey)}
         </span>
       </div>
 
       {meals.length === 0 ? (
         <div className="empty-state">
-          No meals logged yet today. Snap your thali or plate to log your first meal.
+          {isToday
+            ? "No meals logged yet today. Tap Photo below to log your first meal."
+            : `No meals logged on ${formatDayKey(dayKey)}.`}
         </div>
       ) : (
         <ul className="meal-list">
@@ -32,7 +46,7 @@ export function TodayMealList({ meals, dayKey, onOpenMeal, onDeleteMeal }) {
             const timeStr = formatMealTime(meal.timestamp);
             const itemSummary =
               meal.items.length > 0
-                ? meal.items.map((item) => item.item).join(", ")
+                ? meal.items.map((item) => capitalizeFoodName(item.item)).join(", ")
                 : "No items";
 
             return (
@@ -47,7 +61,7 @@ export function TodayMealList({ meals, dayKey, onOpenMeal, onDeleteMeal }) {
                       {label} · {timeStr}
                     </span>
                     <span className="meal-card-stats num">
-                      {totals.kcal} kcal · {totals.protein} g P
+                      {formatNumber(totals.kcal)} kcal · {formatNumber(totals.protein)} g protein
                     </span>
                   </div>
                   <span className="meal-card-items">{itemSummary}</span>

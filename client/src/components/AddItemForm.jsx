@@ -1,4 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import { prioritizeMenuDishes, searchFoods } from "../lib/foodsClient.js";
+import { capitalizeFoodName } from "../lib/nutrition.js";
+import { SearchIcon } from "./Icons.jsx";
 
 function parseOptionalNonNegative(raw) {
   const trimmed = raw.trim();
@@ -8,12 +11,47 @@ function parseOptionalNonNegative(raw) {
   return { valid: true, value: num };
 }
 
-export function AddItemForm({ onAdd, onCancel }) {
+export function AddItemForm({ todayMenuDishes = [], onAdd, onPickMatch, onCancel }) {
   const [name, setName] = useState("");
   const [amountText, setAmountText] = useState("");
   const [kcalInput, setKcalInput] = useState("");
   const [proteinInput, setProteinInput] = useState("");
   const [validationError, setValidationError] = useState("");
+  const [matches, setMatches] = useState([]);
+  const [isSearching, setIsSearching] = useState(false);
+
+  useEffect(() => {
+    const query = name.trim();
+    if (!query) {
+      setMatches([]);
+      setIsSearching(false);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setIsSearching(true);
+      try {
+        const raw = await searchFoods(query, { signal: controller.signal });
+        if (!controller.signal.aborted) {
+          setMatches(prioritizeMenuDishes(raw, todayMenuDishes));
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setMatches([]);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsSearching(false);
+        }
+      }
+    }, 220);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [name, todayMenuDishes]);
 
   const handleSubmit = (event) => {
     event.preventDefault();
@@ -47,25 +85,79 @@ export function AddItemForm({ onAdd, onCancel }) {
   return (
     <form className="card add-item-card" onSubmit={handleSubmit} noValidate>
       <div className="form-grid">
+        {todayMenuDishes.length > 0 && (
+          <div className="field">
+            <span className="field-label">Today&apos;s menu dishes</span>
+            <div className="menu-chips-row">
+              {todayMenuDishes.slice(0, 8).map((dish) => (
+                <button
+                  key={dish}
+                  type="button"
+                  className="menu-chip-btn"
+                  onClick={() => setName(capitalizeFoodName(dish))}
+                >
+                  {capitalizeFoodName(dish)}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="field">
           <label htmlFor="add-item-name" className="field-label">
-            Food name
+            Search or enter food name
           </label>
-          <input
-            id="add-item-name"
-            type="text"
-            className="field-input"
-            placeholder="e.g. Boiled egg"
-            maxLength={80}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            required
-          />
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <SearchIcon size={18} />
+            <input
+              id="add-item-name"
+              type="text"
+              className="field-input"
+              placeholder="e.g. Boiled egg, Yellow dal"
+              maxLength={80}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+            />
+          </div>
         </div>
+
+        {(isSearching || matches.length > 0) && (
+          <div className="food-search-box" aria-label="Typical food matches">
+            <span className="brand-subtitle">
+              {isSearching
+                ? "Searching typical values..."
+                : "Tap a typical value match, or keep typing to enter manually:"}
+            </span>
+            {matches.length > 0 && (
+              <ul className="food-match-list">
+                {matches.map((match) => (
+                  <li key={match.dish}>
+                    <button
+                      type="button"
+                      className="food-match-btn"
+                      onClick={() => onPickMatch?.(match)}
+                    >
+                      <span>
+                        <strong>{capitalizeFoodName(match.dish)}</strong>
+                        {match.isOnTodayMenu && (
+                          <span className="menu-match-badge">Today&apos;s menu</span>
+                        )}
+                      </span>
+                      <span className="brand-subtitle num">
+                        {match.defaultGrams} g · {Math.round((match.defaultGrams * (match.per100g?.kcal || 0)) / 100)} kcal
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
 
         <div className="field">
           <label htmlFor="add-item-amount" className="field-label">
-            Amount
+            Amount (for manual entry)
           </label>
           <input
             id="add-item-amount"
@@ -123,7 +215,7 @@ export function AddItemForm({ onAdd, onCancel }) {
 
       <div className="form-actions">
         <button type="submit" className="btn btn-primary">
-          Save item
+          Save manual item
         </button>
         <button type="button" className="btn btn-secondary" onClick={onCancel}>
           Cancel

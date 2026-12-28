@@ -27,9 +27,59 @@ test("storage initializes fresh versioned state with valid UUID v4 deviceId", ()
 
   assert.equal(error, null);
   assert.equal(state.version, STORAGE_VERSION);
+  assert.equal(STORAGE_VERSION, 2);
   assert.equal(state.ageConfirmed, false);
+  assert.equal(state.setupDismissed, false);
+  assert.equal(state.profile, null);
+  assert.equal(state.menu, null);
+  assert.equal(state.canteen, null);
+  assert.deepEqual(state.plansByDate, {});
   assert.equal(isValidUuidV4(state.deviceId), true);
   assert.deepEqual(state.meals, []);
+});
+
+test("storage migrates Phase 1 v1 state to v2 cleanly without losing meals, ageConfirmed, or deviceId", () => {
+  const v1Payload = {
+    version: 1,
+    ageConfirmed: true,
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    meals: [
+      {
+        id: "meal-1",
+        mealType: "lunch",
+        timestamp: new Date(2026, 11, 28, 13, 0).getTime(),
+        dayKey: "2026-12-28",
+        items: [
+          {
+            id: "i1",
+            item: "Chapati",
+            count: 3,
+            grams: 90,
+            kcal: 270,
+            protein: 9,
+            nutritionSource: "gemini-estimate"
+          }
+        ]
+      }
+    ]
+  };
+  const backend = makeMemoryBackend({ [STORAGE_KEY]: JSON.stringify(v1Payload) });
+  const storage = createStorage(backend);
+  const { state, error } = storage.loadState();
+
+  assert.equal(error, null);
+  assert.equal(state.version, 2);
+  assert.equal(state.ageConfirmed, true);
+  assert.equal(state.setupDismissed, false);
+  assert.equal(state.deviceId, "550e8400-e29b-41d4-a716-446655440000");
+  assert.equal(state.meals.length, 1);
+  assert.equal(state.meals[0].items[0].item, "Chapati");
+  assert.equal(state.profile, null);
+  assert.deepEqual(state.plansByDate, {});
+
+  const persisted = JSON.parse(backend.getItem(STORAGE_KEY));
+  assert.equal(persisted.version, 2);
+  assert.equal(persisted.meals.length, 1);
 });
 
 test("storage survives corrupt JSON and unexpected schema versions", () => {

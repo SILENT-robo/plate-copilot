@@ -1,33 +1,49 @@
-import React, { useEffect, useRef, useState } from "react";
-import { AnalyzeCard } from "../components/AnalyzeCard.jsx";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { DateBar } from "../components/DateBar.jsx";
+import { DayPlanSection } from "../components/DayPlanSection.jsx";
 import { ThaliIcon } from "../components/Icons.jsx";
 import { MealEditorView } from "../components/MealEditorView.jsx";
+import { NextMealCard } from "../components/NextMealCard.jsx";
+import { ThaliSummaryCard } from "../components/ThaliSummaryCard.jsx";
 import { TodayMealList } from "../components/TodayMealList.jsx";
-import { analyzePlatePhoto } from "../lib/analyzeClient.js";
-import { getDefaultMealType, getLogicalDayKey } from "../lib/dayBoundary.js";
-import { preparePhotoForUpload } from "../lib/imageResize.js";
-import { normalizeAnalyzedItem } from "../lib/nutrition.js";
+import { getLogicalDayKey, getMealLabel } from "../lib/dayBoundary.js";
+import { calculateMealTotals, formatNumber } from "../lib/nutrition.js";
+import { adjustRemainingPlan, detectMealDeviation } from "../lib/planAdjust.js";
+import {
+  findMenuDayForDate,
+  generateDayPlan,
+  getMenuDishNames
+} from "../lib/planClient.js";
 import { getMealsForLogicalDay } from "../lib/storage.js";
-import { generateUuidV4 } from "../lib/uuid.js";
 
 export function TodayTab({
   deviceId,
   meals,
-  onSaveNewMeal,
+  menu,
+  canteen,
+  profile,
+  targetsResult,
+  plansByDate,
+  selectedDayKey,
+  onSelectDayKey,
+  editingMealId,
+  onOpenMeal,
+  onCloseMeal,
   onUpdateMeal,
-  onDeleteMeal
+  onDeleteMeal,
+  onSavePlanForDate,
+  onOpenSetup,
+  onOpenMenu
 }) {
-  const [activeMealId, setActiveMealId] = useState(null);
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [stageMessage, setStageMessage] = useState("");
-  const [errorMessage, setErrorMessage] = useState("");
-  const [lastPhotoFile, setLastPhotoFile] = useState(null);
   const [, setClockTick] = useState(0);
+  const [isGeneratingPlan, setIsGeneratingPlan] = useState(false);
+  const [planError, setPlanError] = useState("");
+  const [planUndoSnapshot, setPlanUndoSnapshot] = useState(null);
 
-  const abortRef = useRef(null);
+  const autoAttemptKeyRef = useRef("");
+  const planAbortRef = useRef(null);
 
-  // Re-evaluate logical day dynamically on focus, visibility change, or minute tick
-  // so 5 AM boundary transitions never depend on a value cached at page load.
+  // Re-evaluate logical day dynamically on focus, visibility change, or 30s tick
   useEffect(() => {
     const refresh = () => setClockTick((n) => n + 1);
     const intervalId = window.setInterval(refresh, 30000);
@@ -42,86 +58,122 @@ export function TodayTab({
 
   useEffect(() => {
     return () => {
-      abortRef.current?.abort();
+      planAbortRef.current?.abort();
     };
   }, []);
 
-  const currentDayKey = getLogicalDayKey(new Date());
-  const todayMeals = getMealsForLogicalDay(meals, currentDayKey);
-  const activeMeal = activeMealId ? meals.find((m) => m.id === activeMealId) || null : null;
+  const todayKey = getLogicalDayKey(new Date());
+  const activeDayKey = selectedDayKey || todayKey;
+  const isToday = activeDayKey === todayKey;
 
-  const runAnalysis = async (file) => {
-    if (!file) return;
-    abortRef.current?.abort();
+  const dayMeals = getMealsForLogicalDay(meals, activeDayKey);
+  const dayTotals = calculateMealTotals(dayMeals.flatMap((m) => m.items || []));
+  const hasTargets = Boolean(targetsResult?.valid);
+  const todayMenuDay = findMenuDayForDate(menu, todayKey);
+  const todayPlan = plansByDate?.[todayKey] || null;
+
+  const runGeneratePlan = useCallback(async () => {
+    if (!hasTargets || !todayMenuDay) return;
+    planAbortRef.current?.abort();
     const controller = new AbortController();
-    abortRef.current = controller;
+    planAbortRef.current = controller;
 
-    setLastPhotoFile(file);
-    setErrorMessage("");
-    setStageMessage("Preparing photo...");
-    setIsAnalyzing(true);
-
+    setIsGeneratingPlan(true);
+    setPlanError("");
     try {
-      const prepared = await preparePhotoForUpload(file);
-      if (controller.signal.aborted) return;
-
-      setStageMessage("Finding the food");
-      const result = await analyzePlatePhoto({
-        blob: prepared.blob,
-        filename: prepared.filename,
+      const nextPlan = await generateDayPlan({
+        dateKey: todayKey,
+        targets: {
+          kcal: targetsResult.kcal,
+          protein: targetsResult.protein,
+          carbs: targetsResult.carbs,
+          fat: targetsResult.fat
+        },
+        menu,
+        canteen,
+        diet: profile?.diet || "nonveg",
         deviceId,
-        signal: controller.signal,
-        onStage: (evt) => {
-          if (evt?.message) setStageMessage(evt.message);
-        }
+        signal: controller.signal
       });
-
-      if (controller.signal.aborted) return;
-
-      const now = new Date();
-      const newMeal = {
-        id: generateUuidV4(),
-        mealType: getDefaultMealType(now),
-        timestamp: now.getTime(),
-        dayKey: getLogicalDayKey(now),
-        items: (result.items || []).map((item) =>
-          normalizeAnalyzedItem(item, generateUuidV4())
-        )
-      };
-
-      onSaveNewMeal(newMeal);
-      setLastPhotoFile(null);
-      setActiveMealId(newMeal.id);
-    } catch (err) {
-      if (err?.name === "AbortError" || controller.signal.aborted) {
-        return;
+      if (!controller.signal.aborted) {
+        setPlanUndoSnapshot(null);
+        onSavePlanForDate(todayKey, nextPlan);
       }
-      setErrorMessage(err?.message || "Could not analyze this photo. Please try again.");
+    } catch (err) {
+      if (err?.name !== "AbortError" && !controller.signal.aborted) {
+        setPlanError(err?.message || "Could not build today's plan.");
+      }
     } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-        setIsAnalyzing(false);
-        setStageMessage("");
+      if (planAbortRef.current === controller) {
+        planAbortRef.current = null;
+        setIsGeneratingPlan(false);
       }
     }
-  };
+  }, [
+    hasTargets,
+    todayMenuDay,
+    todayKey,
+    targetsResult,
+    menu,
+    canteen,
+    profile?.diet,
+    deviceId,
+    onSavePlanForDate
+  ]);
 
-  const handleCancel = () => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setIsAnalyzing(false);
-    setStageMessage("");
-  };
+  // Generate plan once per date when targets & menu exist and no saved plan exists yet
+  useEffect(() => {
+    if (!isToday || !hasTargets || !todayMenuDay || todayPlan || isGeneratingPlan) {
+      return;
+    }
+    const attemptKey = `${todayKey}:${menu?.uploadedAt || 0}:${targetsResult.kcal}:${profile?.diet || ""}`;
+    if (autoAttemptKeyRef.current === attemptKey) {
+      return;
+    }
+    autoAttemptKeyRef.current = attemptKey;
+    runGeneratePlan();
+  }, [
+    isToday,
+    hasTargets,
+    todayMenuDay,
+    todayPlan,
+    isGeneratingPlan,
+    todayKey,
+    menu?.uploadedAt,
+    targetsResult?.kcal,
+    profile?.diet,
+    runGeneratePlan
+  ]);
 
-  if (activeMeal) {
+  const editingMeal = editingMealId ? meals.find((m) => m.id === editingMealId) || null : null;
+  if (editingMeal) {
+    const mealDayKey = editingMeal.dayKey || getLogicalDayKey(editingMeal.timestamp);
+    const mealMenuDishes = getMenuDishNames(menu, mealDayKey, editingMeal.mealType);
     return (
       <MealEditorView
-        meal={activeMeal}
-        onBack={() => setActiveMealId(null)}
+        meal={editingMeal}
+        todayMenuDishes={mealMenuDishes}
+        onBack={onCloseMeal}
         onUpdateMeal={onUpdateMeal}
       />
     );
   }
+
+  const deviation = isToday ? detectMealDeviation(todayPlan, dayMeals) : { shouldOffer: false };
+
+  const handleAdjustRestOfDay = () => {
+    if (!todayPlan) return;
+    const result = adjustRemainingPlan(todayPlan, dayMeals);
+    if (!result.adjusted) return;
+    setPlanUndoSnapshot(result.previousPlan);
+    onSavePlanForDate(todayKey, result.nextPlan);
+  };
+
+  const handleUndoAdjust = () => {
+    if (!planUndoSnapshot) return;
+    onSavePlanForDate(todayKey, planUndoSnapshot);
+    setPlanUndoSnapshot(null);
+  };
 
   return (
     <>
@@ -130,28 +182,87 @@ export function TodayTab({
           <ThaliIcon size={28} />
           <div>
             <h1 className="brand-title">Plate Copilot</h1>
-            <p className="brand-subtitle">Hostel mess meal logger</p>
+            <p className="brand-subtitle">Hostel mess planner &amp; logger</p>
           </div>
         </div>
       </header>
 
-      <AnalyzeCard
-        isAnalyzing={isAnalyzing}
-        stageMessage={stageMessage}
-        errorMessage={errorMessage}
-        canRetry={Boolean(lastPhotoFile)}
-        onSelectPhoto={runAnalysis}
-        onCancel={handleCancel}
-        onRetry={() => lastPhotoFile && runAnalysis(lastPhotoFile)}
-        onDismissError={() => setErrorMessage("")}
+      <DateBar
+        selectedDayKey={activeDayKey}
+        todayKey={todayKey}
+        onSelectDay={onSelectDayKey}
       />
 
+      <ThaliSummaryCard
+        dayTotals={dayTotals}
+        targets={hasTargets ? targetsResult : null}
+        loggedMeals={dayMeals}
+        isToday={isToday}
+        onOpenSetup={onOpenSetup}
+      />
+
+      {isToday && planUndoSnapshot && (
+        <div className="adjust-banner" role="status" aria-live="polite">
+          <span className="adjust-banner-text">
+            Remaining meals adjusted for today.
+          </span>
+          <div style={{ display: "flex", gap: "6px" }}>
+            <button type="button" className="btn btn-primary" onClick={handleUndoAdjust}>
+              Undo
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setPlanUndoSnapshot(null)}
+            >
+              Keep
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isToday && !planUndoSnapshot && deviation.shouldOffer && (
+        <div className="adjust-banner" role="region" aria-label="Adjust remaining plan">
+          <span className="adjust-banner-text">
+            {getMealLabel(deviation.triggerMealType)} was{" "}
+            <span className="num">{formatNumber(Math.abs(deviation.deviationKcal))}</span> kcal{" "}
+            {deviation.deviationKcal > 0 ? "over" : "under"} plan.
+          </span>
+          <button type="button" className="btn btn-primary" onClick={handleAdjustRestOfDay}>
+            Adjust rest of day
+          </button>
+        </div>
+      )}
+
+      {isToday && (
+        <NextMealCard
+          plan={todayPlan}
+          loggedMeals={dayMeals}
+          hasMenu={Boolean(todayMenuDay)}
+          hasTargets={hasTargets}
+          isGeneratingPlan={isGeneratingPlan}
+          planError={planError}
+          onRetryPlan={runGeneratePlan}
+          onOpenMenu={onOpenMenu}
+        />
+      )}
+
       <TodayMealList
-        meals={todayMeals}
-        dayKey={currentDayKey}
-        onOpenMeal={(mealId) => setActiveMealId(mealId)}
+        meals={dayMeals}
+        dayKey={activeDayKey}
+        isToday={isToday}
+        onOpenMeal={onOpenMeal}
         onDeleteMeal={onDeleteMeal}
       />
+
+      {isToday && hasTargets && todayPlan && (
+        <DayPlanSection
+          plan={todayPlan}
+          isGenerating={isGeneratingPlan}
+          planError={planError}
+          onRegenerate={runGeneratePlan}
+        />
+      )}
     </>
   );
 }

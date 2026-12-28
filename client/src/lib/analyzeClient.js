@@ -27,11 +27,35 @@ export function parseNdjsonChunk(buffer) {
 }
 
 /**
+ * Sanitize optional menu dish name hints for /api/analyze:
+ * max 40 names of max 80 chars each.
+ * @param {Array<string>} [hints]
+ * @returns {Array<string>}
+ */
+export function sanitizeAnalyzeHints(hints) {
+  if (!Array.isArray(hints)) return [];
+  const cleaned = [];
+  const seen = new Set();
+  for (const raw of hints) {
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim().slice(0, 80);
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(trimmed);
+    if (cleaned.length >= 40) break;
+  }
+  return cleaned;
+}
+
+/**
  * Upload a prepared photo to POST /api/analyze with NDJSON stage streaming.
  * @param {{
  *   blob: Blob,
  *   filename: string,
  *   deviceId: string,
+ *   hints?: Array<string>,
  *   signal?: AbortSignal,
  *   onStage?: (stage: { stage: string, message: string }) => void,
  *   fetchImpl?: typeof fetch
@@ -42,12 +66,18 @@ export async function analyzePlatePhoto({
   blob,
   filename,
   deviceId,
+  hints,
   signal,
   onStage,
   fetchImpl = globalThis.fetch
 }) {
   const formData = new FormData();
   formData.append("photo", blob, filename || "plate.jpg");
+
+  const safeHints = sanitizeAnalyzeHints(hints);
+  if (safeHints.length > 0) {
+    formData.append("hints", JSON.stringify(safeHints));
+  }
 
   const headers = {
     Accept: "application/x-ndjson"

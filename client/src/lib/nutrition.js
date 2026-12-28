@@ -1,4 +1,47 @@
-import { classifyPortionType, getPortionStepGrams, round1 } from "./portions.js";
+import {
+  classifyPortionType,
+  getNextSteppedGrams,
+  getPortionStepGrams,
+  round1
+} from "./portions.js";
+
+/**
+ * Ensure a food name starts with a capital letter.
+ * @param {string} name
+ * @returns {string}
+ */
+export function capitalizeFoodName(name) {
+  const trimmed = String(name || "").trim();
+  if (!trimmed) return "";
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
+
+/**
+ * Format an integer with comma thousands separators (e.g. 1,147).
+ * @param {number} value
+ * @returns {string}
+ */
+export function formatNumber(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "0";
+  return Math.round(value).toLocaleString("en-US");
+}
+
+/**
+ * Map internal nutritionSource enum to human-readable label.
+ * @param {string} nutritionSource
+ * @returns {string}
+ */
+export function formatNutritionSource(nutritionSource) {
+  switch (nutritionSource) {
+    case "typical-value":
+      return "Typical value";
+    case "user-entry":
+      return "Added by you";
+    case "gemini-estimate":
+    default:
+      return "Gemini estimate";
+  }
+}
 
 /**
  * Normalize an analyzed item from /api/analyze so it preserves base values
@@ -8,7 +51,9 @@ import { classifyPortionType, getPortionStepGrams, round1 } from "./portions.js"
  * @returns {object}
  */
 export function normalizeAnalyzedItem(rawItem, id) {
-  const portionType = classifyPortionType(rawItem);
+  const normalizedName = capitalizeFoodName(rawItem.item || "Food item");
+  const normalizedInput = { ...rawItem, item: normalizedName };
+  const portionType = classifyPortionType(normalizedInput);
   const grams = typeof rawItem.grams === "number" && Number.isFinite(rawItem.grams) ? rawItem.grams : 0;
   const count = typeof rawItem.count === "number" && Number.isFinite(rawItem.count) ? rawItem.count : 1;
   const gramsPerPiece =
@@ -20,7 +65,7 @@ export function normalizeAnalyzedItem(rawItem, id) {
 
   return {
     id: id || rawItem.id,
-    item: String(rawItem.item || "Food item").trim(),
+    item: normalizedName,
     count,
     grams,
     low: typeof rawItem.low === "number" ? rawItem.low : grams,
@@ -48,7 +93,7 @@ export function normalizeAnalyzedItem(rawItem, id) {
 export function createManualItem({ id, name, amountText, kcal, protein }) {
   return {
     id,
-    item: String(name || "").trim(),
+    item: capitalizeFoodName(name),
     manualAmountText: String(amountText || "").trim() || "1 serving",
     count: 1,
     grams: null,
@@ -64,6 +109,80 @@ export function createManualItem({ id, name, amountText, kcal, protein }) {
     portionType: "custom",
     gramsPerPiece: null
   };
+}
+
+/**
+ * Map a /api/foods search match to a logged item with deterministic typical-value nutrition.
+ * @param {object} match
+ * @param {string} [id]
+ * @returns {object}
+ */
+export function createItemFromFoodMatch(match, id) {
+  const dishName = capitalizeFoodName(match?.dish || "Food item");
+  const grams = typeof match?.defaultGrams === "number" && match.defaultGrams > 0 ? match.defaultGrams : 100;
+  const per100g = match?.per100g ? { ...match.per100g } : null;
+  const portionType = classifyPortionType({ item: dishName, count: 1, grams });
+  const gramsPerPiece = portionType === "countable" ? grams : null;
+
+  return {
+    id,
+    item: dishName,
+    count: 1,
+    grams,
+    low: grams,
+    high: grams,
+    baseGrams: grams,
+    baseLow: grams,
+    baseHigh: grams,
+    kcal: per100g && typeof per100g.kcal === "number" ? Math.round((grams * per100g.kcal) / 100) : null,
+    protein: per100g && typeof per100g.protein === "number" ? round1((grams * per100g.protein) / 100) : null,
+    carbs: per100g && typeof per100g.carbs === "number" ? round1((grams * per100g.carbs) / 100) : null,
+    fat: per100g && typeof per100g.fat === "number" ? round1((grams * per100g.fat) / 100) : null,
+    per100g,
+    confidence: "high",
+    nutritionSource: "typical-value",
+    portionType,
+    gramsPerPiece
+  };
+}
+
+/**
+ * Update an existing meal item using a selected /api/foods match while keeping its current portion if known.
+ * @param {object} item
+ * @param {object} match
+ * @returns {object}
+ */
+export function applyFoodMatchToItem(item, match) {
+  const dishName = capitalizeFoodName(match?.dish || item?.item || "Food item");
+  const per100g = match?.per100g ? { ...match.per100g } : null;
+  const hasGrams = typeof item?.grams === "number" && Number.isFinite(item.grams) && item.grams > 0;
+  const grams = hasGrams
+    ? item.grams
+    : typeof match?.defaultGrams === "number" && match.defaultGrams > 0
+      ? match.defaultGrams
+      : 100;
+  const portionType = classifyPortionType({ item: dishName, count: item?.count || 1, grams });
+  const gramsPerPiece =
+    portionType === "countable"
+      ? item?.gramsPerPiece || (typeof match?.defaultGrams === "number" && match.defaultGrams > 0 ? match.defaultGrams : 30)
+      : null;
+
+  const updated = {
+    ...item,
+    item: dishName,
+    grams,
+    low: hasGrams ? item.low : grams,
+    high: hasGrams ? item.high : grams,
+    baseGrams: hasGrams ? item.baseGrams || grams : grams,
+    baseLow: hasGrams ? item.baseLow || grams : grams,
+    baseHigh: hasGrams ? item.baseHigh || grams : grams,
+    per100g,
+    nutritionSource: "typical-value",
+    portionType,
+    gramsPerPiece
+  };
+
+  return recalculateItemFromGrams(updated, grams);
 }
 
 /**
@@ -117,7 +236,7 @@ export function recalculateItemFromGrams(item, nextGrams) {
 }
 
 /**
- * Step an item's portion up (+1) or down (-1) by its natural unit step.
+ * Step an item's portion up (+1) or down (-1), snapping to the next clean half or piece first.
  * @param {object} item
  * @param {1 | -1} direction
  * @returns {object}
@@ -126,12 +245,13 @@ export function stepItemPortion(item, direction) {
   if (!item || typeof item.grams !== "number") return item;
   const step = getPortionStepGrams(item);
   if (step <= 0) return item;
-  const nextGrams = Math.max(0, round1(item.grams + direction * step));
+  const nextGrams = getNextSteppedGrams(item, direction);
   return recalculateItemFromGrams(item, nextGrams);
 }
 
 /**
  * Deterministically compute meal totals.
+ * Protein, carbs, and fat are rounded to whole grams in totals.
  * Items with null kcal or protein are never invented/coerced to 0;
  * instead they are tracked in uncountedCount.
  * @param {Array<object>} items
@@ -168,9 +288,9 @@ export function calculateMealTotals(items) {
 
   return {
     kcal: Math.round(kcal),
-    protein: round1(protein),
-    carbs: round1(carbs),
-    fat: round1(fat),
+    protein: Math.round(protein),
+    carbs: Math.round(carbs),
+    fat: Math.round(fat),
     uncountedCount
   };
 }

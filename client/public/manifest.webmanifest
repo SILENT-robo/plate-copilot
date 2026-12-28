@@ -1,11 +1,11 @@
 {
   "name": "Plate Copilot",
   "short_name": "Plate Copilot",
-  "description": "Log Indian hostel mess meals from one tray photo.",
+  "description": "Plan and log Indian hostel mess meals from your weekly menu and tray photos.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#f4f0e8",
+  "background_color": "#f6f0e4",
   "theme_color": "#1d2935",
   "icons": [
     {

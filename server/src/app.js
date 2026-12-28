@@ -7,11 +7,21 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import multer from 'multer';
 import { analyzeTrayPhoto } from './analyze.js';
+import { calculateDayPlan } from './calculate.js';
 import { isGeminiConfigured, loadConfig } from './config.js';
+import { getDefaultDishCatalog } from './dishes.js';
 import { AppError, formatErrorBody, isAbortError, mapToAppError } from './errors.js';
 import { createGeminiAnalyzer, createGenAIClient } from './gemini.js';
-import { detectImageMimeType } from './imageValidation.js';
+import { detectImageMimeType, detectUploadMimeType } from './imageValidation.js';
 import { createRateLimiter } from './rateLimit.js';
+import {
+  parseAnalyzeHints,
+  parseModelJson,
+  validateCanteenOutput,
+  validateMenuOutput,
+  validatePlanOutput,
+  validatePlanRequest,
+} from './validate.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_CLIENT_DIST_DIR = path.resolve(__dirname, '../../client/dist');
@@ -46,7 +56,8 @@ function writeNdjson(res, payload) {
 export function createApp(options = {}) {
   const config = options.config ?? loadConfig(options.env ?? process.env);
   const geminiConfigured =
-    options.geminiConfigured ?? (Boolean(options.aiClient) || Boolean(options.analyzer) || isGeminiConfigured(config));
+    options.geminiConfigured ??
+    (Boolean(options.aiClient) || Boolean(options.analyzer) || isGeminiConfigured(config));
 
   const aiClient =
     options.aiClient !== undefined
@@ -61,6 +72,8 @@ export function createApp(options = {}) {
       aiClient,
       findModel: config.findModel,
       portionModel: config.portionModel,
+      menuModel: config.menuModel,
+      planModel: config.planModel,
       baseTimeoutMs: options.baseTimeoutMs,
     });
 
@@ -72,15 +85,52 @@ export function createApp(options = {}) {
       now: options.now,
     });
 
+  const dishCatalog = options.dishCatalog ?? getDefaultDishCatalog();
   const clientDistDir = options.clientDistDir ?? DEFAULT_CLIENT_DIST_DIR;
 
-  const upload = multer({
-    storage: multer.memoryStorage(),
-    limits: {
-      fileSize: config.maxUploadBytes,
-      files: 1,
-    },
-  }).single('photo');
+  function createSingleFileUpload(fieldName, invalidMessage) {
+    const upload = multer({
+      storage: multer.memoryStorage(),
+      limits: {
+        fileSize: config.maxUploadBytes,
+        files: 1,
+      },
+    }).single(fieldName);
+
+    return (req, res, next) => {
+      upload(req, res, (err) => {
+        if (!err) {
+          next();
+          return;
+        }
+        if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+          res
+            .status(413)
+            .json(
+              formatErrorBody(
+                'FILE_TOO_LARGE',
+                'That file is too large. Please upload a smaller file.'
+              )
+            );
+          return;
+        }
+        res.status(400).json(formatErrorBody('INVALID_FILE', invalidMessage));
+      });
+    };
+  }
+
+  const uploadPhotoMiddleware = createSingleFileUpload(
+    'photo',
+    'Please upload a valid JPEG, PNG, or WebP meal photo.'
+  );
+  const uploadMenuMiddleware = createSingleFileUpload(
+    'menu',
+    'Please upload a valid JPEG, PNG, WebP, or PDF menu file.'
+  );
+  const uploadCanteenMiddleware = createSingleFileUpload(
+    'canteen',
+    'Please upload a valid JPEG, PNG, WebP, or PDF canteen file.'
+  );
 
   const app = express();
   app.disable('x-powered-by');
@@ -108,6 +158,11 @@ export function createApp(options = {}) {
     });
   });
 
+  app.get('/api/foods', (req, res) => {
+    const items = dishCatalog.search(req.query.q, req.query.limit);
+    res.status(200).json({ items });
+  });
+
   function rateLimitMiddleware(req, res, next) {
     try {
       rateLimiter.consume({
@@ -121,32 +176,18 @@ export function createApp(options = {}) {
     }
   }
 
-  function uploadPhotoMiddleware(req, res, next) {
-    upload(req, res, (err) => {
-      if (!err) {
-        next();
-        return;
+  function bindAbortController(res) {
+    const abortController = new AbortController();
+    const onResClose = () => {
+      if (!res.writableFinished) {
+        abortController.abort(new DOMException('Client disconnected', 'AbortError'));
       }
-      if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
-        res
-          .status(413)
-          .json(
-            formatErrorBody(
-              'FILE_TOO_LARGE',
-              'That photo is too large. Please upload a smaller photo.'
-            )
-          );
-        return;
-      }
-      res
-        .status(400)
-        .json(
-          formatErrorBody(
-            'INVALID_FILE',
-            'Please upload a valid JPEG, PNG, or WebP meal photo.'
-          )
-        );
-    });
+    };
+    res.on('close', onResClose);
+    return {
+      abortController,
+      cleanup: () => res.off('close', onResClose),
+    };
   }
 
   app.post('/api/analyze', rateLimitMiddleware, uploadPhotoMiddleware, async (req, res) => {
@@ -180,15 +221,9 @@ export function createApp(options = {}) {
       return;
     }
 
+    const hints = parseAnalyzeHints(req.body?.hints);
     const streamMode = wantsNdjson(req);
-    const abortController = new AbortController();
-
-    const onResClose = () => {
-      if (!res.writableFinished) {
-        abortController.abort(new DOMException('Client disconnected', 'AbortError'));
-      }
-    };
-    res.on('close', onResClose);
+    const { abortController, cleanup } = bindAbortController(res);
 
     if (streamMode) {
       res.status(200);
@@ -200,7 +235,9 @@ export function createApp(options = {}) {
       const result = await analyzeTrayPhoto({
         imageBuffer: file.buffer,
         mimeType: detectedMime,
+        hints,
         analyzer,
+        dishCatalog,
         signal: abortController.signal,
         onStage: streamMode
           ? (stageEvent) => {
@@ -227,8 +264,7 @@ export function createApp(options = {}) {
         return;
       }
 
-      const appErr =
-        err instanceof AppError ? err : mapToAppError(err);
+      const appErr = err instanceof AppError ? err : mapToAppError(err);
 
       if (streamMode) {
         writeNdjson(res, {
@@ -245,9 +281,182 @@ export function createApp(options = {}) {
         res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
       }
     } finally {
-      res.off('close', onResClose);
+      cleanup();
     }
   });
+
+  app.post('/api/menu', rateLimitMiddleware, uploadMenuMiddleware, async (req, res) => {
+    const file = req.file;
+    const detectedMime =
+      file && Buffer.isBuffer(file.buffer) && file.buffer.length > 0
+        ? detectUploadMimeType(file.buffer, { allowPdf: true })
+        : null;
+
+    if (!detectedMime) {
+      res
+        .status(400)
+        .json(
+          formatErrorBody(
+            'INVALID_FILE',
+            'Please upload a valid JPEG, PNG, WebP, or PDF menu file.'
+          )
+        );
+      return;
+    }
+
+    if (!geminiConfigured) {
+      res
+        .status(503)
+        .json(
+          formatErrorBody(
+            'NOT_CONFIGURED',
+            'Menu extraction is not configured on this server yet.'
+          )
+        );
+      return;
+    }
+
+    const { abortController, cleanup } = bindAbortController(res);
+    try {
+      const rawText = await analyzer.extractMenu({
+        fileBase64: file.buffer.toString('base64'),
+        mimeType: detectedMime,
+        signal: abortController.signal,
+      });
+
+      if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
+        return;
+      }
+
+      const parsed = parseModelJson(rawText);
+      const result = validateMenuOutput(parsed);
+      res.status(200).json(result);
+    } catch (err) {
+      if (abortController.signal.aborted && isAbortError(err)) {
+        return;
+      }
+      const appErr = err instanceof AppError ? err : mapToAppError(err);
+      if (!res.headersSent) {
+        res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  app.post('/api/canteen', rateLimitMiddleware, uploadCanteenMiddleware, async (req, res) => {
+    const file = req.file;
+    const detectedMime =
+      file && Buffer.isBuffer(file.buffer) && file.buffer.length > 0
+        ? detectUploadMimeType(file.buffer, { allowPdf: true })
+        : null;
+
+    if (!detectedMime) {
+      res
+        .status(400)
+        .json(
+          formatErrorBody(
+            'INVALID_FILE',
+            'Please upload a valid JPEG, PNG, WebP, or PDF canteen file.'
+          )
+        );
+      return;
+    }
+
+    if (!geminiConfigured) {
+      res
+        .status(503)
+        .json(
+          formatErrorBody(
+            'NOT_CONFIGURED',
+            'Canteen list extraction is not configured on this server yet.'
+          )
+        );
+      return;
+    }
+
+    const { abortController, cleanup } = bindAbortController(res);
+    try {
+      const rawText = await analyzer.extractCanteen({
+        fileBase64: file.buffer.toString('base64'),
+        mimeType: detectedMime,
+        signal: abortController.signal,
+      });
+
+      if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
+        return;
+      }
+
+      const parsed = parseModelJson(rawText);
+      const result = validateCanteenOutput(parsed);
+      res.status(200).json(result);
+    } catch (err) {
+      if (abortController.signal.aborted && isAbortError(err)) {
+        return;
+      }
+      const appErr = err instanceof AppError ? err : mapToAppError(err);
+      if (!res.headersSent) {
+        res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  app.post(
+    '/api/plan',
+    express.json({ limit: '256kb' }),
+    rateLimitMiddleware,
+    async (req, res) => {
+      let planInput;
+      try {
+        planInput = validatePlanRequest(req.body);
+      } catch (err) {
+        const appErr = err instanceof AppError ? err : mapToAppError(err);
+        res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+        return;
+      }
+
+      if (!geminiConfigured) {
+        res
+          .status(503)
+          .json(
+            formatErrorBody(
+              'NOT_CONFIGURED',
+              'Meal planning is not configured on this server yet.'
+            )
+          );
+        return;
+      }
+
+      const { abortController, cleanup } = bindAbortController(res);
+      try {
+        const rawText = await analyzer.generateDayPlan({
+          planInput,
+          signal: abortController.signal,
+        });
+
+        if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
+        }
+
+        const parsed = parseModelJson(rawText);
+        const validatedPlan = validatePlanOutput(parsed, planInput);
+        const result = calculateDayPlan(validatedPlan, planInput, { dishCatalog });
+        res.status(200).json(result);
+      } catch (err) {
+        if (abortController.signal.aborted && isAbortError(err)) {
+          return;
+        }
+        const appErr = err instanceof AppError ? err : mapToAppError(err);
+        if (!res.headersSent) {
+          res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+        }
+      } finally {
+        cleanup();
+      }
+    }
+  );
 
   // Unknown /api/* routes return JSON 404.
   app.use('/api', (req, res) => {

@@ -116,15 +116,27 @@ test('calculateMealNutrition computes totals, rounds macros, uses lower confiden
   assert.equal(combineConfidence('high', 'medium'), 'medium');
   assert.equal(combineConfidence(undefined, 'high'), 'high');
 
-  const resolved = resolvePer100g({
+  const resolvedKnown = resolvePer100g({
     item: 'Chapati',
-    kcalPer100g: 300,
-    proteinPer100g: 10,
-    carbsPer100g: 53.333,
-    fatPer100g: 4.444,
+    kcalPer100g: 315,
+    proteinPer100g: 9,
+    carbsPer100g: 50,
+    fatPer100g: 5,
   });
-  assert.deepEqual(resolved, {
+  assert.deepEqual(resolvedKnown, {
     per100g: { kcal: 300, protein: 10, carbs: 53.3, fat: 4.4 },
+    nutritionSource: 'typical-value',
+  });
+
+  const resolvedUnknown = resolvePer100g({
+    item: 'Mystery Hostel Curry',
+    kcalPer100g: 210,
+    proteinPer100g: 6.5,
+    carbsPer100g: 18.22,
+    fatPer100g: 12.14,
+  });
+  assert.deepEqual(resolvedUnknown, {
+    per100g: { kcal: 210, protein: 6.5, carbs: 18.2, fat: 12.1 },
     nutritionSource: 'gemini-estimate',
   });
 
@@ -143,7 +155,7 @@ test('calculateMealNutrition computes totals, rounds macros, uses lower confiden
         confidence: 'high',
       },
       {
-        item: 'Curd',
+        item: 'Mystery Hostel Curd',
         count: 1,
         grams: 100,
         low: 80,
@@ -165,10 +177,11 @@ test('calculateMealNutrition computes totals, rounds macros, uses lower confiden
   assert.equal(meal.items[0].protein, 9);
   assert.equal(meal.items[0].carbs, 48);
   assert.equal(meal.items[0].fat, 4);
-  assert.equal(meal.items[0].nutritionSource, 'gemini-estimate');
+  assert.equal(meal.items[0].nutritionSource, 'typical-value');
 
-  // Added item during PORTION keeps PORTION confidence ('medium')
+  // Added unknown item during PORTION keeps PORTION confidence ('medium') and uses Gemini estimate
   assert.equal(meal.items[1].confidence, 'medium');
+  assert.equal(meal.items[1].nutritionSource, 'gemini-estimate');
   assert.deepEqual(meal.totals, {
     kcal: 330,
     protein: 12.5,

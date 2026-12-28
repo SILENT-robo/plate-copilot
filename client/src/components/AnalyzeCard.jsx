@@ -4,6 +4,7 @@ import { AlertIcon, CameraIcon, RefreshIcon } from "./Icons.jsx";
 export function AnalyzeCard({
   isAnalyzing,
   stageMessage,
+  previewUrl,
   errorMessage,
   canRetry,
   onSelectPhoto,
@@ -38,6 +39,15 @@ export function AnalyzeCard({
 
       {isAnalyzing ? (
         <div className="analyze-status" role="status" aria-live="polite">
+          {previewUrl && (
+            <div className="photo-preview-wrap">
+              <img
+                src={previewUrl}
+                alt="Chosen tray photo preview"
+                className="photo-preview-img"
+              />
+            </div>
+          )}
           <div className="analyze-stage">
             <span className="spinner" aria-hidden="true" />
             <div>

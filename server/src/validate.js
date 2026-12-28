@@ -1,24 +1,54 @@
 /**
- * Strict validation and sanitization for Gemini FIND and PORTION outputs.
+ * Strict validation and sanitization for Gemini outputs and Phase 2 API requests.
  */
 
+import { cleanDishName } from './dishes.js';
 import { AppError } from './errors.js';
 
 export const MAX_ITEMS = 30;
 export const MAX_NAME_LENGTH = 80;
+export const MAX_HINTS = 40;
+export const MAX_MENU_DISHES_PER_MEAL = 40;
+export const MAX_CANTEEN_ITEMS = 60;
+export const MAX_CANTEEN_ADDONS = 3;
+export const MAX_SPREAD_GRAMS = 40;
 export const MIN_GRAMS = 1;
 export const MAX_GRAMS = 2000;
 export const MAX_KCAL_PER_100G = 900;
 export const MAX_MACRO_PER_100G = 100;
 
-const VALID_CONFIDENCES = new Set(['high', 'medium', 'low']);
+export const MEAL_TYPES = ['breakfast', 'lunch', 'snacks', 'dinner'];
+export const VALID_MENU_DAYS = [
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+  'any',
+];
+export const VALID_DIET_TYPES = new Set(['veg', 'egg', 'nonveg', 'unknown']);
+export const ALLOWED_PLAN_UNITS = new Set([
+  'pieces',
+  'katori',
+  'cup',
+  'glass',
+  'slice',
+  'tablespoon',
+  'serving',
+]);
 
-function unreadableError() {
-  return new AppError(
-    'UNREADABLE_REPLY',
-    502,
-    'Could not read the food estimate clearly. Please try again.'
-  );
+const VALID_CONFIDENCES = new Set(['high', 'medium', 'low']);
+const VALID_MENU_DAY_SET = new Set(VALID_MENU_DAYS);
+const MEAL_TYPE_SET = new Set(MEAL_TYPES);
+
+function unreadableError(message = 'Could not read the food estimate clearly. Please try again.') {
+  return new AppError('UNREADABLE_REPLY', 502, message);
+}
+
+function invalidRequestError(message) {
+  return new AppError('INVALID_REQUEST', 400, message);
 }
 
 /**
@@ -45,12 +75,32 @@ function sanitizeName(value) {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function capitalizeDishName(value) {
+  const sanitized = sanitizeName(value);
+  if (!sanitized) {
+    return null;
+  }
+  return sanitized.charAt(0).toUpperCase() + sanitized.slice(1);
+}
+
 function sanitizeConfidence(value) {
   if (typeof value !== 'string') {
     return null;
   }
   const normalized = value.trim().toLowerCase();
   return VALID_CONFIDENCES.has(normalized) ? normalized : null;
+}
+
+function sanitizeDietType(value) {
+  if (typeof value !== 'string') {
+    return 'unknown';
+  }
+  const normalized = value.trim().toLowerCase();
+  return VALID_DIET_TYPES.has(normalized) ? normalized : 'unknown';
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 function isFiniteInteger(value) {
@@ -62,13 +112,58 @@ function isFiniteNumber(value) {
 }
 
 /**
+ * Parses optional multipart `hints` field safely for POST /api/analyze.
+ * Trims, truncates each to 80 chars, deduplicates, and caps at 40 entries.
+ * @param {unknown} rawHints
+ * @returns {string[]}
+ */
+export function parseAnalyzeHints(rawHints) {
+  if (rawHints === undefined || rawHints === null || rawHints === '') {
+    return [];
+  }
+
+  let list = rawHints;
+  if (typeof rawHints === 'string') {
+    try {
+      list = JSON.parse(rawHints);
+    } catch {
+      return [];
+    }
+  }
+
+  if (!Array.isArray(list)) {
+    return [];
+  }
+
+  const seen = new Set();
+  const result = [];
+  for (const entry of list) {
+    const clean = sanitizeName(entry);
+    if (!clean) {
+      continue;
+    }
+    const key = clean.toLowerCase();
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    result.push(clean);
+    if (result.length >= MAX_HINTS) {
+      break;
+    }
+  }
+
+  return result;
+}
+
+/**
  * Validates stage 1 (FIND) model output.
  * Empty `items: []` returns `[]` so stage 2 can be skipped.
  * Non-empty `items` where all entries fail validation throws `UNREADABLE_REPLY`.
  * @param {unknown} parsed
  */
 export function validateFindOutput(parsed) {
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.items)) {
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.items)) {
     throw unreadableError();
   }
 
@@ -78,7 +173,7 @@ export function validateFindOutput(parsed) {
 
   const valid = [];
   for (const raw of parsed.items) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    if (!isPlainObject(raw)) {
       continue;
     }
     const item = sanitizeName(raw.item);
@@ -113,7 +208,7 @@ export function validateFindOutput(parsed) {
  * @param {unknown} parsed
  */
 export function validatePortionOutput(parsed) {
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.items)) {
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.items)) {
     throw unreadableError();
   }
 
@@ -123,7 +218,7 @@ export function validatePortionOutput(parsed) {
 
   const valid = [];
   for (const raw of parsed.items) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    if (!isPlainObject(raw)) {
       continue;
     }
     const item = sanitizeName(raw.item);
@@ -199,4 +294,446 @@ export function validatePortionOutput(parsed) {
   }
 
   return valid;
+}
+
+/**
+ * Validates Gemini menu extraction output for POST /api/menu.
+ * @param {unknown} parsed
+ */
+export function validateMenuOutput(parsed) {
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.days)) {
+    throw unreadableError('Could not read the menu clearly. Please try again.');
+  }
+
+  if (parsed.isMenu === false || parsed.days.length === 0) {
+    return {
+      days: [],
+      message: "That didn't look like a mess menu. Try a clearer photo or PDF of the weekly menu.",
+    };
+  }
+
+  const validDays = [];
+  let totalDishCount = 0;
+
+  for (const rawDay of parsed.days) {
+    if (!isPlainObject(rawDay) || !isPlainObject(rawDay.meals)) {
+      continue;
+    }
+    const day = typeof rawDay.day === 'string' ? rawDay.day.trim().toLowerCase() : '';
+    if (!VALID_MENU_DAY_SET.has(day)) {
+      continue;
+    }
+
+    const meals = {};
+    for (const mealType of MEAL_TYPES) {
+      const rawList = Array.isArray(rawDay.meals[mealType]) ? rawDay.meals[mealType] : [];
+      const seen = new Set();
+      const dishes = [];
+
+      for (const rawEntry of rawList) {
+        if (!isPlainObject(rawEntry)) {
+          continue;
+        }
+        const dish = capitalizeDishName(rawEntry.dish);
+        if (!dish) {
+          continue;
+        }
+        const cleaned = cleanDishName(dish);
+        if (!cleaned || seen.has(cleaned)) {
+          continue;
+        }
+        seen.add(cleaned);
+        dishes.push({
+          dish,
+          type: sanitizeDietType(rawEntry.type),
+        });
+        if (dishes.length >= MAX_MENU_DISHES_PER_MEAL) {
+          break;
+        }
+      }
+
+      totalDishCount += dishes.length;
+      meals[mealType] = dishes;
+    }
+
+    validDays.push({ day, meals });
+    if (validDays.length >= 8) {
+      break;
+    }
+  }
+
+  if (validDays.length === 0) {
+    throw unreadableError('Could not read the menu clearly. Please try again.');
+  }
+
+  if (totalDishCount === 0) {
+    return {
+      days: [],
+      message: "That didn't look like a mess menu. Try a clearer photo or PDF of the weekly menu.",
+    };
+  }
+
+  return {
+    days: validDays,
+    message: null,
+  };
+}
+
+/**
+ * Validates Gemini canteen extraction output for POST /api/canteen.
+ * @param {unknown} parsed
+ */
+export function validateCanteenOutput(parsed) {
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.items)) {
+    throw unreadableError('Could not read the canteen list clearly. Please try again.');
+  }
+
+  if (parsed.isCanteenList === false || parsed.items.length === 0) {
+    return {
+      items: [],
+      message: 'Could not find canteen items in that file. Try a clearer photo or PDF.',
+    };
+  }
+
+  const seen = new Set();
+  const valid = [];
+
+  for (const raw of parsed.items) {
+    if (!isPlainObject(raw)) {
+      continue;
+    }
+    const name = capitalizeDishName(raw.name);
+    if (!name) {
+      continue;
+    }
+    const cleaned = cleanDishName(name);
+    if (!cleaned || seen.has(cleaned)) {
+      continue;
+    }
+
+    let priceRupees = null;
+    if (raw.priceRupees !== null && raw.priceRupees !== undefined) {
+      if (
+        !isFiniteNumber(raw.priceRupees) ||
+        raw.priceRupees < 0 ||
+        raw.priceRupees > 10000
+      ) {
+        continue;
+      }
+      priceRupees = Math.round(raw.priceRupees * 100) / 100;
+    }
+
+    seen.add(cleaned);
+    valid.push({
+      name,
+      priceRupees,
+      type: sanitizeDietType(raw.type),
+    });
+
+    if (valid.length >= MAX_CANTEEN_ITEMS) {
+      break;
+    }
+  }
+
+  if (valid.length === 0) {
+    throw unreadableError('Could not read the canteen list clearly. Please try again.');
+  }
+
+  return {
+    items: valid,
+    message: null,
+  };
+}
+
+function assertExactKeys(obj, expectedKeys, label) {
+  const expectedSet = new Set(expectedKeys);
+  const actualKeys = Object.keys(obj);
+  for (const key of actualKeys) {
+    if (!expectedSet.has(key)) {
+      throw invalidRequestError(`Unknown field "${key}" in ${label}.`);
+    }
+  }
+  for (const key of expectedKeys) {
+    if (!Object.hasOwn(obj, key)) {
+      throw invalidRequestError(`Missing required field "${key}" in ${label}.`);
+    }
+  }
+}
+
+/**
+ * Strictly validates POST /api/plan JSON request body.
+ * Rejects any unknown top-level or nested field, or missing required fields, with 400 INVALID_REQUEST.
+ * @param {unknown} body
+ */
+export function validatePlanRequest(body) {
+  if (!isPlainObject(body)) {
+    throw invalidRequestError('Request body must be a JSON object.');
+  }
+
+  assertExactKeys(body, ['targets', 'mealMinKcal', 'meals', 'canteenItems'], 'request');
+
+  if (!isPlainObject(body.targets)) {
+    throw invalidRequestError('targets must be an object.');
+  }
+  assertExactKeys(body.targets, ['kcal', 'protein', 'carbs', 'fat'], 'targets');
+
+  if (!isFiniteNumber(body.targets.kcal) || body.targets.kcal < 1500 || body.targets.kcal > 6000) {
+    throw invalidRequestError('targets.kcal must be between 1500 and 6000.');
+  }
+  for (const macro of ['protein', 'carbs', 'fat']) {
+    const val = body.targets[macro];
+    if (!isFiniteNumber(val) || val < 0 || val > 1000) {
+      throw invalidRequestError(`targets.${macro} must be between 0 and 1000.`);
+    }
+  }
+
+  if (!isPlainObject(body.mealMinKcal)) {
+    throw invalidRequestError('mealMinKcal must be an object.');
+  }
+  assertExactKeys(body.mealMinKcal, MEAL_TYPES, 'mealMinKcal');
+  for (const mealType of MEAL_TYPES) {
+    const minVal = body.mealMinKcal[mealType];
+    if (!isFiniteNumber(minVal) || minVal < 0 || minVal > 3000) {
+      throw invalidRequestError(`mealMinKcal.${mealType} must be between 0 and 3000.`);
+    }
+  }
+
+  if (!isPlainObject(body.meals)) {
+    throw invalidRequestError('meals must be an object.');
+  }
+  assertExactKeys(body.meals, MEAL_TYPES, 'meals');
+
+  const normalizedMeals = {};
+  let totalDishes = 0;
+  for (const mealType of MEAL_TYPES) {
+    const arr = body.meals[mealType];
+    if (!Array.isArray(arr) || arr.length > MAX_MENU_DISHES_PER_MEAL) {
+      throw invalidRequestError(`meals.${mealType} must be an array of up to ${MAX_MENU_DISHES_PER_MEAL} dishes.`);
+    }
+    const cleanList = [];
+    for (const entry of arr) {
+      if (typeof entry !== 'string') {
+        throw invalidRequestError(`meals.${mealType} entries must be non-empty strings.`);
+      }
+      const trimmed = entry.trim();
+      if (trimmed.length === 0 || trimmed.length > MAX_NAME_LENGTH) {
+        throw invalidRequestError(`meals.${mealType} dish names must be 1 to ${MAX_NAME_LENGTH} characters.`);
+      }
+      cleanList.push(trimmed);
+    }
+    totalDishes += cleanList.length;
+    normalizedMeals[mealType] = cleanList;
+  }
+
+  if (totalDishes === 0) {
+    throw invalidRequestError('At least one meal must contain at least one dish.');
+  }
+
+  if (!Array.isArray(body.canteenItems) || body.canteenItems.length > MAX_CANTEEN_ITEMS) {
+    throw invalidRequestError(`canteenItems must be an array of up to ${MAX_CANTEEN_ITEMS} items.`);
+  }
+
+  const normalizedCanteen = [];
+  for (const item of body.canteenItems) {
+    if (!isPlainObject(item)) {
+      throw invalidRequestError('Each canteen item must be an object.');
+    }
+    assertExactKeys(item, ['name', 'priceRupees', 'type'], 'canteenItems[]');
+    if (typeof item.name !== 'string') {
+      throw invalidRequestError('canteenItems[].name must be a string.');
+    }
+    const name = item.name.trim();
+    if (name.length === 0 || name.length > MAX_NAME_LENGTH) {
+      throw invalidRequestError(`canteenItems[].name must be 1 to ${MAX_NAME_LENGTH} characters.`);
+    }
+    if (
+      item.priceRupees !== null &&
+      (!isFiniteNumber(item.priceRupees) || item.priceRupees < 0 || item.priceRupees > 10000)
+    ) {
+      throw invalidRequestError('canteenItems[].priceRupees must be null or a non-negative number.');
+    }
+    if (typeof item.type !== 'string' || !VALID_DIET_TYPES.has(item.type)) {
+      throw invalidRequestError('canteenItems[].type must be veg, egg, nonveg, or unknown.');
+    }
+    normalizedCanteen.push({
+      name,
+      priceRupees: item.priceRupees === null ? null : Math.round(item.priceRupees * 100) / 100,
+      type: item.type,
+    });
+  }
+
+  return {
+    targets: {
+      kcal: body.targets.kcal,
+      protein: body.targets.protein,
+      carbs: body.targets.carbs,
+      fat: body.targets.fat,
+    },
+    mealMinKcal: {
+      breakfast: body.mealMinKcal.breakfast,
+      lunch: body.mealMinKcal.lunch,
+      snacks: body.mealMinKcal.snacks,
+      dinner: body.mealMinKcal.dinner,
+    },
+    meals: normalizedMeals,
+    canteenItems: normalizedCanteen,
+  };
+}
+
+/**
+ * Returns true if the food name refers to butter, jam, pickle, or peanut butter
+ * (capped at 40 g per planned item), without falsely matching dishes like
+ * "Paneer Butter Masala", "Butter Chicken", "Buttermilk", or "Gulab Jamun".
+ * @param {unknown} name
+ */
+export function isCappedSpreadOrPickle(name) {
+  const cleaned = cleanDishName(name);
+  if (!cleaned) {
+    return false;
+  }
+  if (/^(?:(?:table|amul|salted|unsalted|white|peanut|creamy peanut|crunchy peanut|almond)\s+)?butter$/.test(cleaned)) {
+    return true;
+  }
+  if (/^(?:(?:fruit|mixed fruit|strawberry|mango|pineapple|berry)\s+)?jam$/.test(cleaned)) {
+    return true;
+  }
+  if (/\b(?:pickle|achar|achaar)\b/.test(cleaned)) {
+    return true;
+  }
+  return false;
+}
+
+function validatePlanItemBounds(raw) {
+  const unit = typeof raw.unit === 'string' ? raw.unit.trim().toLowerCase() : '';
+  if (!ALLOWED_PLAN_UNITS.has(unit)) {
+    throw unreadableError('Could not build a valid meal plan. Please try again.');
+  }
+  if (!isFiniteNumber(raw.quantity) || raw.quantity <= 0 || raw.quantity > 20) {
+    throw unreadableError('Could not build a valid meal plan. Please try again.');
+  }
+  if (!isFiniteInteger(raw.grams) || raw.grams < MIN_GRAMS || raw.grams > MAX_GRAMS) {
+    throw unreadableError('Could not build a valid meal plan. Please try again.');
+  }
+  if (
+    !isFiniteInteger(raw.kcalPer100g) ||
+    raw.kcalPer100g < 0 ||
+    raw.kcalPer100g > MAX_KCAL_PER_100G
+  ) {
+    throw unreadableError('Could not build a valid meal plan. Please try again.');
+  }
+  for (const field of ['proteinPer100g', 'carbsPer100g', 'fatPer100g']) {
+    if (!isFiniteNumber(raw[field]) || raw[field] < 0 || raw[field] > MAX_MACRO_PER_100G) {
+      throw unreadableError('Could not build a valid meal plan. Please try again.');
+    }
+  }
+  return {
+    unit,
+    quantity: Math.round(raw.quantity * 100) / 100,
+    grams: raw.grams,
+    kcalPer100g: raw.kcalPer100g,
+    proteinPer100g: raw.proteinPer100g,
+    carbsPer100g: raw.carbsPer100g,
+    fatPer100g: raw.fatPer100g,
+  };
+}
+
+/**
+ * Validates Gemini day-plan output against the sent meals & canteenItems allowlists
+ * and spread/pickle 40 g limit. Any invented dish/addon or limit breach throws 502 UNREADABLE_REPLY.
+ * @param {unknown} parsed
+ * @param {ReturnType<typeof validatePlanRequest>} requestPayload
+ */
+export function validatePlanOutput(parsed, requestPayload) {
+  if (!isPlainObject(parsed) || !isPlainObject(parsed.meals) || !Array.isArray(parsed.canteenAddOns)) {
+    throw unreadableError('Could not build a valid meal plan. Please try again.');
+  }
+
+  const meals = {};
+  let totalPlannedCount = 0;
+
+  for (const mealType of MEAL_TYPES) {
+    const rawMealItems = parsed.meals[mealType];
+    if (!Array.isArray(rawMealItems)) {
+      throw unreadableError('Could not build a valid meal plan. Please try again.');
+    }
+
+    const allowedByCleaned = new Map();
+    for (const sentDish of requestPayload.meals[mealType]) {
+      const cleaned = cleanDishName(sentDish);
+      if (cleaned && !allowedByCleaned.has(cleaned)) {
+        allowedByCleaned.set(cleaned, sentDish);
+      }
+    }
+
+    const validatedItems = [];
+    for (const rawItem of rawMealItems) {
+      if (!isPlainObject(rawItem)) {
+        throw unreadableError('Could not build a valid meal plan. Please try again.');
+      }
+      const cleanedDish = cleanDishName(rawItem.dish);
+      const sentDishName = allowedByCleaned.get(cleanedDish);
+      if (!sentDishName) {
+        throw unreadableError('Could not build a valid meal plan. Please try again.');
+      }
+
+      const bounds = validatePlanItemBounds(rawItem);
+      if (isCappedSpreadOrPickle(sentDishName) && bounds.grams > MAX_SPREAD_GRAMS) {
+        throw unreadableError('Could not build a valid meal plan. Please try again.');
+      }
+
+      validatedItems.push({
+        dish: sentDishName,
+        ...bounds,
+      });
+    }
+
+    totalPlannedCount += validatedItems.length;
+    meals[mealType] = validatedItems;
+  }
+
+  const canteenByCleaned = new Map();
+  for (const item of requestPayload.canteenItems) {
+    const cleaned = cleanDishName(item.name);
+    if (cleaned && !canteenByCleaned.has(cleaned)) {
+      canteenByCleaned.set(cleaned, item);
+    }
+  }
+
+  const canteenAddOns = [];
+  for (const rawAddon of parsed.canteenAddOns) {
+    if (!isPlainObject(rawAddon)) {
+      throw unreadableError('Could not build a valid meal plan. Please try again.');
+    }
+    const cleanedName = cleanDishName(rawAddon.name);
+    const sentAddon = canteenByCleaned.get(cleanedName);
+    if (!sentAddon) {
+      throw unreadableError('Could not build a valid meal plan. Please try again.');
+    }
+    const meal = typeof rawAddon.meal === 'string' ? rawAddon.meal.trim().toLowerCase() : '';
+    if (!MEAL_TYPE_SET.has(meal)) {
+      throw unreadableError('Could not build a valid meal plan. Please try again.');
+    }
+
+    const bounds = validatePlanItemBounds(rawAddon);
+    if (isCappedSpreadOrPickle(sentAddon.name) && bounds.grams > MAX_SPREAD_GRAMS) {
+      throw unreadableError('Could not build a valid meal plan. Please try again.');
+    }
+
+    canteenAddOns.push({
+      name: sentAddon.name,
+      meal,
+      priceRupees: sentAddon.priceRupees,
+      ...bounds,
+    });
+  }
+
+  const cappedAddOns = canteenAddOns.slice(0, MAX_CANTEEN_ADDONS);
+  if (totalPlannedCount + cappedAddOns.length === 0) {
+    throw unreadableError('Could not build a valid meal plan. Please try again.');
+  }
+
+  return {
+    meals,
+    canteenAddOns: cappedAddOns,
+  };
 }

@@ -47,3 +47,31 @@ export function detectImageMimeType(buffer) {
 
   return null;
 }
+
+/**
+ * Detects JPEG, PNG, WebP, or optionally PDF from raw file bytes.
+ * @param {Buffer | Uint8Array} buffer
+ * @param {{ allowPdf?: boolean }} [options]
+ * @returns {'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf' | null}
+ */
+export function detectUploadMimeType(buffer, { allowPdf = false } = {}) {
+  const imageMime = detectImageMimeType(buffer);
+  if (imageMime) {
+    return imageMime;
+  }
+
+  if (
+    allowPdf &&
+    buffer &&
+    buffer.length >= 5 &&
+    buffer[0] === 0x25 && // %
+    buffer[1] === 0x50 && // P
+    buffer[2] === 0x44 && // D
+    buffer[3] === 0x46 && // F
+    buffer[4] === 0x2d // -
+  ) {
+    return 'application/pdf';
+  }
+
+  return null;
+}

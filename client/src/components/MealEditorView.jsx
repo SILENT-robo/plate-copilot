@@ -1,8 +1,11 @@
 import React, { useState } from "react";
 import { formatMealTime, getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
 import {
+  applyFoodMatchToItem,
   calculateMealTotals,
+  createItemFromFoodMatch,
   createManualItem,
+  formatNumber,
   formatUncountedNotice,
   stepItemPortion
 } from "../lib/nutrition.js";
@@ -11,7 +14,7 @@ import { AddItemForm } from "./AddItemForm.jsx";
 import { FoodItemRow } from "./FoodItemRow.jsx";
 import { BackIcon, PlusIcon } from "./Icons.jsx";
 
-export function MealEditorView({ meal, onBack, onUpdateMeal }) {
+export function MealEditorView({ meal, todayMenuDishes = [], onBack, onUpdateMeal }) {
   const [expandedItemId, setExpandedItemId] = useState(null);
   const [showAddForm, setShowAddForm] = useState(false);
 
@@ -37,11 +40,24 @@ export function MealEditorView({ meal, onBack, onUpdateMeal }) {
     onUpdateMeal({ ...meal, items: nextItems });
   };
 
-  const handleAddItem = (entry) => {
+  const handleReplaceItemFromMatch = (itemId, match) => {
+    const nextItems = meal.items.map((item) =>
+      item.id === itemId ? applyFoodMatchToItem(item, match) : item
+    );
+    onUpdateMeal({ ...meal, items: nextItems });
+  };
+
+  const handleAddManualItem = (entry) => {
     const newItem = createManualItem({
       id: generateUuidV4(),
       ...entry
     });
+    onUpdateMeal({ ...meal, items: [...meal.items, newItem] });
+    setShowAddForm(false);
+  };
+
+  const handlePickFoodMatch = (match) => {
+    const newItem = createItemFromFoodMatch(match, generateUuidV4());
     onUpdateMeal({ ...meal, items: [...meal.items, newItem] });
     setShowAddForm(false);
   };
@@ -78,17 +94,17 @@ export function MealEditorView({ meal, onBack, onUpdateMeal }) {
       <div className="totals-card" aria-label="Meal totals">
         <div className="totals-primary">
           <div className="totals-stat">
-            <span className="totals-value num">{totals.kcal}</span>
+            <span className="totals-value num">{formatNumber(totals.kcal)}</span>
             <span className="totals-unit">kcal</span>
           </div>
           <div className="totals-stat">
-            <span className="totals-value num">{totals.protein} g</span>
-            <span className="totals-unit">protein</span>
+            <span className="totals-value num">{formatNumber(totals.protein)}</span>
+            <span className="totals-unit">g protein</span>
           </div>
         </div>
         <div className="totals-secondary num">
-          <span>Carbs: {totals.carbs} g</span>
-          <span>Fat: {totals.fat} g</span>
+          <span>Carbs: {formatNumber(totals.carbs)} g</span>
+          <span>Fat: {formatNumber(totals.fat)} g</span>
         </div>
         {uncountedNotice && (
           <div className="totals-uncounted" role="status">
@@ -107,19 +123,26 @@ export function MealEditorView({ meal, onBack, onUpdateMeal }) {
             <FoodItemRow
               key={item.id}
               item={item}
+              todayMenuDishes={todayMenuDishes}
               isExpanded={expandedItemId === item.id}
               onToggle={() =>
                 setExpandedItemId((prev) => (prev === item.id ? null : item.id))
               }
               onStep={(dir) => handleStepItem(item.id, dir)}
               onRemove={() => handleRemoveItem(item.id)}
+              onReplaceFromFoodMatch={(match) => handleReplaceItemFromMatch(item.id, match)}
             />
           ))}
         </ul>
       )}
 
       {showAddForm ? (
-        <AddItemForm onAdd={handleAddItem} onCancel={() => setShowAddForm(false)} />
+        <AddItemForm
+          todayMenuDishes={todayMenuDishes}
+          onAdd={handleAddManualItem}
+          onPickMatch={handlePickFoodMatch}
+          onCancel={() => setShowAddForm(false)}
+        />
       ) : (
         <button
           type="button"

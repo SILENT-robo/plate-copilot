@@ -99,3 +99,27 @@ test("analyzePlatePhoto propagates server error code and message", async () => {
     }
   );
 });
+
+test("analyzePlatePhoto sends sanitized hints (max 40 names x 80 chars) when provided", async () => {
+  let capturedFormData = null;
+  const manyHints = Array.from({ length: 45 }, (_, i) => `Dish ${i + 1} ${"x".repeat(90)}`);
+
+  await analyzePlatePhoto({
+    blob: new Blob(["fake"], { type: "image/jpeg" }),
+    filename: "plate.jpg",
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    hints: ["  Yellow Dal  ", "yellow dal", "", ...manyHints],
+    fetchImpl: async (_url, init) => {
+      capturedFormData = init.body;
+      return new Response(JSON.stringify({ items: [], totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
+  });
+
+  const sentHints = JSON.parse(capturedFormData.get("hints"));
+  assert.equal(sentHints.length, 40);
+  assert.equal(sentHints[0], "Yellow Dal");
+  assert.ok(sentHints.every((h) => h.length <= 80));
+});

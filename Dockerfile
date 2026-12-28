@@ -27,6 +27,7 @@ COPY server/package.json server/package.json
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --chown=node:node server ./server
+COPY --chown=node:node data ./data
 COPY --chown=node:node --from=builder /app/client/dist ./client/dist
 
 USER node

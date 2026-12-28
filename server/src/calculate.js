@@ -1,9 +1,20 @@
 /**
  * Deterministic nutrition calculation module.
- * Plain code computes kcal, macros, totals, and final confidence.
+ * Plain code computes kcal, macros, totals, meal shares, minimums, scaling, and confidence.
  */
 
+import { getDefaultDishCatalog } from './dishes.js';
+import { isCappedSpreadOrPickle, MAX_SPREAD_GRAMS, MEAL_TYPES } from './validate.js';
+
 export const NUTRITION_SOURCE = 'gemini-estimate';
+export const TYPICAL_NUTRITION_SOURCE = 'typical-value';
+
+export const MEAL_SHARES = {
+  breakfast: 0.25,
+  lunch: 0.32,
+  snacks: 0.13,
+  dinner: 0.3,
+};
 
 const CONFIDENCE_RANK = {
   low: 0,
@@ -37,23 +48,35 @@ export function combineConfidence(findConfidence, portionConfidence) {
 }
 
 /**
- * Single seam for resolving an item's per-100g nutrition values.
- * Phase 2 can plug a curated Indian mess nutrition table lookup here.
+ * Resolves an item's per-100g nutrition values from dishes.csv exact cleaned-name match first,
+ * falling back to Gemini's per-100g estimate.
  * @param {{
- *   item: string,
+ *   item?: string,
+ *   dish?: string,
+ *   name?: string,
  *   kcalPer100g: number,
  *   proteinPer100g: number,
  *   carbsPer100g: number,
  *   fatPer100g: number
- * }} portionItem
+ * }} itemData
+ * @param {ReturnType<typeof getDefaultDishCatalog>} [dishCatalog]
  */
-export function resolvePer100g(portionItem) {
+export function resolvePer100g(itemData, dishCatalog = getDefaultDishCatalog()) {
+  const itemName = itemData.item ?? itemData.dish ?? itemData.name ?? '';
+  const match = dishCatalog?.findExact(itemName);
+  if (match) {
+    return {
+      per100g: { ...match.per100g },
+      nutritionSource: TYPICAL_NUTRITION_SOURCE,
+    };
+  }
+
   return {
     per100g: {
-      kcal: Math.round(portionItem.kcalPer100g),
-      protein: round1(portionItem.proteinPer100g),
-      carbs: round1(portionItem.carbsPer100g),
-      fat: round1(portionItem.fatPer100g),
+      kcal: Math.round(itemData.kcalPer100g),
+      protein: round1(itemData.proteinPer100g),
+      carbs: round1(itemData.carbsPer100g),
+      fat: round1(itemData.fatPer100g),
     },
     nutritionSource: NUTRITION_SOURCE,
   };
@@ -63,9 +86,14 @@ export function resolvePer100g(portionItem) {
  * Calculates final nutrition fields for a single validated portion item.
  * @param {object} portionItem
  * @param {'high' | 'medium' | 'low' | undefined} findConfidence
+ * @param {ReturnType<typeof getDefaultDishCatalog>} [dishCatalog]
  */
-export function calculateItemNutrition(portionItem, findConfidence) {
-  const { per100g, nutritionSource } = resolvePer100g(portionItem);
+export function calculateItemNutrition(
+  portionItem,
+  findConfidence,
+  dishCatalog = getDefaultDishCatalog()
+) {
+  const { per100g, nutritionSource } = resolvePer100g(portionItem, dishCatalog);
   const factor = portionItem.grams / 100;
 
   return {
@@ -89,8 +117,10 @@ export function calculateItemNutrition(portionItem, findConfidence) {
  * and FIND items (used to take the lower confidence of both stages).
  * @param {Array<object>} portionItems
  * @param {Array<{ item: string, count: number, confidence: 'high' | 'medium' | 'low' }>} findItems
+ * @param {{ dishCatalog?: ReturnType<typeof getDefaultDishCatalog> }} [options]
  */
-export function calculateMealNutrition(portionItems, findItems = []) {
+export function calculateMealNutrition(portionItems, findItems = [], options = {}) {
+  const dishCatalog = options.dishCatalog ?? getDefaultDishCatalog();
   const findConfidenceByName = new Map();
   for (const found of findItems) {
     const key = found.item.trim().toLowerCase();
@@ -101,7 +131,7 @@ export function calculateMealNutrition(portionItems, findItems = []) {
   const items = portionItems.map((portionItem) => {
     const key = portionItem.item.trim().toLowerCase();
     const findConfidence = findConfidenceByName.get(key);
-    return calculateItemNutrition(portionItem, findConfidence);
+    return calculateItemNutrition(portionItem, findConfidence, dishCatalog);
   });
 
   let totalKcal = 0;
@@ -124,5 +154,323 @@ export function calculateMealNutrition(portionItems, findItems = []) {
       carbs: round1(totalCarbs),
       fat: round1(totalFat),
     },
+  };
+}
+
+function getUnitStep(unit) {
+  if (unit === 'pieces' || unit === 'slice') {
+    return 1;
+  }
+  return 0.5;
+}
+
+function getMinQuantity(unit) {
+  if (unit === 'pieces' || unit === 'slice') {
+    return 1;
+  }
+  return 0.5;
+}
+
+function getMaxQuantity(unit) {
+  if (unit === 'pieces' || unit === 'slice') {
+    return 8;
+  }
+  if (unit === 'tablespoon') {
+    return 4;
+  }
+  return 4;
+}
+
+function recomputePlanItem(entry) {
+  const factor = entry.grams / 100;
+  entry.kcal = Math.round(factor * entry.per100g.kcal);
+  entry.protein = round1(factor * entry.per100g.protein);
+  entry.carbs = round1(factor * entry.per100g.carbs);
+  entry.fat = round1(factor * entry.per100g.fat);
+}
+
+function sumMealKcal(mealItems, addOnsInMeal) {
+  let sum = 0;
+  for (const item of mealItems) {
+    sum += item.kcal;
+  }
+  for (const addon of addOnsInMeal) {
+    sum += addon.kcal;
+  }
+  return sum;
+}
+
+function stepItemQuantity(entry, direction) {
+  const step = getUnitStep(entry.unit);
+  const minQty = getMinQuantity(entry.unit);
+  const maxQty = getMaxQuantity(entry.unit);
+  const gramsPerUnit = entry.grams / entry.quantity;
+
+  const nextQty = Math.round((entry.quantity + direction * step) * 10) / 10;
+  if (nextQty < minQty || nextQty > maxQty) {
+    return false;
+  }
+
+  const nextGrams = Math.round(nextQty * gramsPerUnit);
+  if (nextGrams < 1 || nextGrams > 600) {
+    return false;
+  }
+
+  if (direction > 0 && entry.isCappedSpread && nextGrams > MAX_SPREAD_GRAMS) {
+    return false;
+  }
+
+  entry.quantity = nextQty;
+  entry.grams = nextGrams;
+  recomputePlanItem(entry);
+  return true;
+}
+
+/**
+ * Computes deterministic nutrition for a validated day plan, checks per-meal minimums
+ * and meal shares, scales portions in sensible steps (never scaling butter/jam/pickle/peanut butter > 40 g),
+ * and computes mealTotals, totals, and offTarget (> 15% from targets.kcal).
+ * @param {ReturnType<import('./validate.js').validatePlanOutput>} validatedPlan
+ * @param {ReturnType<import('./validate.js').validatePlanRequest>} requestPayload
+ * @param {{ dishCatalog?: ReturnType<typeof getDefaultDishCatalog> }} [options]
+ */
+export function calculateDayPlan(validatedPlan, requestPayload, options = {}) {
+  const dishCatalog = options.dishCatalog ?? getDefaultDishCatalog();
+
+  const meals = {};
+  for (const mealType of MEAL_TYPES) {
+    meals[mealType] = validatedPlan.meals[mealType].map((rawItem) => {
+      const { per100g, nutritionSource } = resolvePer100g(rawItem, dishCatalog);
+      const entry = {
+        dish: rawItem.dish,
+        quantity: rawItem.quantity,
+        unit: rawItem.unit,
+        grams: rawItem.grams,
+        kcal: 0,
+        protein: 0,
+        carbs: 0,
+        fat: 0,
+        per100g,
+        nutritionSource,
+        isCappedSpread: isCappedSpreadOrPickle(rawItem.dish),
+      };
+      recomputePlanItem(entry);
+      return entry;
+    });
+  }
+
+  const canteenAddOns = validatedPlan.canteenAddOns.map((rawAddon) => {
+    const { per100g, nutritionSource } = resolvePer100g(rawAddon, dishCatalog);
+    const entry = {
+      name: rawAddon.name,
+      meal: rawAddon.meal,
+      quantity: rawAddon.quantity,
+      unit: rawAddon.unit,
+      grams: rawAddon.grams,
+      kcal: 0,
+      protein: 0,
+      carbs: 0,
+      fat: 0,
+      per100g,
+      priceRupees: rawAddon.priceRupees,
+      nutritionSource,
+      isCappedSpread: isCappedSpreadOrPickle(rawAddon.name),
+    };
+    recomputePlanItem(entry);
+    return entry;
+  });
+
+  // Determine which meals have items and compute effective minimums + meal targets.
+  const activeMeals = MEAL_TYPES.filter(
+    (m) => meals[m].length > 0 || canteenAddOns.some((a) => a.meal === m)
+  );
+  const rawMinSum = activeMeals.reduce((acc, m) => acc + requestPayload.mealMinKcal[m], 0);
+  const minScale =
+    rawMinSum > requestPayload.targets.kcal && rawMinSum > 0
+      ? requestPayload.targets.kcal / rawMinSum
+      : 1;
+
+  const effectiveMin = {};
+  const mealTarget = {};
+  const activeShareSum = activeMeals.reduce((acc, m) => acc + MEAL_SHARES[m], 0) || 1;
+  for (const mealType of MEAL_TYPES) {
+    if (!activeMeals.includes(mealType)) {
+      effectiveMin[mealType] = 0;
+      mealTarget[mealType] = 0;
+    } else {
+      effectiveMin[mealType] = Math.floor(requestPayload.mealMinKcal[mealType] * minScale);
+      const normalizedShare = MEAL_SHARES[mealType] / activeShareSum;
+      mealTarget[mealType] = Math.max(
+        effectiveMin[mealType],
+        Math.round(requestPayload.targets.kcal * normalizedShare)
+      );
+    }
+  }
+
+  // Step 1: Ensure every active meal meets its minimum kcal whenever possible.
+  for (const mealType of activeMeals) {
+    const addOnsInMeal = canteenAddOns.filter((a) => a.meal === mealType);
+    const candidates = [...meals[mealType], ...addOnsInMeal].filter(
+      (item) => !item.isCappedSpread && item.per100g.kcal > 0
+    );
+
+    for (let iter = 0; iter < 24; iter += 1) {
+      if (sumMealKcal(meals[mealType], addOnsInMeal) >= effectiveMin[mealType]) {
+        break;
+      }
+      // Prefer items with positive kcal that still have room to grow.
+      let scaled = false;
+      const sorted = [...candidates].sort((a, b) => b.per100g.kcal - a.per100g.kcal);
+      for (const candidate of sorted) {
+        if (stepItemQuantity(candidate, 1)) {
+          scaled = true;
+          break;
+        }
+      }
+      if (!scaled) {
+        break;
+      }
+    }
+  }
+
+  // Step 2: Balance total calories toward targets.kcal while respecting meal minimums and 40 g spread caps.
+  const currentTotalKcal = () =>
+    MEAL_TYPES.reduce(
+      (sum, m) => sum + sumMealKcal(meals[m], canteenAddOns.filter((a) => a.meal === m)),
+      0
+    );
+
+  for (let iter = 0; iter < 32; iter += 1) {
+    const total = currentTotalKcal();
+    const diffRatio = (total - requestPayload.targets.kcal) / requestPayload.targets.kcal;
+    if (Math.abs(diffRatio) <= 0.12) {
+      break;
+    }
+
+    let changed = false;
+    if (diffRatio < -0.12) {
+      // Scale up the active meal most below its mealTarget.
+      const orderedMeals = [...activeMeals].sort((a, b) => {
+        const deficitA = mealTarget[a] - sumMealKcal(meals[a], canteenAddOns.filter((x) => x.meal === a));
+        const deficitB = mealTarget[b] - sumMealKcal(meals[b], canteenAddOns.filter((x) => x.meal === b));
+        return deficitB - deficitA;
+      });
+      for (const mealType of orderedMeals) {
+        const addOnsInMeal = canteenAddOns.filter((a) => a.meal === mealType);
+        const candidates = [...meals[mealType], ...addOnsInMeal]
+          .filter((item) => !item.isCappedSpread && item.per100g.kcal > 0)
+          .sort((a, b) => b.per100g.kcal - a.per100g.kcal);
+        for (const candidate of candidates) {
+          if (stepItemQuantity(candidate, 1)) {
+            changed = true;
+            break;
+          }
+        }
+        if (changed) {
+          break;
+        }
+      }
+    } else {
+      // Scale down the active meal most above its mealTarget without dropping below effectiveMin.
+      const orderedMeals = [...activeMeals].sort((a, b) => {
+        const surplusA = sumMealKcal(meals[a], canteenAddOns.filter((x) => x.meal === a)) - mealTarget[a];
+        const surplusB = sumMealKcal(meals[b], canteenAddOns.filter((x) => x.meal === b)) - mealTarget[b];
+        return surplusB - surplusA;
+      });
+      for (const mealType of orderedMeals) {
+        const addOnsInMeal = canteenAddOns.filter((a) => a.meal === mealType);
+        const mealKcal = sumMealKcal(meals[mealType], addOnsInMeal);
+        if (mealKcal <= effectiveMin[mealType]) {
+          continue;
+        }
+        const candidates = [...meals[mealType], ...addOnsInMeal]
+          .filter((item) => item.per100g.kcal > 0)
+          .sort((a, b) => b.kcal - a.kcal);
+        for (const candidate of candidates) {
+          const prevQty = candidate.quantity;
+          const prevGrams = candidate.grams;
+          if (!stepItemQuantity(candidate, -1)) {
+            continue;
+          }
+          if (sumMealKcal(meals[mealType], addOnsInMeal) < effectiveMin[mealType]) {
+            // Revert if it would violate meal minimum.
+            candidate.quantity = prevQty;
+            candidate.grams = prevGrams;
+            recomputePlanItem(candidate);
+            continue;
+          }
+          changed = true;
+          break;
+        }
+        if (changed) {
+          break;
+        }
+      }
+    }
+
+    if (!changed) {
+      break;
+    }
+  }
+
+  // Strip internal helper flag and compute final mealTotals + totals.
+  const finalMeals = {};
+  const mealTotals = {};
+  let totalKcal = 0;
+  let totalProtein = 0;
+  let totalCarbs = 0;
+  let totalFat = 0;
+
+  for (const mealType of MEAL_TYPES) {
+    finalMeals[mealType] = meals[mealType].map(({ isCappedSpread: _flag, ...rest }) => rest);
+    const addOnsInMeal = canteenAddOns.filter((a) => a.meal === mealType);
+
+    let mKcal = 0;
+    let mProtein = 0;
+    let mCarbs = 0;
+    let mFat = 0;
+
+    for (const item of finalMeals[mealType]) {
+      mKcal += item.kcal;
+      mProtein += item.protein;
+      mCarbs += item.carbs;
+      mFat += item.fat;
+    }
+    for (const addon of addOnsInMeal) {
+      mKcal += addon.kcal;
+      mProtein += addon.protein;
+      mCarbs += addon.carbs;
+      mFat += addon.fat;
+    }
+
+    mealTotals[mealType] = {
+      kcal: Math.round(mKcal),
+      protein: round1(mProtein),
+      carbs: round1(mCarbs),
+      fat: round1(mFat),
+    };
+
+    totalKcal += mealTotals[mealType].kcal;
+    totalProtein += mealTotals[mealType].protein;
+    totalCarbs += mealTotals[mealType].carbs;
+    totalFat += mealTotals[mealType].fat;
+  }
+
+  const finalAddOns = canteenAddOns.map(({ isCappedSpread: _flag, ...rest }) => rest);
+  const totals = {
+    kcal: Math.round(totalKcal),
+    protein: round1(totalProtein),
+    carbs: round1(totalCarbs),
+    fat: round1(totalFat),
+  };
+  const offTarget =
+    Math.abs(totals.kcal - requestPayload.targets.kcal) / requestPayload.targets.kcal > 0.15;
+
+  return {
+    meals: finalMeals,
+    canteenAddOns: finalAddOns,
+    totals,
+    mealTotals,
+    offTarget,
   };
 }

@@ -111,6 +111,22 @@ export function mapToAppError(err) {
     return err;
   }
 
+  if (
+    err &&
+    typeof err === 'object' &&
+    (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400))
+  ) {
+    return new AppError('INVALID_REQUEST', 400, 'Invalid JSON request body.');
+  }
+
+  if (
+    err &&
+    typeof err === 'object' &&
+    err.type === 'entity.too.large'
+  ) {
+    return new AppError('INVALID_REQUEST', 400, 'Request body is too large.');
+  }
+
   if (isTimeoutError(err)) {
     return new AppError(
       'TIMEOUT',

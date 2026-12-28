@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getDefaultMealType, getLogicalDayKey, getMealLabel } from "../src/lib/dayBoundary.js";
+import {
+  formatDayKey,
+  formatShortDate,
+  getDefaultMealType,
+  getLogicalDayKey,
+  getMealLabel,
+  getWeekdayName,
+  shiftDayKey
+} from "../src/lib/dayBoundary.js";
 
 test("5 AM day boundary assigns 12:30 AM and 4:59 AM to previous calendar day", () => {
   const afterMidnight = new Date(2026, 4, 15, 0, 30, 0); // May 15, 12:30 AM
@@ -30,4 +38,13 @@ test("getDefaultMealType follows local time cutoffs (11, 16, 19)", () => {
   assert.equal(getDefaultMealType(new Date(2026, 4, 15, 19, 0)), "dinner");
   assert.equal(getDefaultMealType(new Date(2026, 4, 15, 0, 30)), "breakfast"); // 12:30 AM < 11
   assert.equal(getMealLabel("dinner"), "Dinner");
+});
+
+test("formatDayKey formats dates as 'Mon 28 Dec' and never YYYY-MM-DD", () => {
+  assert.equal(formatDayKey("2026-12-28"), "Mon 28 Dec");
+  assert.equal(formatDayKey("2026-05-14"), "Thu 14 May");
+  assert.equal(formatShortDate("2026-12-28"), "28 Dec");
+  assert.equal(getWeekdayName("2026-12-28"), "monday");
+  assert.equal(shiftDayKey("2026-12-28", -1), "2026-12-27");
+  assert.equal(shiftDayKey("2026-01-01", -1), "2025-12-31");
 });

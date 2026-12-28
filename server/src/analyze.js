@@ -10,14 +10,18 @@ import { parseModelJson, validateFindOutput, validatePortionOutput } from './val
  * @param {object} params
  * @param {Buffer} params.imageBuffer
  * @param {'image/jpeg' | 'image/png' | 'image/webp'} params.mimeType
+ * @param {string[]} [params.hints]
  * @param {{ findFood: Function, estimatePortions: Function }} params.analyzer
+ * @param {object} [params.dishCatalog]
  * @param {AbortSignal} [params.signal]
  * @param {(event: object) => void} [params.onStage]
  */
 export async function analyzeTrayPhoto({
   imageBuffer,
   mimeType,
+  hints = [],
   analyzer,
+  dishCatalog,
   signal,
   onStage,
 }) {
@@ -32,6 +36,7 @@ export async function analyzeTrayPhoto({
   const findRawText = await analyzer.findFood({
     imageBase64,
     mimeType,
+    hints,
     signal,
   });
   const findParsed = parseModelJson(findRawText);
@@ -54,10 +59,11 @@ export async function analyzeTrayPhoto({
     imageBase64,
     mimeType,
     findItems,
+    hints,
     signal,
   });
   const portionParsed = parseModelJson(portionRawText);
   const portionItems = validatePortionOutput(portionParsed);
 
-  return calculateMealNutrition(portionItems, findItems);
+  return calculateMealNutrition(portionItems, findItems, { dishCatalog });
 }

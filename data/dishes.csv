@@ -1,0 +1,173 @@
+dish,other_names,kcal_per_100g,protein_per_100g,carbs_per_100g,fat_per_100g
+Chapati,roti|phulka|fulka|tawa roti,300,10,53.3,4.4
+Butter Chapati,butter roti|ghee roti|ghee chapati,340,9.5,50,11
+Tandoori Roti,tandoori chapati,295,9.5,55,4
+Plain Naan,naan,310,9,55,6
+Butter Naan,garlic naan|garlic butter naan,345,8.5,52,11.5
+Plain Paratha,paratha|tawa paratha|triangle paratha,315,7.5,46,11
+Aloo Paratha,alu paratha|potato paratha,265,5.5,38,10
+Paneer Paratha,cottage cheese paratha,285,9.5,35,12
+Gobi Paratha,gobhi paratha|cauliflower paratha,250,5.5,36,9
+Onion Paratha,pyaz paratha|pyaaz paratha,260,5.5,38,9.5
+Methi Paratha,thepla|fenugreek paratha,280,7,40,10
+Laccha Paratha,lachha paratha|layered paratha,340,7,45,14.5
+Puri,poori|wheat poori,350,7.5,46,15
+Bhatura,bhature|bhatoora,340,7.5,45,14.5
+Kulcha,plain kulcha|aloo kulcha,295,8,50,7
+Missi Roti,besan roti,290,11,46,6.5
+Bhakri,jowar bhakri|bajra roti,265,7,51,3.5
+Bread Slice,white bread|brown bread|toast|bread,265,8.5,49,3.5
+Butter Toast,bread butter|toast with butter,340,7.5,41,16
+Jam Toast,bread jam|toast with jam,280,6,56,3
+Steamed Rice,plain rice|boiled rice|chawal|rice|white rice,130,2.7,28.2,0.3
+Jeera Rice,cumin rice,165,3.2,29,4
+Veg Pulao,vegetable pulao|veg pulav|pulao,160,3.5,27,4.2
+Peas Pulao,matar pulao|mattar pulao,160,3.8,27.5,3.8
+Veg Biryani,vegetable biryani,175,4,27,5.5
+Chicken Biryani,murgh biryani,195,11,22,7
+Egg Biryani,anda biryani,185,7.5,23,6.8
+Curd Rice,dahi chawal|thayir sadam,125,3.5,19,3.8
+Lemon Rice,chitranna|nimbu chawal,170,3,29,4.5
+Tamarind Rice,puliyogare|pulihora,180,3.2,31,4.8
+Tomato Rice,tamatar chawal,155,3,26,4.2
+Khichdi,dal khichdi|moong dal khichdi|masala khichdi,125,4.2,20.5,2.8
+Veg Fried Rice,fried rice|chinese fried rice,175,3.5,27,5.8
+Egg Fried Rice,anda fried rice,190,6.5,25,7
+Schezwan Fried Rice,schezwan rice,180,3.5,27,6.2
+Yellow Dal,dal tadka|dal fry|arhar dal|toor dal|moong dal|dal,110,6,15,3
+Dal Makhani,kaali dal|black dal|urad dal makhani,150,5.5,14,8
+Masoor Dal,red lentil dal,108,6.2,14.8,2.6
+Chana Dal,bengal gram dal,125,6.8,17.5,3
+Dal Palak,spinach dal,105,5.8,13.5,3
+Rajma,rajma masala|rajma curry|kidney beans curry,135,6.5,18.5,3.8
+Chole,chana masala|chhole|chickpea curry|kabuli chana,150,6.8,20.5,4.5
+Kala Chana,black chana curry|desi chana,140,7.5,19,3.8
+Sambar,sambhar|south indian sambar,75,3.2,11,2
+Rasam,tomato rasam,40,1.2,6.5,1
+Kadhi Pakora,kadhi|punjabi kadhi|besan kadhi,120,4,11.5,6.5
+Kootu,vegetable kootu,95,4,12,3.5
+Aloo Gobi,aloo gobhi|potato cauliflower,115,2.5,14.5,5.2
+Aloo Matar,aloo mutter|potato peas curry,110,3,14,4.5
+Aloo Jeera,jeera aloo|cumin potatoes,135,2.5,19.5,5.2
+Dum Aloo,kashmiri dum aloo|aloo dum,145,2.5,16,7.8
+Aloo Palak,spinach potato,100,2.8,12,4.5
+Bhindi Masala,aloo bhindi|bhindi do pyaza|okra fry,125,2.5,11,8
+Mix Veg,mixed vegetable curry|mix veg sabzi|veg jalfrezi,115,3,11.5,6.2
+Baingan Bharta,brinjal bharta|roasted eggplant,105,2,9.5,6.5
+Aloo Baingan,potato brinjal curry,105,2.2,12.5,5
+Cabbage Sabzi,patta gobhi|cabbage poriyal|cabbage peas,85,2.2,8.5,4.8
+Lauki Sabzi,ghiya|bottle gourd curry|lauki chana,75,1.8,8.5,3.8
+Turai Sabzi,tori|ridge gourd curry,70,1.5,7.5,3.8
+Tinda Masala,apple gourd curry,75,1.8,8,4
+Karela Sabzi,bharwa karela|bitter gourd fry,120,2.5,10,7.8
+Matar Mushroom,mushroom masala|mushroom mutter,120,4.2,9,7.5
+Soya Chunks Curry,nutrela|soybean curry|soya keema,140,12,11,5.2
+Veg Kofta,malai kofta|lauki kofta,185,4,13,13
+Veg Korma,vegetable kurma|navratan korma,145,3.2,12,9.2
+Sukha Chana,chana masala dry,165,8,23,4.5
+Methi Aloo,fenugreek potato,120,2.8,15,5.5
+Shimla Mirch Aloo,capsicum potato,110,2.2,14,5
+Kathal Sabzi,jackfruit curry,135,2.8,16,6.5
+Gatte Ki Sabzi,besan gatta,155,5.5,15,8
+Veg Manchurian,gobi manchurian|manchurian gravy,165,3.5,20,7.8
+Chole Bhature,chhole bhature,270,7,34,11.5
+Paneer Butter Masala,paneer makhani|shahi paneer,215,7.5,8.2,17
+Kadai Paneer,karahi paneer,190,8,7.5,14.2
+Matar Paneer,mutter paneer,175,7.8,9.5,11.8
+Palak Paneer,saag paneer,160,8,6.5,11.5
+Paneer Bhurji,scrambled paneer,205,11,5.5,15.5
+Chilli Paneer,chilli paneer dry|chilli paneer gravy,195,9,11,12.8
+Paneer Tikka,tandoori paneer,210,13,6,15
+Paneer Do Pyaza,paneer pyaaza,185,8.5,8,13.2
+Paneer Tikka Roll,paneer kathi roll|paneer wrap,235,9.5,26,10.2
+Plain Paneer,raw paneer|cottage cheese,265,18.3,3.5,20
+Boiled Egg,anda|egg boiled,155,13,1.1,10.6
+Egg Curry,anda curry,155,9.5,6.5,10
+Egg Bhurji,anda bhurji|scrambled eggs,175,11,4.5,12.5
+Plain Omelette,omelette|egg omelette|masala omelette,185,11.5,3,14
+Bread Omelette,egg sandwich|omelette bread,235,10.5,24,10.8
+Chicken Curry,murgh curry|home style chicken curry,165,15,5,9.5
+Butter Chicken,murgh makhani,195,13.5,7.5,12.2
+Kadai Chicken,karahi chicken,175,15.5,5.5,10
+Chicken Tikka,tandoori chicken,180,21,3.5,9
+Chilli Chicken,chicken manchurian,185,14.5,11,9.2
+Chicken Roll,chicken kathi roll|chicken wrap,235,13.5,24,9.5
+Egg Roll,anda roll|egg kathi roll,225,9.5,25,9.5
+Fish Curry,machli curry,145,14.5,4.5,7.5
+Fish Fry,fried fish,215,18,7,12.8
+Poha,kanda poha|aloo poha|flattened rice,140,3,25,3.2
+Upma,suji upma|rava upma,145,3.5,23.5,4
+Idli,plain idli|steamed idli|rava idli,145,4.5,29,1.2
+Medu Vada,vada|uzhunnu vada|sambar vada,270,7,28,14.5
+Plain Dosa,sada dosa,215,5,36,5.5
+Masala Dosa,aloo masala dosa,195,4.2,30,6.5
+Uttapam,onion uttapam|veg uttapam|uthappam,175,4.8,28,4.8
+Besan Chilla,besan cheela|gram flour pancake,185,9,21,7
+Moong Dal Chilla,moong chilla,165,9.5,19,5.5
+Semiya Upma,vermicelli upma|sevai,155,3.8,26,4
+Pongal,ven pongal|khara pongal,160,4.2,23,5.6
+Daliya,dalia|broken wheat porridge|sweet daliya,115,3.5,21,1.8
+Oats Porridge,masala oats|milk oats,105,4,17,2.3
+Cornflakes with Milk,cornflakes,95,3.2,17.5,1.4
+Sprouts Salad,moong sprouts|kala chana sprouts,105,7.5,16.5,1
+Pav Bhaji,pao bhaji,180,4,25,7
+Misal Pav,usal pav,175,5.5,24,6.2
+Aloo Sabzi,puri bhaji|aloo rasedar,100,2,14.5,3.8
+Samosa,aloo samosa|punjabi samosa,275,4.5,32,14.2
+Kachori,dal kachori|pyaz kachori,310,6,33,17
+Bread Pakora,bread pakoda,265,6,28,14.2
+Onion Pakora,pyaz pakoda|bhajiya|kanda bhaji,285,5.5,28,16.8
+Aloo Bonda,batata vada|aloo vada,235,4.2,28,11.8
+Veg Cutlet,vegetable cutlet|aloo tikki,215,4.5,27,10
+Veg Sandwich,grilled veg sandwich|club sandwich,195,5.5,26,7.5
+Cheese Sandwich,grilled cheese sandwich,265,9,24,14.8
+Paneer Sandwich,grilled paneer sandwich,235,10,22,11.8
+Veg Burger,aloo tikki burger,245,6,30,11.2
+Veg Chowmein,hakka noodles|veg noodles|chowmein,165,4,25,5.5
+Egg Noodles,egg chowmein,185,7,23,7.2
+Masala Maggi,maggi|instant noodles,170,4,24,6.5
+White Sauce Pasta,pasta|macaroni,175,5,23,7
+Red Sauce Pasta,masala pasta,145,4.5,23.5,3.6
+Veg Momos,steamed momos,175,5.5,27,5
+French Fries,finger chips,295,3.5,38,14.5
+Dhokla,khaman dhokla,155,5.5,24,4
+Bhel Puri,bhelpuri|jhalmuri,195,4.5,31,6
+Roasted Peanuts,singdana|moongfali,575,25,18,45
+Curd,dahi|plain yogurt|yogurt,60,3.5,4.7,3
+Boondi Raita,raita|veg raita|cucumber raita,85,3.5,7.5,4.5
+Papad,roasted papad,355,21,58,4
+Fried Papad,tala papad,430,17,48,19
+Green Salad,kachumber|cucumber tomato salad,25,1.2,4.5,0.2
+Coconut Chutney,nariyal chutney,185,2.8,8,16
+Green Chutney,mint chutney|pudina chutney|dhaniya chutney,55,2,7.5,2
+Tamarind Chutney,imli chutney|meethi chutney,180,1,42,0.5
+Tomato Ketchup,tomato sauce,110,1.2,26,0.2
+Butter,table butter|amul butter|salted butter,720,0.8,0.1,80
+Fruit Jam,jam|mixed fruit jam,270,0.4,67,0.1
+Peanut Butter,creamy peanut butter|crunchy peanut butter,595,25,20,46
+Mango Pickle,achar|achaar|pickle|mixed pickle,185,2,10,15
+Milk,boiled milk|toned milk|warm milk,62,3.2,4.8,3.2
+Cheese Slice,processed cheese|cheese cube,310,20,2,25
+Tea,chai|masala chai|milk tea,55,1.8,7.5,2
+Coffee,milk coffee|hot coffee|filter coffee,65,2,8.5,2.5
+Black Tea,lemon tea,15,0.2,3.5,0
+Black Coffee,americano,5,0.3,0.8,0
+Cold Coffee,iced coffee,95,2.8,13,3.5
+Buttermilk,chaas|chaach|mattha,30,1.5,2.5,1.5
+Sweet Lassi,lassi,95,3,13.5,3.2
+Banana Shake,banana milkshake,105,2.8,17.5,2.6
+Mango Shake,mango milkshake,110,2.5,19,2.6
+Nimbu Pani,lemonade|shikanji,40,0.1,10,0
+Banana,ripe banana|kela,90,1.1,22.8,0.3
+Apple,seb,52,0.3,13.8,0.2
+Gulab Jamun,gulab jamoon,320,4,52,11
+Rasgulla,rosogolla,185,4,40,1
+Rice Kheer,kheer|payasam,140,3.8,22,4
+Suji Halwa,sheera|rava kesari,245,3,38,9
+Gajar Halwa,carrot halwa,225,3.5,30,10
+Jalebi,crispy jalebi,365,3.2,62,11.5
+Besan Laddu,besan ladoo,450,9,52,23
+Boondi Laddu,motichoor laddu,390,5.5,61,14
+Vermicelli Kheer,seviyan kheer|semiya payasam,145,3.8,23,4.2
+Custard,fruit custard,115,3,19,3
+Ice Cream,vanilla ice cream,205,3.5,24,10.5

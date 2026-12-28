@@ -115,42 +115,29 @@ export function getPortionStepGrams(item) {
 }
 
 /**
- * Format a numeric ratio using Unicode fractions when close to halves/quarters.
+ * Format a numeric value snapped to the nearest half using Unicode ½.
  * @param {number} value
  * @returns {string}
  */
 export function formatFractionNumber(value) {
   if (!Number.isFinite(value) || value <= 0) return "0";
 
-  const nearestHalf = Math.round(value * 2) / 2;
-  let snapped = value;
-  if (Math.abs(value - nearestHalf) < 0.08) {
-    snapped = nearestHalf;
-  } else {
-    const nearestQuarter = Math.round(value * 4) / 4;
-    if (Math.abs(value - nearestQuarter) < 0.05) {
-      snapped = nearestQuarter;
-    }
-  }
+  const snapped = Math.round(value * 2) / 2;
+  if (snapped <= 0) return "0";
 
   const whole = Math.floor(snapped + 1e-9);
-  const frac = snapped - whole;
+  const hasHalf = Math.abs(snapped - whole - 0.5) < 0.01;
 
-  let fracSymbol = "";
-  if (Math.abs(frac - 0.5) < 0.01) fracSymbol = "½";
-  else if (Math.abs(frac - 0.25) < 0.01) fracSymbol = "¼";
-  else if (Math.abs(frac - 0.75) < 0.01) fracSymbol = "¾";
-
-  if (fracSymbol) {
-    return whole > 0 ? `${whole}${fracSymbol}` : fracSymbol;
+  if (hasHalf) {
+    return whole > 0 ? `${whole}½` : "½";
   }
 
-  const rounded = round1(snapped);
-  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  return String(whole);
 }
 
 /**
  * Format grams cleanly (integer when whole, 1 decimal place otherwise).
+ * Used for exact gram readouts in the expanded item row.
  * @param {number} grams
  * @returns {string}
  */
@@ -161,7 +148,10 @@ export function formatGrams(grams) {
 }
 
 /**
- * Format an item's amount in natural units (e.g. "2 pieces", "1½ katori").
+ * Format an item's amount in natural approximate units:
+ * - Nearest half with "about" ("about 1 katori", "about 1½ katori")
+ * - Under half a unit -> "about <N> g" (e.g. "about 40 g")
+ * - Countable pieces -> whole pieces (or "about <N> g" under half a piece)
  * @param {object} item
  * @returns {string}
  */
@@ -177,24 +167,72 @@ export function formatPortionAmount(item) {
   switch (type) {
     case "countable": {
       const step = getPortionStepGrams(item);
-      const count = grams === 0 ? 0 : step > 0 ? Math.round(grams / step) : Math.round(item.count || 0);
+      if (grams === 0) return "0 pieces";
+      if (step > 0 && grams < step * 0.5) {
+        return `about ${Math.round(grams)} g`;
+      }
+      const count = step > 0 ? Math.max(1, Math.round(grams / step)) : Math.max(1, Math.round(item.count || 0));
       return `${count} ${count === 1 ? "piece" : "pieces"}`;
     }
     case "katori": {
-      const ratio = grams / KATORI_GRAMS;
-      return `${formatFractionNumber(ratio)} katori`;
+      if (grams === 0) return "0 katori";
+      if (grams < KATORI_STEP_GRAMS) {
+        return `about ${Math.round(grams)} g`;
+      }
+      const ratio = Math.max(0.5, Math.round((grams / KATORI_GRAMS) * 2) / 2);
+      return `about ${formatFractionNumber(ratio)} katori`;
     }
     case "glass": {
-      const ratio = grams / GLASS_GRAMS;
-      const unit = ratio > 0 && ratio <= 1 ? "glass" : "glasses";
-      return `${formatFractionNumber(ratio)} ${unit}`;
+      if (grams === 0) return "0 glasses";
+      if (grams < GLASS_STEP_GRAMS) {
+        return `about ${Math.round(grams)} g`;
+      }
+      const ratio = Math.max(0.5, Math.round((grams / GLASS_GRAMS) * 2) / 2);
+      const unit = ratio <= 1 ? "glass" : "glasses";
+      return `about ${formatFractionNumber(ratio)} ${unit}`;
     }
     case "tbsp": {
-      const ratio = grams / TBSP_GRAMS;
-      return `${formatFractionNumber(ratio)} tbsp`;
+      if (grams === 0) return "0 tbsp";
+      if (grams < TBSP_STEP_GRAMS) {
+        return `about ${Math.round(grams)} g`;
+      }
+      const ratio = Math.max(0.5, Math.round((grams / TBSP_GRAMS) * 2) / 2);
+      return `about ${formatFractionNumber(ratio)} tbsp`;
     }
     case "grams":
     default:
-      return formatGrams(grams);
+      if (grams === 0) return "0 g";
+      return `about ${Math.round(grams)} g`;
   }
+}
+
+/**
+ * Compute next gram amount when tapping - (-1) or + (+1).
+ * On the first tap from an off-grid gram estimate (e.g. 120 g -> 0.8 katori),
+ * snaps to the next clean half unit (or whole piece), then steps evenly.
+ * Never returns below 0.
+ * @param {object} item
+ * @param {1 | -1} direction
+ * @returns {number}
+ */
+export function getNextSteppedGrams(item, direction) {
+  if (!item || typeof item.grams !== "number") return 0;
+  const step = getPortionStepGrams(item);
+  const grams = Math.max(0, item.grams);
+  if (step <= 0) return grams;
+
+  const units = grams / step;
+  const nearestInt = Math.round(units);
+  const isClean = Math.abs(units - nearestInt) < 1e-4;
+
+  let nextUnits;
+  if (isClean) {
+    nextUnits = nearestInt + direction;
+  } else if (direction > 0) {
+    nextUnits = Math.ceil(units - 1e-4);
+  } else {
+    nextUnits = Math.floor(units + 1e-4);
+  }
+
+  return Math.max(0, round1(nextUnits * step));
 }
