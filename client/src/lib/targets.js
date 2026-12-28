@@ -22,12 +22,23 @@ export const DIET_OPTIONS = [
   { value: "nonveg", label: "Non-vegetarian" }
 ];
 
-export const WEIGHT_MIN_KG = 25;
-export const WEIGHT_MAX_KG = 250;
-export const HEIGHT_MIN_CM = 100;
-export const HEIGHT_MAX_CM = 250;
-export const AGE_MIN = 18;
-export const AGE_MAX = 100;
+import {
+  AGE_MAX,
+  AGE_MIN,
+  HEIGHT_MAX_CM,
+  HEIGHT_MIN_CM,
+  WEIGHT_MAX_KG,
+  WEIGHT_MIN_KG
+} from "../../../data/limits.js";
+
+export {
+  AGE_MAX,
+  AGE_MIN,
+  HEIGHT_MAX_CM,
+  HEIGHT_MIN_CM,
+  WEIGHT_MAX_KG,
+  WEIGHT_MIN_KG
+};
 import { formatNumber } from "./nutrition.js";
 
 /**

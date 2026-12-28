@@ -4,8 +4,27 @@
 
 import { cleanDishName } from './dishes.js';
 import { HANDFUL_GRAMS, KATORI_GRAMS, TBSP_GRAMS } from '../../data/dishesTable.js';
+import {
+  AGE_MAX,
+  AGE_MIN,
+  HEIGHT_MAX_CM,
+  HEIGHT_MIN_CM,
+  MAX_ITEM_GRAMS,
+  MIN_ITEM_GRAMS,
+  WEIGHT_MAX_KG,
+  WEIGHT_MIN_KG,
+} from '../../data/limits.js';
 import { isCondimentDishName, splitMultiDishLine } from '../../data/dishMatch.js';
 import { AppError } from './errors.js';
+
+export {
+  AGE_MAX,
+  AGE_MIN,
+  HEIGHT_MAX_CM,
+  HEIGHT_MIN_CM,
+  WEIGHT_MAX_KG,
+  WEIGHT_MIN_KG,
+};
 
 export const MAX_ITEMS = 30;
 export const MAX_NAME_LENGTH = 80;
@@ -19,8 +38,8 @@ export const MAX_MENU_DISHES_PER_MEAL = 40;
 export const MAX_CANTEEN_ITEMS = 60;
 export const MAX_CANTEEN_ADDONS = 3;
 export const MAX_SPREAD_GRAMS = 40;
-export const MIN_GRAMS = 1;
-export const MAX_GRAMS = 2000;
+export const MIN_GRAMS = MIN_ITEM_GRAMS;
+export const MAX_GRAMS = MAX_ITEM_GRAMS;
 export const MAX_KCAL_PER_100G = 900;
 export const MAX_MACRO_PER_100G = 100;
 export const BOX_2D_MIN = 0;
@@ -410,12 +429,33 @@ function sanitizeMenuMatch(value) {
   return clean;
 }
 
+function sanitizeAlternatives(rawAlternatives, itemName) {
+  if (!Array.isArray(rawAlternatives) || rawAlternatives.length === 0) {
+    return [];
+  }
+  const seen = new Set();
+  const baseClean = cleanDishName(itemName);
+  if (baseClean) {
+    seen.add(baseClean);
+  }
+  const out = [];
+  for (const raw of rawAlternatives) {
+    const clean = sanitizeName(raw);
+    if (!clean) continue;
+    const key = cleanDishName(clean);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
 /**
  * Validates stage 1 (FIND) model output.
  * Empty `items: []` returns `[]` so stage 2 can be skipped.
  * Non-empty `items` where all entries fail validation throws `UNREADABLE_REPLY`.
- * When `seenAs` is present, code enforces the naming rule: use `menuMatch` ONLY
- * when `looksLikeMenuDish === 'true'` and `menuMatch` is non-empty; otherwise `seenAs`.
+ * FIND never sees the menu and never adopts `menuMatch`.
  * @param {unknown} parsed
  */
 export function validateFindOutput(parsed) {
@@ -433,15 +473,9 @@ export function validateFindOutput(parsed) {
       continue;
     }
     const seenAs = sanitizeName(raw.seenAs);
-    const menuMatch = sanitizeMenuMatch(raw.menuMatch);
-    const looksLikeMenuDish = sanitizeLooksLikeMenuDish(raw.looksLikeMenuDish);
     const appearance = sanitizeName(raw.appearance);
-    const legacyItem = sanitizeName(raw.item);
-    const item = seenAs
-      ? looksLikeMenuDish === 'true' && menuMatch
-        ? menuMatch
-        : seenAs
-      : legacyItem;
+    const directItem = sanitizeName(raw.item);
+    const item = seenAs || directItem;
     const confidence = sanitizeConfidence(raw.confidence);
     if (!item || !confidence) {
       continue;
@@ -454,13 +488,8 @@ export function validateFindOutput(parsed) {
       count: isKatoriDishName(item) ? 1 : raw.count,
       confidence,
     };
-    if (seenAs) {
-      if (appearance) {
-        entry.appearance = appearance;
-      }
-      entry.seenAs = seenAs;
-      entry.menuMatch = menuMatch;
-      entry.looksLikeMenuDish = looksLikeMenuDish;
+    if (appearance) {
+      entry.appearance = appearance;
     }
     const validBox = validateBox2d(raw.box_2d);
     if (validBox) {
@@ -562,7 +591,11 @@ export function validatePortionOutput(parsed) {
       continue;
     }
 
-    valid.push({
+    const menuMatch = sanitizeMenuMatch(raw.menuMatch);
+    const appearance = sanitizeName(raw.appearance);
+    const alternatives = sanitizeAlternatives(raw.alternatives, item);
+    const validBox = validateBox2d(raw.box_2d);
+    const portionEntry = {
       item,
       count: isKatoriDishName(item) ? 1 : raw.count,
       grams: raw.grams,
@@ -573,7 +606,21 @@ export function validatePortionOutput(parsed) {
       carbsPer100g: raw.carbsPer100g,
       fatPer100g: raw.fatPer100g,
       confidence,
-    });
+    };
+    if (menuMatch) {
+      portionEntry.menuMatch = menuMatch;
+    }
+    if (appearance) {
+      portionEntry.appearance = appearance;
+    }
+    if (alternatives.length > 0) {
+      portionEntry.alternatives = alternatives;
+    }
+    if (validBox) {
+      portionEntry.box_2d = validBox;
+      portionEntry.labelPos = deriveLabelPosFromBox2d(validBox);
+    }
+    valid.push(portionEntry);
 
     if (valid.length >= MAX_ITEMS) {
       break;
@@ -760,6 +807,55 @@ function assertExactKeys(obj, expectedKeys, label) {
   for (const key of expectedKeys) {
     if (!Object.hasOwn(obj, key)) {
       throw invalidRequestError(`Missing required field "${key}" in ${label}.`);
+    }
+  }
+}
+
+/**
+ * Validates optional profile body measurements against the shared app bounds
+ * (weight 25-250 kg, height 100-250 cm, age 18-100).
+ * @param {unknown} profile
+ */
+export function validateProfileBounds(profile) {
+  if (profile === null || profile === undefined) {
+    return;
+  }
+  if (!isPlainObject(profile)) {
+    throw new AppError('INVALID_PROFILE', 400, 'Profile must be an object.');
+  }
+  if (profile.weightKg !== null && profile.weightKg !== undefined) {
+    if (
+      !isFiniteNumber(profile.weightKg) ||
+      profile.weightKg < WEIGHT_MIN_KG ||
+      profile.weightKg > WEIGHT_MAX_KG
+    ) {
+      throw new AppError(
+        'INVALID_PROFILE',
+        400,
+        `Weight must be between ${WEIGHT_MIN_KG} kg and ${WEIGHT_MAX_KG} kg.`
+      );
+    }
+  }
+  if (profile.heightCm !== null && profile.heightCm !== undefined) {
+    if (
+      !isFiniteNumber(profile.heightCm) ||
+      profile.heightCm < HEIGHT_MIN_CM ||
+      profile.heightCm > HEIGHT_MAX_CM
+    ) {
+      throw new AppError(
+        'INVALID_PROFILE',
+        400,
+        `Height must be between ${HEIGHT_MIN_CM} cm and ${HEIGHT_MAX_CM} cm.`
+      );
+    }
+  }
+  if (profile.age !== null && profile.age !== undefined) {
+    if (!isFiniteInteger(profile.age) || profile.age < AGE_MIN || profile.age > AGE_MAX) {
+      throw new AppError(
+        'INVALID_PROFILE',
+        400,
+        `Age must be a whole number between ${AGE_MIN} and ${AGE_MAX}.`
+      );
     }
   }
 }

@@ -9,11 +9,18 @@ import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { detectImageMimeType } from '../src/imageValidation.js';
 
-const TINY_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
-const TINY_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
-const TINY_WEBP = Buffer.from([
-  0x52, 0x49, 0x46, 0x46, 0x12, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
-]);
+const TINY_JPEG = Buffer.from(
+  'ffd8ffe000104a46494600010101004800480000ffc0000b080001000101011100ffda0008010100003f00ffd9',
+  'hex'
+);
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64'
+);
+const TINY_WEBP = Buffer.from(
+  '524946461c000000574542505650384c100000002f000000000000000000000000000000',
+  'hex'
+);
 
 async function startTestServer(t, appOptions = {}) {
   const app = createApp(appOptions);
@@ -126,14 +133,50 @@ test('analyze rejects missing/bad files, oversized files, and unconfigured Gemin
 });
 
 test('analyze streams stages via NDJSON and returns plain JSON otherwise', async (t) => {
-  let callIndex = 0;
+  let fastCallIndex = 0;
   const baseUrl = await startTestServer(t, {
     config: loadConfig({ GEMINI_API_KEY: 'AIzaSyFakeSecretKeyDoNotLeak' }),
     aiClient: {
       models: {
-        async generateContent() {
-          callIndex += 1;
-          if (callIndex % 2 === 1) {
+        async generateContent(req) {
+          if (req.model === 'gemini-4-hydrogen') {
+            await new Promise((r) => setTimeout(r, 25));
+            return {
+              text: JSON.stringify({
+                scan: { trayCompartments: 'chapati, yellow dal', besideTheTray: 'none' },
+                items: [
+                  {
+                    appearance: 'round flatbreads',
+                    item: 'Chapati',
+                    count: 3,
+                    grams: 90,
+                    low: 75,
+                    high: 105,
+                    kcalPer100g: 300,
+                    proteinPer100g: 10,
+                    carbsPer100g: 53.3,
+                    fatPer100g: 4.4,
+                    confidence: 'medium',
+                  },
+                  {
+                    appearance: 'pale yellow lentil soup',
+                    item: 'Yellow Dal',
+                    count: 1,
+                    grams: 150,
+                    low: 120,
+                    high: 180,
+                    kcalPer100g: 110,
+                    proteinPer100g: 6,
+                    carbsPer100g: 15,
+                    fatPer100g: 3,
+                    confidence: 'low',
+                  },
+                ],
+              }),
+            };
+          }
+          fastCallIndex += 1;
+          if (fastCallIndex % 2 === 1) {
             return {
               text: JSON.stringify({
                 items: [
@@ -190,6 +233,7 @@ test('analyze streams stages via NDJSON and returns plain JSON otherwise', async
   assert.equal(jsonBody.items[0].confidence, 'medium');
   assert.equal(jsonBody.items[1].confidence, 'low');
   assert.equal(jsonBody.totals.kcal, 525);
+  assert.equal(jsonBody.checked, true);
 
   // Streaming NDJSON
   const ndjsonRes = await fetch(`${baseUrl}/api/analyze`, {
@@ -204,7 +248,7 @@ test('analyze streams stages via NDJSON and returns plain JSON otherwise', async
     .split('\n')
     .map((line) => JSON.parse(line));
 
-  assert.equal(lines.length, 3);
+  assert.equal(lines.length, 4);
   assert.deepEqual(lines[0], {
     type: 'stage',
     stage: 'finding',
@@ -219,8 +263,11 @@ test('analyze streams stages via NDJSON and returns plain JSON otherwise', async
       { item: 'Yellow Dal', count: 1, confidence: 'low' },
     ],
   });
-  assert.equal(lines[2].type, 'result');
+  assert.equal(lines[2].type, 'draft');
   assert.equal(lines[2].data.totals.kcal, 525);
+  assert.equal(lines[3].type, 'result');
+  assert.equal(lines[3].data.totals.kcal, 525);
+  assert.equal(lines[3].data.checked, true);
 });
 
 test('empty FIND result skips PORTION and omits estimating stage in NDJSON', async (t) => {
@@ -248,12 +295,12 @@ test('empty FIND result skips PORTION and omits estimating stage in NDJSON', asy
     .split('\n')
     .map((line) => JSON.parse(line));
 
-  assert.equal(calls, 1);
+  assert.ok(calls <= 2, `Expected at most 2 calls (FIND + parallel CAREFUL), got ${calls}`);
   assert.deepEqual(lines, [
     { type: 'stage', stage: 'finding', message: 'Finding the food' },
     {
       type: 'result',
-      data: { items: [], totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 } },
+      data: { items: [], totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 }, checked: true },
     },
   ]);
 });

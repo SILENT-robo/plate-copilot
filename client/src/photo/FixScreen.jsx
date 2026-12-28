@@ -2,14 +2,16 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { findDishSpec } from "../../../data/dishesTable.js";
 import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import { formatNumber, formatNutritionSource } from "../lib/nutrition.js";
-import { getPortionStepGrams } from "../lib/portions.js";
+import { getPortionStepGrams, isAtMaxItemGrams } from "../lib/portions.js";
 import {
   Button,
   ButtonRow,
   CloseIcon,
   Disclaimer,
+  FirstTapButton,
   ScreenFrame,
-  TopBar
+  TopBar,
+  blurActiveKeyboard
 } from "../ui/index.js";
 import {
   filterCatalogForPreferences,
@@ -315,9 +317,24 @@ export function FixScreen({
 
                   {isRenaming ? (
                     <div className="pc-check-inline-panel" role="region" aria-label={`Rename ${displayName}`}>
-                      <div className="pc-check-panel-search-row">
+                      <form
+                        className="pc-check-panel-search-row"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (!trimmedRenameQuery) return;
+                          blurActiveKeyboard();
+                          if (renameMatches.length > 0 && !showCustomRenameOption) {
+                            handlePickRenameMatch(idx, renameMatches[0]);
+                          } else if (showCustomRenameOption) {
+                            handlePickCustomRename(idx, trimmedRenameQuery);
+                          } else if (renameMatches.length > 0) {
+                            handlePickRenameMatch(idx, renameMatches[0]);
+                          }
+                        }}
+                      >
                         <input
                           type="search"
+                          enterKeyHint="send"
                           className="pc-check-search-input"
                           value={renameQuery}
                           onChange={(e) => setRenameQuery(e.target.value)}
@@ -325,7 +342,7 @@ export function FixScreen({
                           aria-label="Search dish to rename"
                           autoFocus
                         />
-                        <button
+                        <FirstTapButton
                           type="button"
                           className="pc-check-panel-close"
                           aria-label="Close dish picker"
@@ -335,11 +352,11 @@ export function FixScreen({
                           }}
                         >
                           <CloseIcon size={18} />
-                        </button>
-                      </div>
+                        </FirstTapButton>
+                      </form>
                       <div className="pc-check-match-list">
                         {renameMatches.map((entry) => (
-                          <button
+                          <FirstTapButton
                             key={entry.key}
                             type="button"
                             className="pc-check-match-row"
@@ -349,10 +366,10 @@ export function FixScreen({
                             {entry.fromMenu ? (
                               <span className="pc-check-match-tag">On menu</span>
                             ) : null}
-                          </button>
+                          </FirstTapButton>
                         ))}
                         {showCustomRenameOption ? (
-                          <button
+                          <FirstTapButton
                             type="button"
                             className="pc-check-match-row pc-check-match-row--custom"
                             onClick={() => handlePickCustomRename(idx, trimmedRenameQuery)}
@@ -360,7 +377,7 @@ export function FixScreen({
                             <span className="pc-check-match-name">
                               Use “{trimmedRenameQuery}”
                             </span>
-                          </button>
+                          </FirstTapButton>
                         ) : null}
                       </div>
                     </div>
@@ -381,7 +398,7 @@ export function FixScreen({
                       type="button"
                       className="pc-photo-fix-step-btn"
                       aria-label="More"
-                      disabled={!canStep}
+                      disabled={!canStep || isAtMaxItemGrams(normalizedItem)}
                       onClick={() => handleStep(idx, 1)}
                     >
                       +

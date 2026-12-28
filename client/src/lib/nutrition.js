@@ -1,4 +1,10 @@
 import {
+  CUP_GRAMS,
+  GLASS_GRAMS,
+  HANDFUL_GRAMS,
+  KATORI_GRAMS,
+  MAX_ITEM_GRAMS,
+  TBSP_GRAMS,
   classifyPortionType,
   getNextSteppedGrams,
   getPortionStepGrams,
@@ -87,9 +93,11 @@ export function normalizeAnalyzedItem(rawItem, id) {
   const grams = typeof rawItem.grams === "number" && Number.isFinite(rawItem.grams) ? rawItem.grams : 0;
   const count = typeof rawItem.count === "number" && Number.isFinite(rawItem.count) ? rawItem.count : 1;
   const quantity =
-    typeof rawItem.quantity === "number" && Number.isFinite(rawItem.quantity) && rawItem.quantity > 0
-      ? rawItem.quantity
-      : undefined;
+    resolvedUnit === "grams" && grams > 0
+      ? round1(grams)
+      : typeof rawItem.quantity === "number" && Number.isFinite(rawItem.quantity) && rawItem.quantity > 0
+        ? rawItem.quantity
+        : undefined;
   const isStepUnit = ["countable", "packet", "small_packet", "bottle", "can", "bar", "scoop", "slice"].includes(portionType);
   const unitCount = quantity !== undefined ? quantity : count;
   const gramsPerPiece = isStepUnit
@@ -140,6 +148,7 @@ export function normalizeAnalyzedItem(rawItem, id) {
     ...(typeof rawItem.needsBrandChoice === "boolean" ? { needsBrandChoice: rawItem.needsBrandChoice } : {}),
     ...(typeof rawItem.brandResolved === "boolean" ? { brandResolved: rawItem.brandResolved } : {}),
     ...(Array.isArray(rawItem.brandCandidates) ? { brandCandidates: rawItem.brandCandidates } : {}),
+    ...(Array.isArray(rawItem.alternatives) && rawItem.alternatives.length > 0 ? { alternatives: rawItem.alternatives.slice(0, 3) } : {}),
     ...(rawItem.shapeRecipe && typeof rawItem.shapeRecipe === "object" ? { shapeRecipe: rawItem.shapeRecipe } : {})
   };
 }
@@ -252,7 +261,7 @@ export function applyFoodMatchToItem(item, match) {
  * @returns {object}
  */
 export function recalculateItemFromGrams(item, nextGrams) {
-  const grams = Math.max(0, round1(nextGrams));
+  const grams = Math.min(MAX_ITEM_GRAMS, Math.max(0, round1(nextGrams)));
   const portionType = classifyPortionType(item);
   const step = getPortionStepGrams(item);
 
@@ -261,14 +270,6 @@ export function recalculateItemFromGrams(item, nextGrams) {
     isWholeStepType && step > 0
       ? Math.max(0, Math.round(grams / step))
       : item.count;
-  const quantity =
-    isWholeStepType && step > 0
-      ? count
-      : portionType === "ml"
-        ? grams
-        : item.quantity !== undefined && step > 0
-          ? Math.max(0, Math.round((grams / (step * 2)) * 2) / 2)
-          : item.quantity;
 
   const baseGrams = typeof item.baseGrams === "number" && item.baseGrams > 0 ? item.baseGrams : item.grams;
   const baseLow = typeof item.baseLow === "number" ? item.baseLow : item.low;
@@ -284,6 +285,35 @@ export function recalculateItemFromGrams(item, nextGrams) {
     low = Math.min(Math.round(grams), Math.round(baseLow * scale));
     high = Math.max(Math.round(grams), Math.round(baseHigh * scale));
   }
+
+  const normalizedUnit = normalizeUnitString(item.unit);
+  const syncQty =
+    typeof item.quantity === "number" ||
+    normalizedUnit === "grams" ||
+    portionType === "grams" ||
+    portionType === "ml" ||
+    (isWholeStepType && step > 0);
+  const quantity = syncQty
+    ? portionType === "grams" || normalizedUnit === "grams"
+      ? grams
+      : portionType === "ml"
+        ? grams
+        : isWholeStepType && step > 0
+          ? count
+          : portionType === "katori"
+            ? round1(grams / KATORI_GRAMS)
+            : portionType === "cup"
+              ? round1(grams / CUP_GRAMS)
+              : portionType === "glass"
+                ? round1(grams / GLASS_GRAMS)
+                : portionType === "tbsp"
+                  ? round1(grams / TBSP_GRAMS)
+                  : portionType === "handful"
+                    ? Math.max(0, Math.round(grams / HANDFUL_GRAMS))
+                    : step > 0
+                      ? Math.max(0, Math.round((grams / (step * 2)) * 2) / 2)
+                      : item.quantity
+    : undefined;
 
   const per100g = item.per100g;
   if (!per100g) {

@@ -6,16 +6,25 @@
 import { cleanDishName } from "../lib/allergens.js";
 
 const WRONG_FILE_ERROR_RE =
-  /not a photo|wrong file|invalid file|choose a photo|unsupported|image file|jpeg|png|webp|heic|gif|svg|file type/i;
+  /not a photo|wrong file|invalid file|choose a photo|unsupported|image file|damaged|jpeg|png|webp|heic|gif|svg|file type/i;
 
 /**
- * Return true when an error message indicates the user picked a non-photo or invalid file.
- * @param {string} errorMessage
+ * Return true when an error object or message indicates the user picked a non-photo,
+ * invalid, or damaged file.
+ * @param {string | { code?: string, message?: string } | null | undefined} errorOrMessage
  * @returns {boolean}
  */
-export function isWrongFileError(errorMessage) {
-  if (typeof errorMessage !== "string" || !errorMessage.trim()) return false;
-  return WRONG_FILE_ERROR_RE.test(errorMessage);
+export function isWrongFileError(errorOrMessage) {
+  if (!errorOrMessage) return false;
+  if (typeof errorOrMessage === "object") {
+    if (errorOrMessage.code === "DAMAGED_IMAGE" || errorOrMessage.code === "INVALID_FILE") {
+      return true;
+    }
+    const msg = typeof errorOrMessage.message === "string" ? errorOrMessage.message : "";
+    return msg.trim().length > 0 && WRONG_FILE_ERROR_RE.test(msg);
+  }
+  if (typeof errorOrMessage !== "string" || !errorOrMessage.trim()) return false;
+  return WRONG_FILE_ERROR_RE.test(errorOrMessage);
 }
 
 /**
@@ -77,6 +86,23 @@ export function normalizeMenuDishes(menuDishes) {
     result.push(trimmed);
   }
   return result;
+}
+
+/**
+ * Claim a photo requestId/draftId once so duplicate submissions can never log a meal twice.
+ * @param {Set<string>} loggedSet
+ * @param {string} key
+ * @returns {boolean}
+ */
+export function claimPhotoLogOnce(loggedSet, key) {
+  if (!loggedSet || typeof loggedSet.has !== "function" || typeof loggedSet.add !== "function") {
+    return true;
+  }
+  const clean = typeof key === "string" ? key.trim() : "";
+  if (!clean) return true;
+  if (loggedSet.has(clean)) return false;
+  loggedSet.add(clean);
+  return true;
 }
 
 /**

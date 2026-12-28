@@ -3,7 +3,7 @@ import { getMealAllergenInfo, matchesUserDislike, normalizeAllergies } from "../
 import { getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
 import { isDishAllowedForDiet } from "../lib/dietFilter.js";
 import { MAX_FAVOURITES, MAX_FAVOURITE_NAME_LENGTH } from "../lib/quickLog.js";
-import { Button, Disclaimer, ScreenFrame, Sentence, TopBar } from "../ui/index.js";
+import { Button, Disclaimer, ScreenFrame, Sentence, TopBar, blurActiveKeyboard } from "../ui/index.js";
 import { formatFavouriteSummary } from "./pagesHelpers.js";
 import "./pages.css";
 
@@ -69,6 +69,7 @@ export function FavouritesScreen({
       setRenameError("Enter a name for this favourite.");
       return;
     }
+    blurActiveKeyboard();
     onRenameFavourite?.(favId, trimmed);
     setRenamingId(null);
     setRenameText("");
@@ -145,6 +146,7 @@ export function FavouritesScreen({
                         <input
                           id={`rename-fav-${fav.id}`}
                           type="text"
+                          enterKeyHint="send"
                           className="pc-input"
                           maxLength={MAX_FAVOURITE_NAME_LENGTH}
                           value={renameText}
@@ -161,7 +163,14 @@ export function FavouritesScreen({
                         </p>
                       )}
                       <div className="pc-inline-actions">
-                        <Button type="submit" variant="primary" disabled={!renameText.trim()}>
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          disabled={!renameText.trim()}
+                          onPointerDown={(e) => {
+                            if (renameText.trim()) e.preventDefault();
+                          }}
+                        >
                           Save
                         </Button>
                         <Button

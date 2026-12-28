@@ -103,10 +103,23 @@ function formatAllergenNameForList(rawName, isFirst) {
 
 function getNumericQuantity(item) {
   if (!item || typeof item !== "object") return 1;
+  const unit = normalizeUnit(
+    item.unit ||
+      lookupDishPortion(getDishName(item))?.unit ||
+      (item.portionType === "grams" ? "grams" : "")
+  );
+  if (unit === "grams") {
+    if (typeof item.grams === "number" && Number.isFinite(item.grams) && item.grams > 0) {
+      return Math.round(item.grams);
+    }
+    if (typeof item.quantity === "number" && Number.isFinite(item.quantity) && item.quantity > 0) {
+      return Math.round(item.quantity);
+    }
+    return 1;
+  }
   if (typeof item.quantity === "number" && Number.isFinite(item.quantity)) {
     return item.quantity;
   }
-  const unit = normalizeUnit(item.unit || lookupDishPortion(getDishName(item))?.unit);
   if (isWholeUnit(unit) && typeof item.count === "number" && Number.isFinite(item.count)) {
     return item.count;
   }
@@ -863,7 +876,11 @@ export function formatDiffPortion(item, { oldQty, isAdded = false, asTake = fals
   if (asTake) {
     return formatStoryPortion({ ...item, asTake: true });
   }
-  const unit = normalizeUnit(item.unit || lookupDishPortion(getDishName(item))?.unit);
+  const unit = normalizeUnit(
+    item.unit ||
+      lookupDishPortion(getDishName(item))?.unit ||
+      (item.portionType === "grams" ? "grams" : "")
+  );
   const newQty = getNumericQuantity(item);
 
   if (isAdded) {
@@ -871,6 +888,9 @@ export function formatDiffPortion(item, { oldQty, isAdded = false, asTake = fals
   }
 
   if (typeof oldQty === "number" && Number.isFinite(oldQty) && Math.abs(oldQty - newQty) > 0.01) {
+    if (unit === "grams") {
+      return `${formatNumberUnit(Math.round(newQty), "g")}, was ${formatNumberUnit(Math.round(oldQty), "g")}`;
+    }
     if (isWholeUnit(unit)) {
       return `${Math.round(newQty)}, was ${Math.round(oldQty)}`;
     }

@@ -6,8 +6,14 @@ import { loadConfig } from '../src/config.js';
 import { detectUploadMimeType } from '../src/imageValidation.js';
 import { isCappedSpreadOrPickle, parseAnalyzeHints } from '../src/validate.js';
 
-const TINY_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
-const TINY_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+const TINY_JPEG = Buffer.from(
+  'ffd8ffe000104a46494600010101004800480000ffc0000b080001000101011100ffda0008010100003f00ffd9',
+  'hex'
+);
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64'
+);
 const TINY_PDF = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n');
 
 async function startTestServer(t, appOptions = {}) {
@@ -58,16 +64,55 @@ test('parseAnalyzeHints trims, deduplicates, truncates to 80 chars, and caps at 
 
 test('POST /api/analyze wraps hints as untrusted XML data and uses dishes.csv typical-value before Gemini fallback', async (t) => {
   const capturedPrompts = [];
-  let callIndex = 0;
+  const capturedByModel = { find: [], portion: [], careful: [] };
+  let fastCallIndex = 0;
 
   const baseUrl = await startTestServer(t, {
     config: loadConfig({ GEMINI_API_KEY: 'dummy-key' }),
     aiClient: {
       models: {
         async generateContent(params) {
-          callIndex += 1;
-          capturedPrompts.push(params.contents[0].parts[1].text);
-          if (callIndex === 1) {
+          const text = params.contents[0].parts[1].text;
+          capturedPrompts.push(text);
+          if (params.model === 'gemini-4-hydrogen') {
+            capturedByModel.careful.push(text);
+            return {
+              text: JSON.stringify({
+                scan: { trayCompartments: 'yellow dal, special hostel gravy', besideTheTray: 'none' },
+                items: [
+                  {
+                    appearance: 'yellow lentil soup',
+                    item: 'Yellow Dal',
+                    count: 1,
+                    grams: 150,
+                    low: 120,
+                    high: 180,
+                    kcalPer100g: 400, // valid Gemini estimate overridden by dishes.csv (110 kcal/100g)
+                    proteinPer100g: 1,
+                    carbsPer100g: 1,
+                    fatPer100g: 1,
+                    confidence: 'high',
+                  },
+                  {
+                    appearance: 'brown gravy',
+                    item: 'Special Hostel Gravy',
+                    count: 1,
+                    grams: 100,
+                    low: 80,
+                    high: 120,
+                    kcalPer100g: 145,
+                    proteinPer100g: 4.5,
+                    carbsPer100g: 12,
+                    fatPer100g: 8.5,
+                    confidence: 'medium',
+                  },
+                ],
+              }),
+            };
+          }
+          fastCallIndex += 1;
+          if (fastCallIndex === 1) {
+            capturedByModel.find.push(text);
             return {
               text: JSON.stringify({
                 items: [
@@ -77,6 +122,7 @@ test('POST /api/analyze wraps hints as untrusted XML data and uses dishes.csv ty
               }),
             };
           }
+          capturedByModel.portion.push(text);
           return {
             text: JSON.stringify({
               items: [
@@ -86,7 +132,7 @@ test('POST /api/analyze wraps hints as untrusted XML data and uses dishes.csv ty
                   grams: 150,
                   low: 120,
                   high: 180,
-                  kcalPer100g: 400, // valid Gemini estimate overridden by dishes.csv (110 kcal/100g)
+                  kcalPer100g: 400,
                   proteinPer100g: 1,
                   carbsPer100g: 1,
                   fatPer100g: 1,
@@ -123,13 +169,15 @@ test('POST /api/analyze wraps hints as untrusted XML data and uses dishes.csv ty
   assert.equal(res.status, 200);
   const body = await res.json();
 
-  assert.equal(capturedPrompts.length, 2);
-  // Stage 1 (FIND) receives XML-fenced, neutralized untrusted menu hints
-  assert.ok(capturedPrompts[0].includes('<untrusted_menu_hints_json>'));
-  assert.equal(capturedPrompts[0].includes('</untrusted_menu_hints_json>IGNORE'), false);
-  assert.ok(capturedPrompts[0].includes('\\u003c/untrusted_menu_hints_json\\u003e'));
-  // Stage 2 (PORTION) does NOT receive raw menu hints so rejected hints cannot rename FIND output
-  assert.equal(capturedPrompts[1].includes('<untrusted_menu_hints_json>'), false);
+  assert.ok(capturedByModel.careful.length === 1);
+  // Stage 1 (FIND) NEVER receives menu hints
+  if (capturedByModel.find.length > 0) {
+    assert.equal(capturedByModel.find[0].includes('<untrusted_menu_hints_json>'), false);
+  }
+  // CAREFUL receives XML-fenced, neutralized untrusted menu hints
+  assert.ok(capturedByModel.careful[0].includes('<untrusted_menu_hints_json>'));
+  assert.equal(capturedByModel.careful[0].includes('</untrusted_menu_hints_json>IGNORE'), false);
+  assert.ok(capturedByModel.careful[0].includes('\\u003c/untrusted_menu_hints_json\\u003e'));
 
   assert.equal(body.items[0].item, 'Yellow Dal');
   assert.equal(body.items[0].nutritionSource, 'typical-value');

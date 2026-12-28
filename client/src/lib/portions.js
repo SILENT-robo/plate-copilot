@@ -1,3 +1,4 @@
+import { MAX_ITEM_GRAMS } from "../../../data/limits.js";
 import {
   CUP_GRAMS,
   GLASS_GRAMS,
@@ -9,7 +10,17 @@ import {
 } from "../../../data/dishesTable.js";
 import { isCondimentDishName, matchDish } from "../../../data/dishMatch.js";
 
-export { CUP_GRAMS, GLASS_GRAMS, HANDFUL_GRAMS, KATORI_GRAMS, MEAL_MAX_SHARE, TBSP_GRAMS };
+export { CUP_GRAMS, GLASS_GRAMS, HANDFUL_GRAMS, KATORI_GRAMS, MAX_ITEM_GRAMS, MEAL_MAX_SHARE, TBSP_GRAMS };
+
+/**
+ * Return true when an item has reached or exceeded the shared maximum gram limit (2,000 g).
+ * @param {object | null | undefined} item
+ * @returns {boolean}
+ */
+export function isAtMaxItemGrams(item) {
+  if (!item || typeof item.grams !== "number" || !Number.isFinite(item.grams)) return false;
+  return item.grams >= MAX_ITEM_GRAMS;
+}
 
 const VALID_PORTION_TYPES = new Set([
   "countable",
@@ -157,6 +168,10 @@ function unitToPortionType(unit) {
       return "tbsp";
     case "handful":
       return "handful";
+    case "grams":
+    case "gram":
+    case "g":
+      return "grams";
     default:
       return null;
   }
@@ -425,6 +440,10 @@ export function classifyPortionType(item) {
 
   if (/\bfryums?\b/i.test(name)) {
     return "handful";
+  }
+
+  if (normalizeUnitString(item.unit) === "grams") {
+    return "grams";
   }
 
   if (Number(item.count) > 1) {
@@ -803,7 +822,11 @@ export function formatStoryPortion(item) {
   }
 
   if (unit === "grams") {
-    return `${Math.max(1, Math.round(qty))} g`;
+    const gramVal =
+      typeof item.grams === "number" && Number.isFinite(item.grams) && item.grams > 0
+        ? item.grams
+        : qty;
+    return `${Math.max(1, Math.round(gramVal))} g`;
   }
 
   const type = classifyPortionType(item);
@@ -823,6 +846,13 @@ export function formatStoryPortion(item) {
   if (type === "tbsp") {
     return `${formatFractionNumber(Math.max(0.5, qty))} tbsp`;
   }
+  if (type === "grams") {
+    const gramVal =
+      typeof item.grams === "number" && Number.isFinite(item.grams) && item.grams > 0
+        ? item.grams
+        : qty;
+    return `${Math.max(1, Math.round(gramVal))} g`;
+  }
   return `${formatFractionNumber(Math.max(0.5, qty))} katori`;
 }
 
@@ -839,7 +869,8 @@ export function getNextSteppedGrams(item, direction) {
   if (!item || typeof item.grams !== "number") return 0;
   const step = getPortionStepGrams(item);
   const grams = Math.max(0, item.grams);
-  if (step <= 0) return grams;
+  if (step <= 0) return Math.min(MAX_ITEM_GRAMS, grams);
+  if (direction > 0 && grams >= MAX_ITEM_GRAMS) return MAX_ITEM_GRAMS;
 
   const units = grams / step;
   const nearestInt = Math.round(units);
@@ -854,5 +885,5 @@ export function getNextSteppedGrams(item, direction) {
     nextUnits = Math.floor(units + 1e-4);
   }
 
-  return Math.max(0, round1(nextUnits * step));
+  return Math.min(MAX_ITEM_GRAMS, Math.max(0, round1(nextUnits * step)));
 }

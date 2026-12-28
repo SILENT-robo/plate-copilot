@@ -34,6 +34,18 @@ function getDisplayPortion(item) {
   const qty = typeof item.quantity === "number" && Number.isFinite(item.quantity) ? item.quantity : null;
   const count = typeof item.count === "number" && Number.isFinite(item.count) ? item.count : null;
 
+  if (unit === "grams" || unit === "gram" || unit === "g") {
+    const gramVal =
+      typeof item.grams === "number" && Number.isFinite(item.grams) && item.grams > 0
+        ? item.grams
+        : qty !== null && qty > 0
+          ? qty
+          : 0;
+    if (gramVal > 0) {
+      return formatNumberUnit(Math.max(1, Math.round(gramVal)), "g");
+    }
+  }
+
   if (qty !== null) {
     if (unit === "grams" || unit === "g") return formatNumberUnit(Math.round(qty), "g");
     if (unit === "ml") return formatNumberUnit(Math.round(qty), "ml");
@@ -53,6 +65,10 @@ function getDisplayPortion(item) {
     if (unit === "glass" || unit === "glasses") return formatNumberUnit(label, rounded <= 1 ? "glass" : "glasses");
     if (unit === "slice" || unit === "slices") return formatNumberUnit(label, rounded <= 1 ? "slice" : "slices");
     if (unit === "tablespoon" || unit === "tbsp") return formatNumberUnit(label, "tbsp");
+    if (unit === "handful" || unit === "handfuls") {
+      const count = Math.max(1, Math.round(qty));
+      return formatNumberUnit(count, count === 1 ? "handful" : "handfuls");
+    }
     return `${label}`;
   }
   if (count !== null && count > 0) return `${Math.round(count)}`;

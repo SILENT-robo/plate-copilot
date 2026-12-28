@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import { findDishSpec } from "../../../data/dishesTable.js";
 import { formatDishName, formatItemDisplayName } from "../lib/dishFormat.js";
 import { calculateMealTotals } from "../lib/nutrition.js";
+import { isAtMaxItemGrams } from "../lib/portions.js";
 import { generateUuidV4 } from "../lib/uuid.js";
 import {
   BackIcon,
@@ -10,8 +11,10 @@ import {
   CloseIcon,
   CommandBar,
   Disclaimer,
+  FirstTapButton,
   ScreenFrame,
-  Sentence
+  Sentence,
+  blurActiveKeyboard
 } from "../ui/index.js";
 import {
   detectBarcodeInImageFile,
@@ -74,6 +77,7 @@ export function CheckLogScreen({
   todayKey = "",
   photoUrl = "",
   items = [],
+  checkingStatus = "",
   loggedMeal = null,
   menuDishes = [],
   currentMealMenuDishes = [],
@@ -148,17 +152,29 @@ export function CheckLogScreen({
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
   const [measuredSizes, setMeasuredSizes] = useState({});
 
+  const lastEmittedItemsRef = useRef(null);
+  const resetScopeKey = `${mode}:${loggedMeal?.id || ""}`;
+  const prevResetScopeRef = useRef(resetScopeKey);
+
   useEffect(() => {
     setDraftMealType(mealType || "dinner");
   }, [mealType]);
 
   useEffect(() => {
-    setDraftItems(Array.isArray(items) ? items.map(normalizePhotoItemForDisplay) : []);
-    setEditHistory([]);
-    setConfirmDeleteMeal(false);
-    setPendingAllergenAdd(null);
-    setJustSavedFav(false);
-  }, [items]);
+    const incoming = Array.isArray(items) ? items : [];
+    const scopeChanged = prevResetScopeRef.current !== resetScopeKey;
+    if (scopeChanged) {
+      prevResetScopeRef.current = resetScopeKey;
+      setEditHistory([]);
+      setConfirmDeleteMeal(false);
+      setPendingAllergenAdd(null);
+      setJustSavedFav(false);
+    }
+    if (incoming !== lastEmittedItemsRef.current) {
+      setDraftItems(incoming.map(normalizePhotoItemForDisplay));
+    }
+    lastEmittedItemsRef.current = null;
+  }, [items, resetScopeKey]);
 
   useEffect(() => {
     return () => {
@@ -287,10 +303,12 @@ export function CheckLogScreen({
     }
   }, [placedLabels, measuredSizes]);
 
-  const emitDraftChange = (nextMealType, nextItems) => {
+  const emitDraftChange = (nextMealType, nextItems, edit = null) => {
+    lastEmittedItemsRef.current = nextItems;
     onChangeDraft?.({
       mealType: nextMealType,
-      items: nextItems
+      items: nextItems,
+      ...(edit ? { edit } : {})
     });
   };
 
@@ -306,6 +324,7 @@ export function CheckLogScreen({
   };
 
   const handleStep = (index, direction) => {
+    const targetItem = draftItems[index];
     pushEditHistory();
     const result = stepCheckLogItem(draftItems, index, direction);
     setDraftItems(result.items);
@@ -317,16 +336,29 @@ export function CheckLogScreen({
       } else if (renamingIndex !== null && renamingIndex > index) {
         setRenamingIndex(renamingIndex - 1);
       }
+      emitDraftChange(draftMealType, result.items, {
+        type: "remove",
+        itemId: result.removed.item?.id || targetItem?.id || null,
+        item: result.removed.item || targetItem || null
+      });
+      return;
     }
-    emitDraftChange(draftMealType, result.items);
+    emitDraftChange(draftMealType, result.items, {
+      type: "change",
+      itemId: targetItem?.id || null
+    });
   };
 
   const handleUndoRemove = () => {
     if (!removedUndo) return;
+    const restoredItemId = removedUndo.item?.id || null;
     const restored = restoreRemovedItem(draftItems, removedUndo);
     setDraftItems(restored);
     setRemovedUndo(null);
-    emitDraftChange(draftMealType, restored);
+    emitDraftChange(draftMealType, restored, {
+      type: "undo_remove",
+      itemId: restoredItemId
+    });
   };
 
   const handleUndoEdit = () => {
@@ -366,7 +398,11 @@ export function CheckLogScreen({
     setDraftItems(nextItems);
     setRenamingIndex(null);
     setRenameQuery("");
-    emitDraftChange(draftMealType, nextItems);
+    emitDraftChange(draftMealType, nextItems, {
+      type: "change",
+      itemId: current.id || null,
+      renamed: true
+    });
   };
 
   const handlePickCustomRename = (index, customText) => {
@@ -379,7 +415,11 @@ export function CheckLogScreen({
     setDraftItems(nextItems);
     setRenamingIndex(null);
     setRenameQuery("");
-    emitDraftChange(draftMealType, nextItems);
+    emitDraftChange(draftMealType, nextItems, {
+      type: "change",
+      itemId: current.id || null,
+      renamed: true
+    });
   };
 
   const handleOpenAdd = () => {
@@ -417,7 +457,10 @@ export function CheckLogScreen({
     if (product.nutritionSource !== "typical-value") {
       onRememberProduct?.(product);
     }
-    emitDraftChange(draftMealType, nextItems);
+    emitDraftChange(draftMealType, nextItems, {
+      type: "change",
+      itemId: current.id || null
+    });
   };
 
   const handleChooseBrand = (index, product) => {
@@ -476,7 +519,10 @@ export function CheckLogScreen({
     );
     const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
     setDraftItems(nextItems);
-    emitDraftChange(draftMealType, nextItems);
+    emitDraftChange(draftMealType, nextItems, {
+      type: "change",
+      itemId: current.id || null
+    });
   };
 
   const resolveProductViaHandlerOrClient = async (query, itemContext = null) => {
@@ -648,7 +694,10 @@ export function CheckLogScreen({
     if (product.nutritionSource !== "typical-value") {
       onRememberProduct?.(product);
     }
-    emitDraftChange(draftMealType, nextItems);
+    emitDraftChange(draftMealType, nextItems, {
+      type: "add",
+      itemIds: newItem.id ? [newItem.id] : []
+    });
   };
 
   const commitProductAdd = (product) => {
@@ -695,7 +744,10 @@ export function CheckLogScreen({
     setAddQuery("");
     setPendingAllergenAdd(null);
     setRemovedUndo(null);
-    emitDraftChange(draftMealType, nextItems);
+    emitDraftChange(draftMealType, nextItems, {
+      type: "add",
+      itemIds: newItem.id ? [newItem.id] : []
+    });
   };
 
   const handlePickKnownAdd = (catalogEntry) => {
@@ -735,7 +787,10 @@ export function CheckLogScreen({
         setAddQuery("");
         setPendingAllergenAdd(null);
         setRemovedUndo(null);
-        emitDraftChange(draftMealType, nextItems);
+        emitDraftChange(draftMealType, nextItems, {
+          type: "add",
+          itemIds: result.items.map((it) => it?.id).filter(Boolean)
+        });
       }
     } catch (err) {
       if (err?.name !== "AbortError") {
@@ -991,6 +1046,12 @@ export function CheckLogScreen({
         {summaryText}
       </Sentence>
 
+      {checkingStatus === "checking" || checkingStatus === "checked" ? (
+        <p className="pc-check-status-note" role="status" aria-live="polite">
+          {checkingStatus === "checking" ? "Checking the names…" : "Checked."}
+        </p>
+      ) : null}
+
       {removedUndo ? (
         <div className="pc-check-undo-bar" role="status" aria-live="polite">
           <span className="pc-check-undo-text">{formatRemovedNotice(removedUndo)}</span>
@@ -1123,6 +1184,7 @@ export function CheckLogScreen({
                       type="button"
                       className="pc-check-step-btn"
                       aria-label={`More ${displayName}`}
+                      disabled={isAtMaxItemGrams(item)}
                       onClick={() => handleStep(idx, 1)}
                     >
                       +
@@ -1248,9 +1310,24 @@ export function CheckLogScreen({
 
                 {isRenaming ? (
                   <div className="pc-check-inline-panel" role="region" aria-label={`Rename ${displayName}`}>
-                    <div className="pc-check-panel-search-row">
+                    <form
+                      className="pc-check-panel-search-row"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!trimmedRenameQuery) return;
+                        blurActiveKeyboard();
+                        if (renameMatches.length > 0 && !showCustomRenameOption) {
+                          handlePickRenameMatch(idx, renameMatches[0]);
+                        } else if (showCustomRenameOption) {
+                          handlePickCustomRename(idx, trimmedRenameQuery);
+                        } else if (renameMatches.length > 0) {
+                          handlePickRenameMatch(idx, renameMatches[0]);
+                        }
+                      }}
+                    >
                       <input
                         type="search"
+                        enterKeyHint="send"
                         className="pc-check-search-input"
                         value={renameQuery}
                         onChange={(e) => setRenameQuery(e.target.value)}
@@ -1258,7 +1335,7 @@ export function CheckLogScreen({
                         aria-label="Search dish to rename"
                         autoFocus
                       />
-                      <button
+                      <FirstTapButton
                         type="button"
                         className="pc-check-panel-close"
                         aria-label="Close dish picker"
@@ -1268,11 +1345,11 @@ export function CheckLogScreen({
                         }}
                       >
                         <CloseIcon size={18} />
-                      </button>
-                    </div>
+                      </FirstTapButton>
+                    </form>
                     <div className="pc-check-match-list">
                       {renameMatches.map((entry) => (
-                        <button
+                        <FirstTapButton
                           key={entry.key}
                           type="button"
                           className="pc-check-match-row"
@@ -1284,7 +1361,7 @@ export function CheckLogScreen({
                               {formatMealTypeLabel(draftMealType)} menu
                             </span>
                           ) : null}
-                        </button>
+                        </FirstTapButton>
                       ))}
                       <button
                         type="button"
@@ -1296,7 +1373,7 @@ export function CheckLogScreen({
                         <span className="pc-check-match-tag">Replace line</span>
                       </button>
                       {showCustomRenameOption ? (
-                        <button
+                        <FirstTapButton
                           type="button"
                           className="pc-check-match-row pc-check-match-row--custom"
                           onClick={() => handlePickCustomRename(idx, trimmedRenameQuery)}
@@ -1304,7 +1381,7 @@ export function CheckLogScreen({
                           <span className="pc-check-match-name">
                             Use “{trimmedRenameQuery}”
                           </span>
-                        </button>
+                        </FirstTapButton>
                       ) : null}
                     </div>
                   </div>
@@ -1344,27 +1421,30 @@ export function CheckLogScreen({
 
           {addOpen ? (
             <div className="pc-check-inline-panel" role="region" aria-label="Add an item">
-              <div className="pc-check-panel-search-row">
+              <form
+                className="pc-check-panel-search-row"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!trimmedAddQuery) return;
+                  blurActiveKeyboard();
+                  if (addMatches.length > 0 && !showAddUnknownOption) {
+                    handlePickKnownAdd(addMatches[0]);
+                  } else if (showAddUnknownOption) {
+                    handleAddUnknown(trimmedAddQuery);
+                  }
+                }}
+              >
                 <input
                   type="search"
+                  enterKeyHint="send"
                   className="pc-check-search-input"
                   value={addQuery}
                   onChange={(e) => setAddQuery(e.target.value)}
                   placeholder="Search dishes or menu"
                   aria-label="Search dishes to add"
                   autoFocus
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && trimmedAddQuery) {
-                      e.preventDefault();
-                      if (addMatches.length > 0 && !showAddUnknownOption) {
-                        handlePickKnownAdd(addMatches[0]);
-                      } else if (showAddUnknownOption) {
-                        handleAddUnknown(trimmedAddQuery);
-                      }
-                    }
-                  }}
                 />
-                <button
+                <FirstTapButton
                   type="button"
                   className="pc-check-panel-close"
                   aria-label="Close add item search"
@@ -1374,11 +1454,11 @@ export function CheckLogScreen({
                   }}
                 >
                   <CloseIcon size={18} />
-                </button>
-              </div>
+                </FirstTapButton>
+              </form>
               <div className="pc-check-match-list">
                 {addMatches.map((entry) => (
-                  <button
+                  <FirstTapButton
                     key={entry.key}
                     type="button"
                     className="pc-check-match-row"
@@ -1391,7 +1471,7 @@ export function CheckLogScreen({
                         {formatMealTypeLabel(draftMealType)} menu
                       </span>
                     ) : null}
-                  </button>
+                  </FirstTapButton>
                 ))}
 
                 {localProductResults.length > 0 ? (
@@ -1448,7 +1528,7 @@ export function CheckLogScreen({
                 </button>
 
                 {showAddUnknownOption ? (
-                  <button
+                  <FirstTapButton
                     type="button"
                     className="pc-check-match-row pc-check-match-row--custom"
                     disabled={isResolvingAdd}
@@ -1462,7 +1542,7 @@ export function CheckLogScreen({
                     <span className="pc-check-match-tag">
                       {isOffline ? "Offline" : "Gemini estimate"}
                     </span>
-                  </button>
+                  </FirstTapButton>
                 ) : null}
               </div>
 

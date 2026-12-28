@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import multer from 'multer';
 import { createAccountStore } from './accountStore.js';
-import { analyzeTrayPhoto } from './analyze.js';
+import { analyzeTrayPhoto, createAnalyzeResultCache } from './analyze.js';
 import {
+  DUMMY_PASSWORD_HASH,
   createSessionManager,
   hashPassword,
   sanitizeDisplayName,
@@ -28,8 +29,13 @@ import { openProductsDb } from './productsDb.js';
 import { createProductResolver, createProductsRouter } from './productsRoute.js';
 import { createSpaFallbackHandler, createStaticAssetMiddleware } from './staticAssets.js';
 import { createGeminiAnalyzer, createGenAIClient } from './gemini.js';
-import { detectImageMimeType, detectUploadMimeType } from './imageValidation.js';
-import { createIpMinuteRateLimiter, createRateLimiter } from './rateLimit.js';
+import {
+  DAMAGED_IMAGE_CODE,
+  DAMAGED_IMAGE_MESSAGE,
+  detectUploadMimeType,
+  validateImageBuffer,
+} from './imageValidation.js';
+import { createAuthRateLimiter, createIpMinuteRateLimiter, createRateLimiter } from './rateLimit.js';
 import {
   parseAnalyzeHints,
   parseModelJson,
@@ -98,6 +104,15 @@ export function createApp(options = {}) {
       planModel: config.planModel,
       textLogModel: config.textLogModel,
       baseTimeoutMs: options.baseTimeoutMs,
+      now: options.now,
+      hydrogenPortionTimeoutMs: options.hydrogenPortionTimeoutMs,
+      carefulPhotoTimeoutMs: options.carefulPhotoTimeoutMs ?? options.hydrogenPortionTimeoutMs,
+    });
+
+  const analyzeCache =
+    options.analyzeCache ??
+    createAnalyzeResultCache({
+      now: options.now,
     });
 
   const rateLimiter =
@@ -115,6 +130,21 @@ export function createApp(options = {}) {
       maxEntries: options.rateLimitMaxEntries,
       now: options.now,
     });
+
+  const authRateLimiter =
+    options.authRateLimiter ??
+    createAuthRateLimiter({
+      maxEntries: options.rateLimitMaxEntries,
+      now: options.now,
+    });
+
+  function sendAppError(res, err) {
+    const appErr = err instanceof AppError ? err : mapToAppError(err);
+    if (Number.isInteger(appErr.retryAfterSeconds) && appErr.retryAfterSeconds > 0) {
+      res.setHeader('Retry-After', String(appErr.retryAfterSeconds));
+    }
+    res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+  }
 
   const dishCatalog = options.dishCatalog ?? getDefaultDishCatalog();
   const productsDb = options.productsDb ?? openProductsDb({ gzPath: options.productsGzPath });
@@ -292,14 +322,88 @@ export function createApp(options = {}) {
     };
   }
 
-  app.post('/api/analyze', rateLimitMiddleware, uploadPhotoMiddleware, async (req, res) => {
-    const file = req.file;
-    const detectedMime =
-      file && Buffer.isBuffer(file.buffer) && file.buffer.length > 0
-        ? detectImageMimeType(file.buffer)
-        : null;
+  function getAnalyzeCacheKey(req) {
+    return analyzeCache.buildKey(
+      req.get('x-device-id'),
+      req.get('x-request-id') || req.body?.requestId
+    );
+  }
 
-    if (!detectedMime) {
+  function analyzeRateLimitMiddleware(req, res, next) {
+    const cacheKey = getAnalyzeCacheKey(req);
+    if (cacheKey && analyzeCache.hasActive(cacheKey)) {
+      next();
+      return;
+    }
+    rateLimitMiddleware(req, res, next);
+  }
+
+  function sendAnalyzeResult(res, streamMode, result) {
+    if (res.writableEnded || res.destroyed) return;
+    if (streamMode) {
+      writeNdjson(res, { type: 'result', data: result });
+      res.end();
+    } else {
+      res.status(200).json(result);
+    }
+  }
+
+  app.post('/api/analyze', analyzeRateLimitMiddleware, uploadPhotoMiddleware, async (req, res) => {
+    const cacheKey = getAnalyzeCacheKey(req);
+    const streamMode = wantsNdjson(req);
+
+    const cachedResult = analyzeCache.get(cacheKey);
+    if (cachedResult) {
+      if (streamMode) {
+        res.status(200);
+        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+        res.flushHeaders?.();
+      }
+      sendAnalyzeResult(res, streamMode, cachedResult);
+      return;
+    }
+
+    const existingEntry = analyzeCache.getInFlightEntry(cacheKey);
+    if (existingEntry) {
+      if (streamMode) {
+        res.status(200);
+        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+        res.flushHeaders?.();
+        if (existingEntry.draft) {
+          writeNdjson(res, { type: 'draft', data: existingEntry.draft });
+        }
+      }
+      try {
+        const result = await existingEntry.promise;
+        sendAnalyzeResult(res, streamMode, result);
+      } catch (err) {
+        const appErr = err instanceof AppError ? err : mapToAppError(err);
+        if (streamMode) {
+          writeNdjson(res, {
+            type: 'error',
+            error: { code: appErr.code, message: appErr.message },
+          });
+          if (!res.writableEnded && !res.destroyed) res.end();
+        } else if (!res.headersSent) {
+          res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+        }
+      }
+      return;
+    }
+
+    const file = req.file;
+    const imgCheck =
+      file && Buffer.isBuffer(file.buffer) && file.buffer.length > 0
+        ? validateImageBuffer(file.buffer)
+        : { valid: false, reason: 'invalid', mimeType: null };
+
+    if (!imgCheck.valid) {
+      if (imgCheck.reason === 'damaged') {
+        res
+          .status(400)
+          .json(formatErrorBody(DAMAGED_IMAGE_CODE, DAMAGED_IMAGE_MESSAGE));
+        return;
+      }
       res
         .status(400)
         .json(
@@ -310,6 +414,8 @@ export function createApp(options = {}) {
         );
       return;
     }
+
+    const detectedMime = imgCheck.mimeType;
 
     if (!geminiConfigured) {
       res
@@ -324,8 +430,12 @@ export function createApp(options = {}) {
     }
 
     const hints = parseAnalyzeHints(req.body?.hints);
-    const streamMode = wantsNdjson(req);
-    const { abortController, cleanup } = bindAbortController(res);
+    // Keep shared streamed work running when a requestId is present so a broken
+    // mobile stream (e.g. ERR_QUIC_PROTOCOL_ERROR) still finishes into cache.
+    const detachAbort = Boolean(cacheKey && streamMode);
+    const { abortController, cleanup } = detachAbort
+      ? { abortController: new AbortController(), cleanup: () => {} }
+      : bindAbortController(res);
 
     if (streamMode) {
       res.status(200);
@@ -333,31 +443,47 @@ export function createApp(options = {}) {
       res.flushHeaders?.();
     }
 
+    let latestDraft = null;
+    const workPromise = analyzeTrayPhoto({
+      imageBuffer: file.buffer,
+      mimeType: detectedMime,
+      hints,
+      analyzer,
+      dishCatalog,
+      signal: abortController.signal,
+      onStage: streamMode
+        ? (stageEvent) => {
+            writeNdjson(res, stageEvent);
+          }
+        : undefined,
+      onDraft: (draftData) => {
+        latestDraft = draftData;
+        if (cacheKey) {
+          analyzeCache.setInFlightDraft(cacheKey, draftData);
+        }
+        if (streamMode) {
+          writeNdjson(res, { type: 'draft', data: draftData });
+        }
+      },
+    }).then((result) => {
+      if (cacheKey) {
+        analyzeCache.set(cacheKey, result, latestDraft);
+      }
+      return result;
+    });
+
+    if (cacheKey) {
+      analyzeCache.setInFlight(cacheKey, workPromise);
+    }
+
     try {
-      const result = await analyzeTrayPhoto({
-        imageBuffer: file.buffer,
-        mimeType: detectedMime,
-        hints,
-        analyzer,
-        dishCatalog,
-        signal: abortController.signal,
-        onStage: streamMode
-          ? (stageEvent) => {
-              writeNdjson(res, stageEvent);
-            }
-          : undefined,
-      });
+      const result = await workPromise;
 
       if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
         return;
       }
 
-      if (streamMode) {
-        writeNdjson(res, { type: 'result', data: result });
-        res.end();
-      } else {
-        res.status(200).json(result);
-      }
+      sendAnalyzeResult(res, streamMode, result);
     } catch (err) {
       if (abortController.signal.aborted && isAbortError(err)) {
         if (!res.writableEnded && !res.destroyed) {
@@ -383,6 +509,9 @@ export function createApp(options = {}) {
         res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
       }
     } finally {
+      if (cacheKey) {
+        analyzeCache.clearInFlight(cacheKey);
+      }
       cleanup();
     }
   });
@@ -403,6 +532,12 @@ export function createApp(options = {}) {
             'Please upload a valid JPEG, PNG, WebP, or PDF menu file.'
           )
         );
+      return;
+    }
+    if (detectedMime.startsWith('image/') && validateImageBuffer(file.buffer).reason === 'damaged') {
+      res
+        .status(400)
+        .json(formatErrorBody(DAMAGED_IMAGE_CODE, DAMAGED_IMAGE_MESSAGE));
       return;
     }
 
@@ -462,6 +597,12 @@ export function createApp(options = {}) {
             'Please upload a valid JPEG, PNG, WebP, or PDF canteen file.'
           )
         );
+      return;
+    }
+    if (detectedMime.startsWith('image/') && validateImageBuffer(file.buffer).reason === 'damaged') {
+      res
+        .status(400)
+        .json(formatErrorBody(DAMAGED_IMAGE_CODE, DAMAGED_IMAGE_MESSAGE));
       return;
     }
 
@@ -828,11 +969,13 @@ export function createApp(options = {}) {
 
   app.post('/api/auth/signup', authJsonParser, async (req, res) => {
     try {
+      authRateLimiter.consume({ ip: req.ip, email: req.body?.email });
       const email = validateEmail(req.body?.email);
       const password = validatePassword(req.body?.password);
       const displayName = sanitizeDisplayName(req.body?.displayName);
       const passwordHash = hashPassword(password);
       const user = await accountStore.createUser({ email, passwordHash, displayName });
+      authRateLimiter.clearEmail({ ip: req.ip, email });
       sessionManager.setSessionCookie(res, { userId: user.id, email: user.email });
       res.status(201).json({
         user: {
@@ -842,13 +985,13 @@ export function createApp(options = {}) {
         },
       });
     } catch (err) {
-      const appErr = err instanceof AppError ? err : mapToAppError(err);
-      res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+      sendAppError(res, err);
     }
   });
 
   app.post('/api/auth/login', authJsonParser, async (req, res) => {
     try {
+      authRateLimiter.consume({ ip: req.ip, email: req.body?.email });
       const email = validateEmail(req.body?.email);
       const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
       if (!rawPassword) {
@@ -858,12 +1001,16 @@ export function createApp(options = {}) {
         return;
       }
       const account = await accountStore.findUserByEmail(email);
-      if (!account || !verifyPassword(rawPassword, account.passwordHash)) {
+      const boundedPassword = rawPassword.length <= 128 ? rawPassword : rawPassword.slice(0, 128);
+      const hashToCheck = account ? account.passwordHash : DUMMY_PASSWORD_HASH;
+      const passwordOk = verifyPassword(boundedPassword, hashToCheck) && rawPassword.length <= 128;
+      if (!account || !passwordOk) {
         res
           .status(401)
           .json(formatErrorBody('INVALID_CREDENTIALS', 'Incorrect email or password.'));
         return;
       }
+      authRateLimiter.clearEmail({ ip: req.ip, email });
       sessionManager.setSessionCookie(res, { userId: account.id, email: account.email });
       res.status(200).json({
         user: {
@@ -873,8 +1020,7 @@ export function createApp(options = {}) {
         },
       });
     } catch (err) {
-      const appErr = err instanceof AppError ? err : mapToAppError(err);
-      res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+      sendAppError(res, err);
     }
   });
 
@@ -937,9 +1083,8 @@ export function createApp(options = {}) {
 
   // Safe fallback error handler.
   app.use((err, req, res, _next) => {
-    const appErr = err instanceof AppError ? err : mapToAppError(err);
     if (!res.headersSent) {
-      res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+      sendAppError(res, err);
     }
   });
 

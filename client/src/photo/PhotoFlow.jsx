@@ -16,6 +16,7 @@ export function PhotoFlow({
   photoUrl,
   foundItems = [],
   items,
+  checkingStatus = "",
   menuDishes = [],
   currentMealMenuDishes = [],
   menuDay = null,
@@ -143,6 +144,7 @@ export function PhotoFlow({
         todayKey={todayKey}
         photoUrl={photoUrl || ""}
         items={resolvedItemsForGuard}
+        checkingStatus={checkingStatus}
         loggedMeal={loggedMeal}
         menuDishes={menuDishes}
         currentMealMenuDishes={currentMealMenuDishes}

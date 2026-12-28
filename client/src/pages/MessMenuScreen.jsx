@@ -3,7 +3,7 @@ import { ALLERGY_BANNER_TEXT, getDishAllergenInfo, normalizeAllergies } from "..
 import { MEAL_LABELS, MEAL_TYPES } from "../lib/dayBoundary.js";
 import { formatMenuDate, isMenuStale } from "../lib/dietFilter.js";
 import { formatDishName } from "../lib/dishFormat.js";
-import { Button, ButtonRow, Disclaimer, PlusIcon, ScreenFrame, Sentence, TopBar } from "../ui/index.js";
+import { Button, ButtonRow, Disclaimer, PlusIcon, ScreenFrame, Sentence, TopBar, blurActiveKeyboard } from "../ui/index.js";
 import {
   DISH_TYPE_OPTIONS,
   WEEKDAY_KEYS,
@@ -70,6 +70,7 @@ export function MessMenuScreen({
       dish: cleanName,
       prevMenu: menu
     });
+    blurActiveKeyboard();
     setEditingDish(null);
   };
 
@@ -83,6 +84,7 @@ export function MessMenuScreen({
       dishId,
       prevMenu: menu
     });
+    blurActiveKeyboard();
     setEditingDish(null);
   };
 
@@ -102,6 +104,7 @@ export function MessMenuScreen({
       dish: cleanName,
       prevMenu: menu
     });
+    blurActiveKeyboard();
     setAddingToMeal(null);
   };
 
@@ -234,6 +237,7 @@ export function MessMenuScreen({
                         <input
                           id={`edit-dish-${editingDish.id}`}
                           type="text"
+                          enterKeyHint="send"
                           className="pc-input"
                           maxLength={80}
                           value={editingDish.dish}
@@ -261,7 +265,14 @@ export function MessMenuScreen({
                       </div>
 
                       <div className="pc-inline-actions">
-                        <Button type="submit" variant="primary" disabled={!editingDish.dish.trim()}>
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          disabled={!editingDish.dish.trim()}
+                          onPointerDown={(e) => {
+                            if (editingDish.dish.trim()) e.preventDefault();
+                          }}
+                        >
                           Save
                         </Button>
                         <Button
@@ -289,6 +300,7 @@ export function MessMenuScreen({
                         <input
                           id={`add-dish-${mealType}`}
                           type="text"
+                          enterKeyHint="send"
                           className="pc-input"
                           maxLength={80}
                           placeholder="e.g. Paneer curry"
@@ -317,7 +329,14 @@ export function MessMenuScreen({
                       </div>
 
                       <div className="pc-inline-actions">
-                        <Button type="submit" variant="primary" disabled={!addingToMeal.dish.trim()}>
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          disabled={!addingToMeal.dish.trim()}
+                          onPointerDown={(e) => {
+                            if (addingToMeal.dish.trim()) e.preventDefault();
+                          }}
+                        >
                           Add
                         </Button>
                         <Button

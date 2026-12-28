@@ -8,12 +8,16 @@ export class AppError extends Error {
    * @param {string} code
    * @param {number} status
    * @param {string} message
+   * @param {{ retryAfterSeconds?: number }} [options]
    */
-  constructor(code, status, message) {
+  constructor(code, status, message, { retryAfterSeconds } = {}) {
     super(message);
     this.name = 'AppError';
     this.code = code;
     this.status = status;
+    if (Number.isInteger(retryAfterSeconds) && retryAfterSeconds > 0) {
+      this.retryAfterSeconds = retryAfterSeconds;
+    }
   }
 }
 
@@ -101,6 +105,9 @@ export function isAbortError(err) {
   return err.name === 'AbortError' || err.code === 'ABORT_ERR';
 }
 
+const DAMAGED_IMAGE_UPSTREAM_RE =
+  /unable to process input image|cannot decode image|could not decode|invalid image|corrupt(?:ed)?\s+image|damaged\s+image|image\s+decoding\s+failed|unsupported\s+image/i;
+
 /**
  * Maps any internal or upstream Gemini error into a safe AppError.
  * @param {unknown} err
@@ -136,6 +143,17 @@ export function mapToAppError(err) {
   }
 
   const status = getUpstreamStatus(err);
+
+  if (status === 400) {
+    const rawMsg = String(err?.message || err?.error?.message || '');
+    if (DAMAGED_IMAGE_UPSTREAM_RE.test(rawMsg)) {
+      return new AppError(
+        'DAMAGED_IMAGE',
+        400,
+        'This photo is damaged. Take it again or choose another.'
+      );
+    }
+  }
 
   if (status === 402) {
     return new AppError(

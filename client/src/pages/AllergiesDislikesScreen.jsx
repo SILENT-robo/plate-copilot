@@ -1,11 +1,11 @@
-import React, { useId, useState } from "react";
+import React, { useId, useRef, useState } from "react";
 import {
   ALLERGEN_OPTIONS,
   ALLERGY_BANNER_TEXT,
   normalizeAllergies
 } from "../lib/allergens.js";
 import { formatAllergenDishesLabel } from "../lib/dishFormat.js";
-import { Button, CheckIcon, Disclaimer, ScreenFrame, Sentence, TopBar } from "../ui/index.js";
+import { Button, CheckIcon, Disclaimer, ScreenFrame, Sentence, TopBar, blurActiveKeyboard, useFirstTap } from "../ui/index.js";
 import {
   MAX_DISLIKE_LENGTH,
   addCustomDislike,
@@ -28,6 +28,7 @@ export function AllergiesDislikesScreen({
   const [dislikeInput, setDislikeInput] = useState("");
   const [dislikeError, setDislikeError] = useState("");
   const inputId = useId();
+  const dislikeInputRef = useRef(null);
 
   const normalizedAllergies = normalizeAllergies(allergies);
   const safeDislikes = Array.isArray(dislikes) ? dislikes : [];
@@ -49,16 +50,28 @@ export function AllergiesDislikesScreen({
     emitChange(next, safeDislikes);
   };
 
-  const handleAddDislike = (event) => {
-    event.preventDefault();
+  const commitDislike = () => {
     const res = addCustomDislike(safeDislikes, dislikeInput);
     if (!res.ok) {
       setDislikeError(res.error);
       return;
     }
+    blurActiveKeyboard(dislikeInputRef.current);
     setDislikeInput("");
     setDislikeError("");
     emitChange(normalizedAllergies, res.dislikes);
+  };
+
+  const addTap = useFirstTap({
+    onActivate: commitDislike,
+    disabled: !dislikeInput.trim(),
+    isSubmitButton: true
+  });
+
+  const handleAddDislike = (event) => {
+    event.preventDefault();
+    if (addTap.shouldSuppressSubmit()) return;
+    commitDislike();
   };
 
   const handleRemoveDislike = (index) => {
@@ -132,8 +145,10 @@ export function AllergiesDislikesScreen({
               Add a dish or ingredient to avoid
             </label>
             <input
+              ref={dislikeInputRef}
               id={inputId}
               type="text"
+              enterKeyHint="send"
               className="pc-input"
               maxLength={MAX_DISLIKE_LENGTH}
               placeholder="e.g. Karela, bhindi"
@@ -143,7 +158,16 @@ export function AllergiesDislikesScreen({
                 if (dislikeError) setDislikeError("");
               }}
             />
-            <Button type="submit" variant="primary" disabled={!dislikeInput.trim()}>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={!dislikeInput.trim()}
+              onPointerDown={addTap.onPointerDown}
+              onPointerMove={addTap.onPointerMove}
+              onPointerCancel={addTap.onPointerCancel}
+              onPointerUp={addTap.onPointerUp}
+              onClick={addTap.onClick}
+            >
               Add
             </Button>
           </form>

@@ -1,4 +1,5 @@
 import { APP_ACTIONS } from "../../../data/actionRegistry.js";
+import { MAX_ITEM_GRAMS } from "../../../data/limits.js";
 import {
   hasExplicitMealType,
   hasHalfServingForItem,
@@ -203,11 +204,11 @@ function validateLogItems(items) {
     if (!name) return null;
     const unit = raw.unit !== undefined && raw.unit !== null ? normalizeUnitAlias(raw.unit) : null;
     if (unit && !VALID_UNITS.has(unit)) return null;
-    const maxQty = unit === "grams" || unit === "ml" ? 2000 : 20;
+    const maxQty = unit === "grams" || unit === "ml" ? MAX_ITEM_GRAMS : 20;
     const quantity = raw.quantity ?? raw.count;
     if (quantity !== undefined && !isFiniteInRange(Number(quantity), 0.25, maxQty)) return null;
     const grams = raw.grams;
-    if (grams !== undefined && grams !== null && !isFiniteInRange(Number(grams), 1, 2000)) return null;
+    if (grams !== undefined && grams !== null && !isFiniteInRange(Number(grams), 1, MAX_ITEM_GRAMS)) return null;
 
     const entry = {
       ...raw,
@@ -330,7 +331,7 @@ export function validateProposedAction(action, stateContext = {}) {
       }
       if (args.grams !== undefined) {
         const g = Number(args.grams);
-        if (!isFiniteInRange(g, 0, 2000)) return { ok: false, reason: "Choose an amount between 1 and 2,000 g." };
+        if (!isFiniteInRange(g, 0, MAX_ITEM_GRAMS)) return { ok: false, reason: "Choose an amount between 1 and 2,000 g." };
         normalizedArgs.grams = Math.round(g);
       }
       const stepRaw = args.step ?? args.delta;
@@ -351,13 +352,13 @@ export function validateProposedAction(action, stateContext = {}) {
       normalizedArgs.item = dish;
       const unit = args.unit ? normalizeUnitAlias(args.unit) : spec?.unit || "katori";
       normalizedArgs.unit = VALID_UNITS.has(unit) ? unit : "katori";
-      const maxQty = normalizedArgs.unit === "grams" || normalizedArgs.unit === "ml" ? 2000 : 20;
+      const maxQty = normalizedArgs.unit === "grams" || normalizedArgs.unit === "ml" ? MAX_ITEM_GRAMS : 20;
       const qty = args.quantity ?? args.count;
       normalizedArgs.quantity = qty !== undefined && isFiniteInRange(Number(qty), 0.25, maxQty) ? Number(qty) : 1;
       if (args.count !== undefined && isFiniteInRange(Number(args.count), 1, 50)) {
         normalizedArgs.count = Math.round(Number(args.count));
       }
-      if (args.grams !== undefined && isFiniteInRange(Number(args.grams), 1, 2000)) {
+      if (args.grams !== undefined && isFiniteInRange(Number(args.grams), 1, MAX_ITEM_GRAMS)) {
         normalizedArgs.grams = Math.round(Number(args.grams));
       }
       copyProductMeta(args, normalizedArgs);
@@ -517,7 +518,7 @@ export function validateProposedAction(action, stateContext = {}) {
       if (qty !== undefined && !isFiniteInRange(qty, 0, maxEditQty)) {
         return { ok: false, reason: "Choose an amount between 1 and 50." };
       }
-      if (grams !== undefined && !isFiniteInRange(grams, 0, 2000)) {
+      if (grams !== undefined && !isFiniteInRange(grams, 0, MAX_ITEM_GRAMS)) {
         return { ok: false, reason: "Choose an amount between 1 and 2,000 g." };
       }
       if (qty === undefined && grams === undefined) {
@@ -555,7 +556,7 @@ export function validateProposedAction(action, stateContext = {}) {
       if (args.count !== undefined && isFiniteInRange(Number(args.count), 1, 50)) {
         normalizedArgs.count = Math.round(Number(args.count));
       }
-      if (args.grams !== undefined && isFiniteInRange(Number(args.grams), 1, 2000)) {
+      if (args.grams !== undefined && isFiniteInRange(Number(args.grams), 1, MAX_ITEM_GRAMS)) {
         normalizedArgs.grams = Math.round(Number(args.grams));
       }
       const unit = args.unit ? cleanText(String(args.unit), 20).toLowerCase() : spec?.unit || "katori";

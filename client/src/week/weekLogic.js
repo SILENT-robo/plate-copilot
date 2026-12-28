@@ -219,6 +219,23 @@ export function formatDayDishLabel(item, index = 0) {
     const label = isHindi || hasBrand ? displayName : lower;
     return `${count}\u00A0${label}`;
   }
+  const isGrams =
+    rawUnit === "grams" ||
+    rawUnit === "gram" ||
+    rawUnit === "g" ||
+    item?.portionType === "grams";
+  if (isGrams) {
+    const gramVal =
+      typeof item?.grams === "number" && Number.isFinite(item.grams) && item.grams > 0
+        ? item.grams
+        : typeof item?.quantity === "number" && Number.isFinite(item.quantity) && item.quantity > 0
+          ? item.quantity
+          : 0;
+    if (gramVal > 0) {
+      const base = index === 0 || hasBrand || isHindi ? displayName : lower;
+      return `${base} ${formatNumberUnit(Math.round(gramVal), "g")}`;
+    }
+  }
   if (index === 0 || hasBrand) return displayName;
   return isHindi ? displayName : lower;
 }

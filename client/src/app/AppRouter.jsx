@@ -197,6 +197,9 @@ export function AppRouter({
   handleSyncNow,
   handleLogout,
   handleDeleteAllData,
+  photoNameCorrection = null,
+  onAcceptPhotoNameCorrection,
+  onDismissPhotoNameCorrection,
   recentOutsideFoods = [],
   onStartOutsideLog
 }) {
@@ -578,6 +581,9 @@ export function AppRouter({
             setCommandError("");
             setAnalyzeError("");
           }}
+          photoNameCorrection={photoNameCorrection}
+          onAcceptPhotoNameCorrection={onAcceptPhotoNameCorrection}
+          onDismissPhotoNameCorrection={onDismissPhotoNameCorrection}
           recentOutsideFoods={recentOutsideFoods}
           onStartOutsideLog={onStartOutsideLog}
         />

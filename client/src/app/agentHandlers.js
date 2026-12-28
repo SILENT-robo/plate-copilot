@@ -48,6 +48,14 @@ import { applyMealItemsUpdate } from "../lib/undo.js";
 import { generateUuidV4 } from "../lib/uuid.js";
 import { formatWaterTotal, getWaterForDay, WATER_GLASS_ML } from "../lib/water.js";
 import { computeTargetDiff } from "../pages/pagesHelpers.js";
+import {
+  AGE_MAX,
+  AGE_MIN,
+  HEIGHT_MAX_CM,
+  HEIGHT_MIN_CM,
+  WEIGHT_MAX_KG,
+  WEIGHT_MIN_KG
+} from "../../../data/limits.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
 
 const MEAL_PLURALS = Object.freeze({
@@ -197,6 +205,8 @@ function getUnitGrams(unit, spec) {
       return 35;
     case "pieces":
       return 40;
+    case "grams":
+      return 1;
     default:
       return 0;
   }
@@ -212,6 +222,17 @@ function deriveQtyInMergedUnit(item, mergedUnit, unitGrams) {
   const rawUnit = normalizeMergeUnit(item?.unit);
   const countable = isCountableUnit(mergedUnit);
   const compatible = isUnitCompatible(rawUnit, mergedUnit);
+  const rawGrams = Number(item?.grams);
+  if (mergedUnit === "grams") {
+    if (Number.isFinite(rawGrams) && rawGrams > 0) {
+      return round1(rawGrams);
+    }
+    const rawQty = Number(item?.quantity);
+    if (compatible && Number.isFinite(rawQty) && rawQty > 0) {
+      return round1(rawQty);
+    }
+    return 1;
+  }
   const rawQty = Number(item?.quantity);
   if (compatible && Number.isFinite(rawQty) && rawQty > 0) {
     return rawQty;
@@ -220,7 +241,6 @@ function deriveQtyInMergedUnit(item, mergedUnit, unitGrams) {
   if (countable && Number.isFinite(rawCount) && rawCount > 0) {
     return rawCount;
   }
-  const rawGrams = Number(item?.grams);
   if (Number.isFinite(rawGrams) && rawGrams > 0 && unitGrams > 0) {
     return round1(rawGrams / unitGrams);
   }
@@ -262,11 +282,16 @@ export function mergeMealItems(existingItems = [], addedItems = []) {
     const summedGrams = Math.round((Number(existing.grams) || 0) + (Number(incoming.grams) || 0));
     const unitsCompatible =
       isUnitCompatible(existing.unit, mergedUnit) && isUnitCompatible(incoming.unit, mergedUnit);
-    const nextQty = unitsCompatible
-      ? round1(exQty + inQty)
-      : summedGrams > 0 && unitGrams > 0
-        ? round1(summedGrams / unitGrams)
-        : round1(exQty + inQty);
+    const nextQty =
+      mergedUnit === "grams"
+        ? summedGrams > 0
+          ? summedGrams
+          : round1(exQty + inQty)
+        : unitsCompatible
+          ? round1(exQty + inQty)
+          : summedGrams > 0 && unitGrams > 0
+            ? round1(summedGrams / unitGrams)
+            : round1(exQty + inQty);
     const mergedPortionType = unitToPortionType(mergedUnit) || existing.portionType;
     const hasLow = Number.isFinite(Number(existing.low)) && Number.isFinite(Number(incoming.low));
     const hasHigh = Number.isFinite(Number(existing.high)) && Number.isFinite(Number(incoming.high));
@@ -2112,8 +2137,8 @@ export function createAgentHandlers({
     async set_weight(action) {
       const latest = getLatest();
       const kg = Number(action.value ?? action.args?.value);
-      if (!Number.isFinite(kg) || kg < 25 || kg > 250) {
-        return { ok: false, showLogged: false, reason: "Weight must be between 25 and 250 kg." };
+      if (!Number.isFinite(kg) || kg < WEIGHT_MIN_KG || kg > WEIGHT_MAX_KG) {
+        return { ok: false, showLogged: false, reason: `Weight must be between ${WEIGHT_MIN_KG} and ${WEIGHT_MAX_KG} kg.` };
       }
       if (!latest.profile) {
         return { ok: false, showLogged: false, reason: "Set up your profile on the You page first." };
@@ -2132,8 +2157,8 @@ export function createAgentHandlers({
     async set_height(action) {
       const latest = getLatest();
       const cm = Number(action.value ?? action.args?.value);
-      if (!Number.isFinite(cm) || cm < 100 || cm > 250) {
-        return { ok: false, showLogged: false, reason: "Height must be between 100 and 250 cm." };
+      if (!Number.isFinite(cm) || cm < HEIGHT_MIN_CM || cm > HEIGHT_MAX_CM) {
+        return { ok: false, showLogged: false, reason: `Height must be between ${HEIGHT_MIN_CM} and ${HEIGHT_MAX_CM} cm.` };
       }
       if (!latest.profile) {
         return { ok: false, showLogged: false, reason: "Set up your profile on the You page first." };
@@ -2145,8 +2170,8 @@ export function createAgentHandlers({
     async set_age(action) {
       const latest = getLatest();
       const age = Math.round(Number(action.value ?? action.args?.value));
-      if (!Number.isFinite(age) || age < 18 || age > 100) {
-        return { ok: false, showLogged: false, reason: "Age must be 18 or older." };
+      if (!Number.isFinite(age) || age < AGE_MIN || age > AGE_MAX) {
+        return { ok: false, showLogged: false, reason: `Age must be between ${AGE_MIN} and ${AGE_MAX}.` };
       }
       if (!latest.profile) {
         return { ok: false, showLogged: false, reason: "Set up your profile on the You page first." };

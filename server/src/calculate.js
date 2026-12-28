@@ -14,6 +14,7 @@ import { cleanDishName, getDefaultDishCatalog } from './dishes.js';
 import {
   isCappedSpreadOrPickle,
   isKatoriDishName,
+  MAX_GRAMS,
   MAX_SPREAD_GRAMS,
   MEAL_TYPES,
   validateBox2d,
@@ -110,10 +111,106 @@ function lookupDishPortionSpec(name, dishCatalog = getDefaultDishCatalog()) {
   return dishCatalog?.findExact(name) ?? matchDish(name) ?? findDishSpec(name);
 }
 
+function scaleBoundsForGrams(low, high, oldGrams, nextGrams) {
+  if (oldGrams > 0) {
+    const scale = nextGrams / oldGrams;
+    return {
+      low: Math.min(nextGrams, Math.max(0, Math.round((low ?? oldGrams) * scale))),
+      high: Math.max(nextGrams, Math.round((high ?? oldGrams) * scale)),
+    };
+  }
+  return { low: nextGrams, high: nextGrams };
+}
+
+const SMALL_PIECE_EXCLUDED_RE =
+  /\b(bread\s+pakor[ae]|kadhi|pav\s+bhaji|puri\s+bhaji|shake|milkshake|juice|salad|custard|halwa|jam|chutney)\b/i;
+const SMALL_PAKORA_OR_BHAJI_RE = /\b(pakor[ae]|pakod[ae]|bhajiy[ae]|bhajj?i|bajji)\b/i;
+const SMALL_NUGGET_RE = /\bnuggets?\b/i;
+const SMALL_CUT_FRUIT_RE =
+  /\b(cut\s+fruit|fruit\s+(?:pieces?|cubes?|slices?|chunks?)|watermelon|papaya|muskmelon|cantaloupe|pineapple|honeydew|melon\s+(?:pieces?|cubes?|slices?)|(?:apple|mango|guava|pear|orange)\s+(?:slices?|pieces?|cubes?|wedges?))\b/i;
+
+function inferSmallPieceGrams(itemName) {
+  const cleaned = cleanDishName(itemName);
+  if (!cleaned || SMALL_PIECE_EXCLUDED_RE.test(cleaned)) {
+    return 0;
+  }
+  if (SMALL_PAKORA_OR_BHAJI_RE.test(cleaned)) {
+    return 20;
+  }
+  if (SMALL_NUGGET_RE.test(cleaned)) {
+    return 20;
+  }
+  if (SMALL_CUT_FRUIT_RE.test(cleaned)) {
+    return 25;
+  }
+  return 0;
+}
+
+/**
+ * Checks grams against count * grams_per_unit both ways for countable foods
+ * (and small piece groups like pakora, bhaji, nuggets, and cut fruit).
+ * - If grams is far above count * unitGrams (e.g. count=1 on a 120 g pile of 20 g pakoras),
+ *   infers piece count from grams and caps confidence at 'medium'.
+ * - If count > 1 and grams is far below count * unitGrams (e.g. single-piece weight given),
+ *   scales grams to count * unitGrams and caps confidence at 'medium'.
+ * - Normal small variations on table-backed countable items snap grams to count * unitGrams.
+ */
+export function reconcileCountAndGrams(portionItem, spec = null) {
+  let count = portionItem.count;
+  let grams = portionItem.grams;
+  let low = portionItem.low;
+  let high = portionItem.high;
+  let confidence = portionItem.confidence;
+
+  let unitGrams = 0;
+  let fromSpec = false;
+
+  if (
+    spec &&
+    isCountableUnit(spec.unit) &&
+    Number.isFinite(spec.gramsPerUnit) &&
+    spec.gramsPerUnit > 0
+  ) {
+    unitGrams = spec.gramsPerUnit;
+    fromSpec = true;
+  } else if (!spec && !isKatoriDishName(portionItem.item) && !isCondimentDishName(portionItem.item)) {
+    unitGrams = inferSmallPieceGrams(portionItem.item);
+  }
+
+  if (!unitGrams || !Number.isFinite(count) || count <= 0 || !Number.isFinite(grams) || grams <= 0) {
+    return { count, grams, low, high, confidence };
+  }
+
+  const expected = Math.round(count * unitGrams);
+  const impliedCount = Math.round(grams / unitGrams);
+
+  if (grams >= expected * 1.5 && impliedCount > count) {
+    const nextCount = Math.max(count + 1, impliedCount);
+    const nextGrams = fromSpec ? Math.round(nextCount * unitGrams) : grams;
+    if (nextGrams !== grams) {
+      ({ low, high } = scaleBoundsForGrams(low, high, grams, nextGrams));
+    }
+    count = nextCount;
+    grams = nextGrams;
+    confidence = combineConfidence(confidence, 'medium');
+  } else if (count > 1 && grams <= expected * 0.5) {
+    if (expected !== grams) {
+      ({ low, high } = scaleBoundsForGrams(low, high, grams, expected));
+      grams = expected;
+    }
+    confidence = combineConfidence(confidence, 'medium');
+  } else if (fromSpec && expected !== grams) {
+    ({ low, high } = scaleBoundsForGrams(low, high, grams, expected));
+    grams = expected;
+  }
+
+  return { count, grams, low, high, confidence };
+}
+
 /**
  * Calculates final nutrition fields for a single validated portion item.
- * For countable foods in the table (`pieces` / `slice`), uses `count * gramsPerUnit`.
- * For curry, dal, curd, rice, drinks, condiments, and unknown items, preserves Gemini's grams.
+ * For countable foods in the table (`pieces` / `slice`), reconciles `count` and `grams` both ways.
+ * For curry, dal, curd, rice, drinks, condiments, and unknown non-piece items, preserves Gemini's grams.
  * @param {object} portionItem
  * @param {'high' | 'medium' | 'low' | undefined} findConfidence
  * @param {ReturnType<typeof getDefaultDishCatalog>} [dishCatalog]
@@ -130,37 +227,14 @@ export function calculateItemNutrition(
   const { per100g, nutritionSource } = resolvePer100g(portionItem, dishCatalog);
   const spec = lookupDishPortionSpec(portionItem.item, dishCatalog);
 
-  let grams = portionItem.grams;
-  let low = portionItem.low;
-  let high = portionItem.high;
-
-  if (
-    spec &&
-    isCountableUnit(spec.unit) &&
-    Number.isFinite(spec.gramsPerUnit) &&
-    spec.gramsPerUnit > 0 &&
-    Number.isFinite(portionItem.count) &&
-    portionItem.count > 0
-  ) {
-    const canonicalGrams = Math.round(portionItem.count * spec.gramsPerUnit);
-    if (canonicalGrams !== grams) {
-      if (grams > 0) {
-        const scale = canonicalGrams / grams;
-        low = Math.min(canonicalGrams, Math.max(0, Math.round((low ?? grams) * scale)));
-        high = Math.max(canonicalGrams, Math.round((high ?? grams) * scale));
-      } else {
-        low = canonicalGrams;
-        high = canonicalGrams;
-      }
-      grams = canonicalGrams;
-    }
-  }
+  const reconciled = reconcileCountAndGrams(portionItem, spec);
+  const { count, grams, low, high } = reconciled;
 
   const factor = grams / 100;
 
   const result = {
     item: portionItem.item,
-    count: portionItem.count,
+    count,
     grams,
     low,
     high,
@@ -169,7 +243,7 @@ export function calculateItemNutrition(
     carbs: round1(factor * per100g.carbs),
     fat: round1(factor * per100g.fat),
     per100g,
-    confidence: combineConfidence(findConfidence, portionItem.confidence),
+    confidence: combineConfidence(findConfidence, reconciled.confidence),
     nutritionSource,
   };
   const validBox = validateBox2d(box2d ?? portionItem.box_2d);
@@ -180,6 +254,9 @@ export function calculateItemNutrition(
     result.labelPos = labelPos;
   } else if (portionItem.labelPos) {
     result.labelPos = portionItem.labelPos;
+  }
+  if (Array.isArray(portionItem.alternatives) && portionItem.alternatives.length > 0) {
+    result.alternatives = portionItem.alternatives.slice(0, 3);
   }
   return result;
 }
@@ -253,6 +330,9 @@ export function dedupeFindItems(findItems, dishCatalog = getDefaultDishCatalog()
         count: isKatori ? 1 : found.count,
         confidence: found.confidence,
       };
+      if (typeof found.appearance === 'string' && found.appearance.trim()) {
+        entry.appearance = found.appearance.trim();
+      }
       if (validBox) {
         entry.box_2d = validBox;
       }
@@ -413,6 +493,20 @@ function mergeCalculatedItems(existing, next, dishCatalog) {
     merged.labelPositions = mergedPositions;
   }
 
+  const mergedAlts = [];
+  const seenAlt = new Set([cleanDishName(existing.item)]);
+  for (const rawAlt of [...(existing.alternatives ?? []), ...(next.alternatives ?? [])]) {
+    if (typeof rawAlt !== 'string' || !rawAlt.trim()) continue;
+    const key = cleanDishName(rawAlt);
+    if (!key || seenAlt.has(key)) continue;
+    seenAlt.add(key);
+    mergedAlts.push(rawAlt.trim());
+    if (mergedAlts.length >= 3) break;
+  }
+  if (mergedAlts.length > 0) {
+    merged.alternatives = mergedAlts;
+  }
+
   return merged;
 }
 
@@ -511,21 +605,29 @@ export function calculateMealNutrition(portionItems, findItems = [], options = {
     ) {
       adjustedPortion = {
         ...portionItem,
-        grams: Math.min(2000, Math.round(portionItem.grams * findBowls)),
-        low: Math.min(2000, Math.round(portionItem.low * findBowls)),
-        high: Math.min(2000, Math.round(portionItem.high * findBowls)),
+        grams: Math.min(MAX_GRAMS, Math.round(portionItem.grams * findBowls)),
+        low: Math.min(MAX_GRAMS, Math.round(portionItem.low * findBowls)),
+        high: Math.min(MAX_GRAMS, Math.round(portionItem.high * findBowls)),
       };
     }
+
+    const boxes = findBoxesByName.get(key) ?? [];
+    const portionBox = validateBox2d(portionItem.box_2d);
+    const chosenBox = boxes.length > 1 ? box2d : (portionBox ?? box2d);
+    const chosenLabelPos = boxes.length > 1
+      ? labelPos
+      : portionBox
+        ? deriveLabelPosFromBox2d(portionBox)
+        : labelPos;
 
     const calculated = calculateItemNutrition(
       adjustedPortion,
       findConfidence,
       dishCatalog,
-      labelPos,
-      box2d
+      chosenLabelPos,
+      chosenBox
     );
 
-    const boxes = findBoxesByName.get(key) ?? [];
     if (boxes.length > 1) {
       calculated.boxes_2d = boxes;
     }

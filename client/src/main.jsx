@@ -14,11 +14,11 @@ installChunkReloadHandler();
 class AppErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
-    this.state = { hasError: false };
+    this.state = { hasError: false, error: null };
   }
 
-  static getDerivedStateFromError() {
-    return { hasError: true };
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error };
   }
 
   componentDidCatch(err) {
@@ -29,6 +29,13 @@ class AppErrorBoundary extends React.Component {
 
   render() {
     if (this.state.hasError) {
+      const offlineChunk =
+        isChunkLoadError(this.state.error) &&
+        typeof navigator !== "undefined" &&
+        navigator.onLine === false;
+      const errorText = offlineChunk
+        ? "You're offline. Try again when you're connected."
+        : "Couldn't load. Try again.";
       return (
         <div className="pc-boot" role="alert">
           <div className="pc-boot-spacer" />
@@ -44,7 +51,7 @@ class AppErrorBoundary extends React.Component {
             draggable="false"
           />
           <div className="pc-boot-error">
-            <p className="pc-boot-error-text">Couldn't load. Try again.</p>
+            <p className="pc-boot-error-text">{errorText}</p>
             <button
               type="button"
               className="pc-boot-btn"

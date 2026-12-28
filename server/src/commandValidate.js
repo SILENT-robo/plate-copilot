@@ -1668,7 +1668,12 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
 
     case 'cant_do': {
       const rawHint = `${cleanStr(argsIn.message, 220) || ''} ${transcript}`.trim();
-      const hardcoded = getHardcodedCantDo(argsIn.category, rawHint);
+      const rawCat = typeof argsIn.category === 'string' ? argsIn.category.trim().toLowerCase() : '';
+      const category =
+        rawCat === 'unsupported' && inferCantDoCategory(transcript) === 'calorie_floor'
+          ? 'calorie_floor'
+          : argsIn.category;
+      const hardcoded = getHardcodedCantDo(category, rawHint);
       return {
         type: name,
         tier: 'meta',
@@ -1749,6 +1754,22 @@ export function partitionToolCalls(functionCalls = [], options = {}) {
       continue;
     }
 
+    if (
+      callName === 'set_goal' &&
+      call.args &&
+      typeof call.args.kcal === 'number' &&
+      Number.isFinite(call.args.kcal) &&
+      call.args.kcal > 0 &&
+      call.args.kcal < 1500
+    ) {
+      actionCalls.push({
+        type: 'cant_do',
+        tier: 'meta',
+        cantDo: getHardcodedCantDo('calorie_floor', options.transcript || ''),
+      });
+      continue;
+    }
+
     const validated = validateSingleToolCall(callName, call.args, options);
     if (validated) {
       actionCalls.push(validated);
@@ -1787,6 +1808,20 @@ export function buildCommandResponse({
     for (const call of functionCalls) {
       if (!call || typeof call !== 'object') continue;
       if (isReadTool(call.name)) continue;
+
+      if (
+        call.name === 'set_goal' &&
+        call.args &&
+        typeof call.args.kcal === 'number' &&
+        Number.isFinite(call.args.kcal) &&
+        call.args.kcal > 0 &&
+        call.args.kcal < 1500
+      ) {
+        if (!cantDo) {
+          cantDo = getHardcodedCantDo('calorie_floor', safeTranscript);
+        }
+        continue;
+      }
 
       const validated = validateSingleToolCall(call.name, call.args, {
         dishCatalog,

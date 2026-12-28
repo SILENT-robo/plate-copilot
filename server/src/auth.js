@@ -102,6 +102,12 @@ export function hashPassword(password) {
 }
 
 /**
+ * Precomputed dummy scrypt hash used on login for unknown emails so response
+ * timing matches checking a real account password.
+ */
+export const DUMMY_PASSWORD_HASH = hashPassword('plate-copilot-dummy-timing-guard');
+
+/**
  * Verifies a password against a stored `scrypt$<saltHex>$<hashHex>` hash
  * using constant-time comparison. Returns false for any malformed input.
  * @param {unknown} password

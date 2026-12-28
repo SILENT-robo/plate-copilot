@@ -6,6 +6,7 @@
 import { findDishSpec } from '../../data/dishesTable.js';
 import { isCondimentDishName, matchDish } from '../../data/dishMatch.js';
 import { calculateMealNutrition, dedupeFindItems } from './calculate.js';
+import { resolvePhotoItemNames } from './photoNameMatch.js';
 import {
   isKatoriDishName,
   normalizePhotoUnit,
@@ -16,6 +17,108 @@ import {
 
 export const HIGH_MEAL_KCAL_THRESHOLD = 1600;
 export const HIGH_ITEM_MAX_MULTIPLIER = 2;
+export const ANALYZE_CACHE_TTL_MS = 2 * 60 * 1000;
+
+const VALID_REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+/**
+ * In-memory short-lived cache for finished /api/analyze replies, keyed by deviceId + requestId.
+ * Never writes to disk and never logs photos or meal data.
+ */
+export function createAnalyzeResultCache({
+  ttlMs = ANALYZE_CACHE_TTL_MS,
+  maxEntries = 200,
+  now = () => Date.now(),
+} = {}) {
+  const entries = new Map();
+  const inFlight = new Map();
+
+  function pruneExpired(ts) {
+    for (const [k, entry] of entries) {
+      if (ts >= entry.expiresAt) {
+        entries.delete(k);
+      }
+    }
+  }
+
+  return {
+    buildKey(deviceId, requestId) {
+      if (typeof deviceId !== 'string' || typeof requestId !== 'string') {
+        return null;
+      }
+      const cleanDevice = deviceId.trim();
+      const cleanReq = requestId.trim();
+      if (!cleanDevice || cleanDevice.length > 128) return null;
+      if (!VALID_REQUEST_ID_RE.test(cleanReq)) return null;
+      return `${cleanDevice}\0${cleanReq}`;
+    },
+    get(key) {
+      if (!key) return null;
+      const entry = entries.get(key);
+      if (!entry) return null;
+      if (now() >= entry.expiresAt) {
+        entries.delete(key);
+        return null;
+      }
+      return entry.result;
+    },
+    getDraft(key) {
+      if (!key) return null;
+      const active = inFlight.get(key);
+      if (active?.draft) return active.draft;
+      const entry = entries.get(key);
+      if (!entry) return null;
+      if (now() >= entry.expiresAt) {
+        entries.delete(key);
+        return null;
+      }
+      return entry.draft ?? null;
+    },
+    set(key, result, draft = null) {
+      if (!key || result === undefined) return;
+      const ts = now();
+      pruneExpired(ts);
+      while (entries.size >= maxEntries) {
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey === undefined) break;
+        entries.delete(oldestKey);
+      }
+      entries.set(key, {
+        result,
+        draft: draft ?? inFlight.get(key)?.draft ?? null,
+        expiresAt: ts + ttlMs,
+      });
+    },
+    getInFlight(key) {
+      if (!key) return null;
+      return inFlight.get(key)?.promise ?? null;
+    },
+    getInFlightEntry(key) {
+      if (!key) return null;
+      return inFlight.get(key) ?? null;
+    },
+    setInFlight(key, promise) {
+      if (!key || !promise) return;
+      inFlight.set(key, { promise, draft: null });
+    },
+    setInFlightDraft(key, draft) {
+      if (!key || !draft) return;
+      const entry = inFlight.get(key);
+      if (entry) {
+        entry.draft = draft;
+      }
+    },
+    clearInFlight(key) {
+      if (!key) return;
+      inFlight.delete(key);
+    },
+    hasActive(key) {
+      if (!key) return false;
+      if (inFlight.has(key)) return true;
+      return this.get(key) !== null;
+    },
+  };
+}
 
 function lookupSpec(itemName, dishCatalog) {
   return dishCatalog?.findExact(itemName) ?? matchDish(itemName) ?? findDishSpec(itemName);
@@ -105,16 +208,60 @@ function normalizePhotoOutputItems(items, dishCatalog) {
   });
 }
 
+function flagHighAmountLowConfidence(calculated, dishCatalog) {
+  const remainingIssues = findHighAmountIssues(calculated, dishCatalog);
+  if (!remainingIssues.hasIssues) {
+    return calculated;
+  }
+
+  const flaggedIndices = new Set(remainingIssues.highItemIndices);
+  if (remainingIssues.mealTooHigh && flaggedIndices.size === 0 && calculated.items.length > 0) {
+    let maxKcalIdx = 0;
+    for (let i = 0; i < calculated.items.length; i += 1) {
+      const entry = calculated.items[i];
+      if ((entry.kcal ?? 0) > (calculated.items[maxKcalIdx].kcal ?? 0)) {
+        maxKcalIdx = i;
+      }
+      const spec = lookupSpec(entry.item, dishCatalog);
+      if (spec && spec.maxPerMeal > 0) {
+        const isCountable = spec.unit === 'pieces' || spec.unit === 'slice';
+        if (isCountable && entry.count > spec.maxPerMeal) {
+          flaggedIndices.add(i);
+        } else if (!isCountable && spec.gramsPerUnit > 0 && entry.grams > spec.maxPerMeal * spec.gramsPerUnit) {
+          flaggedIndices.add(i);
+        }
+      }
+    }
+    if (flaggedIndices.size === 0) {
+      flaggedIndices.add(maxKcalIdx);
+    }
+  }
+
+  return {
+    ...calculated,
+    items: calculated.items.map((entry, idx) =>
+      flaggedIndices.has(idx) ? { ...entry, confidence: 'low' } : entry
+    ),
+  };
+}
+
 /**
- * Runs the full meal analysis pipeline on an in-memory image buffer.
+ * Runs the meal analysis pipeline on an in-memory image buffer.
+ * When `analyzer.readPhotoCareful` is available, runs FAST (FIND -> PORTION on Flash-Lite)
+ * and CAREFUL (single whole-photo Hydrogen LOW call) in parallel:
+ *   - Emits `onDraft(fastResult)` as soon as FAST finishes (unless CAREFUL already won).
+ *   - Aborts FAST if CAREFUL finishes first.
+ *   - If CAREFUL fails/times out/cooldown, returns FAST marked `checked: false`.
+ *   - If FAST fails, waits for CAREFUL (`checked: true`).
  * @param {object} params
  * @param {Buffer} params.imageBuffer
  * @param {'image/jpeg' | 'image/png' | 'image/webp'} params.mimeType
  * @param {string[]} [params.hints]
- * @param {{ findFood: Function, estimatePortions: Function }} params.analyzer
+ * @param {{ findFood: Function, estimatePortions: Function, readPhotoCareful?: Function }} params.analyzer
  * @param {object} [params.dishCatalog]
  * @param {AbortSignal} [params.signal]
  * @param {(event: object) => void} [params.onStage]
+ * @param {(draft: object) => void} [params.onDraft]
  */
 export async function analyzeTrayPhoto({
   imageBuffer,
@@ -124,105 +271,270 @@ export async function analyzeTrayPhoto({
   dishCatalog,
   signal,
   onStage,
+  onDraft,
 }) {
   const imageBase64 = imageBuffer.toString('base64');
 
+  async function runFastPipeline(fastSignal, shouldEmitStage = () => true) {
+    if (shouldEmitStage()) {
+      onStage?.({
+        type: 'stage',
+        stage: 'finding',
+        message: 'Finding the food',
+      });
+    }
+
+    const findRawText = await analyzer.findFood({
+      imageBase64,
+      mimeType,
+      signal: fastSignal,
+    });
+    const findParsed = parseModelJson(findRawText);
+    const rawFindItems = validateFindOutput(findParsed);
+    const findItems = dedupeFindItems(rawFindItems, dishCatalog);
+
+    if (findItems.length === 0) {
+      return {
+        items: [],
+        totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+      };
+    }
+
+    if (shouldEmitStage()) {
+      onStage?.({
+        type: 'stage',
+        stage: 'estimating',
+        message: 'Estimating amounts',
+        foundItems: findItems,
+      });
+    }
+
+    const portionRawText = await analyzer.estimatePortions({
+      imageBase64,
+      mimeType,
+      findItems,
+      hints,
+      signal: fastSignal,
+    });
+    const portionParsed = parseModelJson(portionRawText);
+    const rawPortionItems = validatePortionOutput(portionParsed);
+    const resolved = resolvePhotoItemNames({
+      findItems: rawFindItems,
+      portionItems: rawPortionItems,
+      hints,
+    });
+
+    let calculated = calculateMealNutrition(resolved.portionItems, resolved.findItems, { dishCatalog });
+
+    // Single sanity re-ask if any item > 2x max_per_meal or meal > 1,600 kcal.
+    // Never silently cut or clamp an amount: if still high after the single retry,
+    // keep the exact amount and mark the high item(s) confidence: 'low' ("not sure").
+    const initialIssues = findHighAmountIssues(calculated, dishCatalog);
+    if (initialIssues.hasIssues) {
+      const retryRawText = await analyzer.estimatePortions({
+        imageBase64,
+        mimeType,
+        findItems,
+        hints,
+        recheckNotice: initialIssues.recheckNotice,
+        signal: fastSignal,
+      });
+      const retryParsed = parseModelJson(retryRawText);
+      const retryRawPortionItems = validatePortionOutput(retryParsed);
+      const retryResolved = resolvePhotoItemNames({
+        findItems: rawFindItems,
+        portionItems: retryRawPortionItems,
+        hints,
+      });
+      calculated = calculateMealNutrition(retryResolved.portionItems, retryResolved.findItems, { dishCatalog });
+      calculated = flagHighAmountLowConfidence(calculated, dishCatalog);
+    }
+
+    return {
+      ...calculated,
+      items: normalizePhotoOutputItems(calculated.items, dishCatalog),
+    };
+  }
+
+  // Backward-compatible path for unit tests providing only { findFood, estimatePortions }
+  if (typeof analyzer.readPhotoCareful !== 'function') {
+    return runFastPipeline(signal, () => true);
+  }
+
+  const fastController = new AbortController();
+  const carefulController = new AbortController();
+  const onCallerAbort = () => {
+    const reason = signal?.reason || new DOMException('Request cancelled', 'AbortError');
+    fastController.abort(reason);
+    carefulController.abort(reason);
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onCallerAbort();
+    } else {
+      signal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+
+  let carefulWon = false;
+  let carefulResult = null;
+  let carefulError = null;
+  let fastResult = null;
+  let fastError = null;
+
+  // Emit initial finding stage immediately before launching both pipelines in parallel
   onStage?.({
     type: 'stage',
     stage: 'finding',
     message: 'Finding the food',
   });
 
-  const findRawText = await analyzer.findFood({
-    imageBase64,
-    mimeType,
-    hints,
-    signal,
-  });
-  const findParsed = parseModelJson(findRawText);
-  const rawFindItems = validateFindOutput(findParsed);
-  const findItems = dedupeFindItems(rawFindItems, dishCatalog);
+  const fastPromise = (async () => {
+    try {
+      const findRawText = await analyzer.findFood({
+        imageBase64,
+        mimeType,
+        signal: fastController.signal,
+      });
+      const findParsed = parseModelJson(findRawText);
+      const rawFindItems = validateFindOutput(findParsed);
+      const findItems = dedupeFindItems(rawFindItems, dishCatalog);
 
-  if (findItems.length === 0) {
-    return {
-      items: [],
-      totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
-    };
-  }
-
-  onStage?.({
-    type: 'stage',
-    stage: 'estimating',
-    message: 'Estimating amounts',
-    foundItems: findItems,
-  });
-
-  const portionRawText = await analyzer.estimatePortions({
-    imageBase64,
-    mimeType,
-    findItems,
-    hints: [],
-    signal,
-  });
-  const portionParsed = parseModelJson(portionRawText);
-  const portionItems = validatePortionOutput(portionParsed);
-
-  let calculated = calculateMealNutrition(portionItems, rawFindItems, { dishCatalog });
-
-  // Single sanity re-ask if any item > 2x max_per_meal or meal > 1,600 kcal.
-  // Never silently cut or clamp an amount: if still high after the single retry,
-  // keep the exact amount and mark the high item(s) confidence: 'low' ("not sure").
-  const initialIssues = findHighAmountIssues(calculated, dishCatalog);
-  if (initialIssues.hasIssues) {
-    const retryRawText = await analyzer.estimatePortions({
-      imageBase64,
-      mimeType,
-      findItems,
-      hints: [],
-      recheckNotice: initialIssues.recheckNotice,
-      signal,
-    });
-    const retryParsed = parseModelJson(retryRawText);
-    const retryPortionItems = validatePortionOutput(retryParsed);
-    calculated = calculateMealNutrition(retryPortionItems, rawFindItems, { dishCatalog });
-
-    const remainingIssues = findHighAmountIssues(calculated, dishCatalog);
-    if (remainingIssues.hasIssues) {
-      const flaggedIndices = new Set(remainingIssues.highItemIndices);
-      if (remainingIssues.mealTooHigh && flaggedIndices.size === 0 && calculated.items.length > 0) {
-        // Flag items above 1x max_per_meal, or the highest-kcal contributor if none exceeded 1x
-        let maxKcalIdx = 0;
-        for (let i = 0; i < calculated.items.length; i += 1) {
-          const entry = calculated.items[i];
-          if ((entry.kcal ?? 0) > (calculated.items[maxKcalIdx].kcal ?? 0)) {
-            maxKcalIdx = i;
-          }
-          const spec = lookupSpec(entry.item, dishCatalog);
-          if (spec && spec.maxPerMeal > 0) {
-            const isCountable = spec.unit === 'pieces' || spec.unit === 'slice';
-            if (isCountable && entry.count > spec.maxPerMeal) {
-              flaggedIndices.add(i);
-            } else if (!isCountable && spec.gramsPerUnit > 0 && entry.grams > spec.maxPerMeal * spec.gramsPerUnit) {
-              flaggedIndices.add(i);
-            }
-          }
-        }
-        if (flaggedIndices.size === 0) {
-          flaggedIndices.add(maxKcalIdx);
-        }
+      if (findItems.length === 0) {
+        fastResult = {
+          items: [],
+          totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+        };
+        return fastResult;
       }
 
-      calculated = {
+      if (!carefulWon && !fastController.signal.aborted) {
+        onStage?.({
+          type: 'stage',
+          stage: 'estimating',
+          message: 'Estimating amounts',
+          foundItems: findItems,
+        });
+      }
+
+      const portionRawText = await analyzer.estimatePortions({
+        imageBase64,
+        mimeType,
+        findItems,
+        hints,
+        signal: fastController.signal,
+      });
+      const portionParsed = parseModelJson(portionRawText);
+      const rawPortionItems = validatePortionOutput(portionParsed);
+      const resolved = resolvePhotoItemNames({
+        findItems: rawFindItems,
+        portionItems: rawPortionItems,
+        hints,
+      });
+
+      let calculated = calculateMealNutrition(resolved.portionItems, resolved.findItems, { dishCatalog });
+      const initialIssues = findHighAmountIssues(calculated, dishCatalog);
+      if (initialIssues.hasIssues && !carefulWon && !fastController.signal.aborted) {
+        const retryRawText = await analyzer.estimatePortions({
+          imageBase64,
+          mimeType,
+          findItems,
+          hints,
+          recheckNotice: initialIssues.recheckNotice,
+          signal: fastController.signal,
+        });
+        const retryParsed = parseModelJson(retryRawText);
+        const retryRawPortionItems = validatePortionOutput(retryParsed);
+        const retryResolved = resolvePhotoItemNames({
+          findItems: rawFindItems,
+          portionItems: retryRawPortionItems,
+          hints,
+        });
+        calculated = calculateMealNutrition(retryResolved.portionItems, retryResolved.findItems, { dishCatalog });
+        calculated = flagHighAmountLowConfidence(calculated, dishCatalog);
+      }
+
+      fastResult = {
         ...calculated,
-        items: calculated.items.map((entry, idx) =>
-          flaggedIndices.has(idx) ? { ...entry, confidence: 'low' } : entry
-        ),
+        items: normalizePhotoOutputItems(calculated.items, dishCatalog),
+      };
+
+      if (!carefulWon && !signal?.aborted && fastResult.items.length > 0) {
+        onDraft?.(fastResult);
+      }
+      return fastResult;
+    } catch (err) {
+      fastError = err;
+      return null;
+    }
+  })();
+
+  const carefulPromise = (async () => {
+    try {
+      const carefulRawText = await analyzer.readPhotoCareful({
+        imageBase64,
+        mimeType,
+        hints,
+        signal: carefulController.signal,
+      });
+      const carefulParsed = parseModelJson(carefulRawText);
+      const rawCarefulItems = validatePortionOutput(carefulParsed);
+
+      if (rawCarefulItems.length === 0) {
+        carefulResult = {
+          items: [],
+          totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+          checked: true,
+        };
+      } else {
+        const resolved = resolvePhotoItemNames({
+          findItems: [],
+          portionItems: rawCarefulItems,
+          hints,
+        });
+        let calculated = calculateMealNutrition(resolved.portionItems, [], { dishCatalog });
+        calculated = flagHighAmountLowConfidence(calculated, dishCatalog);
+        carefulResult = {
+          ...calculated,
+          items: normalizePhotoOutputItems(calculated.items, dishCatalog),
+          checked: true,
+        };
+      }
+
+      carefulWon = true;
+      // Abort FAST immediately if it is still running so we never wait for it or send a late draft
+      if (!fastController.signal.aborted) {
+        fastController.abort(new DOMException('Careful result finished first', 'AbortError'));
+      }
+      return carefulResult;
+    } catch (err) {
+      carefulError = err;
+      return null;
+    }
+  })();
+
+  try {
+    const resCareful = await carefulPromise;
+    if (resCareful) {
+      return resCareful;
+    }
+    if (signal?.aborted) {
+      throw signal.reason || new DOMException('Request cancelled', 'AbortError');
+    }
+    const resFast = await fastPromise;
+    if (resFast) {
+      return {
+        ...resFast,
+        checked: false,
       };
     }
+    if (carefulError?.code === 'CAREFUL_COOLDOWN' && fastError) {
+      throw fastError;
+    }
+    throw carefulError || fastError;
+  } finally {
+    if (signal) {
+      signal.removeEventListener('abort', onCallerAbort);
+    }
   }
-
-  return {
-    ...calculated,
-    items: normalizePhotoOutputItems(calculated.items, dishCatalog),
-  };
 }

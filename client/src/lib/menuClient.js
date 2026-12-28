@@ -127,7 +127,7 @@ async function postFile({ endpoint, fieldName, file, deviceId, signal, fetchImpl
     }
     const code = errorBody?.error?.code || "SERVER_ERROR";
     const message =
-      errorBody?.error?.message || `Upload failed with status ${response.status}. Please try again.`;
+      errorBody?.error?.message || "Could not upload that file. Please try again.";
     throw new MenuClientError(code, message, response.status);
   }
 

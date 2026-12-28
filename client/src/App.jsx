@@ -16,7 +16,8 @@ import {
   saveAccountState
 } from "./lib/accountClient.js";
 import { normalizeAllergies, normalizeDislikes } from "./lib/allergens.js";
-import { importWithReload, lazyWithReload } from "./lib/chunkReload.js";
+import { importWithReload, isChunkLoadError, lazyWithReload } from "./lib/chunkReload.js";
+import { formatUserErrorMessage } from "./lib/errorMessages.js";
 import {
   getDefaultMealType,
   getLogicalDayKey,
@@ -73,10 +74,11 @@ import {
   setWaterForDay,
   undoWaterFromDate
 } from "./lib/water.js";
+import { claimPhotoLogOnce, getMealMenuDishesForSlot, isFavouriteDuplicate, isWrongFileError } from "./photo/photoMeta.js";
+
 const FirstTimeFlow = lazyWithReload(() =>
   import("./onboarding/FirstTimeFlow.jsx").then((m) => ({ default: m.FirstTimeFlow }))
 );
-import { getMealMenuDishesForSlot, isFavouriteDuplicate, isWrongFileError } from "./photo/photoMeta.js";
 
 const PhotoFlow = lazyWithReload(() =>
   import("./photo/PhotoFlow.jsx").then((m) => ({ default: m.PhotoFlow }))
@@ -106,6 +108,58 @@ function computeEffectiveTodayTargets(latestState) {
 
 function OverlayLoadingFallback() {
   return <div className="pc-screen" aria-busy="true" />;
+}
+
+class LazyBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      const msg = formatUserErrorMessage(
+        this.state.error,
+        isChunkLoadError(this.state.error) && typeof navigator !== "undefined" && navigator.onLine === false
+          ? "You're offline. Try again when you're connected."
+          : "Couldn't load this screen. Please try again."
+      );
+      return (
+        <div className="pc-screen" role="alert" style={{ justifyContent: "center", gap: 16 }}>
+          <p style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>{msg}</p>
+          <div style={{ display: "flex", gap: 12 }}>
+            <button
+              type="button"
+              className="pc-btn pc-btn--primary"
+              onClick={() => {
+                this.setState({ hasError: false, error: null });
+                this.props.onRetry?.();
+              }}
+            >
+              Try again
+            </button>
+            {this.props.onBack ? (
+              <button
+                type="button"
+                className="pc-btn pc-btn--secondary"
+                onClick={() => {
+                  this.setState({ hasError: false, error: null });
+                  this.props.onBack();
+                }}
+              >
+                Back
+              </button>
+            ) : null}
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 export function App() {
@@ -224,6 +278,14 @@ export function App() {
   const [stageMessage, setStageMessage] = useState("");
   const [analyzeError, setAnalyzeError] = useState("");
   const [lastPhotoFile, setLastPhotoFile] = useState(null);
+  const lastPhotoRequestIdRef = useRef("");
+  const loggedPhotoRequestIdsRef = useRef(new Set());
+  const checkedClearTimerRef = useRef(null);
+  const photoMergeRef = useRef(null);
+  const draftEditsRef = useRef(null);
+  const pendingPostLogCheckRef = useRef(null);
+  const shownNameDiffRequestIdsRef = useRef(new Set());
+  const [photoNameCorrection, setPhotoNameCorrection] = useState(null);
 
   const currentRoute = screenStack[screenStack.length - 1] || { page: "home" };
   const currentPage = currentRoute.page;
@@ -258,10 +320,17 @@ export function App() {
 
   const closePhotoFlow = useCallback((opts = {}) => {
     const keepDraftPhoto = Boolean(opts?.keepDraftPhoto);
-    analyzeAbortRef.current?.abort();
-    analyzeAbortRef.current = null;
-    setIsAnalyzing(false);
-    setStageMessage("");
+    const keepAnalysisRunning = Boolean(opts?.keepAnalysisRunning);
+    if (checkedClearTimerRef.current) {
+      window.clearTimeout(checkedClearTimerRef.current);
+      checkedClearTimerRef.current = null;
+    }
+    if (!keepAnalysisRunning) {
+      analyzeAbortRef.current?.abort();
+      analyzeAbortRef.current = null;
+      setIsAnalyzing(false);
+      setStageMessage("");
+    }
     setAnalyzeError("");
     if (!keepDraftPhoto) {
       revokePhotoFlowUrl();
@@ -301,6 +370,7 @@ export function App() {
       if (mealLoggedTimerRef.current) window.clearTimeout(mealLoggedTimerRef.current);
       if (waterToastTimerRef.current) window.clearTimeout(waterToastTimerRef.current);
       if (targetNoticeTimerRef.current) window.clearTimeout(targetNoticeTimerRef.current);
+      if (checkedClearTimerRef.current) window.clearTimeout(checkedClearTimerRef.current);
       if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
       analyzeAbortRef.current?.abort();
       todayAbortRef.current?.abort();
@@ -584,7 +654,7 @@ export function App() {
         }
       } catch (err) {
         if (err?.name !== "AbortError" && !controller.signal.aborted) {
-          setError(err?.message || fallbackErrorMessage);
+          setError(formatUserErrorMessage(err, fallbackErrorMessage, { isOffline }));
         }
       } finally {
         if (abortRef.current === controller) {
@@ -1225,9 +1295,7 @@ export function App() {
         await deleteAccountState();
       } catch (err) {
         setStorageNotice(
-          err?.message
-            ? `Could not delete your private backup (${err.message}). Your data was kept — try again when online.`
-            : "Could not delete your private backup. Your data was kept — try again when online."
+          `Could not delete your private backup (${formatUserErrorMessage(err, "try again when online", { isOffline })}). Your data was kept.`
         );
         return false;
       }
@@ -1361,113 +1429,83 @@ export function App() {
     [todayKey, buildNextBiteForMeal]
   );
 
+  const handleAcceptPhotoNameCorrection = useCallback(async (correction) => {
+    if (!correction?.mealId) {
+      setPhotoNameCorrection(null);
+      return;
+    }
+    try {
+      const mod = photoMergeRef.current || (await importWithReload(() => import("./photo/photoCheckMerge.js")));
+      photoMergeRef.current = mod;
+      const targetMeal = stateRef.current.meals.find((m) => m && m.id === correction.mealId);
+      if (targetMeal) handleUpdateMeal(mod.applyPostLogNameCorrection(targetMeal, correction));
+    } finally {
+      setPhotoNameCorrection(null);
+    }
+  }, [handleUpdateMeal]);
+
   const handleSelectPhotoFlowFile = useCallback(
-    async (file) => {
+    async (file, opts = {}) => {
       if (!file) return;
+      if (checkedClearTimerRef.current) { window.clearTimeout(checkedClearTimerRef.current); checkedClearTimerRef.current = null; }
       analyzeAbortRef.current?.abort();
       const controller = new AbortController();
       analyzeAbortRef.current = controller;
+      const requestId = opts?.isRetry && lastPhotoRequestIdRef.current ? lastPhotoRequestIdRef.current : generateUuidV4();
+      lastPhotoRequestIdRef.current = requestId;
+      draftEditsRef.current = null;
+      pendingPostLogCheckRef.current = null;
+      setPhotoNameCorrection(null);
       const chosenMealType = photoFlowRef.current?.mealType || activeMealType || inferMealTypeFromClockAndText("", new Date());
       const targetDayKey = photoFlowRef.current?.targetDayKey || photoFlowRef.current?.dayKey || todayKey;
       const returnToDayKey = photoFlowRef.current?.returnToDayKey || null;
       const hints = getMenuDishNames(stateRef.current.menu, targetDayKey, chosenMealType);
-      revokePhotoFlowUrl();
-      const objectUrl = URL.createObjectURL(file);
-      photoFlowUrlRef.current = objectUrl;
+      const existingUrl = opts?.isRetry && photoFlowUrlRef.current ? photoFlowUrlRef.current : "";
+      const objectUrl = existingUrl || URL.createObjectURL(file);
+      if (!existingUrl) { revokePhotoFlowUrl(); photoFlowUrlRef.current = objectUrl; }
       setLastPhotoFile(file); setAnalyzeError(""); setIsAnalyzing(true); setStageMessage("Finding the food");
-      setPhotoFlow({ mode: "reading", mealType: chosenMealType, dayKey: targetDayKey, targetDayKey, returnToDayKey, noFoodFound: false, isWrongFile: false, photoUrl: objectUrl, foundItems: [], loggedMeal: null, initialSelectedIndex: 0 });
+      setPhotoFlow({ mode: "reading", requestId, checkingStatus: "", mealType: chosenMealType, dayKey: targetDayKey, targetDayKey, returnToDayKey, noFoodFound: false, isWrongFile: false, photoUrl: objectUrl, foundItems: [], loggedMeal: null, initialSelectedIndex: 0 });
+      let draftId = generateUuidV4();
       try {
-        const [{ preparePhotoForUpload }, { analyzePlatePhoto }] = await Promise.all([
+        const [{ preparePhotoForUpload }, { analyzePlatePhoto }, mergeMod] = await Promise.all([
           importWithReload(() => import("./lib/imageResize.js")),
-          importWithReload(() => import("./lib/analyzeClient.js"))
+          importWithReload(() => import("./lib/analyzeClient.js")),
+          importWithReload(() => import("./photo/photoCheckMerge.js"))
         ]);
+        photoMergeRef.current = mergeMod;
+        draftEditsRef.current = mergeMod.createDraftEditTracker(requestId);
         if (controller.signal.aborted) return;
-        const prepared = await preparePhotoForUpload(file);
-        if (controller.signal.aborted) return;
-        const result = await analyzePlatePhoto({
-          blob: prepared.blob, filename: prepared.filename,
-          deviceId: stateRef.current.deviceId, hints, signal: controller.signal,
-          onStage: (evt) => {
-            if (evt?.message) setStageMessage(evt.message);
-            if (Array.isArray(evt?.foundItems)) {
-              setPhotoFlow((prev) => (prev && prev.mode === "reading" ? { ...prev, foundItems: evt.foundItems } : prev));
-            }
+        const res = await mergeMod.runParallelPhotoFlow({
+          file, requestId, draftId, chosenMealType, targetDayKey, returnToDayKey, hints, objectUrl,
+          deviceId: stateRef.current.deviceId, signal: controller.signal,
+          preparePhotoForUpload, analyzePlatePhoto, normalizeAnalyzedItem, genId: generateUuidV4,
+          setStageMessage, setPhotoFlow, getPhotoFlow: () => photoFlowRef.current,
+          persistMealDraft: (val) => persistState((prev) => ({ ...prev, mealDraft: typeof val === "function" ? val(prev.mealDraft) : val })),
+          getPendingLog: () => pendingPostLogCheckRef.current,
+          clearPendingLog: () => { pendingPostLogCheckRef.current = null; },
+          getEdits: () => (draftEditsRef.current?.requestId === requestId ? draftEditsRef.current : null),
+          shownNameDiffRequestIds: shownNameDiffRequestIdsRef.current,
+          setPhotoNameCorrection,
+          scheduleClearChecked: (rid) => {
+            if (checkedClearTimerRef.current) window.clearTimeout(checkedClearTimerRef.current);
+            checkedClearTimerRef.current = window.setTimeout(() => {
+              checkedClearTimerRef.current = null;
+              setPhotoFlow((prev) => (prev && prev.requestId === rid && prev.checkingStatus === "checked" ? { ...prev, checkingStatus: "" } : prev));
+            }, 2000);
           }
         });
-        if (controller.signal.aborted) return;
-        const now = new Date();
-        const rawItems = Array.isArray(result.items) ? result.items : [];
-        if (rawItems.length === 0) {
-          setPhotoFlow({
-            mode: "reading",
-            mealType: chosenMealType,
-            dayKey: targetDayKey,
-            targetDayKey,
-            returnToDayKey,
-            noFoodFound: true,
-            isWrongFile: false,
-            photoUrl: objectUrl,
-            foundItems: [],
-            loggedMeal: null,
-            initialSelectedIndex: 0
-          });
-          setLastPhotoFile(null);
-          return;
-        }
-        const draftItems = rawItems.map((item, idx) => {
-          const norm = normalizeAnalyzedItem(item, generateUuidV4());
-          const extra = {};
-          if (rawItems[idx]?.labelPos) extra.labelPos = rawItems[idx].labelPos;
-          if (Array.isArray(rawItems[idx]?.labelPositions)) extra.labelPositions = rawItems[idx].labelPositions;
-          if (Array.isArray(rawItems[idx]?.box_2d)) extra.box_2d = rawItems[idx].box_2d;
-          if (Array.isArray(rawItems[idx]?.boxes_2d)) extra.boxes_2d = rawItems[idx].boxes_2d;
-          return Object.keys(extra).length > 0 ? { ...norm, ...extra } : norm;
-        });
-        const draft = {
-          id: generateUuidV4(),
-          mealType: chosenMealType,
-          dayKey: targetDayKey,
-          source: "photo",
-          items: draftItems,
-          createdAt: now.getTime()
-        };
-        persistState((prev) => ({ ...prev, mealDraft: draft }));
-        setPhotoFlow({
-          mode: "check",
-          checkMode: "draft",
-          source: "photo",
-          mealType: chosenMealType,
-          dayKey: targetDayKey,
-          targetDayKey,
-          returnToDayKey,
-          noFoodFound: false,
-          isWrongFile: false,
-          draftId: draft.id,
-          photoUrl: objectUrl,
-          foundItems: rawItems,
-          items: draftItems,
-          loggedMeal: null,
-          initialSelectedIndex: 0
-        });
-        setLastPhotoFile(null);
+        if (res?.clearFile) setLastPhotoFile(null);
+        else if (res && !res.handled) throw res.error;
       } catch (err) {
         if (err?.name === "AbortError" || controller.signal.aborted) return;
         const wrongFile = isWrongFileError(err);
-        setAnalyzeError(err?.message || "Could not analyze this photo. Please try again.");
-        setPhotoFlow((prev) =>
-          prev
-            ? {
-                ...prev,
-                mode: wrongFile ? "camera" : "reading",
-                isWrongFile: wrongFile
-              }
-            : null
-        );
+        setAnalyzeError(formatUserErrorMessage(err, "Could not analyze this photo. Please try again.", { isOffline }));
+        setPhotoFlow((prev) => (prev ? { ...prev, mode: wrongFile ? "camera" : "reading", isWrongFile: wrongFile } : null));
       } finally {
         if (analyzeAbortRef.current === controller) { analyzeAbortRef.current = null; setIsAnalyzing(false); setStageMessage(""); }
       }
     },
-    [activeMealType, todayKey, revokePhotoFlowUrl, persistState]
+    [activeMealType, todayKey, isOffline, revokePhotoFlowUrl, persistState]
   );
 
   const activeMealDraft = useMemo(() => getActiveMealDraft(appState, todayKey), [appState, todayKey]);
@@ -2020,7 +2058,7 @@ export function App() {
         });
       } catch (err) {
         if (err?.name !== "AbortError") {
-          setAgentFlow({ mode: "ask", initialText: clean, transcript: clean, resultData: { error: err?.message || "Something went slow. Tapping still works." } });
+          setAgentFlow({ mode: "ask", initialText: clean, transcript: clean, resultData: { error: formatUserErrorMessage(err, "Something went slow. Tapping still works.", { isOffline }) } });
         }
       } finally {
         if (commandAbortRef.current === controller) { commandAbortRef.current = null; setIsCommandBusy(false); setWorkingSteps([]); }
@@ -2077,7 +2115,7 @@ export function App() {
         }
       } catch (err) {
         if (err?.name !== "AbortError") {
-          setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: err?.message || "Could not understand that recording. Tapping still works." } });
+          setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: formatUserErrorMessage(err, "Could not understand that recording. Tapping still works.", { isOffline }) } });
         }
       } finally {
         if (commandAbortRef.current === controller) { commandAbortRef.current = null; setIsCommandBusy(false); setWorkingSteps([]); }
@@ -2094,12 +2132,12 @@ export function App() {
       const rt = await getAgentRuntime();
       const recorder = rt.createAudioRecorder({
         onAutoStop: (recorded) => { if (recorded?.blob) handleSubmitAgentAudio(recorded.blob); },
-        onError: (err) => setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: err?.message || "Could not access microphone. You can type instead." } })
+        onError: (err) => setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: formatUserErrorMessage(err, "Could not access microphone. You can type instead.", { isOffline }) } })
       });
       audioRecorderRef.current = recorder;
       await recorder.start();
     } catch (err) {
-      setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: err?.message || "Could not access microphone. You can type instead." } });
+      setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: formatUserErrorMessage(err, "Could not access microphone. You can type instead.", { isOffline }) } });
     }
   }, [getAgentRuntime, handleSubmitAgentAudio]);
 
@@ -2111,7 +2149,7 @@ export function App() {
       const result = await recorder.stop();
       if (result?.blob) await handleSubmitAgentAudio(result.blob); else setAgentFlow(null);
     } catch (err) {
-      setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: err?.message || "No audio captured. Try typing instead." } });
+      setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: formatUserErrorMessage(err, "No audio captured. Try typing instead.", { isOffline }) } });
     }
   }, [handleSubmitAgentAudio]);
 
@@ -2198,6 +2236,12 @@ export function App() {
           setCheckCommandNotice(res.statusMessage);
         }
         if (res.finished && nextItems.length > 0) {
+          const dedupeKey = pf.requestId || pf.draftId;
+          if (dedupeKey && !claimPhotoLogOnce(loggedPhotoRequestIdsRef.current, dedupeKey)) {
+            closePhotoFlow();
+            resetToHome();
+            return;
+          }
           const now = Date.now();
           const newMeal = {
             id: generateUuidV4(),
@@ -2206,15 +2250,17 @@ export function App() {
             dayKey: draftDayKey,
             items: nextItems
           };
+          const pending = photoMergeRef.current?.makePendingPostLogCheck(pf, newMeal, draftEditsRef.current) || null;
+          if (pending) pendingPostLogCheckRef.current = pending;
           appendMealWithNotice(newMeal, { offerUndo: false });
           persistState((prev) => ({ ...prev, mealDraft: null }));
           setActiveMealType(nextSlot);
           showMealLoggedToast(newMeal.id, nextSlot);
-          closePhotoFlow();
+          closePhotoFlow({ keepAnalysisRunning: Boolean(pending) });
           resetToHome();
         }
       } catch (err) {
-        setCheckCommandNotice(err?.message || "Couldn't do that. Try saying it another way.");
+        setCheckCommandNotice(formatUserErrorMessage(err, "Couldn't do that. Try saying it another way.", { isOffline }));
       } finally {
         setIsCommandBusy(false);
       }
@@ -2292,6 +2338,7 @@ export function App() {
     const flowMenuDay = findMenuDayForDate(appState.menu, flowDayKey);
     const flowMealMenuDishes = getMealMenuDishesForSlot(flowMenuDay, photoFlow.mealType || activeMealType);
     activeContent = (
+      <LazyBoundary onRetry={() => lastPhotoFile && handleSelectPhotoFlowFile(lastPhotoFile, { isRetry: true })} onBack={closePhotoFlow}>
       <Suspense fallback={<OverlayLoadingFallback />}>
       <PhotoFlow
         mode={photoFlow.mode}
@@ -2323,6 +2370,7 @@ export function App() {
         photoUrl={photoFlow.photoUrl}
         foundItems={photoFlow.foundItems || []}
         items={photoFlow.items}
+        checkingStatus={photoFlow.checkingStatus || ""}
         menuDishes={todayMenuDishes}
         loggedMeal={photoFlow.loggedMeal}
         dayTotals={activeDayTotals}
@@ -2362,7 +2410,8 @@ export function App() {
           }
           closePhotoFlow();
         }}
-        onChangeDraft={({ mealType: nextMealType, items: nextItems }) => {
+        onChangeDraft={({ mealType: nextMealType, items: nextItems, edit }) => {
+          photoMergeRef.current?.recordDraftEdit(draftEditsRef.current, photoFlow.requestId, edit);
           setPhotoFlow((prev) => (prev ? { ...prev, mealType: nextMealType, items: nextItems } : null));
           if (isDraftCheck) {
             persistState((prev) => ({
@@ -2371,6 +2420,7 @@ export function App() {
                 Array.isArray(nextItems) && nextItems.length > 0
                   ? {
                       id: photoFlow.draftId || prev.mealDraft?.id || generateUuidV4(),
+                      requestId: photoFlow.requestId || prev.mealDraft?.requestId || "",
                       mealType: nextMealType || photoFlow.mealType || activeMealType,
                       dayKey: photoFlow.dayKey || todayKey,
                       source: photoFlow.source || "photo",
@@ -2399,6 +2449,12 @@ export function App() {
             return;
           }
           if (cleanItems.length === 0) return;
+          const dedupeKey = photoFlow.requestId || photoFlow.draftId;
+          if (dedupeKey && !claimPhotoLogOnce(loggedPhotoRequestIdsRef.current, dedupeKey)) {
+            closePhotoFlow();
+            resetToHome();
+            return;
+          }
           const now = Date.now();
           const newMeal = {
             id: generateUuidV4(),
@@ -2407,6 +2463,8 @@ export function App() {
             dayKey: photoFlow.targetDayKey || photoFlow.dayKey || todayKey,
             items: cleanItems
           };
+          const pending = photoMergeRef.current?.makePendingPostLogCheck(photoFlow, newMeal, draftEditsRef.current) || null;
+          if (pending) pendingPostLogCheckRef.current = pending;
           const returnDay = photoFlow.returnToDayKey || null;
           appendMealWithNotice(newMeal, { offerUndo: false });
           persistState((prev) => ({ ...prev, mealDraft: null }));
@@ -2417,7 +2475,7 @@ export function App() {
           };
           setActiveAddBite(null);
           showMealLoggedToast(newMeal.id, chosenMeal);
-          closePhotoFlow();
+          closePhotoFlow({ keepAnalysisRunning: Boolean(pending) });
           if (returnDay && returnDay !== todayKey) {
             setSelectedDayKey(returnDay);
             setScreenStack([{ page: "home" }, { page: "day", params: { dayKey: returnDay } }]);
@@ -2487,12 +2545,14 @@ export function App() {
         isCommandBusy={isCommandBusy}
         commandNotice={checkCommandNotice}
         errorMessage={analyzeError}
-        onRetry={() => lastPhotoFile && handleSelectPhotoFlowFile(lastPhotoFile)}
+        onRetry={() => lastPhotoFile && handleSelectPhotoFlowFile(lastPhotoFile, { isRetry: true })}
       />
       </Suspense>
+      </LazyBoundary>
     );
   } else if (agentFlow) {
     activeContent = (
+      <LazyBoundary onBack={() => setAgentFlow(null)}>
       <Suspense fallback={<OverlayLoadingFallback />}>
       <AgentFlow
         mode={agentFlow.mode} initialText={agentFlow.initialText} transcript={agentFlow.transcript}
@@ -2566,9 +2626,11 @@ export function App() {
         onRetry={() => { if (agentFlow.initialText) handleSubmitAgentText(agentFlow.initialText); }}
       />
       </Suspense>
+      </LazyBoundary>
     );
   } else {
     activeContent = (
+      <LazyBoundary onBack={resetToHome}>
       <AppRouter
         currentRoute={currentRoute} appState={appState} selectedDayKey={selectedDayKey}
         todayKey={todayKey} tomorrowKey={tomorrowKey} activeMealType={activeMealType}
@@ -2617,9 +2679,13 @@ export function App() {
         handleRenameFavourite={handleRenameFavourite} handleRemoveFavourite={handleRemoveFavourite}
         handleUpdateCanteen={handleUpdateCanteen} handleAuthSuccess={handleAuthSuccess}
         handleSyncNow={handleSyncNow} handleLogout={handleLogout} handleDeleteAllData={handleDeleteAllData}
+        photoNameCorrection={photoNameCorrection}
+        onAcceptPhotoNameCorrection={handleAcceptPhotoNameCorrection}
+        onDismissPhotoNameCorrection={() => setPhotoNameCorrection(null)}
         recentOutsideFoods={appState.recentOutsideFoods || []}
         onStartOutsideLog={handleStartOutsideLog}
       />
+      </LazyBoundary>
     );
   }
 

@@ -343,6 +343,19 @@ export function normalizeUnquantifiedMealItems(items, transcript = "") {
             : null;
 
     if (explicit === false) {
+      if (resolvedUnit === "grams") {
+        const rawGrams = Number(raw.grams);
+        const keptGrams = Number.isFinite(rawGrams) && rawGrams > 0 ? Math.round(rawGrams) : KATORI_GRAMS;
+        return {
+          ...raw,
+          item: name,
+          dish: name,
+          unit: "grams",
+          quantity: keptGrams,
+          count: 1,
+          grams: keptGrams
+        };
+      }
       const unitGrams = spec?.gramsPerUnit || DEFAULT_UNIT_GRAMS[resolvedUnit] || KATORI_GRAMS;
       const computed = computeDishNutrition(name, 1, resolvedUnit, raw.per100g || null);
       const out = {
@@ -369,8 +382,12 @@ export function normalizeUnquantifiedMealItems(items, transcript = "") {
       out.unit = spec.unit;
     }
     if (out.quantity === undefined && out.count === undefined) {
-      out.quantity = 1;
-      if (isCountable) out.count = 1;
+      if (resolvedUnit === "grams" && typeof raw.grams === "number" && Number.isFinite(raw.grams) && raw.grams > 0) {
+        out.quantity = Math.round(raw.grams);
+      } else {
+        out.quantity = 1;
+        if (isCountable) out.count = 1;
+      }
     }
     return out;
   });
@@ -574,6 +591,14 @@ export function formatCleanPortion(item) {
     const count = Math.max(1, Math.round(val));
     const label = formatNumberUnit(count, count === 1 ? "handful" : "handfuls");
     return `${prefix}${label}`;
+  }
+
+  // Gram-measured foods (e.g. Salad 120 g)
+  if (unit === "grams" || unit === "gram" || unit === "g") {
+    const gramVal = grams !== null && grams > 0 ? grams : qty !== null ? qty : 0;
+    if (gramVal > 0) {
+      return `${prefix}${formatNumberUnit(Math.max(1, Math.round(gramVal)), "g")}`;
+    }
   }
 
   const rawFormatted = stripLeadingAbout(formatPortionAmount({ ...item, item: name }));

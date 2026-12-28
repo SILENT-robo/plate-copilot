@@ -1,3 +1,11 @@
+import {
+  AGE_MAX,
+  AGE_MIN,
+  HEIGHT_MAX_CM,
+  HEIGHT_MIN_CM,
+  WEIGHT_MAX_KG,
+  WEIGHT_MIN_KG
+} from "../../../data/limits.js";
 import { getLogicalDayKey, MEAL_TYPES } from "./dayBoundary.js";
 import { generateUuidV4, isValidUuidV4 } from "./uuid.js";
 
@@ -102,9 +110,9 @@ function sanitizeMeal(meal) {
 function sanitizeProfile(profile) {
   if (!isPlainObject(profile)) return null;
   const { weightKg, heightCm, age, sex, activity, goal, diet } = profile;
-  if (typeof weightKg !== "number" || !Number.isFinite(weightKg) || weightKg <= 0) return null;
-  if (typeof heightCm !== "number" || !Number.isFinite(heightCm) || heightCm <= 0) return null;
-  if (typeof age !== "number" || !Number.isFinite(age) || age < 18) return null;
+  if (typeof weightKg !== "number" || !Number.isFinite(weightKg) || weightKg < WEIGHT_MIN_KG || weightKg > WEIGHT_MAX_KG) return null;
+  if (typeof heightCm !== "number" || !Number.isFinite(heightCm) || heightCm < HEIGHT_MIN_CM || heightCm > HEIGHT_MAX_CM) return null;
+  if (typeof age !== "number" || !Number.isFinite(age) || !Number.isInteger(age) || age < AGE_MIN || age > AGE_MAX) return null;
   if (!VALID_SEX.has(sex)) return null;
   if (!VALID_ACTIVITY.has(activity)) return null;
   if (!VALID_GOAL.has(goal)) return null;

@@ -139,6 +139,9 @@ export function HomeView({
   commandBusyLabel = "",
   commandError = "",
   onDismissCommandError,
+  photoNameCorrection = null,
+  onAcceptPhotoNameCorrection,
+  onDismissPhotoNameCorrection,
   recentOutsideFoods = [],
   onStartOutsideLog
 }) {
@@ -1101,6 +1104,31 @@ export function HomeView({
               >
                 Discard
               </button>
+            </div>
+          </div>
+        ) : null}
+
+        {/* One-time post-log name correction prompt when CAREFUL finishes after Log */}
+        {photoNameCorrection && photoNameCorrection.promptText && !waterToast && !mealLoggedToast ? (
+          <div className="pc-home-water-banner" role="status">
+            <span className="pc-home-water-text">{photoNameCorrection.promptText}</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flex: "none" }}>
+              <button
+                type="button"
+                className="pc-home-water-undo"
+                onClick={() => onAcceptPhotoNameCorrection?.(photoNameCorrection)}
+              >
+                Change it
+              </button>
+              {onDismissPhotoNameCorrection ? (
+                <button
+                  type="button"
+                  className="pc-home-cmd-error-dismiss"
+                  onClick={() => onDismissPhotoNameCorrection(photoNameCorrection)}
+                >
+                  Keep
+                </button>
+              ) : null}
             </div>
           </div>
         ) : null}
