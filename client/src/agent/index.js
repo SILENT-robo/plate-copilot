@@ -16,6 +16,7 @@ export {
 export {
   BAR_ACTION_EXECUTORS,
   buildActionIdempotencyKey,
+  CANCELLED_MESSAGE,
   confirmPendingAction,
   confirmPendingBatch,
   createActionLock,
@@ -27,7 +28,8 @@ export {
   MAX_ACTIONS,
   needsPlanBeforeSwap,
   resolveAgentOutcomeScreen,
-  sanitizeUserFacingMessage
+  sanitizeUserFacingMessage,
+  undoActionEntries
 } from "./actionExecutor.js";
 export {
   createConversationMemory,

@@ -92,11 +92,15 @@ function capitalizeWord(word) {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-function resolveTargetDayKey(rawDay, todayKey, tomorrowKey) {
+function resolveTargetDayKey(rawDay, todayKey, tomorrowKey, defaultDayKey = todayKey) {
+  if (typeof rawDay === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rawDay.trim())) {
+    return rawDay.trim();
+  }
   if (rawDay === "tomorrow") return tomorrowKey;
   if (rawDay === "yesterday") return shiftDayKey(todayKey, -1);
-  if (typeof rawDay === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rawDay)) return rawDay;
-  return resolveDayToken(rawDay, todayKey) || todayKey;
+  if (rawDay === "today") return todayKey;
+  if (!rawDay) return defaultDayKey || todayKey;
+  return resolveDayToken(rawDay, todayKey) || defaultDayKey || todayKey;
 }
 
 function getDayWord(dayKey, todayKey, tomorrowKey) {
@@ -376,6 +380,7 @@ export function createAgentHandlers({
   stateRef,
   todayKey,
   tomorrowKey,
+  screenDayKey = "",
   activeMealType,
   lastActionUndoRef,
   appendMealWithNotice,
@@ -409,11 +414,18 @@ export function createAgentHandlers({
   handleUpdateCanteen,
   onTargetChanged,
   onOpenMealDraft,
+  onCancelDraftOpen,
   onFinishMealDraft,
   onDiscardMealDraft,
   onSaveDraftChanges
 }) {
   const getLatest = () => stateRef.current || {};
+  const defaultDayKey =
+    typeof screenDayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(screenDayKey.trim())
+      ? screenDayKey.trim()
+      : todayKey;
+  const resolveActionDay = (args) =>
+    resolveTargetDayKey(args?.resolvedDayKey || args?.day, todayKey, tomorrowKey, defaultDayKey);
 
   return {
     async open_draft_check(action) {
@@ -445,25 +457,29 @@ export function createAgentHandlers({
           reason: "No valid food items were found to log."
         };
       }
-      const dayKey = action.args?.day
-        ? resolveTargetDayKey(action.args.day, todayKey, tomorrowKey)
-        : undefined;
+      const dayKey = resolveActionDay(action.args);
       const mealType = action.args?.mealType || (hasExplicitMealType(action.transcript || "") ? inferMealTypeFromClockAndText(action.transcript || "", new Date()) : undefined);
       if (typeof onOpenMealDraft === "function") {
+        const prevDraft = latestForMem.mealDraft || null;
         onOpenMealDraft({
           mealType,
           dayKey,
           source: "text",
           items
         });
+        const undo = () => {
+          persistState((prev) => ({ ...prev, mealDraft: prevDraft }));
+          if (typeof onCancelDraftOpen === "function") onCancelDraftOpen();
+        };
         return {
           ok: true,
           showLogged: false,
           openedDraft: true,
           dismiss: true,
           mealType: mealType || activeMealType || getDefaultMealType(new Date()),
-          dayKey: dayKey || todayKey,
-          items
+          dayKey,
+          items,
+          undoToken: { kind: "restore_draft", undo }
         };
       }
       return {
@@ -503,27 +519,32 @@ export function createAgentHandlers({
           reason: "No valid food items were found to log."
         };
       }
-      const explicitDayKey = action.args?.day
-        ? resolveTargetDayKey(action.args.day, todayKey, tomorrowKey)
-        : undefined;
+      const resolvedDayKey = resolveActionDay(action.args);
       const explicitMealType = action.args?.mealType || (hasExplicitMealType(action.transcript || "") ? inferMealTypeFromClockAndText(action.transcript || "", new Date()) : undefined);
       if (typeof onOpenMealDraft === "function") {
+        const prevDraft = latestForMem.mealDraft || null;
         onOpenMealDraft({
           mealType: explicitMealType,
-          dayKey: explicitDayKey,
+          dayKey: resolvedDayKey,
           source: action.source || "text",
           items
         });
+        const undo = () => {
+          persistState((prev) => ({ ...prev, mealDraft: prevDraft }));
+          if (typeof onCancelDraftOpen === "function") onCancelDraftOpen();
+        };
         return {
           ok: true,
           openedDraft: true,
           dismiss: true,
           showLogged: false,
           mealType: explicitMealType || activeMealType || getDefaultMealType(new Date()),
-          items
+          dayKey: resolvedDayKey,
+          items,
+          undoToken: { kind: "restore_draft", undo }
         };
       }
-      const dayKey = explicitDayKey || todayKey;
+      const dayKey = resolvedDayKey;
       const mealType =
         explicitMealType ||
         inferMealTypeFromClockAndText(action.transcript || "", new Date()) ||
@@ -538,25 +559,26 @@ export function createAgentHandlers({
       };
       appendMealWithNotice(newMeal, { offerUndo: false });
       setActiveMealType(mealType);
-      lastActionUndoRef.current = () => {
+      const undo = () => {
         persistState((prev) => ({
           ...prev,
           meals: prev.meals.filter((m) => m.id !== newMeal.id)
         }));
       };
+      lastActionUndoRef.current = undo;
       return {
         ok: true,
         showLogged: true,
         title: `${getMealLabel(mealType)} logged`,
         meal: newMeal,
         totals: calculateMealTotals(items),
-        undoToken: { kind: "delete_meal", id: newMeal.id }
+        undoToken: { kind: "add_meal", id: newMeal.id, mealId: newMeal.id, undo }
       };
     },
 
     async log_planned_meal(action) {
       const latest = getLatest();
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const dayKey = resolveActionDay(action.args);
       const mealType =
         action.args?.mealType ||
         inferMealTypeFromClockAndText(action.transcript || "", new Date()) ||
@@ -584,13 +606,14 @@ export function createAgentHandlers({
           reason: "Use the camera or bar to log something else."
         };
       }
-      lastActionUndoRef.current = () => {
+      const undo = () => {
         persistState((prev) => ({
           ...prev,
           meals: prev.meals.filter((m) => m.id !== added.id)
         }));
         setActiveAddBite(null);
       };
+      lastActionUndoRef.current = undo;
       return {
         ok: true,
         showLogged: true,
@@ -599,7 +622,7 @@ export function createAgentHandlers({
         totals: calculateMealTotals(added.items),
         mealType: added.mealType,
         items: added.items,
-        undoToken: { kind: "delete_meal", id: added.id }
+        undoToken: { kind: "add_meal", id: added.id, mealId: added.id, undo }
       };
     },
 
@@ -716,9 +739,10 @@ export function createAgentHandlers({
         };
       }
 
+      const targetDayKey = resolveActionDay(action.args);
       const targetMealType = action.args?.mealType || fav.mealType || mealType;
       const beforeIds = new Set((latest.meals || []).map((m) => m.id));
-      handleLogFavourite(fav, targetMealType);
+      handleLogFavourite(fav, targetMealType, targetDayKey);
       const added = (getLatest().meals || []).find((m) => !beforeIds.has(m.id));
       if (!added || !Array.isArray(added.items) || added.items.length === 0) {
         return {
@@ -729,12 +753,13 @@ export function createAgentHandlers({
         };
       }
       setActiveMealType(added.mealType);
-      lastActionUndoRef.current = () => {
+      const undo = () => {
         persistState((prev) => ({
           ...prev,
           meals: prev.meals.filter((m) => m.id !== added.id)
         }));
       };
+      lastActionUndoRef.current = undo;
       return {
         ok: true,
         showLogged: true,
@@ -742,7 +767,7 @@ export function createAgentHandlers({
         meal: added,
         totals: calculateMealTotals(added.items),
         favourite: fav,
-        undoToken: { kind: "delete_meal", id: added.id }
+        undoToken: { kind: "add_meal", id: added.id, mealId: added.id, undo }
       };
     },
 
@@ -773,7 +798,12 @@ export function createAgentHandlers({
       }
       const beforeIds = new Set((latest.meals || []).map((m) => m.id));
       const targetMealType = action.args?.targetMealType || mealType;
-      const targetDayKey = resolveTargetDayKey(action.args?.targetDay || action.args?.day, todayKey, tomorrowKey);
+      const targetDayKey = resolveTargetDayKey(
+        action.args?.targetDayKey || action.args?.targetDay || action.args?.resolvedDayKey || action.args?.day,
+        todayKey,
+        tomorrowKey,
+        defaultDayKey
+      );
       if (typeof handleSameAsLastTime === "function") {
         handleSameAsLastTime(targetMealType, candidate, targetDayKey);
       }
@@ -811,25 +841,26 @@ export function createAgentHandlers({
         handleUpdateMeal(finalMeal);
       }
       setActiveMealType(finalMeal.mealType);
-      lastActionUndoRef.current = () => {
+      const undo = () => {
         persistState((prev) => ({
           ...prev,
           meals: prev.meals.filter((m) => m.id !== finalMeal.id)
         }));
       };
+      lastActionUndoRef.current = undo;
       return {
         ok: true,
         showLogged: true,
         title: `${getMealLabel(finalMeal.mealType)} logged`,
         meal: finalMeal,
         totals: calculateMealTotals(finalMeal.items),
-        undoToken: { kind: "delete_meal", id: finalMeal.id }
+        undoToken: { kind: "add_meal", id: finalMeal.id, mealId: finalMeal.id, undo }
       };
     },
 
     async edit_logged_item(action) {
       const latest = getLatest();
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const dayKey = resolveActionDay(action.args);
       const dayWord = getDayWord(dayKey, todayKey, tomorrowKey);
       const dayMeals = getMealsForLogicalDay(latest.meals, dayKey).sort(
         (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
@@ -1011,7 +1042,8 @@ export function createAgentHandlers({
       const nextMeal = { ...meal, items: updatedItems };
       handleUpdateMeal(nextMeal);
       setActiveMealType(meal.mealType);
-      lastActionUndoRef.current = () => handleUpdateMeal(prevMeal);
+      const undo = () => handleUpdateMeal(prevMeal);
+      lastActionUndoRef.current = undo;
 
       const totals = calculateMealTotals(updatedItems);
       return {
@@ -1023,7 +1055,7 @@ export function createAgentHandlers({
         changes,
         meal: nextMeal,
         totals,
-        undoToken: { kind: "restore_meal", id: meal.id }
+        undoToken: { kind: "restore_meal", id: meal.id, meal: prevMeal, undo }
       };
     },
 
@@ -1033,8 +1065,8 @@ export function createAgentHandlers({
       if (!toMealType || !MEAL_TYPES.includes(toMealType)) {
         return { ok: false, showLogged: false, heading: "Nothing moved.", reason: "Pick a valid meal slot." };
       }
-      const fromDayKey = resolveTargetDayKey(action.args?.fromDay, todayKey, tomorrowKey);
-      const toDayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const fromDayKey = resolveTargetDayKey(action.args?.fromDay || action.args?.resolvedDayKey || action.args?.day, todayKey, tomorrowKey, defaultDayKey);
+      const toDayKey = resolveActionDay(action.args);
       const pool = getMealsForLogicalDay(latest.meals, fromDayKey).sort(
         (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
       );
@@ -1061,13 +1093,15 @@ export function createAgentHandlers({
       const nextMeal = { ...target, mealType: toMealType, dayKey: toDayKey };
       handleUpdateMeal(nextMeal);
       setActiveMealType(toMealType);
-      lastActionUndoRef.current = () => handleUpdateMeal(prevMeal);
+      const undo = () => handleUpdateMeal(prevMeal);
+      lastActionUndoRef.current = undo;
       return {
         ok: true,
         showLogged: false,
         heading: `Moved to ${getMealLabel(toMealType).toLowerCase()}.`,
         message: `${formatFirstTwoDishes(target.items) || "Meal"} moved from ${getMealLabel(prevMeal.mealType).toLowerCase()} to ${getMealLabel(toMealType).toLowerCase()}.`,
-        meal: nextMeal
+        meal: nextMeal,
+        undoToken: { kind: "restore_meal", id: prevMeal.id, meal: prevMeal, undo }
       };
     },
 
@@ -1083,28 +1117,38 @@ export function createAgentHandlers({
         };
       }
       const ml = Math.round(rawMl);
-      handleAddWater(todayKey, ml);
-      const prevTotal = Number(latest.waterByDate?.[todayKey]?.ml) || 0;
+      const dayKey = resolveActionDay(action.args);
+      const prevTotal = getWaterForDay(latest.waterByDate, dayKey);
+      handleAddWater(dayKey, ml);
       const totalMl = prevTotal + ml;
-      setWaterToast({ addedMl: ml, totalMl });
-      lastActionUndoRef.current = () => {
-        handleUndoWater(todayKey);
+      if (dayKey === todayKey) {
+        setWaterToast({ addedMl: ml, totalMl });
+      }
+      const undo = () => {
+        if (typeof handleSetWaterMl === "function") {
+          handleSetWaterMl(dayKey, prevTotal);
+        } else {
+          handleUndoWater(dayKey);
+        }
         setWaterToast(null);
       };
+      lastActionUndoRef.current = undo;
       return {
         ok: true,
         showLogged: false,
-        inlineToast: true,
+        inlineToast: dayKey === todayKey,
         addedMl: ml,
         totalMl,
+        dayKey,
         heading: "Water added",
-        message: `${formatWaterTotal(ml)} added. ${formatWaterTotal(totalMl)} today.`
+        message: `${formatWaterTotal(ml)} added. ${formatWaterTotal(totalMl)} ${getDayWord(dayKey, todayKey, tomorrowKey)}.`,
+        undoToken: { kind: "set_water", dayKey, ml: prevTotal, undo }
       };
     },
 
     async save_favourite(action) {
       const latest = getLatest();
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const dayKey = resolveActionDay(action.args);
       const pool = action.args?.mealType
         ? getMealsForLogicalDay(latest.meals, dayKey).filter((m) => m.mealType === action.args.mealType)
         : (latest.meals || []);
@@ -1135,14 +1179,16 @@ export function createAgentHandlers({
         items: meal.items
       };
       handleSaveFavourite(favourite);
-      lastActionUndoRef.current = () => handleRemoveFavourite(favId);
+      const undo = () => handleRemoveFavourite(favId);
+      lastActionUndoRef.current = undo;
       return {
         ok: true,
         showLogged: false,
         saved: true,
         heading: "Saved to favourites",
         message: `\u201C${favName}\u201D is saved for quick logging.`,
-        favourite
+        favourite,
+        undoToken: { kind: "remove_favourite", id: favId, undo }
       };
     },
 
@@ -1158,8 +1204,13 @@ export function createAgentHandlers({
       }
       const extra = {};
       if (action.args?.section) extra.section = action.args.section;
-      if (action.args?.dayKey || action.args?.day) {
-        extra.dayKey = resolveTargetDayKey(action.args?.dayKey || action.args?.day, todayKey, tomorrowKey);
+      if (action.args?.dayKey || action.args?.resolvedDayKey || action.args?.day) {
+        extra.dayKey = resolveTargetDayKey(
+          action.args?.dayKey || action.args?.resolvedDayKey || action.args?.day,
+          todayKey,
+          tomorrowKey,
+          defaultDayKey
+        );
       }
       if (action.args?.mealType && MEAL_TYPES.includes(action.args.mealType)) {
         extra.mealType = action.args.mealType;
@@ -1203,12 +1254,12 @@ export function createAgentHandlers({
       if (rawItems.length === 0) {
         return { ok: false, showLogged: false, heading: "Nothing added.", reason: "Say which dish to add." };
       }
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const dayKey = resolveActionDay(action.args);
       const dayMeals = getMealsForLogicalDay(latest.meals, dayKey).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
       const slot = action.args?.mealType || null;
       const target = slot
         ? dayMeals.find((m) => m.mealType === slot)
-        : dayMeals[0] || [...(latest.meals || [])].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))[0];
+        : dayMeals[0];
       if (!target) {
         return {
           ok: false,
@@ -1265,7 +1316,7 @@ export function createAgentHandlers({
       if (!rawDish) {
         return { ok: false, showLogged: false, heading: "Nothing removed.", reason: "Say which dish to remove." };
       }
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const dayKey = resolveActionDay(action.args);
       const dayMeals = getMealsForLogicalDay(latest.meals, dayKey).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
       const pool = action.args?.mealType ? dayMeals.filter((m) => m.mealType === action.args.mealType) : dayMeals;
       const target = pool.find((m) => (m.items || []).some((it) => dishMatchesNeedle(it?.item || it?.dish || it?.name, rawDish)));
@@ -1318,7 +1369,7 @@ export function createAgentHandlers({
       if (!fromDish || !toDish) {
         return { ok: false, showLogged: false, heading: "Nothing renamed.", reason: "Say the old and new dish names." };
       }
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const dayKey = resolveActionDay(action.args);
       const dayMeals = getMealsForLogicalDay(latest.meals, dayKey).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
       const pool = action.args?.mealType ? dayMeals.filter((m) => m.mealType === action.args.mealType) : dayMeals;
       const target = pool.find((m) => (m.items || []).some((it) => dishMatchesNeedle(it?.item || it?.dish || it?.name, fromDish)));
@@ -1547,7 +1598,7 @@ export function createAgentHandlers({
     },
 
     async skip_meal(action) {
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const dayKey = resolveActionDay(action.args);
       const mealType = action.args?.mealType || activeMealType || getDefaultMealType(new Date());
       const reason = action.args?.reason === "mess_closed" ? "mess_closed" : "skipped";
       if (typeof handleSkipMeal === "function") {
@@ -1581,7 +1632,7 @@ export function createAgentHandlers({
     },
 
     async skip_day(action) {
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const dayKey = resolveActionDay(action.args);
       const reason = action.args?.reason === "skipped" ? "skipped" : "mess_closed";
       const prevDayMap = { ...(getLatest().skippedMealsByDate?.[dayKey] || {}) };
       if (typeof handleSkipDay === "function") {
@@ -1613,7 +1664,7 @@ export function createAgentHandlers({
 
     async remove_water(action) {
       const latest = getLatest();
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const dayKey = resolveActionDay(action.args);
       const prevMl = getWaterForDay(latest.waterByDate, dayKey);
       const rawMl = Number(action.args?.amountMl ?? action.args?.ml) || WATER_GLASS_ML;
       const nextMl = Math.max(0, prevMl - Math.round(rawMl));
@@ -1633,7 +1684,7 @@ export function createAgentHandlers({
 
     async set_water(action) {
       const latest = getLatest();
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const dayKey = resolveActionDay(action.args);
       const prevMl = getWaterForDay(latest.waterByDate, dayKey);
       const rawMl = Number(action.args?.amountMl ?? action.args?.ml);
       if (!Number.isFinite(rawMl) || rawMl < 0 || rawMl > 10000) {
@@ -1706,7 +1757,7 @@ export function createAgentHandlers({
       const latest = getLatest();
       const dish = String(action.args?.dish || action.args?.name || "").trim().slice(0, 80);
       if (!dish) return { ok: false, showLogged: false, reason: "Missing dish name." };
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const dayKey = resolveActionDay(action.args);
       const weekday = getWeekdayName(dayKey);
       const slot = action.args?.mealType || activeMealType || "lunch";
       const prevMenu = latest.menu || { uploadedAt: Date.now(), days: [] };
@@ -1739,7 +1790,7 @@ export function createAgentHandlers({
       const rawDish = String(action.args?.dish || action.args?.name || "").trim();
       if (!rawDish || !latest.menu) return { ok: false, showLogged: false, reason: "Menu dish not found." };
       const prevMenu = latest.menu;
-      const dayKeyFilter = action.args?.day ? resolveTargetDayKey(action.args.day, todayKey, tomorrowKey) : null;
+      const dayKeyFilter = action.args?.resolvedDayKey || action.args?.day ? resolveActionDay(action.args) : null;
       const weekdayFilter = dayKeyFilter ? getWeekdayName(dayKeyFilter) : null;
       const slotFilter = action.args?.mealType || null;
       let removedCount = 0;
@@ -1789,7 +1840,7 @@ export function createAgentHandlers({
         dislikes: latest.preferences?.dislikes || [],
         fromDish: action.args?.fromDish,
         toDish: action.args?.toDish,
-        day: action.args?.day || "today",
+        day: action.args?.resolvedDayKey || action.args?.day || defaultDayKey,
         mealType:
           action.transcript && !hasExplicitMealType(action.transcript)
             ? null
@@ -1814,7 +1865,7 @@ export function createAgentHandlers({
       const latest = getLatest();
       const dishName = String(action.args?.dish || action.args?.name || "").trim();
       if (!dishName) return { ok: false, showLogged: false, reason: "Missing dish name." };
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const dayKey = resolveActionDay(action.args);
       const mealType = action.args?.mealType || activeMealType;
       const qty = Number(action.args?.quantity) || 1;
       const computed = computeDishNutrition(dishName, qty, action.args?.unit);
@@ -1842,7 +1893,7 @@ export function createAgentHandlers({
       const latest = getLatest();
       const rawDish = String(action.args?.dish || action.args?.name || "").trim();
       if (!rawDish) return { ok: false, showLogged: false, reason: "Missing dish name." };
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const dayKey = resolveActionDay(action.args);
       const mealType = action.args?.mealType || activeMealType;
       const existing = Array.isArray(latest.plansByDate?.[dayKey]?.meals?.[mealType])
         ? latest.plansByDate[dayKey].meals[mealType]
@@ -1919,7 +1970,7 @@ export function createAgentHandlers({
 
     async plan_day(action) {
       const latest = getLatest();
-      const startDayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const startDayKey = resolveActionDay(action.args);
       const count = Math.max(1, Math.min(7, Math.round(Number(action.args?.days ?? action.args?.daysAhead) || 1)));
       const style = String(action.args?.style || "").trim();
       const slotOnly = action.args?.mealType && MEAL_TYPES.includes(action.args.mealType) ? action.args.mealType : null;
@@ -2216,7 +2267,7 @@ export function createAgentHandlers({
       const targets = findMealsToDelete({
         meals: latest.meals,
         todayKey,
-        day: action.args?.day || "today",
+        day: action.args?.resolvedDayKey || action.args?.day || defaultDayKey,
         mealType: action.args?.mealType || activeMealType
       });
       if (targets.length > 0) {
@@ -2228,7 +2279,7 @@ export function createAgentHandlers({
 
     async clear_day(action) {
       const latest = getLatest();
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
+      const dayKey = resolveActionDay(action.args);
       const dayMeals = getMealsForLogicalDay(latest.meals, dayKey);
       if (dayMeals.length === 0) {
         return { ok: false, showLogged: false, reason: "No meals logged for that day.", deletedCount: 0 };

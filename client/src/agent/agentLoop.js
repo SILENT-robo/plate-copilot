@@ -1,6 +1,11 @@
 import { sendVoiceOrTextCommand } from "../lib/commandClient.js";
 import { detectMealType } from "../lib/commandRouter.js";
-import { getLogicalDayKey, shiftDayKey } from "../lib/dayBoundary.js";
+import {
+  extractDayMentionsFromText,
+  getLogicalDayKey,
+  shiftDayKey
+} from "../lib/dayBoundary.js";
+import { resolveReadDayKey } from "./readTools.js";
 import { detectLocalSafetyRefusal, resolveCantDoTemplate } from "./cantDoTemplates.js";
 import { buildCommandContext, interceptPrivateCommand } from "./privacyGuard.js";
 import { executeReadTool } from "./readTools.js";
@@ -466,6 +471,8 @@ export async function runAgentLoop({
       ? sendCommand
       : (params) => sendVoiceOrTextCommand({ ...params, fetchImpl });
 
+  const resolvedTodayKey = appState?.todayKey || getLogicalDayKey(now);
+  const resolvedScreenDayKey = appState?.screenDayKey || appState?.selectedDayKey || resolvedTodayKey;
   const safeContext = context
     ? buildCommandContext(context, targets || context.targets, now)
     : buildCommandContext(appState, targets || appState?.targets, now);
@@ -517,6 +524,11 @@ export async function runAgentLoop({
     });
 
     lastResponse = res;
+    if (signal?.aborted) {
+      const abortErr = new Error("Request cancelled.");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
     if (res?.conversationState !== undefined) {
       conversationState = res.conversationState;
     }
@@ -552,7 +564,7 @@ export async function runAgentLoop({
       break;
     }
 
-    // Run requested phone-local read tools
+    // Run requested phone-local read tools using code-decided day (never model guess)
     const nextToolResults = [];
     for (const call of res.readCalls.slice(0, 8)) {
       if (!call || typeof call !== "object" || !call.name) continue;
@@ -561,9 +573,33 @@ export async function runAgentLoop({
         abortErr.name = "AbortError";
         throw abortErr;
       }
-      emitStep(describeReadStep(call.name, call.args));
+      const mentions = extractDayMentionsFromText(effectiveText, resolvedTodayKey);
+      let resolvedReadDayKey;
+      if (mentions.length === 0) {
+        resolvedReadDayKey = resolvedScreenDayKey;
+      } else if (mentions.length === 1) {
+        resolvedReadDayKey = mentions[0].dayKey;
+      } else {
+        const modelKey =
+          call.args?.day || call.args?.dayKey
+            ? resolveReadDayKey(call.args.day || call.args.dayKey, resolvedTodayKey)
+            : null;
+        resolvedReadDayKey =
+          modelKey && mentions.some((m) => m.dayKey === modelKey)
+            ? modelKey
+            : mentions[0].dayKey;
+      }
+      const stepDayLabel =
+        resolvedReadDayKey === shiftDayKey(resolvedTodayKey, -1)
+          ? "yesterday"
+          : resolvedReadDayKey === shiftDayKey(resolvedTodayKey, 1)
+            ? "tomorrow"
+            : "today";
+      emitStep(describeReadStep(call.name, { ...(call.args || {}), day: stepDayLabel }));
       const data = executeReadTool(call.name, call.args || {}, appState, {
-        todayKey: appState?.todayKey || safeContext.day,
+        todayKey: resolvedTodayKey,
+        screenDayKey: resolvedScreenDayKey,
+        transcript: effectiveText,
         targets: targets || appState?.targets || null,
         now
       });
@@ -607,6 +643,13 @@ export async function runAgentLoop({
   if (isEmptyDoneResponse(finalRes)) {
     finalRes.didNotGet = true;
     finalRes.cantDo = null;
+  }
+
+  // Check abort right before recording conversation memory so cancelled runs are never recorded
+  if (signal?.aborted) {
+    const abortErr = new Error("Request cancelled.");
+    abortErr.name = "AbortError";
+    throw abortErr;
   }
 
   // Record in 4-turn in-memory history

@@ -7,7 +7,16 @@ import {
   normalizeUnquantifiedMealItems,
   resolveCanonicalPage
 } from "../lib/commandRouter.js";
-import { getLogicalDayKey, getWeekdayName, MEAL_TYPES, parseDayKey, shiftDayKey } from "../lib/dayBoundary.js";
+import {
+  extractDayMentionsFromText,
+  extractExplicitDayFromText,
+  getLogicalDayKey,
+  getWeekdayName,
+  MEAL_TYPES,
+  parseDayKey,
+  resolveDayFromUserText,
+  shiftDayKey
+} from "../lib/dayBoundary.js";
 import { lookupDishPortion } from "../lib/portions.js";
 
 /**
@@ -289,7 +298,37 @@ export function validateProposedAction(action, stateContext = {}) {
 
   const args = action.args && typeof action.args === "object" ? action.args : {};
   const todayKey = stateContext?.todayKey || getLogicalDayKey(new Date());
+  const screenDayKey =
+    typeof stateContext?.screenDayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(stateContext.screenDayKey.trim())
+      ? stateContext.screenDayKey.trim()
+      : todayKey;
   const transcript = cleanText(stateContext?.transcript || action.transcript || "", 500);
+  const useUserTextDay = Boolean(transcript && !action.fromFollowUp);
+
+  const dayKeyToToken = (dk) => {
+    if (dk === todayKey) return "today";
+    if (dk === shiftDayKey(todayKey, 1)) return "tomorrow";
+    if (dk === shiftDayKey(todayKey, -1)) return "yesterday";
+    return dk;
+  };
+
+  const resolveActionDay = (modelDay, { fallbackDayKey = screenDayKey } = {}) => {
+    if (useUserTextDay) {
+      const picked = resolveDayFromUserText({ text: transcript, todayKey, screenDayKey });
+      return {
+        explicit: picked.explicit,
+        dayKey: picked.dayKey,
+        dayToken: dayKeyToToken(picked.dayKey)
+      };
+    }
+    if (modelDay !== undefined && modelDay !== null && String(modelDay).trim() !== "") {
+      const dk = resolveDayToken(modelDay, todayKey);
+      if (!dk) return { invalid: true, explicit: false, dayKey: null, dayToken: null };
+      return { explicit: true, dayKey: dk, dayToken: cleanText(String(modelDay), 32) };
+    }
+    return { explicit: false, dayKey: fallbackDayKey, dayToken: dayKeyToToken(fallbackDayKey) };
+  };
+
   const activeMealType =
     typeof stateContext?.activeMealType === "string" && VALID_MEAL_TYPES.has(stateContext.activeMealType.trim().toLowerCase())
       ? stateContext.activeMealType.trim().toLowerCase()
@@ -395,11 +434,11 @@ export function validateProposedAction(action, stateContext = {}) {
       if (args.mealType && VALID_MEAL_TYPES.has(String(args.mealType).trim().toLowerCase())) {
         normalizedArgs.mealType = String(args.mealType).trim().toLowerCase();
       }
-      if (args.day) {
-        const dk = resolveDayToken(args.day, todayKey);
-        if (dk) {
-          normalizedArgs.day = cleanText(String(args.day), 32);
-          normalizedArgs.resolvedDayKey = dk;
+      if (useUserTextDay || args.day) {
+        const dr = resolveActionDay(args.day);
+        if (!dr.invalid && dr.dayKey) {
+          normalizedArgs.day = dr.dayToken;
+          normalizedArgs.resolvedDayKey = dr.dayKey;
         }
       }
       break;
@@ -411,8 +450,8 @@ export function validateProposedAction(action, stateContext = {}) {
       if (slotRes.invalid) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
-      const resolvedDayKey = resolveDayToken(args.day, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
+      const dayRes = resolveActionDay(args.day);
+      if (dayRes.invalid || !dayRes.dayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       const rawValidatedItems = validateLogItems(args.items || action.nutrition?.items || action.items);
       if (!rawValidatedItems) return { ok: false, reason: "No food items were found to log." };
       const PACKAGED_UNITS_SET = new Set(["packet", "small_packet", "bottle", "can", "scoop", "bar", "grams", "ml"]);
@@ -436,8 +475,8 @@ export function validateProposedAction(action, stateContext = {}) {
         resolvedSlot = inferContextualMealType(transcript, stateContext?.now || new Date());
       }
       normalizedArgs.mealType = resolvedSlot;
-      normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "today";
-      normalizedArgs.resolvedDayKey = resolvedDayKey;
+      normalizedArgs.day = dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.dayKey;
       normalizedArgs.items = items;
       break;
     }
@@ -448,22 +487,51 @@ export function validateProposedAction(action, stateContext = {}) {
       if (slotRes.invalid) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
-      const dayToken =
-        type === "repeat_meal"
-          ? args.sourceDay || args.day || "yesterday"
-          : args.day || "today";
-      const resolvedDayKey = resolveDayToken(dayToken, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       normalizedArgs.mealType = slotRes.value;
-      normalizedArgs.day = cleanText(String(dayToken), 32);
-      normalizedArgs.resolvedDayKey = resolvedDayKey;
       if (type === "repeat_meal") {
-        normalizedArgs.sourceDay = cleanText(String(dayToken), 32);
+        let sourceDayKey;
+        let targetDayKey;
+        if (useUserTextDay) {
+          const mentions = extractDayMentionsFromText(transcript, todayKey);
+          if (mentions.length >= 2) {
+            sourceDayKey = mentions[0].dayKey;
+            targetDayKey = mentions[mentions.length - 1].dayKey;
+          } else if (mentions.length === 1) {
+            const m0 = mentions[0];
+            const beforeSlice = transcript.slice(0, m0.index).toLowerCase();
+            const afterSlice = transcript.slice(m0.index + m0.length).toLowerCase();
+            const isTargetPhrase =
+              /\b(?:for|to|same|repeat\s+(?:that|it))\s*$/i.test(beforeSlice) ||
+              /^\s*(?:ke\s+liye|ko)\b/i.test(afterSlice);
+            if (isTargetPhrase) {
+              sourceDayKey = shiftDayKey(todayKey, -1);
+              targetDayKey = m0.dayKey;
+            } else {
+              sourceDayKey = m0.dayKey;
+              targetDayKey = screenDayKey;
+            }
+          } else {
+            sourceDayKey = shiftDayKey(todayKey, -1);
+            targetDayKey = screenDayKey;
+          }
+          normalizedArgs.day = dayKeyToToken(sourceDayKey);
+          normalizedArgs.resolvedDayKey = sourceDayKey;
+          normalizedArgs.sourceDay = dayKeyToToken(sourceDayKey);
+          normalizedArgs.targetDay = dayKeyToToken(targetDayKey);
+          normalizedArgs.targetDayKey = targetDayKey;
+        } else {
+          const dayToken = args.sourceDay || args.day || "yesterday";
+          const resolvedDayKey = resolveDayToken(dayToken, todayKey);
+          if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
+          normalizedArgs.day = cleanText(String(dayToken), 32);
+          normalizedArgs.resolvedDayKey = resolvedDayKey;
+          normalizedArgs.sourceDay = cleanText(String(dayToken), 32);
+          normalizedArgs.targetDay = args.targetDay ? cleanText(String(args.targetDay), 32) : "today";
+          normalizedArgs.targetDayKey = resolveDayToken(normalizedArgs.targetDay, todayKey) || screenDayKey;
+        }
         normalizedArgs.sourceMealType = args.sourceMealType && VALID_MEAL_TYPES.has(String(args.sourceMealType).toLowerCase())
           ? String(args.sourceMealType).toLowerCase()
           : slotRes.value;
-        normalizedArgs.targetDay = args.targetDay ? cleanText(String(args.targetDay), 32) : "today";
-        normalizedArgs.targetDayKey = resolveDayToken(normalizedArgs.targetDay, todayKey) || todayKey;
         if (args.targetMealType && VALID_MEAL_TYPES.has(String(args.targetMealType).toLowerCase())) {
           normalizedArgs.targetMealType = String(args.targetMealType).toLowerCase();
         }
@@ -476,6 +544,11 @@ export function validateProposedAction(action, stateContext = {}) {
         if (args.extraCount !== undefined && isFiniteInRange(Number(args.extraCount), 1, 20)) {
           normalizedArgs.extraCount = Math.round(Number(args.extraCount));
         }
+      } else {
+        const dayRes = resolveActionDay(args.day);
+        if (dayRes.invalid || !dayRes.dayKey) return { ok: false, reason: "I couldn't tell which day that was." };
+        normalizedArgs.day = dayRes.dayToken;
+        normalizedArgs.resolvedDayKey = dayRes.dayKey;
       }
       break;
     }
@@ -491,9 +564,10 @@ export function validateProposedAction(action, stateContext = {}) {
       if (typeof args.favouriteId === "string" && args.favouriteId.trim()) {
         normalizedArgs.favouriteId = cleanText(args.favouriteId, 80);
       }
-      if (args.day) {
-        normalizedArgs.day = cleanText(String(args.day), 32);
-        normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      const dayRes = resolveActionDay(args.day);
+      if (!dayRes.invalid && dayRes.dayKey) {
+        normalizedArgs.day = dayRes.dayToken;
+        normalizedArgs.resolvedDayKey = dayRes.dayKey;
       }
       break;
     }
@@ -524,6 +598,7 @@ export function validateProposedAction(action, stateContext = {}) {
       if (qty === undefined && grams === undefined) {
         return { ok: false, reason: "Say the new amount you want." };
       }
+      const dayRes = resolveActionDay(args.day);
       normalizedArgs.dish = dish;
       normalizedArgs.item = dish;
       normalizedArgs.mealType = mealType;
@@ -532,8 +607,8 @@ export function validateProposedAction(action, stateContext = {}) {
       if (unitAlias) normalizedArgs.unit = unitAlias;
       if (args.replaceMeal === true) normalizedArgs.replaceMeal = true;
       copyProductMeta(args, normalizedArgs);
-      normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "today";
-      normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
       break;
     }
 
@@ -545,12 +620,13 @@ export function validateProposedAction(action, stateContext = {}) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       const spec = lookupDishPortion(dish);
+      const dayRes = resolveActionDay(args.day);
       normalizedArgs.dish = dish;
       normalizedArgs.item = dish;
       normalizedArgs.mealType = rawMealType || null;
       normalizedArgs.targetLastMeal = Boolean(args.targetLastMeal || args.mealType === "last" || !rawMealType);
-      normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "today";
-      normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
       const qty = args.quantity ?? args.count;
       normalizedArgs.quantity = qty !== undefined && isFiniteInRange(Number(qty), 0.25, 20) ? Number(qty) : 1;
       if (args.count !== undefined && isFiniteInRange(Number(args.count), 1, 50)) {
@@ -571,11 +647,12 @@ export function validateProposedAction(action, stateContext = {}) {
       if (rawMealType && !VALID_MEAL_TYPES.has(rawMealType)) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
+      const dayRes = resolveActionDay(args.day);
       normalizedArgs.dish = dish;
       normalizedArgs.item = dish;
       normalizedArgs.mealType = rawMealType || null;
-      normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "today";
-      normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
       break;
     }
 
@@ -589,6 +666,7 @@ export function validateProposedAction(action, stateContext = {}) {
       if (rawMealType && !VALID_MEAL_TYPES.has(rawMealType)) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
+      const dayRes = resolveActionDay(args.day);
       normalizedArgs.fromDish = fromDish;
       normalizedArgs.toDish = toDish;
       normalizedArgs.oldDish = fromDish;
@@ -596,8 +674,8 @@ export function validateProposedAction(action, stateContext = {}) {
       normalizedArgs.oldItem = fromDish;
       normalizedArgs.newItem = toDish;
       normalizedArgs.mealType = rawMealType || null;
-      normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "today";
-      normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
       break;
     }
 
@@ -610,10 +688,12 @@ export function validateProposedAction(action, stateContext = {}) {
       if (fromMealType && !VALID_MEAL_TYPES.has(fromMealType)) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
+      const dayRes = resolveActionDay(args.day);
       normalizedArgs.fromMealType = fromMealType || null;
       normalizedArgs.toMealType = toMealType;
       normalizedArgs.fromDay = args.fromDay ? cleanText(String(args.fromDay), 32) : null;
-      normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
       break;
     }
 
@@ -623,20 +703,20 @@ export function validateProposedAction(action, stateContext = {}) {
       if (slotRes.invalid || !slotRes.value) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
-      const resolvedDayKey = resolveDayToken(args.day, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
+      const dayRes = resolveActionDay(args.day);
+      if (dayRes.invalid || !dayRes.dayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       normalizedArgs.mealType = slotRes.value;
-      normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "today";
-      normalizedArgs.resolvedDayKey = resolvedDayKey;
+      normalizedArgs.day = dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.dayKey;
       normalizedArgs.reason = /mess[\s_-]*closed/i.test(String(args.reason || "")) ? "mess_closed" : "skipped";
       break;
     }
 
     case "skip_day": {
-      const resolvedDayKey = resolveDayToken(args.day, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
-      normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "today";
-      normalizedArgs.resolvedDayKey = resolvedDayKey;
+      const dayRes = resolveActionDay(args.day);
+      if (dayRes.invalid || !dayRes.dayKey) return { ok: false, reason: "I couldn't tell which day that was." };
+      normalizedArgs.day = dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.dayKey;
       normalizedArgs.reason = args.reason === "skipped" ? "skipped" : "mess_closed";
       break;
     }
@@ -648,8 +728,10 @@ export function validateProposedAction(action, stateContext = {}) {
       if (!isFiniteInRange(amountMl, 50, 5000)) {
         return { ok: false, reason: "Enter a water amount between 50 and 5,000 ml." };
       }
+      const dayRes = resolveActionDay(args.day);
       normalizedArgs.amountMl = Math.round(amountMl);
-      normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
       break;
     }
 
@@ -659,8 +741,10 @@ export function validateProposedAction(action, stateContext = {}) {
       if (!isFiniteInRange(amountMl, 50, 5000)) {
         return { ok: false, reason: "Enter a water amount between 50 and 5,000 ml." };
       }
+      const dayRes = resolveActionDay(args.day);
       normalizedArgs.amountMl = Math.round(amountMl);
-      normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
       break;
     }
 
@@ -670,8 +754,10 @@ export function validateProposedAction(action, stateContext = {}) {
       if (!isFiniteInRange(amountMl, 0, 10000)) {
         return { ok: false, reason: "Enter a water amount between 0 and 10 L." };
       }
+      const dayRes = resolveActionDay(args.day);
       normalizedArgs.amountMl = Math.round(amountMl);
-      normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
       break;
     }
 
@@ -685,9 +771,10 @@ export function validateProposedAction(action, stateContext = {}) {
       }
       normalizedArgs.name = name;
       normalizedArgs.mealType = mealType;
-      if (args.day) {
-        normalizedArgs.day = cleanText(String(args.day), 32);
-        normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      const dayRes = resolveActionDay(args.day);
+      if (!dayRes.invalid && dayRes.dayKey) {
+        normalizedArgs.day = dayRes.dayToken;
+        normalizedArgs.resolvedDayKey = dayRes.dayKey;
       }
       break;
     }
@@ -701,9 +788,15 @@ export function validateProposedAction(action, stateContext = {}) {
         break;
       }
       if (rawPage === "tomorrow") {
-        normalizedArgs.page = "home";
-        normalizedArgs.dayKey = shiftDayKey(todayKey, 1);
-        normalizedArgs.day = "tomorrow";
+        if (useUserTextDay && !extractExplicitDayFromText(transcript, todayKey)) {
+          normalizedArgs.page = "home";
+          normalizedArgs.dayKey = screenDayKey;
+          normalizedArgs.day = dayKeyToToken(screenDayKey);
+        } else {
+          normalizedArgs.page = "home";
+          normalizedArgs.dayKey = shiftDayKey(todayKey, 1);
+          normalizedArgs.day = "tomorrow";
+        }
         if (args.mealType && VALID_MEAL_TYPES.has(String(args.mealType).toLowerCase())) {
           normalizedArgs.mealType = String(args.mealType).toLowerCase();
         }
@@ -717,10 +810,12 @@ export function validateProposedAction(action, stateContext = {}) {
       if (args.section && VALID_PROGRESS_SECTIONS.has(String(args.section).toLowerCase())) {
         normalizedArgs.section = String(args.section).toLowerCase();
       }
-      if (args.dayKey || args.day) {
-        const dk = resolveDayToken(args.dayKey || args.day, todayKey);
-        if (dk) normalizedArgs.dayKey = dk;
-        if (args.day) normalizedArgs.day = cleanText(String(args.day), 32);
+      if (rawPage === "day" || args.dayKey || args.day) {
+        const dayRes = resolveActionDay(args.dayKey || args.day);
+        if (!dayRes.invalid && dayRes.dayKey) {
+          normalizedArgs.dayKey = dayRes.dayKey;
+          normalizedArgs.day = dayRes.dayToken;
+        }
       }
       if (args.mealType && VALID_MEAL_TYPES.has(String(args.mealType).toLowerCase())) {
         normalizedArgs.mealType = String(args.mealType).toLowerCase();
@@ -740,14 +835,13 @@ export function validateProposedAction(action, stateContext = {}) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       const mealType = transcript && !mealExplicitInText ? null : rawMealType;
-      const dayToken = args.day || "today";
-      const resolvedDayKey = resolveDayToken(dayToken, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
+      const dayRes = resolveActionDay(args.day);
+      if (dayRes.invalid || !dayRes.dayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       normalizedArgs.fromDish = fromDish;
       normalizedArgs.toDish = toDish;
       normalizedArgs.mealType = mealType;
-      normalizedArgs.day = cleanText(String(dayToken), 32);
-      normalizedArgs.resolvedDayKey = resolvedDayKey;
+      normalizedArgs.day = dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.dayKey;
       break;
     }
 
@@ -759,13 +853,12 @@ export function validateProposedAction(action, stateContext = {}) {
       if (slotRes.invalid) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
-      const dayToken = args.day || "today";
-      const resolvedDayKey = resolveDayToken(dayToken, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
+      const dayRes = resolveActionDay(args.day);
+      if (dayRes.invalid || !dayRes.dayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       normalizedArgs.dish = dish;
       normalizedArgs.mealType = slotRes.value;
-      normalizedArgs.day = cleanText(String(dayToken), 32);
-      normalizedArgs.resolvedDayKey = resolvedDayKey;
+      normalizedArgs.day = dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.dayKey;
       if (type === "add_dish_to_plan") {
         const spec = lookupDishPortion(dish);
         if (args.quantity !== undefined) {
@@ -783,9 +876,8 @@ export function validateProposedAction(action, stateContext = {}) {
     }
 
     case "plan_day": {
-      const dayToken = args.day || "today";
-      const resolvedDayKey = resolveDayToken(dayToken, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
+      const dayRes = resolveActionDay(args.day);
+      if (dayRes.invalid || !dayRes.dayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       const mealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
       if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
@@ -794,8 +886,8 @@ export function validateProposedAction(action, stateContext = {}) {
       const style = PLAN_STYLES.has(styleRaw) ? styleRaw : "balanced";
       const rawDays = args.days ?? args.daysAhead;
       const days = rawDays !== undefined && isFiniteInRange(Number(rawDays), 1, 7) ? Math.round(Number(rawDays)) : 1;
-      normalizedArgs.day = cleanText(String(dayToken), 32);
-      normalizedArgs.resolvedDayKey = resolvedDayKey;
+      normalizedArgs.day = dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.dayKey;
       normalizedArgs.mealType = mealType;
       normalizedArgs.style = style;
       normalizedArgs.days = days;
@@ -834,13 +926,14 @@ export function validateProposedAction(action, stateContext = {}) {
       if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
+      const dayRes = resolveActionDay(args.day);
       normalizedArgs.fromDish = fromDish;
       normalizedArgs.toDish = toDish;
       normalizedArgs.oldDish = fromDish;
       normalizedArgs.newDish = toDish;
       normalizedArgs.mealType = mealType;
-      normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "";
-      normalizedArgs.resolvedDayKey = args.day ? resolveDayToken(args.day, todayKey) || todayKey : todayKey;
+      normalizedArgs.day = dayRes.invalid ? "" : dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
       break;
     }
 
@@ -852,10 +945,11 @@ export function validateProposedAction(action, stateContext = {}) {
       if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
+      const dayRes = resolveActionDay(args.day);
       normalizedArgs.dish = dish;
       normalizedArgs.mealType = mealType;
-      normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "";
-      normalizedArgs.resolvedDayKey = args.day ? resolveDayToken(args.day, todayKey) || todayKey : todayKey;
+      normalizedArgs.day = dayRes.invalid ? "" : dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
       if (type === "add_menu_dish" && ["veg", "egg", "nonveg", "unknown"].includes(String(args.type || "").toLowerCase())) {
         normalizedArgs.type = String(args.type).toLowerCase();
       }
@@ -940,12 +1034,11 @@ export function validateProposedAction(action, stateContext = {}) {
       if (slotRes.invalid) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
-      const dayToken = args.day || "today";
-      const resolvedDayKey = resolveDayToken(dayToken, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
+      const dayRes = resolveActionDay(args.day);
+      if (dayRes.invalid || !dayRes.dayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       normalizedArgs.mealType = slotRes.value;
-      normalizedArgs.day = cleanText(String(dayToken), 32);
-      normalizedArgs.resolvedDayKey = resolvedDayKey;
+      normalizedArgs.day = dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.dayKey;
       if (typeof args.item === "string" && args.item.trim()) {
         normalizedArgs.item = cleanText(args.item, 80);
       }
@@ -966,17 +1059,17 @@ export function validateProposedAction(action, stateContext = {}) {
 
     case "delete_favourite": {
       const target = cleanText(args.name || args.id || "", 120);
+      const dayRes = resolveActionDay(args.day);
       normalizedArgs.name = target || null;
-      normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
       break;
     }
 
     case "clear_day": {
-      const dayToken = args.day || "today";
-      const resolvedDayKey = resolveDayToken(dayToken, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
-      normalizedArgs.day = cleanText(String(dayToken), 32);
-      normalizedArgs.resolvedDayKey = resolvedDayKey;
+      const dayRes = resolveActionDay(args.day);
+      if (dayRes.invalid || !dayRes.dayKey) return { ok: false, reason: "I couldn't tell which day that was." };
+      normalizedArgs.day = dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.dayKey;
       break;
     }
 
@@ -1009,8 +1102,9 @@ export function validateProposedAction(action, stateContext = {}) {
     case "what_is_left":
     case "week_summary":
     case "compare_weeks": {
-      normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "today";
-      normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      const dayRes = resolveActionDay(args.day);
+      normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
+      normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
       if (args.metric) {
         normalizedArgs.metric = cleanText(String(args.metric), 32).toLowerCase();
       }
@@ -1020,9 +1114,12 @@ export function validateProposedAction(action, stateContext = {}) {
     case "explain_number": {
       normalizedArgs.metric = cleanText(String(args.topic || args.metric || "target"), 40).toLowerCase();
       normalizedArgs.topic = normalizedArgs.metric;
-      if (args.day) {
-        normalizedArgs.day = cleanText(String(args.day), 32);
-        normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      if (useUserTextDay || args.day) {
+        const dayRes = resolveActionDay(args.day);
+        if (!dayRes.invalid && dayRes.dayKey) {
+          normalizedArgs.day = dayRes.dayToken;
+          normalizedArgs.resolvedDayKey = dayRes.dayKey;
+        }
       }
       if (args.mealType && VALID_MEAL_TYPES.has(String(args.mealType).toLowerCase())) {
         normalizedArgs.mealType = String(args.mealType).toLowerCase();

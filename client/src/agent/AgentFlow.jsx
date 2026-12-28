@@ -384,6 +384,11 @@ export function AgentFlow({
       <ScreenFrame gap={22} screenKey={`agent-${mode}`}>
         <TopBar onBack={onClose} backLabel="Back" title="Say it your way" />
         <div className="pc-agent-body">
+          {resultData?.cancelledMessage ? (
+            <div className="pc-agent-pending-block" role="status">
+              <p className="pc-agent-muted">{resultData.cancelledMessage}</p>
+            </div>
+          ) : null}
           <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} />
           <div className="pc-agent-list-plain">
             {safeSuggestions.map((item) => {

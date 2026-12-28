@@ -270,6 +270,9 @@ export function AppRouter({
             skippedMeals={appState.skippedMealsByDate?.[dayKey] || {}}
             onBack={popOne}
             onBackToToday={onBackToToday}
+            onOpenWeek={() => pushPage("week", { section: "week" })}
+            onOpenProgress={() => pushPage("week", { section: "today" })}
+            onOpenMore={() => pushPage("more")}
             onUndoSkip={(mealType) => onUndoSkipMeal?.(mealType, dayKey)}
             onOpenMeal={(meal) => {
               if (!meal) return;

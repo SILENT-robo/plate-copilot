@@ -882,7 +882,9 @@ export function cleanDay(value) {
   if (typeof value !== 'string') return null;
   const normalized = value.trim().toLowerCase();
   if (normalized === 'aaj' || normalized === 'tonight' || normalized === 'aaj raat' || normalized === 'आज' || normalized === 'आज रात') return 'today';
-  if (normalized === 'kal') return 'tomorrow';
+  if (normalized === 'kal' || normalized === 'कल') return 'tomorrow';
+  if (normalized === 'parso' || normalized === 'parson' || normalized === 'परसों' || normalized === 'परसो') return 'day after tomorrow';
+  if (normalized === 'beeta kal' || normalized === 'बीता कल') return 'yesterday';
   if (RELATIVE_DAY_SET.has(normalized)) return normalized;
   if (WEEKDAY_SET.has(normalized)) {
     const fullMap = {

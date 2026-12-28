@@ -182,7 +182,7 @@ export function buildDeletePreview({
       ? preview.meals
       : null;
 
-  const dayToken = args.day || "today";
+  const dayToken = args.resolvedDayKey || args.day || "today";
   const mealType = args.mealType || preview.mealType || activeMealType || null;
 
   let candidates = [];

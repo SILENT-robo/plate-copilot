@@ -96,7 +96,7 @@ const TODAY_AMOUNTS_QUESTION_RE =
 function isTodayAmountsQuestion(text) {
   const s = String(text || '').trim();
   if (!s) return false;
-  if (/\b(yesterday|tomorrow|last\s+week|this\s+week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|kal)\b/i.test(s)) {
+  if (/\b(yesterday|tomorrow|last\s+week|this\s+week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|kal|parso|parson)\b|कल|परसों|परसो|बीता/i.test(s)) {
     return false;
   }
   return TODAY_AMOUNTS_QUESTION_RE.test(s);

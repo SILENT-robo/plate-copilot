@@ -1,15 +1,16 @@
 import React, { useMemo } from "react";
-import { formatDayKey } from "../lib/dayBoundary.js";
+import { formatCompactDayKey, formatDayKey } from "../lib/dayBoundary.js";
 import { formatNumberUnit } from "../lib/dishFormat.js";
 import { TrayView } from "../tray/TrayView.jsx";
 import {
   Button,
   ButtonRow,
   Disclaimer,
-  ScreenFrame,
-  TopBar
+  MenuIcon,
+  ScreenFrame
 } from "../ui/index.js";
 import { buildDaySlots } from "./weekLogic.js";
+import "../home/home.css";
 import "./week.css";
 
 export function DayScreen({
@@ -18,6 +19,9 @@ export function DayScreen({
   skippedMeals = null,
   onBack,
   onBackToToday,
+  onOpenWeek,
+  onOpenProgress,
+  onOpenMore,
   onOpenMeal,
   onAddMeal,
   onUndoSkip,
@@ -27,7 +31,8 @@ export function DayScreen({
     () => buildDaySlots(meals, dayKey, skippedMeals),
     [meals, dayKey, skippedMeals]
   );
-  const title = dayKey ? formatDayKey(dayKey) : "Day";
+  const fullDateLabel = dayKey ? formatDayKey(dayKey) : "Day";
+  const compactDateLabel = dayKey ? formatCompactDayKey(dayKey) : "Day";
   const hasAnyMeals = slots.some((s) => s.hasMeals);
   const hasAnySkipped = slots.some((s) => s.isSkipped);
   const allDayItems = useMemo(() => {
@@ -52,11 +57,49 @@ export function DayScreen({
 
   return (
     <ScreenFrame screenKey={`day-${dayKey || "empty"}`}>
-      <TopBar onBack={onBack} backLabel="Back to this week" title={title} />
+      <header className="pc-home-header">
+        <div className="pc-home-topbar">
+          <div className="pc-home-topbar-left">
+            <button
+              type="button"
+              className="pc-home-date-btn"
+              aria-label={fullDateLabel}
+              onClick={onOpenWeek || onBack}
+            >
+              {compactDateLabel}
+            </button>
+            <button
+              type="button"
+              className="pc-home-day-toggle-btn"
+              onClick={handleBackToToday}
+            >
+              Today
+            </button>
+          </div>
+          <div className="pc-home-topbar-right">
+            <button
+              type="button"
+              className="pc-home-progress-btn"
+              onClick={onOpenProgress || onOpenWeek || onBack}
+            >
+              <span className="pc-home-progress-full">Track your progress</span>
+              <span className="pc-home-progress-short">Progress</span>
+            </button>
+            <button
+              type="button"
+              className="pc-home-menu-btn"
+              aria-label="Everything else"
+              onClick={onOpenMore}
+            >
+              <MenuIcon />
+            </button>
+          </div>
+        </div>
+      </header>
 
       <div className="pc-body" style={{ gap: "20px" }}>
         <h1 className="pc-week-sr-only" tabIndex={-1} data-screen-heading="">
-          {title}
+          {fullDateLabel}
         </h1>
 
         {hasAnyMeals && allDayItems.length > 0 && (
@@ -130,7 +173,7 @@ export function DayScreen({
         )}
 
         <p className="pc-sentence pc-sentence--muted" style={{ fontSize: "14px" }}>
-          New meals added here log to {title}.
+          New meals added here log to {fullDateLabel}.
         </p>
 
         <div className="pc-spacer" />

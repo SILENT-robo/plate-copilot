@@ -4,7 +4,14 @@ import {
   matchesUserAllergyOrDislike,
   matchesUserDislike
 } from "./allergens.js";
-import { getCurrentMealType, getLogicalDayKey, MEAL_TYPES, shiftDayKey } from "./dayBoundary.js";
+import {
+  extractExplicitDayFromText,
+  getCurrentMealType,
+  getLogicalDayKey,
+  getWeekdayName,
+  MEAL_TYPES,
+  shiftDayKey
+} from "./dayBoundary.js";
 import { isDishAllowedForDiet } from "./dietFilter.js";
 import { formatAllergenDishesLabel, formatDishName, formatNumberUnit } from "./dishFormat.js";
 import { lookupTypicalDish } from "./nextBestBite.js";
@@ -707,15 +714,9 @@ export function detectDayToken(text) {
   return detectDay(String(text || ""));
 }
 
-export function detectDay(text) {
-  const lower = String(text || "").toLowerCase();
-  if (/(?:\b(?:yesterday|yesterday's|yesterdays|beeta\s+kal)\b|बीता\s+कल)/.test(lower)) return "yesterday";
-  if (/(?:\b(?:day\s+after\s+tomorrow|parso|parson)\b|परसों)/.test(lower)) return "parso";
-  if (/(?:\b(?:tomorrow|tomorrow's|tomorrows|kal|agle\s+din)\b|कल)/.test(lower)) return "tomorrow";
-  if (/(?:\b(?:today|today's|todays|tonight|aaj\s+raat|aaj|aj)\b|आज(?:\s*रात)?)/.test(lower)) return "today";
-  const wd = /\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/.exec(lower);
-  if (wd) return wd[1];
-  return null;
+export function detectDay(text, todayKey = getLogicalDayKey(new Date())) {
+  const mention = extractExplicitDayFromText(String(text || ""), todayKey);
+  return mention ? mention.token : null;
 }
 
 function cleanSwapFragment(raw) {
@@ -863,7 +864,13 @@ export function findMealsToDelete({ meals = [], todayKey, day = "today", mealTyp
   if (day === "tomorrow") return [];
   if (!Array.isArray(meals) || meals.length === 0 || !todayKey) return [];
 
-  const targetDayKey = day === "yesterday" ? shiftDayKey(todayKey, -1) : todayKey;
+  const targetDayKey =
+    typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day)
+      ? day
+      : day === "yesterday"
+        ? shiftDayKey(todayKey, -1)
+        : todayKey;
+  if (targetDayKey > todayKey) return [];
 
   const candidates = meals
     .map((meal, index) => ({ meal, index }))
@@ -989,8 +996,19 @@ export function resolvePlanSwap({
   }
 
   const targetDayKey =
-    day === "today" ? todayKey : tomorrowKey || (todayKey ? shiftDayKey(todayKey, 1) : "");
-  const dayLabel = targetDayKey === todayKey ? "today's" : "tomorrow's";
+    typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day)
+      ? day
+      : day === "today"
+        ? todayKey
+        : tomorrowKey || (todayKey ? shiftDayKey(todayKey, 1) : "");
+  const dayLabel =
+    targetDayKey === todayKey
+      ? "today's"
+      : targetDayKey === (tomorrowKey || (todayKey ? shiftDayKey(todayKey, 1) : ""))
+        ? "tomorrow's"
+        : targetDayKey
+          ? `${getWeekdayName(targetDayKey).charAt(0).toUpperCase()}${getWeekdayName(targetDayKey).slice(1)}'s`
+          : "tomorrow's";
 
   const plan = plansByDate && targetDayKey ? plansByDate[targetDayKey] : null;
   if (!plan || !plan.meals) {

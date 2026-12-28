@@ -1,5 +1,5 @@
 import { getDishAllergenInfo, matchesUserDislike } from "../lib/allergens.js";
-import { getLogicalDayKey, getMealLabel } from "../lib/dayBoundary.js";
+import { getLogicalDayKey, getMealLabel, resolveDayFromUserText } from "../lib/dayBoundary.js";
 import { isDishAllowedForDiet } from "../lib/dietFilter.js";
 import { formatDishName, formatItemDisplayName, formatNumberUnit } from "../lib/dishFormat.js";
 import { calculateMealTotals, computeRemainingTarget, formatNumber } from "../lib/nutrition.js";
@@ -236,7 +236,15 @@ export function buildCodeAnswer(action, appContext = {}) {
   const eatenTotals = sumMealTotals(dayMeals);
 
   if (type === "what_is_left") {
-    const resolvedDayKey = resolveDayToken(args.day || args.dayKey, todayKey) || todayKey;
+    const resolvedDayKey =
+      (args.resolvedDayKey && /^\d{4}-\d{2}-\d{2}$/.test(args.resolvedDayKey) && args.resolvedDayKey) ||
+      (appContext.transcript
+        ? resolveDayFromUserText({
+            text: appContext.transcript,
+            todayKey,
+            screenDayKey: appContext.screenDayKey || todayKey
+          }).dayKey
+        : resolveDayToken(args.day || args.dayKey, todayKey) || todayKey);
     const filteredForDay = allMeals.filter((m) => {
       if (!m || typeof m !== "object") return false;
       const mKey = typeof m.dayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(m.dayKey.trim())

@@ -1,10 +1,12 @@
 import {
+  CANCELLED_MESSAGE,
   confirmPendingAction,
   confirmPendingBatch,
   executeAgentActions,
   needsPlanBeforeSwap,
   resolveAgentOutcomeScreen,
-  sanitizeUserFacingMessage
+  sanitizeUserFacingMessage,
+  undoActionEntries
 } from "../agent/actionExecutor.js";
 import { runAgentLoop } from "../agent/agentLoop.js";
 import {
@@ -47,6 +49,42 @@ function getLatestMealSnapshot(rawMeal, meals) {
 }
 
 /**
+ * Create a per-command cancellation handle that tracks every action that runs
+ * during the turn and idempotently undoes all of them if Cancel is tapped.
+ * @param {AbortController} [controller]
+ */
+export function createCommandRunCancellation(controller = new AbortController()) {
+  let cancelled = false;
+  const doneEntries = [];
+
+  const isCancelled = () => Boolean(cancelled || controller?.signal?.aborted);
+  const recordDone = (entry) => {
+    if (!entry) return;
+    doneEntries.push(entry);
+    if (isCancelled()) {
+      undoActionEntries(doneEntries);
+    }
+  };
+  const cancel = () => {
+    cancelled = true;
+    try {
+      controller?.abort();
+    } catch {
+      // Ignore abort errors
+    }
+    return undoActionEntries(doneEntries);
+  };
+
+  return {
+    controller,
+    isCancelled,
+    recordDone,
+    cancel,
+    getDoneEntries: () => [...doneEntries]
+  };
+}
+
+/**
  * Refresh every logged-meal snapshot in `outcome.doneActions` from the live
  * `meals` array AFTER all sequential actions have run (Fault 3).
  */
@@ -81,9 +119,14 @@ export async function processAgentCommandResponse({
   stateRef,
   todayKey,
   tomorrowKey,
+  screenDayKey = "",
   activeMealType,
   handlers,
   lock,
+  signal = undefined,
+  isCancelled = null,
+  onActionDone = null,
+  now = new Date(),
   buildAnswerContext,
   onGenerateTomorrowPlan,
   onGenerateTodayPlan,
@@ -95,6 +138,36 @@ export async function processAgentCommandResponse({
   const res = response && typeof response === "object" ? response : {};
   const cleanTranscript = String(res.transcript || transcript || "").trim();
   const batchKey = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const effectiveScreenDayKey =
+    typeof screenDayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(screenDayKey.trim())
+      ? screenDayKey.trim()
+      : todayKey;
+  const checkCancelled = () =>
+    Boolean(signal?.aborted || (typeof isCancelled === "function" && isCancelled()));
+  const emitCancelled = (undoneCount = 0) => {
+    const flow = {
+      mode: "ask",
+      initialText: cleanTranscript,
+      transcript: cleanTranscript,
+      batchKey,
+      resultData: {
+        transcript: cleanTranscript,
+        cancelledMessage: CANCELLED_MESSAGE
+      }
+    };
+    onSetAgentFlow?.(flow);
+    return {
+      action: "cancelled",
+      cancelled: true,
+      undoneCount,
+      message: CANCELLED_MESSAGE,
+      flow
+    };
+  };
+
+  if (checkCancelled()) {
+    return emitCancelled(0);
+  }
 
   // Voice-transcript privacy guard (compound requests ask private first, then continue remainingText)
   if (!res.fromFollowUp) {
@@ -239,11 +312,28 @@ export async function processAgentCommandResponse({
     return { action: "show", flow };
   }
 
+  if (checkCancelled()) {
+    return emitCancelled(0);
+  }
+
   const rawOutcome = await executeAgentActions(actions, handlers, {
     lock,
     batchKey,
-    stateContext: { todayKey, activeMealType, transcript: cleanTranscript }
+    signal,
+    isCancelled: checkCancelled,
+    onActionDone,
+    stateContext: {
+      todayKey,
+      screenDayKey: effectiveScreenDayKey,
+      activeMealType,
+      transcript: cleanTranscript,
+      now
+    }
   });
+  if (rawOutcome?.cancelled || checkCancelled()) {
+    const undoneCount = rawOutcome?.undoneCount || undoActionEntries(rawOutcome?.doneActions || []);
+    return emitCancelled(undoneCount);
+  }
   const outcome = refreshOutcomeMeals(rawOutcome, stateRef?.current?.meals || []);
 
   if (outcome?.batchUndoToken) {
@@ -338,7 +428,8 @@ export async function processAgentCommandResponse({
             dislikes: latest.preferences?.dislikes || [],
             waterByDate: latest.waterByDate || {},
             todayKey,
-            now: new Date(),
+            screenDayKey: effectiveScreenDayKey,
+            now,
             transcript: cleanTranscript
           };
     const answerData = buildCodeAnswer(next.answerAction, ctx);
@@ -453,6 +544,8 @@ export async function submitAgentCommand({
   memory = null,
   deviceId = "",
   signal = undefined,
+  isCancelled = null,
+  onActionDone = null,
   sendCommand = null,
   fetchImpl = globalThis.fetch,
   onStep = null,
@@ -461,6 +554,7 @@ export async function submitAgentCommand({
   stateRef,
   todayKey,
   tomorrowKey,
+  screenDayKey = "",
   activeMealType,
   handlers,
   lock,
@@ -474,6 +568,35 @@ export async function submitAgentCommand({
 }) {
   const clean = String(text || "").trim();
   if (!clean) return { action: "ignore" };
+  const effectiveScreenDayKey =
+    typeof screenDayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(screenDayKey.trim())
+      ? screenDayKey.trim()
+      : appState?.screenDayKey || todayKey;
+  const checkCancelled = () =>
+    Boolean(signal?.aborted || (typeof isCancelled === "function" && isCancelled()));
+  const emitCancelled = (undoneCount = 0) => {
+    const flow = {
+      mode: "ask",
+      initialText: clean,
+      transcript: clean,
+      resultData: {
+        transcript: clean,
+        cancelledMessage: CANCELLED_MESSAGE
+      }
+    };
+    onSetAgentFlow?.(flow);
+    return {
+      action: "cancelled",
+      cancelled: true,
+      undoneCount,
+      message: CANCELLED_MESSAGE,
+      flow
+    };
+  };
+
+  if (checkCancelled()) {
+    return emitCancelled(0);
+  }
 
   // Fault 8: Ask about private part FIRST on the phone; NEVER send it to the server
   const privacy = interceptPrivateCommand(clean);
@@ -586,22 +709,36 @@ export async function submitAgentCommand({
     }
   }
 
-  const loopRes = await runAgentLoop({
-    text: clean,
-    hints,
-    context,
-    appState,
-    targets,
-    memory,
-    deviceId,
-    signal,
-    sendCommand,
-    fetchImpl,
-    onStep,
-    now
-  });
+  let loopRes;
+  try {
+    loopRes = await runAgentLoop({
+      text: clean,
+      hints,
+      context,
+      appState: {
+        ...appState,
+        todayKey: appState?.todayKey || todayKey,
+        screenDayKey: effectiveScreenDayKey
+      },
+      targets,
+      memory,
+      deviceId,
+      signal,
+      sendCommand,
+      fetchImpl,
+      onStep,
+      now
+    });
+  } catch (err) {
+    if (err?.name === "AbortError" || checkCancelled()) {
+      return emitCancelled(0);
+    }
+    throw err;
+  }
 
-  if (signal?.aborted) return { action: "aborted" };
+  if (checkCancelled()) {
+    return emitCancelled(0);
+  }
 
   if (loopRes?.status === "private") {
     const priv = loopRes.privateChange;
@@ -626,9 +763,14 @@ export async function submitAgentCommand({
     stateRef,
     todayKey,
     tomorrowKey,
+    screenDayKey: effectiveScreenDayKey,
     activeMealType,
     handlers,
     lock,
+    signal,
+    isCancelled: checkCancelled,
+    onActionDone,
+    now,
     buildAnswerContext,
     onGenerateTomorrowPlan,
     onGenerateTodayPlan,

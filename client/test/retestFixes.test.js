@@ -104,7 +104,9 @@ test('Item 2: 5 AM day boundary consistent at 11:50 PM, 12:20 AM, 4:55 AM, 5:05 
     assert.equal(formatShortDate(t.now), formatShortDate(t.expectedDay), `${t.label} formatShortDate`);
 
     const ctx = buildCommandContext({ todayMeals: [], targets }, targets, t.now);
-    assert.equal(ctx.day, t.expectedDay, `${t.label} context.day must use 5 AM day`);
+    const expectedDayName = t.expectedWeekday.charAt(0).toUpperCase() + t.expectedWeekday.slice(1);
+    assert.equal(ctx.day, expectedDayName, `${t.label} context.day must be the app weekday name`);
+    assert.equal(/\d{4}-\d{2}-\d{2}/.test(JSON.stringify(ctx)), false, `${t.label} context must never contain a calendar date`);
 
     assert.equal(resolveReadDayKey('tonight', t.expectedDay), t.expectedDay);
     assert.equal(resolveDayToken('tonight', t.expectedDay), t.expectedDay);

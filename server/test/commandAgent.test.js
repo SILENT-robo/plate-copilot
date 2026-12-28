@@ -148,7 +148,7 @@ test('sanitizeCommandContext enforces strict allowlist and silently drops all PI
   assert.equal(clean.todayMeals.length, 10);
   assert.deepEqual(clean.todayMeals[0], { mealType: 'breakfast', kcal: 420, protein: 16.4 });
   assert.deepEqual(clean.targets, { kcal: 2400, protein: 120.3 });
-  assert.equal(clean.day, '2026-12-28');
+  assert.equal(clean.day, 'Monday');
   assert.equal(clean.time, '14:30');
 
   const serialized = JSON.stringify(clean);
@@ -536,7 +536,8 @@ test('POST /api/command supports multipart WAV audio with PII-stripped context a
   assert.equal(parts[0].inlineData.mimeType, 'audio/wav');
   assert.equal(parts[1].text.includes('secret-hevy'), false);
   assert.equal(parts[1].text.includes('allergies'), false);
-  assert.ok(parts[1].text.includes('2026-12-28'));
+  assert.ok(parts[1].text.includes('Monday'));
+  assert.equal(parts[1].text.includes('2026-12-28'), false);
 
   // Reject bad WAV
   const badForm = new FormData();
@@ -1047,7 +1048,6 @@ test('Round 5: sanitizeCommandContext allows new non-PII fields; sanitizeCommand
   });
   assert.deepEqual(ctx, {
     currentPage: 'week',
-    selectedDayKey: '2026-12-27',
     hasDraft: true,
     draftMealType: 'dinner',
   });

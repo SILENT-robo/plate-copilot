@@ -4,7 +4,14 @@ import {
   isDishAllowedForPreferences,
   matchesUserDislike
 } from "../lib/allergens.js";
-import { getLogicalDayKey, getWeekdayName, MEAL_TYPES, parseDayKey, shiftDayKey } from "../lib/dayBoundary.js";
+import {
+  extractDayMentionsFromText,
+  getLogicalDayKey,
+  getWeekdayName,
+  MEAL_TYPES,
+  parseDayKey,
+  shiftDayKey
+} from "../lib/dayBoundary.js";
 import { formatDishName } from "../lib/dishFormat.js";
 import { calculateMealTotals, computeRemainingTarget } from "../lib/nutrition.js";
 import { computeDishNutrition, formatPortionAmount, lookupDishPortion, round1 } from "../lib/portions.js";
@@ -74,6 +81,21 @@ export function resolveReadDayKey(rawDay, todayKey) {
     }
   }
   return fallback;
+}
+
+function resolveEffectiveReadDayKey(args = {}, options = {}, appState = {}) {
+  const todayKey = options.todayKey || appState?.todayKey || getLogicalDayKey(options.now || new Date());
+  const transcript = typeof options.transcript === "string" ? options.transcript.trim() : "";
+  if (transcript) {
+    const screenDayKey = options.screenDayKey || appState?.screenDayKey || todayKey;
+    const mentions = extractDayMentionsFromText(transcript, todayKey);
+    if (mentions.length === 0) return screenDayKey;
+    if (mentions.length === 1) return mentions[0].dayKey;
+    const modelKey = args.day || args.dayKey ? resolveReadDayKey(args.day || args.dayKey, todayKey) : null;
+    if (modelKey && mentions.some((m) => m.dayKey === modelKey)) return modelKey;
+    return mentions[0].dayKey;
+  }
+  return resolveReadDayKey(args.day || args.dayKey, todayKey);
 }
 
 function getMealDayKey(meal) {
@@ -290,8 +312,7 @@ function checkPrivateFieldRequest(name, args) {
 
 export const READ_TOOL_EXECUTORS = Object.freeze({
   get_day_meals(args = {}, appState = {}, options = {}) {
-    const todayKey = options.todayKey || appState?.todayKey || getLogicalDayKey(options.now || new Date());
-    const dayKey = resolveReadDayKey(args.day || args.dayKey, todayKey);
+    const dayKey = resolveEffectiveReadDayKey(args, options, appState);
     const { dayMeals, totals } = summarizeMealsForDay(appState?.meals || [], dayKey);
     const mealTypeFilter = args.mealType ? String(args.mealType).trim().toLowerCase() : null;
     const filtered = mealTypeFilter
@@ -356,8 +377,7 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
   },
 
   get_day_plan(args = {}, appState = {}, options = {}) {
-    const todayKey = options.todayKey || appState?.todayKey || getLogicalDayKey(options.now || new Date());
-    const dayKey = resolveReadDayKey(args.day || args.dayKey, todayKey);
+    const dayKey = resolveEffectiveReadDayKey(args, options, appState);
     const plan = appState?.plansByDate?.[dayKey] || null;
     const skippedMeals = appState?.skippedMealsByDate?.[dayKey] || {};
     const extraExcludes = Array.isArray(args.excludeDishes) ? args.excludeDishes : [];
@@ -414,8 +434,7 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
   },
 
   get_day_menu(args = {}, appState = {}, options = {}) {
-    const todayKey = options.todayKey || appState?.todayKey || getLogicalDayKey(options.now || new Date());
-    const dayKey = resolveReadDayKey(args.day || args.dayKey, todayKey);
+    const dayKey = resolveEffectiveReadDayKey(args, options, appState);
     const weekday = getWeekdayName(dayKey);
     const menuDay = findMenuDayEntry(appState?.menu, dayKey);
     const extraExcludes = Array.isArray(args.excludeDishes) ? args.excludeDishes : [];
@@ -484,8 +503,7 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
   },
 
   get_water(args = {}, appState = {}, options = {}) {
-    const todayKey = options.todayKey || appState?.todayKey || getLogicalDayKey(options.now || new Date());
-    const dayKey = resolveReadDayKey(args.day || args.dayKey, todayKey);
+    const dayKey = resolveEffectiveReadDayKey(args, options, appState);
     const waterByDate = appState?.waterByDate || {};
     const ml = getWaterForDay(waterByDate, dayKey);
     const goalMl = getWaterGoalForDay(waterByDate, dayKey);
@@ -536,8 +554,7 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
   },
 
   get_targets_left(args = {}, appState = {}, options = {}) {
-    const todayKey = options.todayKey || appState?.todayKey || getLogicalDayKey(options.now || new Date());
-    const dayKey = resolveReadDayKey(args.day || args.dayKey, todayKey);
+    const dayKey = resolveEffectiveReadDayKey(args, options, appState);
     const targets = appState?.targets || options.targets || null;
     const { totals } = summarizeMealsForDay(appState?.meals || [], dayKey);
 

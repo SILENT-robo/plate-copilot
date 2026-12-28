@@ -244,6 +244,7 @@ export function App() {
   const [commandError, setCommandError] = useState("");
   const [checkCommandNotice, setCheckCommandNotice] = useState("");
   const commandAbortRef = useRef(null);
+  const activeCommandRunRef = useRef(null);
   const agentLockRef = useRef(null);
   const conversationMemoryRef = useRef(null);
   const audioRecorderRef = useRef(null);
@@ -449,6 +450,10 @@ export function App() {
 
   const todayKey = getLogicalDayKey(new Date());
   const tomorrowKey = shiftDayKey(todayKey, 1);
+  const screenDayKey =
+    currentPage === "day" && currentRoute?.params?.dayKey
+      ? currentRoute.params.dayKey
+      : selectedDayKey || todayKey;
 
   const safePreferences = useMemo(
     () => appState.preferences || { allergies: [], dislikes: [] },
@@ -1215,10 +1220,15 @@ export function App() {
     [selectedDayKey, todayKey, persistState]
   );
   const handleLogFavourite = useCallback(
-    (fav, mealTypeOverride) => {
+    (fav, mealTypeOverride, dayKeyOverride) => {
       tapLockRef.current.run(() => {
         const cloned = buildMealFromFavourite(fav, mealTypeOverride, new Date());
-        if (cloned) appendMealWithNotice(cloned, { offerUndo: true });
+        if (cloned) {
+          appendMealWithNotice(
+            dayKeyOverride ? { ...cloned, dayKey: dayKeyOverride } : cloned,
+            { offerUndo: true }
+          );
+        }
       });
     },
     [appendMealWithNotice]
@@ -1562,7 +1572,7 @@ export function App() {
     ({ mealType, dayKey, returnToDayKey, source = "text", items = [] }) => {
       const activeFlow = agentFlowRef.current;
       const resolvedMealType = mealType || activeFlow?.targetMealType || activeMealType || getDefaultMealType(new Date());
-      const resolvedDayKey = dayKey || activeFlow?.targetDayKey || todayKey;
+      const resolvedDayKey = dayKey || activeFlow?.targetDayKey || screenDayKey || todayKey;
       const resolvedReturnDay = returnToDayKey || activeFlow?.returnToDayKey || null;
       const draft = {
         id: generateUuidV4(),
@@ -1592,7 +1602,7 @@ export function App() {
         initialSelectedIndex: 0
       });
     },
-    [activeMealType, todayKey, persistState, revokePhotoFlowUrl]
+    [activeMealType, screenDayKey, todayKey, persistState, revokePhotoFlowUrl]
   );
 
   const handleStartOutsideLog = useCallback(
@@ -1910,7 +1920,7 @@ export function App() {
   const buildAgentHandlers = useCallback(
     (runtime) =>
       runtime.createAgentHandlers({
-        stateRef, todayKey, tomorrowKey, activeMealType, lastActionUndoRef,
+        stateRef, todayKey, tomorrowKey, screenDayKey, activeMealType, lastActionUndoRef,
         appendMealWithNotice, persistState, setActiveMealType, setSelectedDayKey,
         setActiveAddBite, setWaterToast, handleAtePlannedHome, handleLogFavourite,
         handleSameAsLastTime, handleUpdateMeal, handleAddWater, handleUndoWater,
@@ -1939,11 +1949,12 @@ export function App() {
           if (payload?.message) showTargetDiffNotice(payload.message);
         },
         onOpenMealDraft: handleOpenMealDraft,
+        onCancelDraftOpen: closePhotoFlow,
         onFinishMealDraft: handleFinishMealDraft,
         onDiscardMealDraft: handleDiscardMealDraft
       }),
     [
-      todayKey, tomorrowKey, activeMealType, appendMealWithNotice, persistState,
+      todayKey, tomorrowKey, screenDayKey, activeMealType, appendMealWithNotice, persistState,
       handleAtePlannedHome, handleLogFavourite, handleSameAsLastTime, handleUpdateMeal,
       handleAddWater, handleUndoWater, handleSaveFavourite, navigateAgentPage,
       handleSavePlanForDate, handleGenerateTomorrowPlan, handleGenerateTodayPlan,
@@ -1951,7 +1962,7 @@ export function App() {
       handleSaveProfileFromYou, handleUpdatePreferences, handleRemoveFavourite,
       handleUpdatePlanMealItems, handleUpdateMenu, handleDeleteMeals,
       handleSetWaterMl, handleSkipMeal, handleSkipDay, handleUpdateCanteen,
-      handleOpenMealDraft, handleFinishMealDraft, handleDiscardMealDraft, undoEntry, showTargetDiffNotice
+      handleOpenMealDraft, closePhotoFlow, handleFinishMealDraft, handleDiscardMealDraft, undoEntry, showTargetDiffNotice
     ]
   );
 
@@ -1988,14 +1999,15 @@ export function App() {
       dislikes: latest.preferences?.dislikes || [],
       waterByDate: latest.waterByDate || {},
       todayKey,
+      screenDayKey,
       now: new Date(),
       transcript: cleanText
     }),
-    [todayKey]
+    [todayKey, screenDayKey]
   );
 
   const processAgentResponse = useCallback(
-    async (res, transcript, runtimeOverride = null) => {
+    async (res, transcript, runtimeOverride = null, commandRun = null) => {
       const rt = runtimeOverride || (await getAgentRuntime());
       return rt.processAgentCommandResponse({
         response: res,
@@ -2003,9 +2015,13 @@ export function App() {
         stateRef,
         todayKey,
         tomorrowKey,
+        screenDayKey,
         activeMealType,
         handlers: buildAgentHandlers(rt),
         lock: agentLockRef.current,
+        signal: commandRun?.controller?.signal,
+        isCancelled: commandRun?.isCancelled,
+        onActionDone: commandRun?.recordDone,
         buildAnswerContext: buildAnswerContextForState,
         onGenerateTomorrowPlan: handleGenerateTomorrowPlan,
         onGenerateTodayPlan: handleGenerateTodayPlan,
@@ -2014,7 +2030,7 @@ export function App() {
         onSetAgentFlow: setAgentFlow
       });
     },
-    [getAgentRuntime, buildAgentHandlers, buildAnswerContextForState, todayKey, tomorrowKey, activeMealType, handleGenerateTodayPlan, handleGenerateTomorrowPlan, storeBatchUndo]
+    [getAgentRuntime, buildAgentHandlers, buildAnswerContextForState, todayKey, tomorrowKey, screenDayKey, activeMealType, handleGenerateTodayPlan, handleGenerateTomorrowPlan, storeBatchUndo]
   );
 
   const handleRecordDishMemory = useCallback(
@@ -2046,20 +2062,45 @@ export function App() {
     });
   }, []);
 
+  const handleCancelAgent = useCallback(() => {
+    audioRecorderRef.current?.cancel?.();
+    const run = activeCommandRunRef.current;
+    if (run && typeof run.cancel === "function") {
+      run.cancel();
+    } else {
+      commandAbortRef.current?.abort();
+    }
+    commandAbortRef.current = null;
+    setIsCommandBusy(false);
+    setWorkingSteps([]);
+    setAgentFlow((prev) => ({
+      ...(prev || {}),
+      mode: "ask",
+      initialText: prev?.initialText || "",
+      transcript: prev?.transcript || prev?.initialText || "",
+      resultData: {
+        transcript: prev?.transcript || prev?.initialText || "",
+        cancelledMessage: "Cancelled. Nothing was changed."
+      }
+    }));
+  }, []);
+
   const handleSubmitAgentText = useCallback(
     async (text) => {
       const clean = String(text || "").trim();
       if (!clean) return;
       const rt = await getAgentRuntime();
-      commandAbortRef.current?.abort();
+      activeCommandRunRef.current?.controller?.abort();
       const controller = new AbortController();
+      const run = rt.createCommandRunCancellation(controller);
+      activeCommandRunRef.current = run;
       commandAbortRef.current = controller;
       setIsCommandBusy(true); setCommandError(""); setWorkingSteps([]);
       try {
         const latest = stateRef.current;
         const activeFlow = agentFlowRef.current;
         const effectiveMealSlot = activeFlow?.targetMealType || activeMealType;
-        const effectiveDayKey = activeFlow?.targetDayKey || selectedDayKey;
+        const effectiveDayKey = activeFlow?.targetDayKey || screenDayKey;
         const context = rt.buildCommandContextForState({
           latestState: latest,
           todayKey,
@@ -2077,17 +2118,21 @@ export function App() {
           appState: {
             ...latest,
             todayKey,
+            screenDayKey: effectiveDayKey,
             targets: computeEffectiveTodayTargets(latest, todayKey)
           },
           targets: computeEffectiveTodayTargets(latest, todayKey),
           memory: conversationMemoryRef.current,
           deviceId: latest.deviceId,
           signal: controller.signal,
+          isCancelled: run.isCancelled,
+          onActionDone: run.recordDone,
           isOffline,
           onStep: (label) => setWorkingSteps((prev) => (prev[prev.length - 1] === label ? prev : [...prev, label])),
           stateRef,
           todayKey,
           tomorrowKey,
+          screenDayKey: effectiveDayKey,
           activeMealType: effectiveMealSlot,
           handlers: buildAgentHandlers(rt),
           lock: agentLockRef.current,
@@ -2098,18 +2143,18 @@ export function App() {
           onSetBusy: setIsCommandBusy,
           onSetAgentFlow: setAgentFlow
         });
-        if (submitRes?.answeredQuestion?.memoryUpdate) {
+        if (!run.isCancelled() && submitRes?.answeredQuestion?.memoryUpdate) {
           handleRecordDishMemory(submitRes.answeredQuestion.memoryUpdate);
         }
       } catch (err) {
-        if (err?.name !== "AbortError") {
+        if (err?.name !== "AbortError" && !run.isCancelled()) {
           setAgentFlow({ mode: "ask", initialText: clean, transcript: clean, resultData: { error: formatUserErrorMessage(err, "Something went slow. Tapping still works.", { isOffline }) } });
         }
       } finally {
         if (commandAbortRef.current === controller) { commandAbortRef.current = null; setIsCommandBusy(false); setWorkingSteps([]); }
       }
     },
-    [getAgentRuntime, isOffline, todayKey, tomorrowKey, activeMealType, currentPage, selectedDayKey, buildAgentHandlers, buildAnswerContextForState, handleGenerateTodayPlan, handleGenerateTomorrowPlan, storeBatchUndo]
+    [getAgentRuntime, isOffline, todayKey, tomorrowKey, screenDayKey, activeMealType, currentPage, buildAgentHandlers, buildAnswerContextForState, handleGenerateTodayPlan, handleGenerateTomorrowPlan, storeBatchUndo, handleRecordDishMemory]
   );
 
   const handleSubmitAgentAudio = useCallback(
@@ -2119,23 +2164,26 @@ export function App() {
         setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: "You’re offline right now. Tapping still works." } });
         return;
       }
-      commandAbortRef.current?.abort();
+      activeCommandRunRef.current?.controller?.abort();
       const controller = new AbortController();
       commandAbortRef.current = controller;
       setIsCommandBusy(true); setCommandError(""); setWorkingSteps([]);
+      let run = null;
       try {
         const rt = await getAgentRuntime();
+        run = rt.createCommandRunCancellation(controller);
+        activeCommandRunRef.current = run;
         const latest = stateRef.current;
         const context = rt.buildCommandContextForState({
           latestState: latest,
           todayKey,
           activeMealType,
           currentPage,
-          selectedDayKey,
+          selectedDayKey: screenDayKey,
           hasDraft: Boolean(getActiveMealDraft(latest, todayKey)),
           draftMealType: getActiveMealDraft(latest, todayKey)?.mealType || ""
         });
-        const hints = getMenuDishNames(latest.menu, todayKey, activeMealType);
+        const hints = getMenuDishNames(latest.menu, screenDayKey || todayKey, activeMealType);
         const loopRes = await rt.runAgentLoop({
           audioBlob,
           hints,
@@ -2143,6 +2191,7 @@ export function App() {
           appState: {
             ...latest,
             todayKey,
+            screenDayKey,
             targets: computeEffectiveTodayTargets(latest, todayKey)
           },
           targets: computeEffectiveTodayTargets(latest, todayKey),
@@ -2151,22 +2200,22 @@ export function App() {
           signal: controller.signal,
           onStep: (label) => setWorkingSteps((prev) => (prev[prev.length - 1] === label ? prev : [...prev, label]))
         });
-        if (!controller.signal.aborted) {
+        if (!run.isCancelled() && !controller.signal.aborted) {
           if (loopRes?.status === "private") {
             setAgentFlow({ mode: "private", initialText: loopRes.transcript || "", transcript: loopRes.transcript || "", resultData: { transcript: loopRes.transcript || "", privateChange: loopRes.privateChange } });
           } else {
-            await processAgentResponse(loopRes, loopRes?.transcript || "", rt);
+            await processAgentResponse(loopRes, loopRes?.transcript || "", rt, run);
           }
         }
       } catch (err) {
-        if (err?.name !== "AbortError") {
+        if (err?.name !== "AbortError" && !run?.isCancelled()) {
           setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: formatUserErrorMessage(err, "Could not understand that recording. Tapping still works.", { isOffline }) } });
         }
       } finally {
         if (commandAbortRef.current === controller) { commandAbortRef.current = null; setIsCommandBusy(false); setWorkingSteps([]); }
       }
     },
-    [getAgentRuntime, isOffline, todayKey, activeMealType, currentPage, selectedDayKey, processAgentResponse]
+    [getAgentRuntime, isOffline, todayKey, screenDayKey, activeMealType, currentPage, processAgentResponse]
   );
 
   const handleStartListening = useCallback(async () => {
@@ -2330,10 +2379,10 @@ export function App() {
     () => ({
       meals: appState.meals, plansByDate: appState.plansByDate, menu: appState.menu,
       canteen: appState.canteen, canteenItems: Array.isArray(appState.canteen?.items) ? appState.canteen.items : [],
-      todayKey, tomorrowKey, profile: appState.profile, targets: effectiveTodayTargets,
+      todayKey, tomorrowKey, screenDayKey, profile: appState.profile, targets: effectiveTodayTargets,
       preferences: safePreferences, activeMealType
     }),
-    [appState.meals, appState.plansByDate, appState.menu, appState.canteen, todayKey, tomorrowKey, appState.profile, effectiveTodayTargets, safePreferences, activeMealType]
+    [appState.meals, appState.plansByDate, appState.menu, appState.canteen, todayKey, tomorrowKey, screenDayKey, appState.profile, effectiveTodayTargets, safePreferences, activeMealType]
   );
   const currentTrayItems = useMemo(() => {
     const mealLogs = (activeDayMeals || []).filter((m) => m.mealType === activeMealType);
@@ -2620,8 +2669,17 @@ export function App() {
         menuDay={activePlateMenuDay} resultData={agentFlow.resultData} appContext={agentAppContext}
         isBusy={isCommandBusy} isOffline={isOffline} isSignedIn={Boolean(accountUser)}
         workingSteps={workingSteps}
-        onCancel={() => { audioRecorderRef.current?.cancel?.(); commandAbortRef.current?.abort(); setIsCommandBusy(false); setWorkingSteps([]); setAgentFlow((prev) => (prev ? { ...prev, mode: "ask" } : null)); }}
-        onClose={() => { audioRecorderRef.current?.cancel?.(); commandAbortRef.current?.abort(); setAgentFlow(null); }}
+        onCancel={handleCancelAgent}
+        onClose={() => {
+          audioRecorderRef.current?.cancel?.();
+          if (isCommandBusy) {
+            activeCommandRunRef.current?.cancel?.();
+          } else {
+            commandAbortRef.current?.abort();
+          }
+          activeCommandRunRef.current = null;
+          setAgentFlow(null);
+        }}
         onSubmitText={handleSubmitAgentText} onSubmitAudio={handleSubmitAgentAudio}
         onConfirmAction={handleConfirmAgentAction} onDeclineAction={() => setAgentFlow(null)}
         onUndoAction={handleUndoAgentAction}
@@ -2633,7 +2691,7 @@ export function App() {
             const outcome = await rt.executeAgentActions([option.action], buildAgentHandlers(rt), {
               lock: agentLockRef.current,
               batchKey: pickBatchKey,
-              stateContext: { todayKey, activeMealType, transcript: cleanText }
+              stateContext: { todayKey, screenDayKey, activeMealType, transcript: cleanText }
             });
             const next = rt.resolveAgentOutcomeScreen(outcome);
             if (next.action === "dismiss") {

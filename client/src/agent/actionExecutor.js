@@ -3,6 +3,42 @@ import { hasTechnicalErrorDetails } from "../lib/errorMessages.js";
 import { validateProposedAction } from "./actionValidator.js";
 
 export const MAX_ACTIONS = 8;
+export const CANCELLED_MESSAGE = "Cancelled. Nothing was changed.";
+
+const undoneTokenSet = new WeakSet();
+
+/**
+ * Undo completed action entries in reverse order. Idempotent per token/entry.
+ * @param {Array<object | Function>} entries
+ * @returns {number} Number of entries actually undone
+ */
+export function undoActionEntries(entries = []) {
+  const list = Array.isArray(entries) ? entries : [];
+  let undoneCount = 0;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const entry = list[i];
+    if (!entry) continue;
+    if (typeof entry === "object" && undoneTokenSet.has(entry)) continue;
+    const token = typeof entry === "function" ? entry : entry.undoToken || entry;
+    if (!token) continue;
+    if (typeof token === "object" && undoneTokenSet.has(token)) continue;
+    try {
+      if (typeof token === "function") {
+        token();
+        if (typeof entry === "object") undoneTokenSet.add(entry);
+        undoneCount += 1;
+      } else if (typeof token.undo === "function") {
+        token.undo();
+        undoneTokenSet.add(token);
+        if (typeof entry === "object") undoneTokenSet.add(entry);
+        undoneCount += 1;
+      }
+    } catch {
+      // Continue undoing remaining actions even if one undo throws
+    }
+  }
+  return undoneCount;
+}
 
 const TOOL_ID_SET = new Set([
   ...Object.keys(APP_ACTIONS),
@@ -286,6 +322,12 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
     typeof options.getStateContext === "function"
       ? options.getStateContext
       : () => options.stateContext || null;
+  const checkCancelled = () =>
+    Boolean(
+      options.signal?.aborted ||
+      (typeof options.isCancelled === "function" && options.isCancelled())
+    );
+  const onActionDone = typeof options.onActionDone === "function" ? options.onActionDone : null;
 
   const list = Array.isArray(rawActions) ? rawActions.slice(0, MAX_ACTIONS) : [];
   const doneActions = [];
@@ -299,7 +341,36 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
   let metaClarify = null;
   let metaCantDo = null;
 
+  const buildCancelledResult = () => {
+    const undoneCount = undoActionEntries(doneActions);
+    return {
+      cancelled: true,
+      undoneCount,
+      message: CANCELLED_MESSAGE,
+      doneActions: [],
+      pendingAction: null,
+      pendingConfirmBatch: [],
+      queuedActions: [],
+      answerActions: [],
+      sensitiveAction: null,
+      rejectedActions: [],
+      skippedDuplicateIds,
+      batchUndoToken: null,
+      partialSummary: { hasPartialFailure: false, done: [], notDone: [] },
+      metaClarify: null,
+      metaCantDo: null
+    };
+  };
+
+  if (checkCancelled()) {
+    return buildCancelledResult();
+  }
+
   for (let idx = 0; idx < list.length; idx += 1) {
+    if (checkCancelled()) {
+      return buildCancelledResult();
+    }
+
     const raw = list[idx];
     const currentStateCtx = getStateContext();
     const checked = currentStateCtx
@@ -314,6 +385,9 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
 
     // Sensitive page opens the page and stops immediately
     if (action.tier === "open_sensitive_page") {
+      if (checkCancelled()) {
+        return buildCancelledResult();
+      }
       sensitiveAction = action;
       const key = buildActionIdempotencyKey(action, batchKey);
       if (lock.tryAcquire(key)) {
@@ -328,6 +402,9 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
         }
       } else {
         skippedDuplicateIds.push(action.id);
+      }
+      if (checkCancelled()) {
+        return buildCancelledResult();
       }
       break;
     }
@@ -365,7 +442,11 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
       continue;
     }
 
-    // tier === "do": execute immediately in order with idempotency lock
+    // tier === "do": check cancel RIGHT BEFORE running each action
+    if (checkCancelled()) {
+      return buildCancelledResult();
+    }
+
     const key = buildActionIdempotencyKey(action, batchKey);
     if (!lock.tryAcquire(key)) {
       skippedDuplicateIds.push(action.id);
@@ -397,11 +478,17 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
           result
         });
       } else {
-        doneActions.push({
+        const entry = {
           action,
           result: result || { ok: true },
           undoToken: result?.undoToken || null
-        });
+        };
+        doneActions.push(entry);
+        onActionDone?.(entry);
+      }
+      // Check cancel RIGHT AFTER the action ran (and between actions)
+      if (checkCancelled()) {
+        return buildCancelledResult();
       }
     } catch (err) {
       lock.release(key);
@@ -409,7 +496,14 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
         action,
         reason: sanitizeUserFacingMessage(err?.message, "Couldn't do that right now.")
       });
+      if (checkCancelled()) {
+        return buildCancelledResult();
+      }
     }
+  }
+
+  if (checkCancelled()) {
+    return buildCancelledResult();
   }
 
   const batchUndoToken = createBatchUndoToken(doneActions);
@@ -442,6 +536,14 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
 export async function confirmPendingAction(action, handlers = {}, options = {}) {
   const lock = options.lock || defaultLock;
   const batchKey = String(options.batchKey || "confirm");
+  const checkCancelled = () =>
+    Boolean(
+      options.signal?.aborted ||
+      (typeof options.isCancelled === "function" && options.isCancelled())
+    );
+  if (checkCancelled()) {
+    return { ok: false, skipped: false, cancelled: true, reason: CANCELLED_MESSAGE };
+  }
   if (!action || typeof action !== "object") {
     return { ok: false, skipped: false, reason: "No action to confirm." };
   }
@@ -460,12 +562,17 @@ export async function confirmPendingAction(action, handlers = {}, options = {}) 
   try {
     const result = await handler(action);
     lock.markDone(key);
+    const undoToken = result?.undoToken || null;
+    if (checkCancelled()) {
+      undoActionEntries([undoToken]);
+      return { ok: false, skipped: false, cancelled: true, reason: CANCELLED_MESSAGE };
+    }
     return {
       ok: result?.ok !== false,
       skipped: false,
       result: result || { ok: true },
       reason: result?.ok === false ? sanitizeUserFacingMessage(result.reason, "Couldn't do that.") : undefined,
-      undoToken: result?.undoToken || null
+      undoToken
     };
   } catch (err) {
     lock.release(key);
@@ -483,17 +590,46 @@ export async function confirmPendingAction(action, handlers = {}, options = {}) 
  */
 export async function confirmPendingBatch(actions = [], handlers = {}, options = {}) {
   const list = Array.isArray(actions) ? actions.slice(0, MAX_ACTIONS) : [];
+  const checkCancelled = () =>
+    Boolean(
+      options.signal?.aborted ||
+      (typeof options.isCancelled === "function" && options.isCancelled())
+    );
   if (list.length === 0) {
     return { ok: false, done: [], failed: [], undoToken: null, partialSummary: { hasPartialFailure: false, done: [], notDone: [] } };
   }
   const done = [];
   const failed = [];
   for (let i = 0; i < list.length; i += 1) {
+    if (checkCancelled()) {
+      undoActionEntries(done);
+      return {
+        ok: false,
+        cancelled: true,
+        message: CANCELLED_MESSAGE,
+        done: [],
+        failed: [],
+        undoToken: null,
+        partialSummary: { hasPartialFailure: false, done: [], notDone: [] }
+      };
+    }
     const act = list[i];
     const res = await confirmPendingAction(act, handlers, {
       ...options,
       batchKey: `${options.batchKey || "batch"}:${i}`
     });
+    if (res.cancelled) {
+      undoActionEntries(done);
+      return {
+        ok: false,
+        cancelled: true,
+        message: CANCELLED_MESSAGE,
+        done: [],
+        failed: [],
+        undoToken: null,
+        partialSummary: { hasPartialFailure: false, done: [], notDone: [] }
+      };
+    }
     if (res.skipped) continue;
     if (res.ok) {
       done.push({ action: act, result: res.result, undoToken: res.undoToken });
@@ -533,14 +669,20 @@ export function isRealLoggedMealOutcome(doneEntry) {
  */
 export function needsPlanBeforeSwap(pendingAction, plansByDate, { todayKey = "", tomorrowKey = "" } = {}) {
   if (!pendingAction || pendingAction.type !== "swap_dish") return null;
+  const resolved = pendingAction.args?.resolvedDayKey;
   const rawDay = pendingAction.args?.day || "today";
-  const isTomorrow = rawDay === "tomorrow";
-  const targetDayKey = isTomorrow ? tomorrowKey : todayKey;
+  const targetDayKey =
+    typeof resolved === "string" && /^\d{4}-\d{2}-\d{2}$/.test(resolved)
+      ? resolved
+      : rawDay === "tomorrow"
+        ? tomorrowKey
+        : todayKey;
   if (!targetDayKey) return null;
   const existing = plansByDate?.[targetDayKey];
   if (existing && existing.meals && typeof existing.meals === "object") {
     return null;
   }
+  const isTomorrow = targetDayKey === tomorrowKey || rawDay === "tomorrow";
   return {
     needed: true,
     day: isTomorrow ? "tomorrow" : "today",

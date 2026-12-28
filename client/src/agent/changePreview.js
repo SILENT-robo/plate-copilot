@@ -160,13 +160,9 @@ export function buildSwapPreview({
   const args = action?.args || {};
   const meta = action?.preview || {};
 
-  const dayToken = args.day || "today";
-  const dayLabelPossessive =
-    dayToken === "tomorrow"
-      ? "tomorrow\u2019s"
-      : dayToken === "yesterday"
-        ? "yesterday\u2019s"
-        : "today\u2019s";
+  const dayToken = args.resolvedDayKey || args.day || "today";
+  const resolvedSwapDayKey = resolvePreviewDayKey(args, { todayKey });
+  const dayLabelPossessive = formatDayPossessiveForPlan(args.day, resolvedSwapDayKey, todayKey);
   const mealType = overrideMealType || args.mealType || meta.mealType || null;
   const mealLabel = mealType ? getMealLabel(mealType).toLowerCase() : "plan";
   const fromDish = overrideFromDish || meta.oldDish || args.fromDish || "";

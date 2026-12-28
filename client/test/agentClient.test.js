@@ -160,7 +160,7 @@ test("buildCommandContext strictly allowlists non-PII fields and strips all secr
   assert.equal(ctx.todayMeals.length, 1);
   assert.deepEqual(Object.keys(ctx.todayMeals[0]).sort(), ["kcal", "mealType", "protein"]);
   assert.deepEqual(ctx.targets, { kcal: 2400, protein: 110 });
-  assert.equal(ctx.day, "2026-12-28");
+  assert.equal(ctx.day, "Monday");
   assert.equal(ctx.time, "14:30");
 
   const serialized = JSON.stringify(ctx);
@@ -1498,7 +1498,8 @@ test("Round 5 privacy: compound requests strip private parts and NEVER send PII 
   assert.equal(sentBodies[0].text.toLowerCase().includes("allergic"), false);
   assert.equal(sentBodies[0].text.toLowerCase().includes("banana"), true);
   assert.equal(sentBodies[0].context.currentPage, "home");
-  assert.equal(sentBodies[0].context.selectedDayKey, "2026-12-28");
+  assert.equal(sentBodies[0].context.selectedDayKey, undefined);
+  assert.equal(/\d{4}-\d{2}-\d{2}/.test(JSON.stringify(sentBodies[0].context)), false);
   assert.equal(sentBodies[0].context.hasDraft, true);
   assert.equal(sentBodies[0].context.draftMealType, "snacks");
   const serializedCtx = JSON.stringify(sentBodies[0].context);

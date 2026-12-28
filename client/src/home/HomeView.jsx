@@ -6,6 +6,7 @@ import {
   normalizeAllergies
 } from "../lib/allergens.js";
 import {
+  formatCompactDayKey,
   formatDayKey,
   getMealLabel,
   getWeekdayName,
@@ -544,7 +545,9 @@ export function HomeView({
                     ? "pc-home--tomorrow"
                     : "";
 
-  const dateLabel = formatDayKey(selectedDayKey || todayKey);
+  const compactDateLabel = formatCompactDayKey(selectedDayKey || todayKey);
+  const fullDateLabel = formatDayKey(selectedDayKey || todayKey);
+  const isNotToday = isTomorrow || isFutureDay || isPastDay;
   const waterBannerText = waterToast ? formatWaterToast(waterToast) : "";
   const outsideChoices = useMemo(
     () => getAteOutsideChoices(recentOutsideFoods),
@@ -611,17 +614,18 @@ export function HomeView({
               <button
                 type="button"
                 className="pc-home-date-btn"
+                aria-label={fullDateLabel}
                 onClick={onOpenWeek}
               >
-                {dateLabel}
+                {compactDateLabel}
               </button>
               {tomorrowKey && typeof onSelectDayKey === "function" ? (
                 <button
                   type="button"
                   className="pc-home-day-toggle-btn"
-                  onClick={isTomorrow ? handleBackToToday : handleSeeTomorrow}
+                  onClick={isNotToday ? handleBackToToday : handleSeeTomorrow}
                 >
-                  {isTomorrow ? "Today" : "Tomorrow"}
+                  {isNotToday ? "Today" : "Tomorrow"}
                 </button>
               ) : null}
             </div>

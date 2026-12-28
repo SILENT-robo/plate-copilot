@@ -7,7 +7,7 @@ import {
   WEIGHT_MIN_KG
 } from "../../../data/limits.js";
 import { formatNumberUnit } from "../lib/dishFormat.js";
-import { getLogicalDayKey } from "../lib/dayBoundary.js";
+import { formatAppDayName, getLogicalDayKey } from "../lib/dayBoundary.js";
 
 /**
  * Client-side privacy guard for the command bar.
@@ -569,16 +569,17 @@ export function buildCommandContext(appState = {}, targets = null, now = new Dat
         }
       : { kcal: 0, protein: 0 };
 
-  // 5. day & time (ALWAYS use 5 AM logical day boundary, never calendar date)
+  // 5. day & time (ALWAYS send the app's weekday name — NEVER a YYYY-MM-DD calendar date)
   const dateObj = now instanceof Date ? now : new Date(now ?? Date.now());
   const validDate = Number.isNaN(dateObj.getTime()) ? new Date() : dateObj;
   const fallbackDay = getLogicalDayKey(validDate);
   const fallbackTime = `${String(validDate.getHours()).padStart(2, "0")}:${String(validDate.getMinutes()).padStart(2, "0")}`;
 
-  const day = cleanSingleLine(typeof state.day === "string" ? state.day : fallbackDay, MAX_DAY_LEN);
+  const rawDayInput = typeof state.day === "string" && state.day.trim() ? state.day.trim() : fallbackDay;
+  const day = formatAppDayName(rawDayInput);
   const time = cleanSingleLine(typeof state.time === "string" ? state.time : fallbackTime, MAX_TIME_LEN);
 
-  // Strictly allowlisted return object — zero PII / extra keys
+  // Strictly allowlisted return object — zero PII / extra keys / calendar dates
   const contextOut = {
     menuDishes,
     favourites,
@@ -602,8 +603,11 @@ export function buildCommandContext(appState = {}, targets = null, now = new Dat
     }
   }
 
-  if (typeof state.selectedDayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(state.selectedDayKey.trim())) {
-    contextOut.selectedDayKey = state.selectedDayKey.trim();
+  if (typeof state.selectedDayKey === "string" && state.selectedDayKey.trim()) {
+    const screenDay = formatAppDayName(state.selectedDayKey.trim());
+    if (screenDay && screenDay !== day) {
+      contextOut.screenDay = screenDay;
+    }
   }
 
   if (typeof state.hasDraft === "boolean") {

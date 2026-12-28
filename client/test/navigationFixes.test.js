@@ -73,10 +73,10 @@ test("Point 9: Home top bar has 44px underlined Tomorrow/Today toggle fitting be
   const homeCss = fs.readFileSync(path.join(clientRoot, "src/home/home.css"), "utf8");
 
   assert.match(homeSrc, /pc-home-day-toggle-btn/);
-  assert.match(homeSrc, /isTomorrow \? "Today" : "Tomorrow"/);
+  assert.match(homeSrc, /isNotToday \? "Today" : "Tomorrow"/);
   assert.match(homeCss, /\.pc-home-day-toggle-btn\s*\{[^}]*min-height:\s*44px/s);
   assert.match(homeCss, /\.pc-home-day-toggle-btn\s*\{[^}]*text-decoration:\s*underline/s);
-  assert.match(homeCss, /@media \(max-width:\s*415px\)/);
+  assert.match(homeCss, /@media \(max-width:\s*359px\)/);
   assert.match(homeCss, /\.pc-home-progress-short\s*\{\s*display:\s*inline;\s*\}/);
 });
 

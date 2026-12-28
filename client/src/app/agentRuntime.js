@@ -6,6 +6,7 @@
 export {
   buildCodeAnswer,
   buildTimeAwareSuggestions,
+  CANCELLED_MESSAGE,
   confirmPendingAction,
   confirmPendingBatch,
   createActionLock,
@@ -15,6 +16,7 @@ export {
   needsPlanBeforeSwap,
   resolveAgentOutcomeScreen,
   runAgentLoop,
+  undoActionEntries,
 } from "../agent/index.js";
 export {
   buildCommandContextForState,
@@ -24,6 +26,7 @@ export {
 export {
   applyDraftCommand,
   confirmAgentCommandAction,
+  createCommandRunCancellation,
   processAgentCommandResponse,
   refreshOutcomeMeals,
   submitAgentCommand,
