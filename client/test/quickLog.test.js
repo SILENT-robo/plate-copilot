@@ -29,8 +29,10 @@ import {
   createTapLock,
   findLastLoggedMealOfType,
   findSameAsLastTimeCandidate,
+  findSameAsYesterdayCandidate,
   formatFirstTwoDishes,
   formatMealLoggedStatus,
+  formatSkippedMealLabel,
   getMealOccurrenceNumber,
   getNextPlannedMealForQuickLog
 } from "../src/lib/quickLog.js";
@@ -643,4 +645,62 @@ test("Point 2 guard: Ate as planned filters allergens, unknown ingredients, and 
   };
   assert.equal(canUseAteAsPlanned(milkOnlyDinnerPlan, [], "dinner", now, filterOpts), false);
   assert.equal(buildAteAsPlannedMeal(milkOnlyDinnerPlan, [], "dinner", now, filterOpts), null);
+});
+
+test("findSameAsYesterdayCandidate checks yesterday first, then -2..-7 with weekday label, using dayKey (item 32)", () => {
+  // targetDayKey is Mon 2026-12-28 -> yesterday is Sun 2026-12-27
+  const yesterdayMeal = {
+    id: "yest-lunch",
+    mealType: "lunch",
+    // timestamp is actually Dec 28, dayKey is Dec 27 -> MUST use dayKey!
+    timestamp: new Date(2026, 11, 28, 13, 0).getTime(),
+    dayKey: "2026-12-27",
+    items: [{ id: "1", item: "Rajma" }]
+  };
+  const tuesdayMeal = {
+    id: "tue-lunch",
+    mealType: "lunch",
+    timestamp: new Date(2026, 11, 22, 13, 0).getTime(),
+    dayKey: "2026-12-22", // Tuesday (-6 days)
+    items: [{ id: "2", item: "Chole" }]
+  };
+  const tooOldMeal = {
+    id: "old-lunch",
+    mealType: "lunch",
+    timestamp: new Date(2026, 11, 20, 13, 0).getTime(),
+    dayKey: "2026-12-20", // -8 days
+    items: [{ id: "3", item: "Kadhi" }]
+  };
+
+  const fromYesterday = findSameAsYesterdayCandidate(
+    [yesterdayMeal, tuesdayMeal, tooOldMeal],
+    "lunch",
+    "2026-12-28"
+  );
+  assert.ok(fromYesterday);
+  assert.equal(fromYesterday.meal.id, "yest-lunch");
+  assert.equal(fromYesterday.sourceDayKey, "2026-12-27");
+  assert.equal(fromYesterday.label, "Same as yesterday");
+
+  // Falls back to -2..-7 with weekday name
+  const fromTuesday = findSameAsYesterdayCandidate(
+    [tuesdayMeal, tooOldMeal],
+    "lunch",
+    "2026-12-28"
+  );
+  assert.ok(fromTuesday);
+  assert.equal(fromTuesday.meal.id, "tue-lunch");
+  assert.equal(fromTuesday.sourceDayKey, "2026-12-22");
+  assert.equal(fromTuesday.label, "Same as Tuesday");
+
+  // Beyond 7 days returns null
+  assert.equal(findSameAsYesterdayCandidate([tooOldMeal], "lunch", "2026-12-28"), null);
+  assert.equal(findSameAsYesterdayCandidate([], "lunch", "2026-12-28"), null);
+});
+
+test("formatSkippedMealLabel formats skipped vs mess_closed (item 31)", () => {
+  assert.equal(formatSkippedMealLabel({ reason: "mess_closed" }), "Mess closed");
+  assert.equal(formatSkippedMealLabel({ reason: "skipped" }), "Skipped");
+  assert.equal(formatSkippedMealLabel({}), "Skipped");
+  assert.equal(formatSkippedMealLabel(null), "Skipped");
 });

@@ -9,10 +9,6 @@ import {
 } from "../lib/water.js";
 import { computeSevenDayOverview } from "../lib/weekStats.js";
 import {
-  estimateWorkoutBurnKcal,
-  getWorkoutsForDay
-} from "../lib/calorieBalance.js";
-import {
   buildDaySlots,
   computeNumbersModel,
   computeWeekBars
@@ -93,56 +89,6 @@ export function formatTodayBarLabel(kind, value, target) {
   return `${formatNumberUnit(valStr, "g")} protein`;
 }
 
-/**
- * Format today's logged workouts with duration in minutes and estimated kcal burned.
- * @param {Array<object>} workoutLogs
- * @param {string} todayKey
- * @param {object | null} [profile]
- */
-export function buildTodayWorkouts(workoutLogs = [], todayKey = "", profile = null) {
-  const logs = getWorkoutsForDay(workoutLogs, todayKey);
-  const weightKg =
-    typeof profile?.weightKg === "number" &&
-    Number.isFinite(profile.weightKg) &&
-    profile.weightKg > 0
-      ? profile.weightKg
-      : undefined;
-
-  return logs.map((log, idx) => {
-    const name =
-      typeof log.name === "string" && log.name.trim() ? log.name.trim() : "Workout";
-    const durationMinutes =
-      typeof log.durationSeconds === "number" &&
-      Number.isFinite(log.durationSeconds) &&
-      log.durationSeconds > 0
-        ? Math.max(1, Math.round(log.durationSeconds / 60))
-        : 0;
-    const rawBurn =
-      typeof log.estimatedKcalBurned === "number" &&
-      Number.isFinite(log.estimatedKcalBurned) &&
-      log.estimatedKcalBurned > 0
-        ? Math.round(log.estimatedKcalBurned)
-        : estimateWorkoutBurnKcal(log, weightKg);
-    const estimatedKcal = rawBurn > 0 ? rawBurn : 0;
-
-    const parts = [];
-    if (durationMinutes > 0) {
-      parts.push(formatNumberUnit(formatNumber(durationMinutes), "min"));
-    }
-    if (estimatedKcal > 0) {
-      parts.push(formatNumberUnit(formatNumber(estimatedKcal), "kcal"));
-    }
-
-    return {
-      id: log.id || `${name}-${log.timestamp || idx}`,
-      name,
-      durationMinutes,
-      estimatedKcal,
-      metaLabel: parts.join(" · ")
-    };
-  });
-}
-
 function buildAverageRows({ loggedDaysCount, avgKcal, avgProtein, avgCarbs, avgFat, targets }) {
   const hasTargets =
     Boolean(targets) &&
@@ -179,7 +125,7 @@ function buildAverageRows({ loggedDaysCount, avgKcal, avgProtein, avgCarbs, avgF
 /**
  * Build the complete deterministic view model for the "Your progress" screen
  * (Today + This week + Empty state detection).
- * Reuses existing calculations from messReportCard, weekStats, weekLogic, water, and calorieBalance.
+ * Reuses existing calculations from messReportCard, weekStats, weekLogic, and water.
  */
 export function buildProgressModel({
   reportCard = null,
@@ -189,12 +135,13 @@ export function buildProgressModel({
   profile = null,
   preferences = {},
   waterByDate = {},
-  workoutLogs = [],
+  skippedMealsByDate = {},
   todayKey = getLogicalDayKey(new Date())
 } = {}) {
   const safeMeals = Array.isArray(meals) ? meals : [];
   const safeWater = waterByDate && typeof waterByDate === "object" ? waterByDate : {};
-  const safeWorkouts = Array.isArray(workoutLogs) ? workoutLogs : [];
+  const safeSkipped =
+    skippedMealsByDate && typeof skippedMealsByDate === "object" ? skippedMealsByDate : {};
   const startKey = shiftDayKey(todayKey, -6);
 
   const computedReport =
@@ -214,11 +161,10 @@ export function buildProgressModel({
     meals: safeMeals,
     targets,
     waterByDate: safeWater,
-    weightLog: [],
     todayKey
   });
 
-  // Check if anything at all was logged in the last 7 days (meals, water, or workouts)
+  // Check if anything at all was logged in the last 7 days (meals or water)
   const hasMealsInLast7Days = safeMeals.some((meal) => {
     const key = getMealDayKey(meal);
     return (
@@ -232,19 +178,16 @@ export function buildProgressModel({
 
   const hasWaterInLast7Days = numbers.waterDaysCount > 0;
 
-  let hasWorkoutsInLast7Days = false;
-  for (let offset = 6; offset >= 0; offset -= 1) {
-    const dayKey = shiftDayKey(todayKey, -offset);
-    if (getWorkoutsForDay(safeWorkouts, dayKey).length > 0) {
-      hasWorkoutsInLast7Days = true;
-      break;
-    }
-  }
+  const hasSkippedInLast7Days = Object.entries(safeSkipped).some(([key, dayObj]) => {
+    if (!key || key < startKey || key > todayKey) return false;
+    return Boolean(dayObj && typeof dayObj === "object" && Object.keys(dayObj).length > 0);
+  });
 
-  const isEmpty = !hasMealsInLast7Days && !hasWaterInLast7Days && !hasWorkoutsInLast7Days;
+  const isEmpty = !hasMealsInLast7Days && !hasWaterInLast7Days && !hasSkippedInLast7Days;
 
   // ── Today section ──────────────────────────────────────────
-  const todaySlots = buildDaySlots(safeMeals, todayKey);
+  const todaySkipped = safeSkipped[todayKey] || null;
+  const todaySlots = buildDaySlots(safeMeals, todayKey, todaySkipped);
   const todayItems = todaySlots.flatMap((slot) => slot.items);
   const todayTotals = calculateMealTotals(todayItems);
 
@@ -262,13 +205,25 @@ export function buildProgressModel({
 
   const todayWaterMl = getWaterForDay(safeWater, todayKey);
   const todayWaterGoalMl = getWaterGoalForDay(safeWater, todayKey);
-  const todayWorkouts = buildTodayWorkouts(safeWorkouts, todayKey, profile);
 
   // ── This week section ──────────────────────────────────────
-  const weekBars = computeWeekBars(
+  const rawWeekBars = computeWeekBars(
     computedReport?.days || [],
     computedReport?.proteinTargetG ?? proteinTarget
   );
+  const weekBars = {
+    ...rawWeekBars,
+    rows: rawWeekBars.rows.map((row) => {
+      const daySkipped = safeSkipped[row.dayKey];
+      const skippedCount =
+        daySkipped && typeof daySkipped === "object" ? Object.keys(daySkipped).length : 0;
+      return {
+        ...row,
+        skippedCount,
+        hasSkipped: skippedCount > 0
+      };
+    })
+  };
 
   const loggedDaysCount = Number(computedReport?.loggedDaysCount) || 0;
   let weekHeading;
@@ -318,8 +273,7 @@ export function buildProgressModel({
       slots: todaySlots,
       hasLoggedMeals: todaySlots.some((s) => s.hasMeals),
       waterMl: todayWaterMl,
-      waterGoalMl: todayWaterGoalMl,
-      workouts: todayWorkouts
+      waterGoalMl: todayWaterGoalMl
     },
     week: {
       loggedDaysCount,

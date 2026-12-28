@@ -4,8 +4,11 @@ import { isDishAllowedForDiet } from "../lib/dietFilter.js";
 import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import { calculateMealTotals, formatNumber } from "../lib/nutrition.js";
 import { round1 } from "../lib/portions.js";
-import { formatWaterTotal } from "../lib/water.js";
+import { formatWaterTotal, getWaterForDay } from "../lib/water.js";
 import { computeWeeklySummary } from "../lib/weeklySummary.js";
+import { shiftDayKey } from "../lib/dayBoundary.js";
+import { EXACT_MEDICAL_REFUSAL } from "./cantDoTemplates.js";
+import { executeReadTool } from "./readTools.js";
 
 function getDisplayPortion(item) {
   if (!item || typeof item !== "object") return "";
@@ -337,7 +340,205 @@ export function buildCodeAnswer(action, appContext = {}) {
     };
   }
 
+  if (type === "medical_refusal") {
+    return {
+      type,
+      kind: "medical",
+      heading: "I can\u2019t give medical advice.",
+      sections: [],
+      copy: EXACT_MEDICAL_REFUSAL,
+      primaryButton: { label: "See where numbers come from", actionType: "open_sources" },
+      secondaryButton: { label: "Back" }
+    };
+  }
+
+  if (type === "other_topic") {
+    return {
+      type,
+      kind: "other",
+      heading: "I can only help with food and water.",
+      sections: [],
+      copy:
+        args.text ||
+        "Ask to log meals, track water, change your mess menu, or check your week.",
+      primaryButton: null,
+      secondaryButton: { label: "Back" }
+    };
+  }
+
+  if (type === "general_food_answer") {
+    return {
+      type,
+      kind: "general_food",
+      isEstimate: true,
+      heading: args.heading || "Food estimate",
+      sections: [],
+      copy: `${args.text || "This is a general estimate."} Estimate only.`,
+      primaryButton: null,
+      secondaryButton: { label: "Back" }
+    };
+  }
+
+  if (type === "dish_nutrition") {
+    const info = executeReadTool(
+      "get_dish_nutrition",
+      { dish: args.dish, quantity: args.quantity || 1, unit: args.unit },
+      appContext
+    );
+    if (!info?.found) {
+      return {
+        type,
+        kind: "general_food",
+        isEstimate: true,
+        heading: `No table match for ${formatDishName(args.dish || "that dish")}.`,
+        sections: [],
+        copy: "Try another spelling or log it with a photo.",
+        primaryButton: null,
+        secondaryButton: { label: "Back" }
+      };
+    }
+    const qtyText = args.quantity && args.quantity !== 1 ? `${args.quantity} ` : "";
+    return {
+      type,
+      kind: "data",
+      isEstimate: true,
+      heading: `${formatNumberUnit(formatNumber(info.kcal), "kcal")} in ${qtyText}${info.dish}.`,
+      sections: [
+        {
+          title: `Estimate (${formatNumberUnit(info.grams, "g")})`,
+          items: [
+            { name: "Calories", right: formatNumberUnit(formatNumber(info.kcal), "kcal"), marked: true },
+            { name: "Protein", right: formatNumberUnit(info.protein, "g"), marked: true },
+            { name: "Carbs", right: formatNumberUnit(info.carbs, "g"), muted: true },
+            { name: "Fat", right: formatNumberUnit(info.fat, "g"), muted: true }
+          ]
+        }
+      ],
+      copy: "Estimate only, from Plate Copilot\u2019s dish table.",
+      primaryButton: null,
+      secondaryButton: { label: "Back" }
+    };
+  }
+
+  if (type === "compare_weeks") {
+    const stats = executeReadTool(
+      "get_week_totals",
+      { compareWithPrevious: true },
+      appContext,
+      { todayKey }
+    );
+    const prev = stats?.previousWeek || { loggedDaysCount: 0, avgKcal: 0, avgProtein: 0, avgWaterMl: 0 };
+    const deltaKcal = stats.avgKcal - prev.avgKcal;
+    const deltaProtein = round1(stats.avgProtein - prev.avgProtein);
+    const sign = (n) => (n > 0 ? `+${n}` : n < 0 ? `\u2212${Math.abs(n)}` : "0");
+    return {
+      type,
+      kind: "data",
+      heading:
+        prev.loggedDaysCount === 0
+          ? "No logs last week to compare yet."
+          : `${sign(deltaKcal)} kcal/day vs last week.`,
+      sections: [
+        {
+          title: "This week vs last week",
+          items: [
+            {
+              name: "Daily calories",
+              right: `${formatNumber(stats.avgKcal)} vs ${formatNumber(prev.avgKcal)}`,
+              marked: true
+            },
+            {
+              name: "Daily protein",
+              right: `${stats.avgProtein} g vs ${prev.avgProtein} g`,
+              marked: true
+            },
+            {
+              name: "Days logged",
+              right: `${stats.loggedDaysCount} vs ${prev.loggedDaysCount}`,
+              muted: true
+            }
+          ]
+        }
+      ],
+      copy:
+        prev.loggedDaysCount === 0
+          ? `This week averages ${formatNumberUnit(formatNumber(stats.avgKcal), "kcal")} and ${formatNumberUnit(stats.avgProtein, "g")} protein across ${stats.loggedDaysCount} logged days.`
+          : `Protein changed by ${sign(deltaProtein)} g/day compared with the week before.`,
+      primaryButton: { label: "See full week", actionType: "open_week" },
+      secondaryButton: { label: "Back" }
+    };
+  }
+
   if (type === "week_summary") {
+    const targetDayKey = args.resolvedDayKey || todayKey;
+    const isYesterday = targetDayKey === shiftDayKey(todayKey, -1);
+    const metric = String(args.metric || "").toLowerCase();
+
+    if (isYesterday || (args.day && args.day !== "today" && args.day !== "week")) {
+      const dayInfo = executeReadTool("get_day_meals", { day: targetDayKey }, appContext, { todayKey });
+      const waterInfo = executeReadTool("get_water", { day: targetDayKey }, appContext, { todayKey });
+      if (metric === "water") {
+        return {
+          type,
+          kind: "data",
+          heading: `${waterInfo.formatted} logged.`,
+          sections: [],
+          copy: `Goal is ${formatWaterTotal(waterInfo.goalMl)}.`,
+          primaryButton: null,
+          secondaryButton: { label: "Back" }
+        };
+      }
+      if (dayInfo.mealCount === 0) {
+        return {
+          type,
+          kind: "data",
+          heading: isYesterday ? "Nothing logged yesterday." : "Nothing logged that day.",
+          sections: [],
+          copy: "Tap a day in Your progress to log meals.",
+          primaryButton: { label: "Open Week", actionType: "open_week" },
+          secondaryButton: { label: "Back" }
+        };
+      }
+      const heading =
+        metric === "protein"
+          ? `${formatNumberUnit(dayInfo.totals.protein, "g")} protein ${isYesterday ? "yesterday" : "that day"}.`
+          : `${formatNumberUnit(formatNumber(dayInfo.totals.kcal), "kcal")} ${isYesterday ? "yesterday" : "that day"}.`;
+      return {
+        type,
+        kind: "data",
+        heading,
+        sections: [
+          {
+            title: isYesterday ? "Yesterday" : targetDayKey,
+            items: dayInfo.meals.map((m) => ({
+              name: getMealLabel(m.mealType),
+              right:
+                metric === "protein"
+                  ? formatNumberUnit(m.protein, "g")
+                  : `${formatNumberUnit(formatNumber(m.kcal), "kcal")}`,
+              marked: true
+            }))
+          }
+        ],
+        copy: `Total: ${formatNumberUnit(formatNumber(dayInfo.totals.kcal), "kcal")} and ${formatNumberUnit(dayInfo.totals.protein, "g")} protein.`,
+        primaryButton: null,
+        secondaryButton: { label: "Back" }
+      };
+    }
+
+    if (metric === "water") {
+      const ml = getWaterForDay(waterByDate, targetDayKey);
+      return {
+        type,
+        kind: "data",
+        heading: `${formatWaterTotal(ml)} today.`,
+        sections: [],
+        copy: ml === 0 ? "No water logged yet today." : "Logged on this phone.",
+        primaryButton: null,
+        secondaryButton: { label: "Back" }
+      };
+    }
+
     const summary = computeWeeklySummary({
       meals: allMeals,
       targets,

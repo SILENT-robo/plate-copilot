@@ -6,13 +6,29 @@ import {
 
 export const WATER_STEP_ML = WATER_GLASS_ML;
 
-// Tumbler interior geometry matching trayModel.js flared stainless steel glass
-export const TUMBLER_INNER_BOTTOM_Y = 0.08;
+// Clear drinking glass interior geometry (flared everyday glass)
+export const TUMBLER_INNER_BOTTOM_Y = 0.09;
 export const TUMBLER_INNER_TOP_Y = 1.24;
-export const TUMBLER_INNER_BOTTOM_R = 0.40;
-export const TUMBLER_INNER_TOP_R = 0.54;
-export const TUMBLER_LIQUID_MIN_Y = 0.095;
-export const TUMBLER_LIQUID_MAX_Y = 1.15;
+export const TUMBLER_INNER_BOTTOM_R = 0.39;
+export const TUMBLER_INNER_TOP_R = 0.52;
+export const TUMBLER_LIQUID_MIN_Y = 0.11;
+export const TUMBLER_LIQUID_MAX_Y = 1.13;
+
+export const WATER_GLASS_COLORS = Object.freeze({
+  waterBottomHex: 0x228cd6,
+  waterMidHex: 0x38a3e8,
+  waterTopHex: 0x7ad2ff,
+  meniscusHex: 0xe8f7ff,
+  glassTintHex: 0xeaf6fd,
+  glassRimHex: 0xb9d8eb,
+  waterBottomCss: "#228CD6",
+  waterMidCss: "#38A3E8",
+  waterBrightCss: "#5EC2F7",
+  waterTopCss: "#7AD2FF",
+  meniscusCss: "#E8F7FF",
+  glassEdgeCss: "#587A90",
+  markCss: "#2F4E63"
+});
 
 function toSafeGoalMl(goalMl) {
   if (typeof goalMl !== "number" || !Number.isFinite(goalMl) || goalMl <= 0) {
@@ -231,6 +247,41 @@ export function formatSpokenWaterValue(ml, goalMl = DEFAULT_WATER_GOAL_ML) {
   const glasses = Number((safeMl / WATER_STEP_ML).toFixed(1));
   const glassWord = glasses === 1 ? "glass" : "glasses";
   return `${formatLitersPlain(safeMl)} of ${formatLitersPlain(safeGoal)} litres, ${glasses} ${glassWord}`;
+}
+
+/**
+ * Build quarter-litre (0.25 L) graduation tick marks along the drinking glass
+ * from `stepMl` up to `maxMl`.
+ * @param {number} [maxMl=DEFAULT_WATER_GOAL_ML]
+ * @param {number} [stepMl=WATER_STEP_ML]
+ * @returns {Array<{ ml: number, fillRatio: number, isLitre: boolean, isHalfLitre: boolean, label: string | null }>}
+ */
+export function buildQuarterLitreMarks(
+  maxMl = DEFAULT_WATER_GOAL_ML,
+  stepMl = WATER_STEP_ML
+) {
+  const safeMax = toSafeGoalMl(maxMl);
+  const safeStep = toSafeStepMl(stepMl);
+  const marks = [];
+  for (let ml = safeStep; ml <= safeMax; ml += safeStep) {
+    const isLitre = ml % 1000 === 0;
+    const isHalfLitre = !isLitre && ml % 500 === 0;
+    const label = isLitre
+      ? `${formatLitersPlain(ml)} L`
+      : isHalfLitre
+        ? ml === safeMax
+          ? `${formatLitersPlain(ml)} L`
+          : formatLitersPlain(ml)
+        : null;
+    marks.push({
+      ml,
+      fillRatio: Math.max(0, Math.min(1, ml / safeMax)),
+      isLitre,
+      isHalfLitre,
+      label
+    });
+  }
+  return marks;
 }
 
 /**

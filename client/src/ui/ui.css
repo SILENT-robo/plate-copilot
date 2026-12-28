@@ -55,6 +55,14 @@
   flex: none;
 }
 
+.pc-screen-bottom-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pc-footer-gap, 9px);
+  flex: none;
+  width: 100%;
+}
+
 /* TopBar */
 .pc-topbar {
   display: flex;
@@ -171,6 +179,8 @@ button.pc-dish-row:active {
 }
 
 .pc-dish-row-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: var(--pc-dish-size, 21px);
   line-height: 1.12;
   font-weight: 600;
@@ -490,7 +500,7 @@ button.pc-dish-row:active {
   white-space: nowrap;
 }
 
-/* Storyboard list rows (More, Numbers, Gym, MessMenu, etc.) */
+/* Storyboard list rows (More, MessMenu, etc.) */
 .pc-list {
   display: flex;
   flex-direction: column;
@@ -530,6 +540,7 @@ a.pc-list-row:active {
   line-height: 1.25;
   color: var(--ink);
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .pc-list-row-sub {

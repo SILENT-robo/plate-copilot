@@ -1,16 +1,40 @@
 import React, { useState } from "react";
-import { getMealAllergenInfo, normalizeAllergies } from "../lib/allergens.js";
+import { getMealAllergenInfo, matchesUserDislike, normalizeAllergies } from "../lib/allergens.js";
+import { getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
+import { isDishAllowedForDiet } from "../lib/dietFilter.js";
 import { MAX_FAVOURITES, MAX_FAVOURITE_NAME_LENGTH } from "../lib/quickLog.js";
 import { Button, Disclaimer, ScreenFrame, Sentence, TopBar } from "../ui/index.js";
 import { formatFavouriteSummary } from "./pagesHelpers.js";
 import "./pages.css";
 
+function getFavouriteWarning(fav, { allergies = [], dislikes = [], diet = "nonveg" }) {
+  const items = Array.isArray(fav?.items) ? fav.items : [];
+  if (allergies.length > 0) {
+    const info = getMealAllergenInfo(items, allergies);
+    if (info?.badgeText) return info.badgeText;
+  }
+  for (const item of items) {
+    const name = item?.item || item?.dish || item?.name || "";
+    if (!name) continue;
+    if (!isDishAllowedForDiet(name, diet)) {
+      return diet === "veg" ? "Not vegetarian" : "Not veg or egg";
+    }
+    if (matchesUserDislike(name, dislikes)) {
+      return "Matches a dislike";
+    }
+  }
+  return "";
+}
+
 /**
- * FavouritesScreen — list saved favourites with one-tap Log, inline rename, and remove.
+ * FavouritesScreen — list saved favourites with meal-slot picker, one-tap Log, inline rename, and remove (with Undo via parent).
  */
 export function FavouritesScreen({
   favourites = [],
   allergies = [],
+  dislikes = [],
+  diet = "nonveg",
+  defaultMealType = "lunch",
   onBack,
   onLogFavourite,
   onRenameFavourite,
@@ -19,9 +43,18 @@ export function FavouritesScreen({
   const [renamingId, setRenamingId] = useState(null);
   const [renameText, setRenameText] = useState("");
   const [renameError, setRenameError] = useState("");
+  const [mealChoices, setMealChoices] = useState({});
 
   const safeFavourites = Array.isArray(favourites) ? favourites : [];
   const normalizedAllergies = normalizeAllergies(allergies);
+  const safeDefaultSlot = MEAL_TYPES.includes(defaultMealType) ? defaultMealType : "lunch";
+
+  const getChosenSlot = (fav) => {
+    const chosen = mealChoices[fav.id];
+    if (MEAL_TYPES.includes(chosen)) return chosen;
+    if (MEAL_TYPES.includes(fav.mealType)) return fav.mealType;
+    return safeDefaultSlot;
+  };
 
   const startRename = (fav) => {
     setRenamingId(fav.id);
@@ -56,18 +89,20 @@ export function FavouritesScreen({
 
         {safeFavourites.length === 0 ? (
           <Sentence size="lg">
-            No favourites yet. After you log a meal, tap &ldquo;Save as favourite&rdquo; on the
-            result or fix screen to log it again in one tap.
+            No favourites yet. After you check or log a meal, tap &ldquo;Save favourite&rdquo; to
+            log it again in one tap.
           </Sentence>
         ) : (
           <div className="pc-list">
             {safeFavourites.map((fav) => {
               const summary = formatFavouriteSummary(fav);
-              const allergyInfo =
-                normalizedAllergies.length > 0
-                  ? getMealAllergenInfo(fav.items || [], normalizedAllergies)
-                  : null;
+              const warningText = getFavouriteWarning(fav, {
+                allergies: normalizedAllergies,
+                dislikes,
+                diet
+              });
               const isRenaming = renamingId === fav.id;
+              const chosenMealType = getChosenSlot(fav);
 
               return (
                 <div key={fav.id} className="pc-fav-row">
@@ -80,9 +115,9 @@ export function FavouritesScreen({
                       {summary.dishesText && (
                         <span className="pc-fav-sub">{summary.dishesText}</span>
                       )}
-                      {allergyInfo?.badgeText && (
+                      {warningText && (
                         <span className="pc-pages-error" style={{ fontSize: "13px" }}>
-                          {allergyInfo.badgeText}
+                          {warningText}
                         </span>
                       )}
                     </div>
@@ -91,7 +126,7 @@ export function FavouritesScreen({
                       <button
                         type="button"
                         className="pc-row-action-btn pc-row-action-btn--primary"
-                        onClick={() => onLogFavourite?.(fav)}
+                        onClick={() => onLogFavourite?.(fav, chosenMealType)}
                       >
                         Log
                       </button>
@@ -143,6 +178,25 @@ export function FavouritesScreen({
                     </form>
                   ) : (
                     <div className="pc-fav-controls">
+                      <label className="pc-fav-meal-label" htmlFor={`fav-slot-${fav.id}`}>
+                        <span className="sr-only">Log as</span>
+                        <select
+                          id={`fav-slot-${fav.id}`}
+                          className="pc-fav-meal-select"
+                          aria-label={`Meal for ${fav.name || summary.name}`}
+                          value={chosenMealType}
+                          onChange={(e) => {
+                            const nextSlot = e.target.value;
+                            setMealChoices((prev) => ({ ...prev, [fav.id]: nextSlot }));
+                          }}
+                        >
+                          {MEAL_TYPES.map((slot) => (
+                            <option key={slot} value={slot}>
+                              {getMealLabel(slot)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
                       {onRenameFavourite && (
                         <button
                           type="button"
@@ -157,7 +211,7 @@ export function FavouritesScreen({
                           type="button"
                           className="pc-row-action-btn pc-row-action-btn--danger"
                           aria-label={`Remove ${fav.name || summary.name}`}
-                          onClick={() => onRemoveFavourite(fav.id)}
+                          onClick={() => onRemoveFavourite(fav.id, fav)}
                         >
                           Remove
                         </button>

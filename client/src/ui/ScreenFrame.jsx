@@ -3,6 +3,7 @@ import "./ui.css";
 
 export function ScreenFrame({
   children,
+  bottomBar = null,
   className = "",
   style,
   gap,
@@ -45,6 +46,7 @@ export function ScreenFrame({
   return (
     <div ref={rootRef} className={cls} style={mergedStyle}>
       {children}
+      {bottomBar ? <div className="pc-screen-bottom-bar">{bottomBar}</div> : null}
     </div>
   );
 }

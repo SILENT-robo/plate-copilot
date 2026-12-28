@@ -4,16 +4,13 @@ import {
   formatAccountRowValue,
   formatAllergiesRowValue,
   formatFavouritesRowValue,
-  formatGymRowValue,
   formatMenuRowValue,
-  formatTargetsRowValue,
-  formatWeightRowValue
+  formatTargetsRowValue
 } from "./pagesHelpers.js";
 import "./pages.css";
 
 /**
- * MoreScreen — matches docs/storyboard/html/More.html & More.png exactly.
- * Lists all 9 secondary destinations with real right-side values + idle CommandBar + Disclaimer.
+ * MoreScreen — lists all 7 secondary destinations with real right-side values + idle CommandBar.
  */
 export function MoreScreen({
   onBack,
@@ -22,8 +19,6 @@ export function MoreScreen({
   onOpenYou,
   onOpenAllergies,
   onOpenFavourites,
-  onOpenGym,
-  onOpenWeight,
   onOpenAccount,
   onOpenSources,
   onOpenWipe,
@@ -38,12 +33,8 @@ export function MoreScreen({
   allergies = [],
   dislikes = [],
   favourites = [],
-  workouts = [],
-  weightLogs = [],
-  profile = null,
   user = null,
-  syncStatus = "idle",
-  now
+  syncStatus = "idle"
 }) {
   const go = (pageId, directFn) => {
     if (typeof directFn === "function") {
@@ -77,18 +68,6 @@ export function MoreScreen({
       label: "Favourites",
       value: formatFavouritesRowValue(favourites),
       onClick: () => go("favourites", onOpenFavourites)
-    },
-    {
-      id: "gym",
-      label: "Gym",
-      value: formatGymRowValue(workouts, now),
-      onClick: () => go("gym", onOpenGym)
-    },
-    {
-      id: "weight",
-      label: "Weight",
-      value: formatWeightRowValue(weightLogs, profile),
-      onClick: () => go("weight", onOpenWeight)
     },
     {
       id: "account",

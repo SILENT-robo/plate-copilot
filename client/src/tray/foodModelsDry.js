@@ -15,6 +15,7 @@ import {
   MeshPhysicalMaterial,
   MeshStandardMaterial,
   Object3D,
+  RingGeometry,
   Shape,
   SphereGeometry,
   SRGBColorSpace,
@@ -2504,6 +2505,123 @@ function buildSnackOrDryMainModel(pool, visual, count, slot, rnd) {
 // 6. EGGS & DRY MEATS (10 kinds)
 // ---------------------------------------------------------------------------
 
+function createBoiledEggGeometries(pool) {
+  const halfLen = 0.36;
+  const maxR = 0.255;
+  const segs = 20;
+
+  const evalEggRadius = (t) => {
+    const sinVal = Math.sin(t * Math.PI);
+    // Asymmetric hen's egg profile: narrower at t -> 0 (-X), plumper at t -> 1 (+X)
+    return maxR * sinVal * (1 - 0.14 * Math.cos(t * Math.PI));
+  };
+
+  const makeProfilePoints = () => {
+    const pts = [];
+    for (let i = 0; i <= segs; i += 1) {
+      const t = i / segs;
+      const y = (t * 2 - 1) * halfLen;
+      const r = i === 0 || i === segs ? 0 : evalEggRadius(t);
+      pts.push(new Vector2(r, y));
+    }
+    return pts;
+  };
+
+  const wholeGeo = pool.getGeo("dry:peeledEggWhole", () => {
+    const geo = new LatheGeometry(makeProfilePoints(), 26);
+    geo.rotateZ(-Math.PI / 2);
+    // Gently flattened on underside so it rests naturally on a flat tray
+    geo.scale(1, 0.94, 1);
+    geo.computeVertexNormals();
+    return geo;
+  });
+
+  const halfCupGeo = pool.getGeo("dry:peeledEggHalfCup", () => {
+    const geo = new LatheGeometry(makeProfilePoints(), 24, 0, Math.PI);
+    // Maps old +X (sin(phi) >= 0) to -Y (rounded back down) and cut face to flat Y=0 plane
+    geo.rotateZ(-Math.PI / 2);
+    geo.scale(1, 0.96, 1);
+    geo.computeVertexNormals();
+    return geo;
+  });
+
+  const cutFaceGeo = pool.getGeo("dry:peeledEggCutFace", () => {
+    const s = new Shape();
+    for (let i = 0; i <= segs; i += 1) {
+      const t = i / segs;
+      const x = (t * 2 - 1) * halfLen;
+      const z = i === 0 || i === segs ? 0 : evalEggRadius(t);
+      if (i === 0) s.moveTo(x, z);
+      else s.lineTo(x, z);
+    }
+    for (let i = segs - 1; i >= 0; i -= 1) {
+      const t = i / segs;
+      const x = (t * 2 - 1) * halfLen;
+      const z = i === 0 || i === segs ? 0 : -evalEggRadius(t);
+      s.lineTo(x, z);
+    }
+    s.closePath();
+    const geo = new ExtrudeGeometry(s, {
+      depth: 0.012,
+      bevelEnabled: true,
+      bevelThickness: 0.008,
+      bevelSize: 0.006,
+      bevelSegments: 2,
+      curveSegments: 8
+    });
+    geo.rotateX(-Math.PI / 2);
+    geo.translate(0, -0.012, 0);
+    geo.computeVertexNormals();
+    return geo;
+  });
+
+  const yolkRingGeo = pool.getGeo("dry:peeledEggYolkRing", () => new RingGeometry(0.118, 0.148, 22));
+  const yolkGeo = pool.getGeo(
+    "dry:peeledEggYolk",
+    () => new SphereGeometry(0.138, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2)
+  );
+
+  return { wholeGeo, halfCupGeo, cutFaceGeo, yolkRingGeo, yolkGeo };
+}
+
+function getBoiledEggOffsets(count, slot) {
+  const n = clampCount(count);
+  if (slot.area === "well") {
+    const largeWell = slot.radius >= 0.65;
+    const spread = largeWell ? slot.radius * 0.44 : slot.radius * 0.42;
+    if (n === 1) return [[0, 0, 0.28]];
+    if (n === 2) {
+      return [
+        [0, spread * 0.72, 0.2],
+        [0, -spread * 0.72, -0.35]
+      ];
+    }
+    if (n === 3) {
+      return [
+        [0, spread * 0.85, 0.18],
+        [-spread * 0.88, -spread * 0.56, 0.75],
+        [spread * 0.88, -spread * 0.56, -0.68]
+      ];
+    }
+    if (n === 4) {
+      return [
+        [-spread * 0.72, spread * 0.72, 0.35],
+        [spread * 0.72, spread * 0.72, -0.4],
+        [-spread * 0.72, -spread * 0.72, -0.25],
+        [spread * 0.72, -spread * 0.72, 0.5]
+      ];
+    }
+    return [
+      [-spread * 0.78, spread * 0.76, 0.3],
+      [spread * 0.78, spread * 0.76, -0.35],
+      [-spread * 0.86, -spread * 0.56, 0.65],
+      [spread * 0.86, -spread * 0.56, -0.58],
+      [0, -spread * 0.08, 1.45]
+    ];
+  }
+  return getPieceOffsets(n, slot);
+}
+
 function buildEggOrDryMeatModel(pool, visual, count, slot, rnd) {
   const g = new Group();
   const kind = visual.kind;
@@ -2511,41 +2629,72 @@ function buildEggOrDryMeatModel(pool, visual, count, slot, rnd) {
   const isWell = slot.area === "well";
 
   if (kind === "boiled_egg") {
-    const wholeGeo = pool.getGeo("dry:wholeEgg", () => new SphereGeometry(0.28, 16, 12));
-    const halfWhiteGeo = pool.getGeo("dry:halfEggW", () => new SphereGeometry(0.28, 16, 10, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2));
-    const flatCapGeo = pool.getGeo("dry:halfEggCap", () => new CircleGeometry(0.278, 16));
-    const yolkGeo = pool.getGeo("dry:halfEggYolk", () => new SphereGeometry(0.135, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2));
-    const whiteMat = pool.getFoodMat(0xfbf8f0, { roughness: 0.36, clearcoat: 0.45 });
-    const yolkMat = pool.getFoodMat(0xf2a616, { roughness: 0.38, clearcoat: 0.35 });
+    const { wholeGeo, halfCupGeo, cutFaceGeo, yolkRingGeo, yolkGeo } = createBoiledEggGeometries(pool);
+    // Smooth matte peeled egg-white albumen with subtle organic sheen
+    const whiteMat = pool.getFoodMat(0xfaf5eb, { roughness: 0.48, clearcoat: 0.16, ccr: 0.25 });
+    const cutMat = pool.getFoodMat(0xf6f0e2, { roughness: 0.52, clearcoat: 0.08 });
+    // Soft cooked-egg yolk transition collar and velvety golden hard-boiled yolk dome
+    const ringMat = pool.getFoodMat(0xe8d08e, { roughness: 0.74, clearcoat: 0.04 });
+    const yolkMat = pool.getFoodMat(0xf2b422, { roughness: 0.72, clearcoat: 0.04 });
 
-    const offsets = getPieceOffsets(n, slot);
-    const sc = isWell ? (n >= 4 ? 0.58 : 0.76) : slot.hasCompanion ? 0.82 : 1.02;
+    const offsets = getBoiledEggOffsets(n, slot);
+    const largeWell = isWell && slot.radius >= 0.65;
+    const sc = isWell
+      ? largeWell
+        ? n === 1
+          ? 1.06
+          : n === 2
+            ? 0.96
+            : n === 3
+              ? 0.86
+              : n === 4
+                ? 0.78
+                : 0.72
+        : n === 1
+          ? 0.94
+          : n === 2
+            ? 0.78
+            : n === 3
+              ? 0.7
+              : 0.62
+      : slot.hasCompanion
+        ? n >= 4
+          ? 0.82
+          : 0.94
+        : 1.06;
+
+    // Show clean halved peeled eggs alongside whole peeled eggs when count > 1
+    const halfCount = n <= 3 ? 1 : 2;
 
     for (let i = 0; i < offsets.length; i += 1) {
       const [dx, dz, ry] = offsets[i];
-      if (i === 0 || (n <= 2 && i === 1)) {
-        // Halved boiled egg resting flat on rounded back showing bright golden yolk
+      if (i < halfCount) {
         const half = new Group();
-        const bowl = new Mesh(halfWhiteGeo, whiteMat);
-        bowl.scale.set(1.25, 0.72, 0.96);
+        const bowl = new Mesh(halfCupGeo, whiteMat);
         bowl.castShadow = true;
-        const cap = new Mesh(flatCapGeo, whiteMat);
-        cap.rotation.x = -Math.PI / 2;
-        cap.scale.set(1.25, 0.96, 1);
+        bowl.receiveShadow = true;
+        const cutFace = new Mesh(cutFaceGeo, cutMat);
+        cutFace.receiveShadow = true;
+        const yolkCollar = new Mesh(yolkRingGeo, ringMat);
+        yolkCollar.rotation.x = -Math.PI / 2;
+        yolkCollar.scale.set(1.06, 0.96, 1);
+        yolkCollar.position.set(0.055, 0.009, 0);
         const yolk = new Mesh(yolkGeo, yolkMat);
-        yolk.scale.set(1.05, 0.62, 0.98);
-        yolk.position.set(0.04, 0.004, 0);
-        half.add(bowl, cap, yolk);
-        half.position.set(dx, 0.21 * sc, dz);
-        half.rotation.y = ry;
+        yolk.scale.set(1.06, 0.78, 0.96);
+        yolk.position.set(0.055, 0.006, 0);
+        yolk.castShadow = true;
+        half.add(bowl, cutFace, yolkCollar, yolk);
+        half.position.set(dx, 0.25 * sc, dz);
+        half.rotation.set(0.1, ry, 0);
         half.scale.setScalar(sc);
         g.add(half);
       } else {
         const egg = new Mesh(wholeGeo, whiteMat);
-        egg.scale.set(1.24 * sc, 0.92 * sc, 0.94 * sc);
-        egg.position.set(dx, 0.26 * sc, dz);
-        egg.rotation.y = ry;
+        egg.position.set(dx, 0.24 * sc, dz);
+        egg.rotation.set(0, ry, 0.04);
+        egg.scale.setScalar(sc);
         egg.castShadow = true;
+        egg.receiveShadow = true;
         g.add(egg);
       }
     }

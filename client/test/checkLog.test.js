@@ -488,3 +488,90 @@ test("CheckLogScreen, PhotoFlow, photo.css, and photo/index.js satisfy storyboar
   assert.doesNotMatch(cssSrc, /linear-gradient|radial-gradient/i);
   assert.doesNotMatch(cssSrc, /box-shadow\s*:(?!\s*none)/i);
 });
+
+test("Round 5: no-food, wrong-file Choose another, meal header with day, dish rename, allergen warning, current-meal dishes first, Delete meal confirm, Save favourite/Saved", async () => {
+  const logic = await import("../src/photo/checkLogLogic.js");
+  const cameraSrc = fs.readFileSync(path.join(clientRoot, "src/photo/CameraScreen.jsx"), "utf8");
+  const flowSrc = fs.readFileSync(path.join(clientRoot, "src/photo/PhotoFlow.jsx"), "utf8");
+  const readingSrc = fs.readFileSync(path.join(clientRoot, "src/photo/ReadingScreen.jsx"), "utf8");
+  const fixSrc = fs.readFileSync(path.join(clientRoot, "src/photo/FixScreen.jsx"), "utf8");
+  const checkSrc = fs.readFileSync(path.join(clientRoot, "src/photo/CheckLogScreen.jsx"), "utf8");
+  const resultSrc = fs.readFileSync(path.join(clientRoot, "src/photo/ResultScreen.jsx"), "utf8");
+
+  // Item 14: exact no food message & wrong-file detection
+  assert.equal(logic.NO_FOOD_MESSAGE, "No food found. Try again closer.");
+  assert.equal(logic.isWrongFileError("Please choose a photo (JPEG, PNG, or WebP)."), true);
+  assert.equal(logic.isWrongFileError("Invalid file type."), true);
+  assert.equal(logic.isWrongFileError("Network timeout"), false);
+  assert.match(cameraSrc, /Choose another/);
+  assert.match(cameraSrc, /value = ""/);
+  assert.match(flowSrc, /NO_FOOD_MESSAGE/);
+  assert.match(readingSrc, /NO_FOOD_MESSAGE/);
+
+  // Item 15 & 33: meal header label with past day weekday
+  assert.equal(logic.formatMealHeaderLabel("lunch", "2026-12-28", "2026-12-28"), "Lunch");
+  assert.equal(logic.formatMealHeaderLabel("lunch", "2026-12-22", "2026-12-28"), "Lunch · Tuesday");
+  assert.match(cameraSrc, /onChangeMealType/);
+  assert.match(cameraSrc, /formatMealHeaderLabel/);
+  assert.match(checkSrc, /formatMealHeaderLabel/);
+
+  // Item 16 & 17: Delete meal confirmation & Undo edit only & last-dish delete
+  assert.match(fixSrc, /Delete meal/);
+  assert.match(fixSrc, /Delete this meal\?/);
+  assert.match(fixSrc, /onRemoveLastDish/);
+  assert.match(checkSrc, /Delete meal/);
+  assert.match(checkSrc, /Delete this meal\?/);
+  assert.match(checkSrc, /onRemoveLastDish/);
+
+  // Item 18: Rename dish inside FixScreen as well as CheckLogScreen
+  assert.match(fixSrc, /renameItemToCatalogEntry/);
+  assert.match(fixSrc, /findCloseDishMatches/);
+
+  // Item 13 & 36: Allergen warning for manual add + current meal dishes listed FIRST
+  const warn = logic.getAllergenAddWarning("Paneer Butter Masala", ["milk"]);
+  assert.equal(warn.warn, true);
+  assert.equal(warn.message, "Contains milk. Add anyway?");
+  const noWarn = logic.getAllergenAddWarning("Yellow Dal", ["milk"]);
+  assert.equal(noWarn.warn, false);
+  assert.match(checkSrc, /getAllergenAddWarning/);
+  assert.match(checkSrc, /Add anyway/);
+  assert.match(checkSrc, /currentMealMenuDishes/);
+
+  const menuDay = {
+    meals: {
+      breakfast: [{ dish: "Poha", type: "veg" }],
+      lunch: [{ dish: "Rajma", type: "veg" }, { dish: "Chicken Curry", type: "nonveg" }],
+      dinner: [{ dish: "Palak Paneer", type: "veg" }]
+    }
+  };
+  const lunchDishes = logic.getMealMenuDishesForSlot(menuDay, "lunch");
+  assert.deepEqual(lunchDishes, ["Rajma", "Chicken Curry"]);
+
+  const lunchAddList = searchDishes("", ["Poha"], {
+    currentMealDishes: lunchDishes,
+    limit: 6,
+    preferences: { diet: "egg", allergies: ["milk"], dislikes: [], menuDay }
+  });
+  assert.equal(lunchAddList[0].dish, "Rajma");
+  assert.equal(lunchAddList.some((d) => /chicken/i.test(d.dish)), false);
+  assert.equal(lunchAddList.some((d) => /paneer/i.test(d.dish)), false);
+
+  // Item 23: Duplicate favourite detection & Saved button label
+  const favs = [
+    { id: "f1", mealType: "lunch", items: [{ item: "Yellow Dal" }, { item: "Chapati" }] }
+  ];
+  assert.equal(
+    logic.isFavouriteDuplicate(favs, { mealType: "lunch", items: [{ item: "chapati" }, { item: "yellow dal" }] }),
+    true
+  );
+  assert.equal(
+    logic.isFavouriteDuplicate(favs, { mealType: "dinner", items: [{ item: "chapati" }, { item: "yellow dal" }] }),
+    false
+  );
+  assert.match(fixSrc, /Save favourite/);
+  assert.match(fixSrc, /Saved/);
+  assert.match(checkSrc, /Save favourite/);
+  assert.match(checkSrc, /Saved/);
+  assert.match(resultSrc, /Save favourite/);
+  assert.match(resultSrc, /Saved/);
+});

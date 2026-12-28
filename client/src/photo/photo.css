@@ -112,6 +112,75 @@
   line-height: 1.35;
   font-weight: 600;
   text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.pc-camera-choose-another-btn {
+  border: 0;
+  border-radius: 10px;
+  background: #FFFFFF;
+  color: #17201C;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 700;
+  min-height: 44px;
+  padding: 0 16px;
+  cursor: pointer;
+}
+
+.pc-camera-meal-bar {
+  position: absolute;
+  top: max(14px, env(safe-area-inset-top));
+  left: 16px;
+  right: 16px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.pc-camera-meal-btn {
+  border: 0;
+  border-radius: 14px;
+  background: rgba(14, 20, 18, 0.78);
+  color: #FFFFFF;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 700;
+  min-height: 44px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.pc-camera-meal-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pc-camera-meal-option {
+  border: 0;
+  border-radius: 12px;
+  background: rgba(14, 20, 18, 0.88);
+  color: #FFFFFF;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 700;
+  min-height: 44px;
+  padding: 0 12px;
+  cursor: pointer;
+}
+
+.pc-camera-meal-option--active {
+  background: #FFFFFF;
+  color: #17201C;
 }
 
 .pc-camera-controls {
@@ -389,6 +458,11 @@ button.pc-photo-label:focus-visible {
   border-radius: 8px;
 }
 
+.pc-photo-result-row-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .pc-photo-result-unsure {
   font-weight: 500;
   color: var(--muted);
@@ -460,6 +534,8 @@ button.pc-photo-label:focus-visible {
 }
 
 .pc-photo-fix-row-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 22px;
   line-height: 1.12;
   font-weight: 600;
@@ -493,12 +569,57 @@ button.pc-photo-label:focus-visible {
   gap: 12px;
 }
 
+.pc-photo-fix-card-name-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font-family: var(--font-sans);
+}
+
 .pc-photo-fix-card-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 25px;
   line-height: 1.15;
   font-weight: 700;
   letter-spacing: -0.5px;
   color: var(--ink);
+}
+
+.pc-photo-delete-trigger {
+  align-self: flex-start;
+}
+
+.pc-photo-delete-confirm,
+.pc-check-allergen-confirm {
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--soft);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pc-photo-delete-prompt,
+.pc-check-allergen-msg {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--danger);
+}
+
+.pc-photo-delete-actions,
+.pc-check-allergen-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.pc-check-header-undo {
+  margin-left: auto;
+  flex: none;
 }
 
 .pc-photo-fix-card-meta {
@@ -780,6 +901,7 @@ button.pc-photo-label:focus-visible {
 
 .pc-check-row-name {
   min-width: 0;
+  overflow-wrap: anywhere;
   overflow: hidden;
   text-overflow: ellipsis;
   display: -webkit-box;

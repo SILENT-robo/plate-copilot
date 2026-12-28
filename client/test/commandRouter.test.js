@@ -1,16 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  detectDayToken,
+  detectMealType,
   dishMatchesNeedle,
   findMealsToDelete,
   findMealToDelete,
   formatCleanPortion,
   hasExplicitAmountForItem,
   hasHalfServingForItem,
+  inferContextualMealType,
   normalizeUnquantifiedMealItems,
+  parseExclusionFilter,
   parseLocalCommand,
   resolveCanonicalPage,
-  resolvePlanSwap
+  resolvePlanSwap,
+  resolveWeekdayToDayKey
 } from "../src/lib/commandRouter.js";
 
 test("formatCleanPortion formats countable items concisely and supports isSuggestion", () => {
@@ -242,11 +247,10 @@ test("Round 2 (0.5): unquantified food detection defaults dal to 1 katori in '2 
   assert.equal(normalized[1].unit, "katori");
 });
 
-test("Round 2 (0.11 & Point 4): 'Show my week' and other phrases resolve to open_page canonical IDs", () => {
+test("open_page resolves canonical page IDs and rejects removed gym/numbers/weight pages", () => {
   assert.equal(parseLocalCommand("Show my week").intent, "open_page");
   assert.equal(parseLocalCommand("Show my week").page, "week");
-  assert.equal(parseLocalCommand("open gym").page, "gym");
-  assert.equal(parseLocalCommand("show my numbers").page, "numbers");
+  assert.equal(parseLocalCommand("show my progress").page, "week");
   assert.equal(parseLocalCommand("open report card").page, "report");
   assert.equal(parseLocalCommand("open canteen prices").page, "canteen");
   assert.equal(parseLocalCommand("upload menu").page, "menu-upload");
@@ -255,8 +259,14 @@ test("Round 2 (0.11 & Point 4): 'Show my week' and other phrases resolve to open
   assert.equal(parseLocalCommand("open account").page, "account");
   assert.equal(parseLocalCommand("open wipe data page").page, "wipe");
   assert.equal(resolveCanonicalPage("report_card"), "report");
-  assert.equal(resolveCanonicalPage("progress"), "numbers");
+  assert.equal(resolveCanonicalPage("progress"), "week");
   assert.equal(resolveCanonicalPage("settings"), "more");
+  assert.equal(resolveCanonicalPage("gym"), null);
+  assert.equal(resolveCanonicalPage("numbers"), null);
+  assert.equal(resolveCanonicalPage("weight"), null);
+  assert.equal(resolveCanonicalPage("hevy"), null);
+  assert.equal(resolveCanonicalPage("machine"), null);
+  assert.equal(resolveCanonicalPage("workouts"), null);
 
   // Food questions must NOT trigger open_page
   assert.equal(parseLocalCommand("gym at 6, what should I eat?").intent, "log_meal");
@@ -470,4 +480,30 @@ test("Fault 1: dishMatchesNeedle and resolvePlanSwap search every meal when no m
   assert.equal(missToday.mealType, null);
   assert.equal(missToday.reason, "Paneer isn't on today's plan.");
   assert.deepEqual(missToday.planDishes, ["Poha", "Yellow Dal", "Banana", "Rajma"]);
+});
+
+test("Round 5: Devanagari meal/day detection, 8 PM contextual slot (item 37), exclusion filter, and weekday lookup", () => {
+  assert.equal(detectMealType("मैंने नाश्ते में दो इडली और सांभर खाया"), "breakfast");
+  assert.equal(detectMealType("दोपहर का खाना"), "lunch");
+  assert.equal(detectMealType("रात का डिनर"), "dinner");
+  assert.equal(detectDayToken("आज"), "today");
+  assert.equal(detectDayToken("कल"), "tomorrow");
+  assert.equal(detectDayToken("Wednesday"), "wednesday");
+
+  // Item 37: NEVER file 8 PM or "samosa and chai" under breakfast
+  const eightPm = new Date("2026-12-28T20:00:00");
+  assert.equal(inferContextualMealType("samosa and chai", eightPm), "snacks");
+  assert.equal(inferContextualMealType("2 chapati and dal", eightPm), "dinner");
+  assert.equal(inferContextualMealType("मैंने नाश्ते में दो इडली और सांभर खाया", eightPm), "breakfast");
+
+  // Exclusion parser
+  assert.deepEqual(parseExclusionFilter("plan dinner without onion and garlic"), ["onion", "garlic"]);
+  assert.deepEqual(parseExclusionFilter("bina pyaz aur lahsun"), ["onion", "garlic"]);
+  assert.deepEqual(parseExclusionFilter("no paneer please"), ["paneer"]);
+
+  // Weekday lookup ("lunch on Wednesday" from Mon 2026-12-28)
+  assert.equal(resolveWeekdayToDayKey("wednesday", "2026-12-28"), "2026-12-30");
+  assert.equal(resolveWeekdayToDayKey("wednesday", "2026-12-28", true), "2026-12-23");
+  assert.equal(parseLocalCommand("lunch on Wednesday").intent, "open_page");
+  assert.equal(parseLocalCommand("lunch on Wednesday").page, "day");
 });

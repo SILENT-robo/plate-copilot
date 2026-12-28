@@ -15,9 +15,9 @@ import {
   TopBar
 } from "../ui/index.js";
 import { resolveCantDoTemplate } from "./cantDoTemplates.js";
-import { buildProfileChangePreview, buildSwapPreview } from "./changePreview.js";
+import { buildBatchChangePreview, buildProfileChangePreview, buildSwapPreview } from "./changePreview.js";
 import { buildDeletePreview } from "./deletePreview.js";
-import { VOICE_PRIVACY_NOTICE } from "./privacyGuard.js";
+import { formatPrivateInterceptNote, VOICE_PRIVACY_NOTICE } from "./privacyGuard.js";
 import "./agent.css";
 
 const WAVE_HEIGHTS = [14, 26, 44, 60, 38, 52, 30, 46, 22, 34, 16];
@@ -319,19 +319,6 @@ function buildDeleteCopy(action, appContext = null, selectedDeleteMealIds = null
     });
   }
 
-  if (action.type === "delete_workout") {
-    const name = args.name || meta.name || "this workout";
-    return {
-      kind: "single",
-      canDelete: true,
-      mealIds: [],
-      title: `Delete ${name}?`,
-      items: Array.isArray(meta.items) ? meta.items : [],
-      copy: meta.copy || "This workout log will be removed.",
-      cta: "Delete workout"
-    };
-  }
-
   if (action.type === "delete_favourite") {
     const name = args.name || meta.name || "this favourite";
     return {
@@ -342,18 +329,6 @@ function buildDeleteCopy(action, appContext = null, selectedDeleteMealIds = null
       items: Array.isArray(meta.items) ? meta.items : [],
       copy: meta.copy || "Meals you already logged stay untouched.",
       cta: "Delete favourite"
-    };
-  }
-
-  if (action.type === "delete_note") {
-    return {
-      kind: "single",
-      canDelete: true,
-      mealIds: [],
-      title: "Delete this note?",
-      items: Array.isArray(meta.items) ? meta.items : [],
-      copy: meta.copy || (args.name ? `Removes \u201C${args.name}\u201D.` : "This note will be removed."),
-      cta: "Delete note"
     };
   }
 
@@ -381,13 +356,15 @@ function buildDeleteCopy(action, appContext = null, selectedDeleteMealIds = null
   };
 }
 
-function buildPrivateCopy(privateChange) {
+function buildPrivateCopy(privateChange, isSignedIn = false) {
   const first = Array.isArray(privateChange?.actions) ? privateChange.actions[0] : null;
   if (!first) {
     return {
       title: "Keep this on your phone?",
-      copy: "This stays on your phone and wasn\u2019t sent to Gemini.",
-      note: "Plate Copilot spotted this on your phone, so it wasn\u2019t sent to Gemini.",
+      copy: isSignedIn
+        ? "This never goes to Gemini. A copy is in your private backup."
+        : "This stays on this phone and never goes to Gemini.",
+      note: formatPrivateInterceptNote(isSignedIn, false),
       cta: "Save",
       outOfRange: false
     };
@@ -399,7 +376,7 @@ function buildPrivateCopy(privateChange) {
     return {
       title: `Add ${lower} to your allergies?`,
       copy: `${dishesLabel} will be left out of your plans.`,
-      note: "Plate Copilot spotted this on your phone, so it wasn\u2019t sent to Gemini. A mess menu may not list every ingredient, so check with the mess staff.",
+      note: formatPrivateInterceptNote(isSignedIn, true),
       cta: `Add ${lower}`,
       outOfRange: false
     };
@@ -411,7 +388,7 @@ function buildPrivateCopy(privateChange) {
     return {
       title: `Remove ${lower} from your allergies?`,
       copy: `${dishesLabel} can appear in your plans again.`,
-      note: "Plate Copilot spotted this on your phone, so it wasn\u2019t sent to Gemini. A mess menu may not list every ingredient, so check with the mess staff.",
+      note: formatPrivateInterceptNote(isSignedIn, true),
       cta: `Remove ${lower}`,
       outOfRange: false
     };
@@ -423,7 +400,7 @@ function buildPrivateCopy(privateChange) {
       copy: first.outOfRange
         ? `Enter a weight between 25 and ${formatNumberUnit(250, "kg")} on the You page.`
         : "Your daily estimates will update on this phone.",
-      note: "Plate Copilot spotted this on your phone, so it wasn\u2019t sent to Gemini.",
+      note: formatPrivateInterceptNote(isSignedIn, false),
       cta: first.outOfRange ? "Open You" : "Save weight",
       outOfRange: Boolean(first.outOfRange)
     };
@@ -435,7 +412,7 @@ function buildPrivateCopy(privateChange) {
       copy: first.outOfRange
         ? `Enter a height between 100 and ${formatNumberUnit(250, "cm")} on the You page.`
         : "Your daily estimates will update on this phone.",
-      note: "Plate Copilot spotted this on your phone, so it wasn\u2019t sent to Gemini.",
+      note: formatPrivateInterceptNote(isSignedIn, false),
       cta: first.outOfRange ? "Open You" : "Save height",
       outOfRange: Boolean(first.outOfRange)
     };
@@ -447,7 +424,7 @@ function buildPrivateCopy(privateChange) {
       copy: first.outOfRange
         ? "Plate Copilot is only for adults aged 18 and older."
         : "Your daily estimates will update on this phone.",
-      note: "Plate Copilot spotted this on your phone, so it wasn\u2019t sent to Gemini.",
+      note: formatPrivateInterceptNote(isSignedIn, false),
       cta: first.outOfRange ? "Okay" : "Save age",
       outOfRange: Boolean(first.outOfRange)
     };
@@ -455,11 +432,33 @@ function buildPrivateCopy(privateChange) {
 
   return {
     title: "Save this on your phone?",
-    copy: privateChange.summary || "Your details stay on this phone.",
-    note: "Plate Copilot spotted this on your phone, so it wasn\u2019t sent to Gemini.",
+    copy: privateChange.summary || (isSignedIn
+      ? "Your details never go to Gemini. A copy is in your private backup."
+      : "Your details stay on this phone and never go to Gemini."),
+    note: formatPrivateInterceptNote(isSignedIn, false),
     cta: "Save",
     outOfRange: false
   };
+}
+
+function PartialSummaryBlock({ partialSummary }) {
+  if (!partialSummary || !partialSummary.hasPartialFailure) return null;
+  const doneList = Array.isArray(partialSummary.done) ? partialSummary.done : [];
+  const notDoneList = Array.isArray(partialSummary.notDone) ? partialSummary.notDone : [];
+  return (
+    <div className="pc-agent-pending-block" role="status">
+      {doneList.length > 0 ? (
+        <p className="pc-agent-copy pc-agent-copy--logged">
+          Done: {doneList.join("; ")}.
+        </p>
+      ) : null}
+      {notDoneList.length > 0 ? (
+        <p className="pc-agent-muted">
+          Not done: {notDoneList.join("; ")}.
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 /**
@@ -474,6 +473,9 @@ export function AgentFlow({
   resultData = null,
   isBusy = false,
   isOffline = false,
+  isSignedIn = false,
+  workingSteps = [],
+  onCancel,
   onClose,
   onSubmitText,
   onSubmitAudio,
@@ -520,6 +522,45 @@ export function AgentFlow({
     } else {
       onSubmitText?.("");
     }
+  }
+
+  /* ── WORKING ON IT (live multi-step loop progress + Cancel) ─────────── */
+  const safeSteps = Array.isArray(workingSteps) && workingSteps.length > 0
+    ? workingSteps
+    : Array.isArray(resultData?.steps)
+      ? resultData.steps
+      : [];
+
+  if (mode === "working" || (mode === "ask" && isBusy && safeSteps.length > 0)) {
+    return (
+      <ScreenFrame gap={22} screenKey="agent-working">
+        <QuoteHeader quote={quote} onClose={onCancel || onClose} />
+        <div className="pc-agent-body">
+          <h1 className="pc-agent-title">Working on it</h1>
+          <div className="pc-agent-steps" aria-live="polite">
+            {safeSteps.length > 0 ? (
+              safeSteps.map((step, idx) => (
+                <p
+                  key={`${step}-${idx}`}
+                  className={`pc-agent-step-row${idx === safeSteps.length - 1 ? " pc-agent-step-row--active" : ""}`}
+                >
+                  {step}
+                </p>
+              ))
+            ) : (
+              <p className="pc-agent-step-row pc-agent-step-row--active">Reading your request{"\u2026"}</p>
+            )}
+          </div>
+          <div className="pc-agent-spacer" />
+          <ButtonRow>
+            <Button variant="secondary" onClick={onCancel || onClose}>
+              Cancel
+            </Button>
+          </ButtonRow>
+        </div>
+        <Disclaimer />
+      </ScreenFrame>
+    );
   }
 
   /* ── 1. ASK ─────────────────────────────────────────────────────────── */
@@ -774,6 +815,8 @@ export function AgentFlow({
             </div>
           ) : null}
 
+          <PartialSummaryBlock partialSummary={resultData?.partialSummary} />
+
           <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} />
 
           <div className="pc-agent-spacer" />
@@ -845,6 +888,8 @@ export function AgentFlow({
           ))}
 
           {answer.copy ? <p className="pc-agent-copy pc-agent-copy--logged">{answer.copy}</p> : null}
+          {answer.isEstimate ? <p className="pc-agent-muted">Estimate only.</p> : null}
+          <PartialSummaryBlock partialSummary={resultData?.partialSummary} />
 
           <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} />
 
@@ -861,6 +906,7 @@ export function AgentFlow({
                     if (act === "open_you") onOpenPage?.("you");
                     else if (act === "open_menu") onOpenPage?.("menu");
                     else if (act === "open_week") onOpenPage?.("week");
+                    else if (act === "open_sources") onOpenPage?.("sources");
                     else if (act === "use_plan") onConfirmAction?.(resultData?.pendingAction || { type: "use_plan", answer });
                     else onClose?.();
                   }}
@@ -888,8 +934,55 @@ export function AgentFlow({
     );
   }
 
-  /* ── 5. CHANGE (confirm tier) ───────────────────────────────────────── */
+  /* ── 5. CHANGE (confirm tier — single or batched confirmation) ──────── */
   if (mode === "change") {
+    const batchActions = Array.isArray(resultData?.batchActions) ? resultData.batchActions.filter(Boolean) : [];
+    if (batchActions.length > 1) {
+      const batchPreview = buildBatchChangePreview(batchActions, appContext || {});
+      return (
+        <ScreenFrame gap={22} screenKey="agent-change-batch">
+          <QuoteHeader quote={quote} onClose={onClose} />
+          <div className="pc-agent-body">
+            <h1 className="pc-agent-title pc-agent-title--change">{batchPreview.title}</h1>
+            <div className="pc-agent-list-plain">
+              {batchPreview.items.map((item, idx) => (
+                <div key={`${item.id}-${idx}`} className="pc-agent-batch-row">
+                  <span className="pc-agent-logged-name">{item.title}</span>
+                  {item.detail ? <span className="pc-agent-muted">{item.detail}</span> : null}
+                </div>
+              ))}
+            </div>
+            <p className="pc-agent-copy">{batchPreview.copy}</p>
+            <PartialSummaryBlock partialSummary={resultData?.partialSummary} />
+            <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} />
+            <div className="pc-agent-spacer" />
+            <ButtonRow>
+              {batchPreview.canConfirm ? (
+                <Button
+                  variant="primary"
+                  disabled={isBusy}
+                  onClick={() => onConfirmAction?.({ type: "batch_confirm", actions: batchActions })}
+                >
+                  {batchPreview.cta}
+                </Button>
+              ) : null}
+              <Button variant="secondary" onClick={() => onDeclineAction?.(batchActions[0])}>
+                Leave it
+              </Button>
+            </ButtonRow>
+          </div>
+          <CommandBar
+            mode="idle"
+            placeholder="Say or type anything"
+            onOpenAsk={handleIdleBarOpen}
+            onMic={onStartListening}
+            onCamera={onOpenCamera}
+            busy={isBusy}
+          />
+        </ScreenFrame>
+      );
+    }
+
     const action = resultData?.pendingAction || null;
     const info = buildChangeCopy(action, appContext, swapOverrides);
     const previewItems = Array.isArray(info.trayItems) && info.trayItems.length > 0
@@ -1145,7 +1238,7 @@ export function AgentFlow({
   /* ── 8. PRIVATE (local-only, never sent to Gemini) ──────────────────── */
   if (mode === "private") {
     const privateChange = resultData?.privateChange || null;
-    const info = buildPrivateCopy(privateChange);
+    const info = buildPrivateCopy(privateChange, isSignedIn);
     const localAction = privateChange?.actions?.[0]
       ? {
           id: `priv-${privateChange.actions[0].type}-${privateChange.actions[0].value}`,

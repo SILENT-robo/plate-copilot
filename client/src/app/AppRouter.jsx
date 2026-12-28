@@ -1,10 +1,4 @@
 import React from "react";
-import {
-  GymScreen,
-  HevyImportScreen,
-  MachineScreen,
-  PastWorkoutsScreen
-} from "../gym/index.js";
 import { HomeView } from "../home/index.js";
 import { MenuUploadFlow } from "../onboarding/index.js";
 import {
@@ -20,7 +14,7 @@ import {
 } from "../pages/index.js";
 import { TrayScreen } from "../tray/index.js";
 import { CloseIcon } from "../ui/index.js";
-import { DayScreen, NumbersScreen, ReportScreen, WeekScreen } from "../week/index.js";
+import { DayScreen, ReportScreen, WeekScreen } from "../week/index.js";
 
 /**
  * Pure route-switch view for all Round 2 storyboard screens.
@@ -37,18 +31,12 @@ export function AppRouter({
   safePreferences,
   safeFavourites,
   safeWaterByDate,
-  safeWeightLog,
-  safeNotesByDate,
-  safeWorkoutLogs,
   activeDayMeals,
   activeDayTotals,
   activePlatePlan,
   activePlateMenuDay,
-  todayMealsForBalance,
-  todayCalorieBalance,
   messReportCard,
   currentTrayItems,
-  latestWeightKg,
   accountUser,
   syncStatus,
   lastSyncedAt,
@@ -102,8 +90,6 @@ export function AppRouter({
   handleRemoveWaterGlass,
   handleSetWaterMl,
   handleUndoWater,
-  handleSaveNote,
-  handleSaveWeight,
   handleUpdateMenu,
   handleSaveProfileFromYou,
   handleUpdatePreferences,
@@ -114,10 +100,7 @@ export function AppRouter({
   handleAuthSuccess,
   handleSyncNow,
   handleLogout,
-  handleDeleteAllData,
-  handleSaveWorkoutLog,
-  handleDeleteWorkoutLog,
-  handleMergeWorkoutLogs
+  handleDeleteAllData
 }) {
   const currentPage = currentRoute?.page || "home";
 
@@ -146,7 +129,6 @@ export function AppRouter({
           profile={appState.profile}
           preferences={safePreferences}
           waterByDate={safeWaterByDate}
-          workoutLogs={safeWorkoutLogs}
           todayKey={todayKey}
           initialSection={currentRoute.params?.section || "today"}
           onBack={popOne}
@@ -155,7 +137,6 @@ export function AppRouter({
           onSetWaterMl={(nextMl) => handleSetWaterMl?.(todayKey, nextMl)}
           onLogFirstMeal={() => handleOpenCameraFlow(activeMealType)}
           onOpenReport={() => pushPage("report")}
-          onOpenNumbers={() => pushPage("numbers")}
         />
       );
 
@@ -165,7 +146,6 @@ export function AppRouter({
         <DayScreen
           dayKey={dayKey}
           meals={appState.meals}
-          note={safeNotesByDate[dayKey] || ""}
           onBack={popOne}
           onOpenMeal={(meal) => {
             if (!meal) return;
@@ -175,7 +155,6 @@ export function AppRouter({
             setSelectedDayKey(dayKey);
             handleOpenAsk("");
           }}
-          onSaveNote={handleSaveNote}
         />
       );
     }
@@ -194,20 +173,6 @@ export function AppRouter({
         />
       );
 
-    case "numbers":
-      return (
-        <NumbersScreen
-          meals={appState.meals}
-          targets={targetsResult?.valid ? targetsResult : null}
-          waterByDate={safeWaterByDate}
-          weightLog={safeWeightLog}
-          todayKey={todayKey}
-          initialFocus={currentRoute.params?.initialFocus}
-          onBack={popOne}
-          onAddWeight={(weightKg, dayKey) => handleSaveWeight(dayKey || todayKey, weightKg)}
-        />
-      );
-
     case "more":
       return (
         <MoreScreen
@@ -217,8 +182,6 @@ export function AppRouter({
           onOpenYou={() => pushPage("you")}
           onOpenAllergies={() => pushPage("allergies")}
           onOpenFavourites={() => pushPage("favourites")}
-          onOpenGym={() => pushPage("gym")}
-          onOpenWeight={() => pushPage("numbers", { initialFocus: "weight" })}
           onOpenAccount={() => pushPage("account")}
           onOpenSources={() => pushPage("sources")}
           onOpenWipe={() => pushPage("wipe")}
@@ -232,9 +195,6 @@ export function AppRouter({
           allergies={safePreferences.allergies}
           dislikes={safePreferences.dislikes}
           favourites={safeFavourites}
-          workouts={safeWorkoutLogs}
-          weightLogs={safeWeightLog}
-          profile={appState.profile}
           user={accountUser}
           syncStatus={syncStatus}
         />
@@ -339,61 +299,8 @@ export function AppRouter({
           meals={appState.meals}
           menu={appState.menu}
           plansByDate={appState.plansByDate}
-          weightLogs={safeWeightLog}
-          workouts={safeWorkoutLogs}
           favourites={safeFavourites}
           canteen={appState.canteen}
-          notes={safeNotesByDate}
-        />
-      );
-
-    case "gym":
-      return (
-        <GymScreen
-          profile={appState.profile}
-          targetsResult={targetsResult?.valid ? targetsResult : null}
-          dayMeals={todayMealsForBalance}
-          dayTotals={activeDayTotals}
-          workoutLogs={safeWorkoutLogs}
-          todayKey={todayKey}
-          balance={todayCalorieBalance}
-          onBack={popOne}
-          onSaveWorkoutLog={handleSaveWorkoutLog}
-          onDeleteWorkoutLog={handleDeleteWorkoutLog}
-          onOpenMachine={() => pushPage("machine")}
-          onOpenHevy={() => pushPage("hevy")}
-          onOpenPastWorkouts={() => pushPage("workouts")}
-          onOpenAsk={() => handleOpenAsk("")}
-          onStartListening={handleStartListening}
-          onOpenCamera={() => handleOpenCameraFlow(activeMealType)}
-          isCommandBusy={isCommandBusy}
-          commandBusyLabel={commandBusyLabel}
-        />
-      );
-
-    case "machine":
-      return <MachineScreen deviceId={appState.deviceId} onBack={popOne} />;
-
-    case "hevy":
-      return (
-        <HevyImportScreen
-          deviceId={appState.deviceId}
-          weightKg={latestWeightKg}
-          existingLogs={safeWorkoutLogs}
-          onMergeWorkoutLogs={handleMergeWorkoutLogs}
-          onBack={popOne}
-        />
-      );
-
-    case "workouts":
-      return (
-        <PastWorkoutsScreen
-          workoutLogs={safeWorkoutLogs}
-          weightKg={latestWeightKg}
-          todayKey={todayKey}
-          onSaveWorkoutLog={handleSaveWorkoutLog}
-          onDeleteWorkoutLog={handleDeleteWorkoutLog}
-          onBack={popOne}
         />
       );
 

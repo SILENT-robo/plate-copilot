@@ -5,7 +5,14 @@
  */
 
 import { DISH_ROWS, cleanDishName, findDishSpec } from "../../../data/dishesTable.js";
-import { MEAL_TYPES } from "../lib/dayBoundary.js";
+import {
+  getAllergenLabel,
+  getDishAllergenInfo,
+  matchesUserDislike,
+  normalizeAllergies
+} from "../lib/allergens.js";
+import { getWeekdayName, MEAL_TYPES } from "../lib/dayBoundary.js";
+import { isDishAllowedForDiet } from "../lib/dietFilter.js";
 import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import {
   calculateMealTotals,
@@ -33,6 +40,150 @@ import {
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
 
 export const MEAL_TYPE_OPTIONS = Object.freeze([...MEAL_TYPES]);
+
+export const NO_FOOD_MESSAGE = "No food found. Try again closer.";
+
+const WRONG_FILE_ERROR_RE =
+  /not a photo|wrong file|invalid file|choose a photo|unsupported|image file|jpeg|png|webp|heic|gif|svg|file type/i;
+
+/**
+ * Return true when an error message indicates the user picked a non-photo or invalid file.
+ * @param {string} errorMessage
+ * @returns {boolean}
+ */
+export function isWrongFileError(errorMessage) {
+  if (typeof errorMessage !== "string" || !errorMessage.trim()) return false;
+  return WRONG_FILE_ERROR_RE.test(errorMessage);
+}
+
+/**
+ * Format the tappable meal heading with weekday name when logging to another day
+ * (e.g. "Lunch" for today, "Lunch · Tuesday" for a past day).
+ * @param {string} mealType
+ * @param {string} [targetDayKey]
+ * @param {string} [todayKey]
+ * @returns {string}
+ */
+export function formatMealHeaderLabel(mealType, targetDayKey = "", todayKey = "") {
+  const normalized = String(mealType || "").trim().toLowerCase();
+  const base =
+    normalized === "breakfast"
+      ? "Breakfast"
+      : normalized === "lunch"
+        ? "Lunch"
+        : normalized === "snacks"
+          ? "Snacks"
+          : normalized === "dinner"
+            ? "Dinner"
+            : "Meal";
+  if (targetDayKey && todayKey && targetDayKey !== todayKey) {
+    const weekday = getWeekdayName(targetDayKey);
+    if (weekday) {
+      const cap = weekday.charAt(0).toUpperCase() + weekday.slice(1);
+      return `${base} · ${cap}`;
+    }
+  }
+  return base;
+}
+
+/**
+ * Build a stable deduplication signature for a favourite meal using mealType + sorted dish names.
+ * @param {string} mealType
+ * @param {Array<object | string>} items
+ * @returns {string}
+ */
+export function buildFavouriteSignature(mealType, items = []) {
+  const slot = String(mealType || "").trim().toLowerCase() || "meal";
+  const names = (Array.isArray(items) ? items : [])
+    .map((entry) => {
+      if (typeof entry === "string") return cleanDishName(entry);
+      if (entry && typeof entry === "object") {
+        return cleanDishName(entry.item || entry.dish || entry.name || "");
+      }
+      return "";
+    })
+    .filter(Boolean)
+    .sort();
+  return `${slot}::${names.join("|")}`;
+}
+
+/**
+ * Return true if `favourites` already contains a favourite with the same mealType and dish names.
+ * @param {Array<object>} favourites
+ * @param {{ mealType?: string, items?: Array<object | string> } | null} meal
+ * @returns {boolean}
+ */
+export function isFavouriteDuplicate(favourites, meal) {
+  if (!Array.isArray(favourites) || favourites.length === 0 || !meal) return false;
+  const sig = buildFavouriteSignature(meal.mealType, meal.items);
+  if (sig.endsWith("::")) return false;
+  return favourites.some((fav) => fav && buildFavouriteSignature(fav.mealType, fav.items) === sig);
+}
+
+/**
+ * Extract the dishes for a specific meal slot from `menuDay` (item 36).
+ * @param {object | null} menuDay
+ * @param {string} mealType
+ * @param {Array<string | object>} [fallbackMenuDishes]
+ * @returns {string[]}
+ */
+export function getMealMenuDishesForSlot(menuDay, mealType, fallbackMenuDishes = []) {
+  const slotRaw = Array.isArray(menuDay?.meals?.[mealType]) ? menuDay.meals[mealType] : [];
+  if (slotRaw.length > 0) {
+    return normalizeMenuDishes(slotRaw);
+  }
+  return normalizeMenuDishes(fallbackMenuDishes);
+}
+
+/**
+ * Check whether adding `dishName` manually triggers an allergen warning (item 13).
+ * @param {string} dishName
+ * @param {Array<string>} [allergies]
+ * @returns {{ warn: boolean, matchedLabels: string[], message: string }}
+ */
+export function getAllergenAddWarning(dishName, allergies = []) {
+  const normalizedAllergies = normalizeAllergies(allergies);
+  if (!dishName || normalizedAllergies.length === 0) {
+    return { warn: false, matchedLabels: [], message: "" };
+  }
+  const info = getDishAllergenInfo(dishName, normalizedAllergies);
+  if (info.matchedAllergens.length === 0) {
+    return { warn: false, matchedLabels: [], message: "" };
+  }
+  const labels = info.matchedAllergens.map((id) => getAllergenLabel(id).toLowerCase());
+  return {
+    warn: true,
+    matchedLabels: labels,
+    message: `Contains ${labels.join(", ")}. Add anyway?`
+  };
+}
+
+/**
+ * Filter a dish catalog by diet, dislikes, and optionally allergies (item 13).
+ * @param {Array<object>} catalog
+ * @param {{ allergies?: string[], dislikes?: string[], diet?: string, menuDay?: object | null, includeAllergens?: boolean }} [prefs]
+ * @returns {Array<object>}
+ */
+export function filterCatalogForPreferences(catalog, prefs = {}) {
+  if (!Array.isArray(catalog)) return [];
+  const allergies = normalizeAllergies(prefs.allergies || []);
+  const dislikes = Array.isArray(prefs.dislikes) ? prefs.dislikes : [];
+  const diet = prefs.diet || "nonveg";
+  const menuDay = prefs.menuDay || null;
+  const includeAllergens = Boolean(prefs.includeAllergens);
+
+  return catalog.filter((entry) => {
+    const name = entry?.dish || entry?.displayName || "";
+    if (!name) return false;
+    if (!isDishAllowedForDiet(name, diet, { menuDay })) return false;
+    if (matchesUserDislike(name, dislikes)) return false;
+    if (!includeAllergens && allergies.length > 0) {
+      const info = getDishAllergenInfo(name, allergies);
+      if (info.matchedAllergens.length > 0 || info.isUnknownIngredients) return false;
+    }
+    return true;
+  });
+}
 
 /**
  * Format the primary bottom button label ("Log dinner" / "Save changes").
@@ -452,15 +603,31 @@ function scoreCatalogEntry(entry, cleanQuery, phoneticQuery, queryTokens) {
 }
 
 /**
- * Search dishes deterministically over DISH_ROWS and today's menuDishes
- * (prioritizing today's menu dishes). Zero model call.
+ * Search dishes deterministically over DISH_ROWS and menu dishes
+ * (prioritizing `currentMealDishes` first, then `menuDishes`, then `DISH_ROWS`).
+ * Zero model call.
  * @param {string} query
  * @param {Array<string | object>} [menuDishes]
- * @param {{ limit?: number, rows?: Array<object> }} [options]
+ * @param {{ limit?: number, rows?: Array<object>, currentMealDishes?: Array<string | object>, preferences?: object | null }} [options]
  */
-export function searchDishes(query, menuDishes = [], { limit = 10, rows = DISH_ROWS } = {}) {
-  const catalog = buildDishCatalog(menuDishes, rows);
+export function searchDishes(
+  query,
+  menuDishes = [],
+  { limit = 10, rows = DISH_ROWS, currentMealDishes = [], preferences = null } = {}
+) {
+  const prioritizedMenu =
+    Array.isArray(currentMealDishes) && currentMealDishes.length > 0
+      ? currentMealDishes
+      : menuDishes;
+  const rawCatalog = buildDishCatalog(prioritizedMenu, rows);
   const cleanQuery = cleanDishName(query);
+  const catalog = preferences
+    ? filterCatalogForPreferences(rawCatalog, {
+        ...preferences,
+        includeAllergens: Boolean(cleanQuery)
+      })
+    : rawCatalog;
+
   if (!cleanQuery) {
     return catalog.slice(0, limit);
   }

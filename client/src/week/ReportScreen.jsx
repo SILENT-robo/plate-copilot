@@ -61,7 +61,8 @@ export function ReportScreen({
   profile = null,
   preferences = {},
   todayKey = getLogicalDayKey(new Date()),
-  onClose
+  onClose,
+  commandBar = null
 }) {
   const [shareStatus, setShareStatus] = useState("");
   const [isSharing, setIsSharing] = useState(false);
@@ -160,6 +161,7 @@ export function ReportScreen({
               <Button variant="primary" onClick={onClose}>
                 Back to this week
               </Button>
+              {commandBar}
             </footer>
           </>
         ) : (
@@ -221,6 +223,7 @@ export function ReportScreen({
               <Button variant="primary" onClick={handleShare} disabled={isSharing}>
                 {shareStatus || "Send to the hostel group"}
               </Button>
+              {commandBar}
               <p className="pc-report-privacy">
                 No weight, targets or allergies in the picture.
               </p>

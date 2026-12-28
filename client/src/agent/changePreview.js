@@ -533,3 +533,158 @@ export function buildProfileChangePreview({
 
   return null;
 }
+
+/**
+ * Summarize one confirm-tier action as a short row for batch confirmation on Change.
+ */
+function describeConfirmAction(action, appContext = {}) {
+  const args = action?.args || {};
+  const type = action?.type || "";
+  if (type === "swap_dish") {
+    const sp = buildSwapPreview({
+      action,
+      plansByDate: appContext?.plansByDate || null,
+      menu: appContext?.menu || null,
+      canteen: appContext?.canteen || null,
+      todayKey: appContext?.todayKey || "",
+      tomorrowKey: appContext?.tomorrowKey || "",
+      diet: appContext?.profile?.diet || appContext?.diet || "nonveg",
+      allergies: appContext?.preferences?.allergies || appContext?.allergies || [],
+      dislikes: appContext?.preferences?.dislikes || appContext?.dislikes || []
+    });
+    return {
+      id: action.id || type,
+      title: sp.title,
+      detail: sp.oldLabel && sp.newLabel ? `${sp.oldLabel} \u2192 ${sp.newLabel}` : sp.copy,
+      canConfirm: sp.canConfirm
+    };
+  }
+  if (type === "add_canteen_item") {
+    return {
+      id: action.id || type,
+      title: `Add ${formatDishName(args.name)} to canteen`,
+      detail: `\u20B9${Math.round(Number(args.priceRupees) || 0)}`,
+      canConfirm: true
+    };
+  }
+  if (type === "add_menu_dish") {
+    const slot = args.mealType ? ` ${getMealLabel(args.mealType).toLowerCase()}` : "";
+    const day = args.day === "tomorrow" ? "tomorrow\u2019s" : args.day || "today\u2019s";
+    return {
+      id: action.id || type,
+      title: `Add ${formatDishName(args.dish)} to menu`,
+      detail: `${day}${slot} menu`,
+      canConfirm: true
+    };
+  }
+  if (type === "remove_menu_dish") {
+    return {
+      id: action.id || type,
+      title: `Remove ${formatDishName(args.dish)} from menu`,
+      detail: args.mealType ? getMealLabel(args.mealType) : "Saved mess menu",
+      canConfirm: true
+    };
+  }
+  if (type === "edit_menu_dish") {
+    return {
+      id: action.id || type,
+      title: "Update menu dish",
+      detail: `${formatDishName(args.oldDish || args.fromDish)} \u2192 ${formatDishName(args.newDish || args.toDish)}`,
+      canConfirm: true
+    };
+  }
+  if (type === "plan_day") {
+    const days = Number(args.days) > 1 ? `${args.days} days` : args.day === "tomorrow" ? "tomorrow" : "today";
+    const styleLabel = args.style === "high_protein" ? " (higher protein)" : args.style === "light" ? " (lighter)" : "";
+    const excl = Array.isArray(args.excludeDishes) && args.excludeDishes.length > 0
+      ? ` without ${args.excludeDishes.join(", ")}`
+      : "";
+    return {
+      id: action.id || type,
+      title: `Plan ${days}${styleLabel}`,
+      detail: `${args.mealType ? getMealLabel(args.mealType) : "Full day"}${excl}`,
+      canConfirm: true
+    };
+  }
+  if (type === "set_goal" || type === "set_diet" || type === "set_activity") {
+    const pp = buildProfileChangePreview({
+      action,
+      profile: appContext?.profile || null,
+      currentTargets: appContext?.targets || null
+    });
+    return {
+      id: action.id || type,
+      title: pp?.title || "Update profile",
+      detail: pp?.targetsText || pp?.transitionLabel || pp?.copy || "",
+      canConfirm: Boolean(pp?.canConfirm)
+    };
+  }
+  if (type === "add_dish_to_plan") {
+    return {
+      id: action.id || type,
+      title: `Add ${formatDishName(args.dish)} to plan`,
+      detail: args.mealType ? getMealLabel(args.mealType) : "Plan",
+      canConfirm: true
+    };
+  }
+  if (type === "remove_dish_from_plan") {
+    return {
+      id: action.id || type,
+      title: `Remove ${formatDishName(args.dish)} from plan`,
+      detail: args.mealType ? getMealLabel(args.mealType) : "Plan",
+      canConfirm: true
+    };
+  }
+  if (type === "add_dislike") {
+    return {
+      id: action.id || type,
+      title: `Avoid ${formatDishName(args.item || args.dish)}`,
+      detail: "Left out of future plans",
+      canConfirm: true
+    };
+  }
+  if (type === "remove_dislike") {
+    return {
+      id: action.id || type,
+      title: `Allow ${formatDishName(args.item || args.dish)} again`,
+      detail: "Can appear in future plans",
+      canConfirm: true
+    };
+  }
+  if (type === "rename_favourite") {
+    return {
+      id: action.id || type,
+      title: "Rename favourite",
+      detail: `${args.oldName || args.fromName} \u2192 ${args.newName || args.toName}`,
+      canConfirm: true
+    };
+  }
+  return {
+    id: action?.id || type,
+    title: action?.preview?.title || `Apply ${type.replace(/_/g, " ")}`,
+    detail: action?.preview?.copy || "",
+    canConfirm: true
+  };
+}
+
+/**
+ * Group multiple confirm-tier actions from a single request into ONE Change screen
+ * preview so the user confirms once (Section A item 6).
+ * @param {Array<object>} actions
+ * @param {object} [appContext]
+ */
+export function buildBatchChangePreview(actions = [], appContext = {}) {
+  const list = Array.isArray(actions) ? actions.filter(Boolean) : [];
+  const items = list.map((act) => describeConfirmAction(act, appContext));
+  const blockedCount = items.filter((it) => !it.canConfirm).length;
+  return {
+    title: list.length === 1 ? items[0].title : `Make ${list.length} changes?`,
+    items,
+    canConfirm: items.length > 0 && blockedCount === 0,
+    copy:
+      blockedCount > 0
+        ? "One or more changes couldn\u2019t be matched. Review before confirming."
+        : "Confirm once to apply all of these together.",
+    cta: list.length === 1 ? "Change it" : "Change all"
+  };
+}

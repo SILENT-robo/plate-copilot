@@ -128,3 +128,14 @@ export async function saveAccountState(state, { signal, fetchImpl } = {}) {
     fetchImpl
   });
 }
+
+/**
+ * Delete the signed-in account's backed-up app state.
+ */
+export async function deleteAccountState({ signal, fetchImpl } = {}) {
+  return requestJson("/api/account/state", {
+    method: "DELETE",
+    signal,
+    fetchImpl
+  });
+}

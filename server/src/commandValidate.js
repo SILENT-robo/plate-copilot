@@ -1,8 +1,9 @@
 /**
- * Strict validator and response builder for Gemini command function calls.
- * Never mutates state. Drops unknown/invalid calls, caps proposed actions at 3,
- * enforces authoritative TOOL_TIERS, resolves log_meal nutrition deterministically
- * via calculateMealNutrition + dishCatalog, and keeps legacy response fields populated.
+ * Strict validator and response builder for Gemini command function calls (Round 5).
+ * Never mutates state. Drops unknown/invalid calls, caps proposed actions at 8,
+ * enforces authoritative TOOL_TIERS from data/actionRegistry.js, validates phone-local
+ * readCalls separately, resolves log_meal nutrition deterministically via
+ * calculateMealNutrition + dishCatalog, and keeps legacy response fields populated.
  */
 
 import { findDishSpec } from '../../data/dishesTable.js';
@@ -11,11 +12,17 @@ import { getDefaultDishCatalog } from './dishes.js';
 import {
   ACTIVITY_ENUM,
   DIET_ENUM,
+  DRAFT_STEP_OP_ENUM,
   EXPLAIN_TOPIC_ENUM,
   getHardcodedCantDo,
   GOAL_TYPE_ENUM,
+  inferCantDoCategory,
+  isReadTool,
   MEAL_TYPE_ENUM,
+  MEDICAL_REFUSAL_TEXT,
+  MENU_ITEM_TYPE_ENUM,
   PLAN_STYLE_ENUM,
+  PROGRESS_SECTION_ENUM,
   resolveCanonicalPage,
   SENSITIVE_PAGE_ENUM,
   TOOL_TIERS,
@@ -32,10 +39,12 @@ import {
   MIN_GRAMS,
 } from './validate.js';
 
-export const MAX_PROPOSED_ACTIONS = 3;
+export const MAX_PROPOSED_ACTIONS = 8;
+export const MAX_READ_CALLS = 6;
 
 const MEAL_TYPE_SET = new Set(MEAL_TYPE_ENUM);
 const DIET_SET = new Set(DIET_ENUM);
+const MENU_ITEM_TYPE_SET = new Set(MENU_ITEM_TYPE_ENUM);
 const ACTIVITY_SET = new Set(ACTIVITY_ENUM);
 const UNIT_SET = new Set(UNIT_ENUM);
 const CONFIDENCE_SET = new Set(['high', 'medium', 'low']);
@@ -44,12 +53,20 @@ const PLAN_STYLE_SET = new Set(PLAN_STYLE_ENUM);
 const SENSITIVE_PAGE_SET = new Set(SENSITIVE_PAGE_ENUM);
 const EXPLAIN_TOPIC_SET = new Set(EXPLAIN_TOPIC_ENUM);
 const WEEK_METRIC_SET = new Set(WEEK_METRIC_ENUM);
+const PROGRESS_SECTION_SET = new Set(PROGRESS_SECTION_ENUM);
+const DRAFT_STEP_OP_SET = new Set(DRAFT_STEP_OP_ENUM);
+
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
-const RELATIVE_DAY_SET = new Set(['today', 'tomorrow', 'yesterday']);
+const RELATIVE_DAY_SET = new Set(['today', 'tomorrow', 'yesterday', 'aaj', 'kal', 'parso']);
+const WEEKDAY_SET = new Set([
+  'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+  'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun',
+]);
 const SAFE_SOURCE_DAY_RE = /^[a-z0-9\s-]{2,32}$/i;
 
+// Includes English, Hinglish, and Hindi/Devanagari meal names!
 const EXPLICIT_MEAL_RE =
-  /\b(breakfast|nashta|nashte|nasta|subah\s+ka|lunch|dopahar|afternoon\s+meal|snacks?|shaam\s+ka|evening\s+snack|teatime|tea\s+time|dinner|raat\s+ka|supper)\b/i;
+  /(?:\b(?:breakfast|nashta|nashte|nasta|subah\s+ka|morning|lunch|dopahar|afternoon\s+meal|snacks?|shaam\s+ka|evening(?:\s+snack)?|teatime|tea\s+time|dinner|tonight|raat\s+ka|supper)\b|नाश्ते|नाश्ता|नाशते|नाशता|सुबह|दोपहर|लंच|शाम|स्नैक|डिनर|रात)/i;
 
 const CLAUSE_SPLIT_RE = /[,+&;]|\b(?:and|aur|with|plus|saath|sath)\b/i;
 const HALF_AMOUNT_RE =
@@ -80,6 +97,8 @@ const HINDI_DISH_ALIASES = Object.freeze({
   'steamed rice': ['चावल', 'chawal'],
   tea: ['चाय', 'chai'],
   milk: ['दूध', 'doodh'],
+  idli: ['इडली'],
+  sambar: ['सांभर', 'सांबर'],
 });
 
 function getSearchTermsForDish(itemName, dishCatalog) {
@@ -145,8 +164,6 @@ function getClauseAmountMatch(itemName, transcript, dishCatalog) {
       const immediateBefore = beforeWords.slice(-3).join(' ');
       const immediateAfter = afterWords[0] || '';
 
-      // Check for standalone half-serving phrase (e.g. "thoda dahi", "thoda sa dahi",
-      // "a little curd", "half katori dal", "aadha dahi"), never matching "1.5" or "2 ½".
       const halfMatch = HALF_AMOUNT_RE.exec(windowBefore);
       if (halfMatch) {
         const prefixBeforeHalf = windowBefore.slice(0, halfMatch.index);
@@ -173,11 +190,6 @@ function hasHalfAmountForItem(itemName, transcript, dishCatalog) {
   return Boolean(getClauseAmountMatch(itemName, transcript, dishCatalog)?.isHalf);
 }
 
-function hasExplicitAmountForItem(itemName, transcript, dishCatalog) {
-  const res = getClauseAmountMatch(itemName, transcript, dishCatalog);
-  return res ? res.explicit : null;
-}
-
 function normalizeDefaultSingleServing(entry, { transcript, dishCatalog }) {
   const spec = dishCatalog?.findExact?.(entry.item) ?? findDishSpec(entry.item);
   const resolvedUnit = spec?.unit || entry.unit || 'katori';
@@ -189,7 +201,6 @@ function normalizeDefaultSingleServing(entry, { transcript, dishCatalog }) {
 
   const amountInfo = getClauseAmountMatch(entry.item, transcript, dishCatalog);
 
-  // "thoda", "thoda sa", "thodi", "a little", "half", "aadha" -> strictly 0.5 serving
   if (amountInfo?.isHalf) {
     const halfGrams = Math.max(1, Math.round(unitGrams * 0.5));
     entry.unit = resolvedUnit;
@@ -243,6 +254,22 @@ function cleanStr(value, maxLen = MAX_NAME_LENGTH) {
   return cleaned.slice(0, maxLen).trim() || null;
 }
 
+function cleanStringArray(value, maxItems = 10, maxLen = MAX_NAME_LENGTH) {
+  if (!Array.isArray(value)) return null;
+  const out = [];
+  const seen = new Set();
+  for (const raw of value) {
+    const cleaned = cleanStr(raw, maxLen);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= maxItems) break;
+  }
+  return out.length > 0 ? out : null;
+}
+
 function cleanEnum(value, allowedSet) {
   if (typeof value !== 'string') return null;
   const normalized = value.trim().toLowerCase();
@@ -252,7 +279,16 @@ function cleanEnum(value, allowedSet) {
 function cleanDay(value) {
   if (typeof value !== 'string') return null;
   const normalized = value.trim().toLowerCase();
+  if (normalized === 'aaj') return 'today';
+  if (normalized === 'kal') return 'tomorrow';
   if (RELATIVE_DAY_SET.has(normalized)) return normalized;
+  if (WEEKDAY_SET.has(normalized)) {
+    const fullMap = {
+      mon: 'monday', tue: 'tuesday', wed: 'wednesday', thu: 'thursday',
+      fri: 'friday', sat: 'saturday', sun: 'sunday',
+    };
+    return fullMap[normalized] || normalized;
+  }
   if (ISO_DAY_RE.test(normalized)) return normalized;
   return null;
 }
@@ -260,8 +296,8 @@ function cleanDay(value) {
 function cleanSourceDay(value) {
   if (typeof value !== 'string') return null;
   const normalized = value.trim().toLowerCase();
-  if (RELATIVE_DAY_SET.has(normalized) || ISO_DAY_RE.test(normalized)) {
-    return normalized;
+  if (RELATIVE_DAY_SET.has(normalized) || WEEKDAY_SET.has(normalized) || ISO_DAY_RE.test(normalized)) {
+    return cleanDay(normalized) || normalized;
   }
   if (SAFE_SOURCE_DAY_RE.test(normalized)) {
     return normalized.replace(/\s+/g, ' ');
@@ -354,10 +390,57 @@ function assignIfPresent(target, key, value) {
 }
 
 /**
- * Validates a single function call and returns a normalized descriptor or null if invalid.
+ * Validates a single phone-local READ tool call.
+ * Returns `{ id, name, args }` or null if invalid.
  * @param {string} name
  * @param {unknown} rawArgs
- * @param {{ dishCatalog?: ReturnType<typeof getDefaultDishCatalog> }} [options]
+ * @param {string} [id]
+ */
+export function validateReadToolCall(name, rawArgs, id = '') {
+  if (!isReadTool(name)) return null;
+  const argsIn = isPlainObject(rawArgs) ? rawArgs : {};
+  const args = {};
+
+  switch (name) {
+    case 'get_day_meals':
+    case 'get_day_plan':
+    case 'get_day_menu':
+    case 'get_water':
+    case 'get_targets_left': {
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      break;
+    }
+    case 'get_week_totals': {
+      if (typeof argsIn.includePreviousWeek === 'boolean') {
+        args.includePreviousWeek = argsIn.includePreviousWeek;
+      }
+      break;
+    }
+    case 'get_favourites':
+    case 'get_canteen_items': {
+      break;
+    }
+    case 'get_dish_nutrition': {
+      const dish = cleanStr(argsIn.dish ?? argsIn.item);
+      if (!dish) return null;
+      args.dish = dish;
+      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, 20, 2));
+      assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET));
+      break;
+    }
+    default:
+      return null;
+  }
+
+  return {
+    id: cleanStr(id, 80) || '',
+    name,
+    args,
+  };
+}
+
+/**
+ * Validates a single action/meta function call and returns a normalized descriptor or null if invalid.
  */
 export function validateSingleToolCall(name, rawArgs, options = {}) {
   if (typeof name !== 'string' || !Object.hasOwn(TOOL_TIERS, name)) {
@@ -382,25 +465,76 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
   }
 
   switch (name) {
-    // --- do ---
+    // ── Draft check-screen actions (tier: do) ──
+    case 'draft_step_item': {
+      const item = cleanStr(argsIn.item);
+      if (!item) return null;
+      const args = { item };
+      assignIfPresent(args, 'op', cleanEnum(argsIn.op, DRAFT_STEP_OP_SET));
+      assignIfPresent(args, 'step', cleanNumInRange(argsIn.step, 0.25, 10, 2));
+      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, 20, 2));
+      assignIfPresent(args, 'count', cleanIntInRange(argsIn.count, 1, 50));
+      assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET));
+      assignIfPresent(args, 'grams', cleanIntInRange(argsIn.grams, MIN_GRAMS, MAX_GRAMS));
+      if (!args.op && args.quantity === undefined && args.count === undefined && args.grams === undefined) {
+        return null;
+      }
+      return { type: name, tier, args };
+    }
+
+    case 'draft_add_item': {
+      const item = cleanStr(argsIn.item);
+      if (!item) return null;
+      const spec = dishCatalog?.findExact?.(item) ?? findDishSpec(item);
+      const args = { item };
+      assignIfPresent(args, 'count', cleanIntInRange(argsIn.count, 1, 50));
+      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, 20, 2));
+      assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET) ?? spec?.unit);
+      assignIfPresent(args, 'grams', cleanIntInRange(argsIn.grams, MIN_GRAMS, MAX_GRAMS));
+      return { type: name, tier, args };
+    }
+
+    case 'draft_remove_item': {
+      const item = cleanStr(argsIn.item);
+      if (!item) return null;
+      return { type: name, tier, args: { item } };
+    }
+
+    case 'draft_rename_item': {
+      const oldItem = cleanStr(argsIn.oldItem ?? argsIn.fromItem);
+      const newItem = cleanStr(argsIn.newItem ?? argsIn.toItem);
+      if (!oldItem || !newItem) return null;
+      return { type: name, tier, args: { oldItem, newItem } };
+    }
+
+    case 'finish_draft': {
+      const args = {};
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      return { type: name, tier, args };
+    }
+
+    case 'discard_draft':
+    case 'save_meal_changes':
+    case 'undo_last_action': {
+      return { type: name, tier, args: {} };
+    }
+
+    // ── Meal logging & edits (tier: do) ──
     case 'log_meal': {
       const validItems = validateLogItems(argsIn.items);
       if (!validItems) return null;
 
-      // Enforce default 1 normal serving for unquantified items (e.g. "2 roti and dal" -> 1 katori dal)
       const normalizedItems = validItems.map((entry) =>
         normalizeDefaultSingleServing({ ...entry }, { transcript, dishCatalog })
       );
 
-      // Resolve nutrition deterministically using calculateMealNutrition + dishCatalog
       const nutrition = calculateMealNutrition(normalizedItems, [], { dishCatalog });
       const enrichedItems = nutrition.items.map((item, idx) => {
         const src = normalizedItems[idx];
         const out = { ...item };
         if (src?.unit) out.unit = src.unit;
         if (typeof src?.quantity === 'number') out.quantity = src.quantity;
-        // Preserve exact half-serving grams for countable items (e.g. "aadhi roti" = 20 g)
-        // because calculateMealNutrition multiplies integer count * gramsPerUnit.
         if (src?.quantity === 0.5 && typeof src.grams === 'number' && src.grams > 0 && out.grams !== src.grams) {
           const factor = src.grams / 100;
           out.grams = src.grams;
@@ -456,6 +590,9 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       const args = { sourceDay };
       assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
       assignIfPresent(args, 'targetDay', cleanDay(argsIn.targetDay));
+      assignIfPresent(args, 'targetMealType', cleanEnum(argsIn.targetMealType, MEAL_TYPE_SET));
+      assignIfPresent(args, 'extraItem', cleanStr(argsIn.extraItem));
+      assignIfPresent(args, 'extraCount', cleanIntInRange(argsIn.extraCount, 1, 20));
       return { type: name, tier, args };
     }
 
@@ -470,6 +607,9 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
       const mealType = transcript && !mealExplicitInText ? null : cleanEnum(argsIn.mealType, MEAL_TYPE_SET);
       assignIfPresent(args, 'mealType', mealType);
+      if (typeof argsIn.replaceMeal === 'boolean') {
+        args.replaceMeal = argsIn.replaceMeal;
+      }
       if (hasHalfAmountForItem(item, transcript, dishCatalog)) {
         const spec = dishCatalog?.findExact?.(item) ?? findDishSpec(item);
         const unit = args.unit || spec?.unit || 'katori';
@@ -492,6 +632,43 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       return { type: name, tier, args };
     }
 
+    case 'add_item_to_logged_meal': {
+      const item = cleanStr(argsIn.item);
+      if (!item) return null;
+      const spec = dishCatalog?.findExact?.(item) ?? findDishSpec(item);
+      const args = { item };
+      assignIfPresent(args, 'count', cleanIntInRange(argsIn.count, 1, 50));
+      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, 20, 2));
+      assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET) ?? spec?.unit);
+      assignIfPresent(args, 'grams', cleanIntInRange(argsIn.grams, MIN_GRAMS, MAX_GRAMS));
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      if (argsIn.targetLastMeal === true) {
+        args.targetLastMeal = true;
+      } else {
+        assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      }
+      return { type: name, tier, args };
+    }
+
+    case 'remove_item_from_logged_meal': {
+      const item = cleanStr(argsIn.item);
+      if (!item) return null;
+      const args = { item };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      return { type: name, tier, args };
+    }
+
+    case 'rename_logged_item': {
+      const oldItem = cleanStr(argsIn.oldItem ?? argsIn.fromItem);
+      const newItem = cleanStr(argsIn.newItem ?? argsIn.toItem);
+      if (!oldItem || !newItem) return null;
+      const args = { oldItem, newItem };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      return { type: name, tier, args };
+    }
+
     case 'move_meal': {
       const toMealType = cleanEnum(argsIn.toMealType, MEAL_TYPE_SET);
       if (!toMealType) return null;
@@ -502,19 +679,44 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       return { type: name, tier, args };
     }
 
+    case 'skip_meal': {
+      const mealType = cleanEnum(argsIn.mealType, MEAL_TYPE_SET);
+      if (!mealType) return null;
+      const args = { mealType };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'reason', cleanStr(argsIn.reason, 80));
+      return { type: name, tier, args };
+    }
+
+    case 'skip_day': {
+      const day = cleanDay(argsIn.day);
+      if (!day) return null;
+      const args = { day };
+      assignIfPresent(args, 'reason', cleanStr(argsIn.reason, 80));
+      return { type: name, tier, args };
+    }
+
+    // ── Water (tier: do) ──
     case 'add_water': {
       const amountMl = cleanIntInRange(argsIn.amountMl, 50, 5000);
       if (amountMl === null) return null;
-      return { type: name, tier, args: { amountMl } };
+      const args = { amountMl };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      return { type: name, tier, args };
     }
 
-    case 'log_workout': {
-      const workoutName = cleanStr(argsIn.name, 80);
-      if (!workoutName) return null;
-      const args = { name: workoutName };
-      assignIfPresent(args, 'durationMin', cleanIntInRange(argsIn.durationMin, 1, 360));
-      assignIfPresent(args, 'kcalBurned', cleanIntInRange(argsIn.kcalBurned, 0, 3000));
-      assignIfPresent(args, 'notes', cleanStr(argsIn.notes, 240));
+    case 'remove_water': {
+      const amountMl = argsIn.amountMl === undefined ? 250 : cleanIntInRange(argsIn.amountMl, 50, 5000);
+      if (amountMl === null) return null;
+      const args = { amountMl };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      return { type: name, tier, args };
+    }
+
+    case 'set_water': {
+      const amountMl = cleanIntInRange(argsIn.amountMl, 0, 10000);
+      if (amountMl === null) return null;
+      const args = { amountMl };
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
       return { type: name, tier, args };
     }
@@ -528,22 +730,25 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       return { type: name, tier, args };
     }
 
-    case 'add_note': {
-      const text = cleanStr(argsIn.text, 240);
-      if (!text) return null;
-      const args = { text };
-      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+    case 'open_page': {
+      const rawPage = typeof argsIn.page === 'string' ? argsIn.page.trim().toLowerCase() : '';
+      const page = resolveCanonicalPage(rawPage);
+      if (!page) return null;
+      const args = { page };
+      assignIfPresent(args, 'section', cleanEnum(argsIn.section, PROGRESS_SECTION_SET));
+      if (rawPage === 'progress' && !args.section) {
+        args.section = 'week';
+      }
+      const rawDayKey = typeof argsIn.dayKey === 'string' ? argsIn.dayKey.trim() : '';
+      if (ISO_DAY_RE.test(rawDayKey)) {
+        args.dayKey = rawDayKey;
+      }
+      assignIfPresent(args, 'day', cleanDay(argsIn.day ?? (rawPage === 'tomorrow' ? 'tomorrow' : null)));
       assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
       return { type: name, tier, args };
     }
 
-    case 'open_page': {
-      const page = resolveCanonicalPage(argsIn.page);
-      if (!page) return null;
-      return { type: name, tier, args: { page } };
-    }
-
-    // --- confirm ---
+    // ── confirm ──
     case 'swap_dish': {
       const fromDish = cleanStr(argsIn.fromDish);
       const toDish = cleanStr(argsIn.toDish);
@@ -579,9 +784,53 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     case 'plan_day': {
       const args = {};
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      const daysVal =
+        cleanIntInRange(argsIn.days, 1, 7) ?? cleanIntInRange(argsIn.daysAhead, 1, 7);
+      if (daysVal !== null) {
+        args.days = daysVal;
+      }
       assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
       assignIfPresent(args, 'style', cleanEnum(argsIn.style, PLAN_STYLE_SET));
+      assignIfPresent(args, 'excludeDishes', cleanStringArray(argsIn.excludeDishes, 10, 48));
       assignIfPresent(args, 'note', cleanStr(argsIn.note, 160));
+      return { type: name, tier, args };
+    }
+
+    case 'add_canteen_item': {
+      const itemName = cleanStr(argsIn.name ?? argsIn.item);
+      if (!itemName) return null;
+      const args = { name: itemName };
+      assignIfPresent(args, 'priceRupees', cleanNumInRange(argsIn.priceRupees, 0, 5000, 2));
+      assignIfPresent(args, 'type', cleanEnum(argsIn.type, MENU_ITEM_TYPE_SET));
+      return { type: name, tier, args };
+    }
+
+    case 'edit_menu_dish': {
+      const oldDish = cleanStr(argsIn.oldDish);
+      const newDish = cleanStr(argsIn.newDish);
+      if (!oldDish || !newDish) return null;
+      const args = { oldDish, newDish };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      return { type: name, tier, args };
+    }
+
+    case 'add_menu_dish': {
+      const dish = cleanStr(argsIn.dish ?? argsIn.name);
+      if (!dish) return null;
+      const args = { dish };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      assignIfPresent(args, 'type', cleanEnum(argsIn.type, MENU_ITEM_TYPE_SET));
+      return { type: name, tier, args };
+    }
+
+    case 'remove_menu_dish': {
+      const dish = cleanStr(argsIn.dish ?? argsIn.name);
+      if (!dish) return null;
+      const args = { dish };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
       return { type: name, tier, args };
     }
 
@@ -613,16 +862,6 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       return { type: name, tier, args: { dish } };
     }
 
-    case 'edit_menu_dish': {
-      const oldDish = cleanStr(argsIn.oldDish);
-      const newDish = cleanStr(argsIn.newDish);
-      if (!oldDish || !newDish) return null;
-      const args = { oldDish, newDish };
-      assignIfPresent(args, 'day', cleanDay(argsIn.day));
-      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
-      return { type: name, tier, args };
-    }
-
     case 'rename_favourite': {
       const oldName = cleanStr(argsIn.oldName);
       const newName = cleanStr(argsIn.newName);
@@ -630,19 +869,12 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       return { type: name, tier, args: { oldName, newName } };
     }
 
-    // --- delete (always tier "delete") ---
+    // ── delete (always tier "delete") ──
     case 'delete_meal': {
       const args = {};
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
       assignIfPresent(args, 'mealType', resolveMealTypeArg(argsIn.mealType));
       assignIfPresent(args, 'item', cleanStr(argsIn.item));
-      return { type: name, tier: 'delete', args };
-    }
-
-    case 'delete_workout': {
-      const args = {};
-      assignIfPresent(args, 'day', cleanDay(argsIn.day));
-      assignIfPresent(args, 'name', cleanStr(argsIn.name));
       return { type: name, tier: 'delete', args };
     }
 
@@ -652,21 +884,13 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       return { type: name, tier: 'delete', args: { name: favName } };
     }
 
-    case 'delete_note': {
-      const args = {};
-      assignIfPresent(args, 'day', cleanDay(argsIn.day));
-      assignIfPresent(args, 'noteId', cleanStr(argsIn.noteId, 64));
-      assignIfPresent(args, 'matchText', cleanStr(argsIn.matchText, 120));
-      return { type: name, tier: 'delete', args };
-    }
-
     case 'clear_day': {
       const day = cleanDay(argsIn.day);
       if (!day) return null;
       return { type: name, tier: 'delete', args: { day } };
     }
 
-    // --- answer ---
+    // ── answer ──
     case 'suggest_meal': {
       const args = {};
       assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
@@ -699,20 +923,79 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       return { type: name, tier: 'answer', args };
     }
 
-    case 'week_summary': {
+    case 'week_summary':
+    case 'compare_weeks': {
       const args = {};
       assignIfPresent(args, 'metric', cleanEnum(argsIn.metric, WEEK_METRIC_SET));
       return { type: name, tier: 'answer', args };
     }
 
-    // --- open_sensitive_page (always tier "open_sensitive_page") ---
+    case 'dish_nutrition': {
+      const dish = cleanStr(argsIn.dish ?? argsIn.item);
+      if (!dish) return null;
+      const args = { dish };
+      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, 20, 2));
+      assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET));
+      return { type: name, tier: 'answer', args };
+    }
+
+    case 'general_food_answer': {
+      const text = cleanStr(argsIn.text, 500);
+      if (!text) return null;
+      const heading = cleanStr(argsIn.heading, 60) || 'General food note';
+      return {
+        type: name,
+        tier: 'answer',
+        args: { heading, text },
+        answer: {
+          kind: 'general_food',
+          heading,
+          text,
+          isEstimate: true,
+        },
+      };
+    }
+
+    case 'medical_refusal': {
+      return {
+        type: name,
+        tier: 'answer',
+        args: {},
+        answer: {
+          kind: 'medical',
+          heading: 'Medical advice',
+          text: MEDICAL_REFUSAL_TEXT,
+          isEstimate: false,
+        },
+      };
+    }
+
+    case 'other_topic': {
+      const heading = cleanStr(argsIn.heading, 60) || 'What I can help with';
+      const text =
+        cleanStr(argsIn.text, 240) ||
+        'I track your meals, water, mess menu, and targets. Try logging what you ate or asking what is left today.';
+      return {
+        type: name,
+        tier: 'answer',
+        args: { heading, text },
+        answer: {
+          kind: 'other',
+          heading,
+          text,
+          isEstimate: false,
+        },
+      };
+    }
+
+    // ── open_sensitive_page (always tier "open_sensitive_page") ──
     case 'open_sensitive_page': {
       const page = cleanEnum(argsIn.page, SENSITIVE_PAGE_SET);
       if (!page) return null;
       return { type: name, tier: 'open_sensitive_page', args: { page } };
     }
 
-    // --- meta ---
+    // ── meta ──
     case 'ask_clarification': {
       const question = cleanStr(argsIn.question, 160);
       if (!question || !Array.isArray(argsIn.options)) return null;
@@ -732,7 +1015,6 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     }
 
     case 'cant_do': {
-      // ALWAYS use our own hardcoded plain-English templates — never Gemini-generated free text, never "sorry".
       const rawHint = `${cleanStr(argsIn.message, 220) || ''} ${transcript}`.trim();
       const hardcoded = getHardcodedCantDo(argsIn.category, rawHint);
       return {
@@ -747,23 +1029,97 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
   }
 }
 
+const SUPPORTED_REQUEST_RE =
+  /(?:\b(?:roti|chapati|dal|rice|chawal|curd|dahi|idli|dosa|sambar|poha|egg|eggs|paneer|chicken|samosa|chai|tea|coffee|milk|banana|bread|paratha|biryani|rajma|chole|bhindi|water|paani|pani|glass|bottle|skip|skipped|mess\s+closed|closed|plan|swap|replace|menu|canteen|rupees?|favourite|favorite|usual|repeat|again|yesterday|tomorrow|today|aaj|kal|monday|tuesday|wednesday|thursday|friday|saturday|sunday|protein|calories?|kcal|carbs?|fat|left|week|compare|undo|goal|diet|veg|nonveg|activity|dislike|onion|garlic|draft|finish|discard|open|show|progress|report|breakfast|lunch|snacks?|dinner|meal|eat|ate|had|khaya|piya|log|add|remove|change|rename|move|delete|clear|gym\s+at)\b|रोटी|दाल|चावल|दही|इडली|सांभर|पानी|खाया|पिया|नाश्ते|नाश्ता|दोपहर|रात|कल|आज)/i;
+
+/**
+ * Heuristic check used by escalation trigger #3:
+ * Returns true if the user text clearly fits a supported Plate Copilot tool
+ * and does NOT match a genuinely unsupported category (order_food, medical_advice, workout_logging, etc.).
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function looksLikeSupportedRequest(text) {
+  if (typeof text !== 'string' || !text.trim()) return false;
+  const cantDoCat = inferCantDoCategory(text);
+  if (cantDoCat !== 'unsupported') {
+    return false;
+  }
+  return SUPPORTED_REQUEST_RE.test(text);
+}
+
+/**
+ * Heuristic check used by escalation trigger #4:
+ * Returns true for multi-day or multi-step planning / comparison requests.
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function needsMultiStepPlanning(text) {
+  if (typeof text !== 'string' || !text.trim()) return false;
+  const s = text.toLowerCase();
+  if (/\b(next\s+[2-7]\s+days|for\s+[2-7]\s+days|this\s+week.*plan|plan.*(?:next|for)\s+\d+|without\s+paneer.*days|compare\s+with\s+last\s+week)\b/.test(s)) {
+    return true;
+  }
+  return false;
+}
+
 const ZERO_TOTALS = Object.freeze({ kcal: 0, protein: 0, carbs: 0, fat: 0 });
 
 /**
+ * Splits raw Gemini function calls into validated readCalls, action/meta calls,
+ * and counts how many calls failed validation (for strong-model escalation).
+ */
+export function partitionToolCalls(functionCalls = [], options = {}) {
+  const readCalls = [];
+  const actionCalls = [];
+  let invalidCount = 0;
+
+  if (!Array.isArray(functionCalls)) {
+    return { readCalls, actionCalls, invalidCount };
+  }
+
+  for (let i = 0; i < functionCalls.length; i += 1) {
+    const call = functionCalls[i];
+    if (!call || typeof call !== 'object') {
+      invalidCount += 1;
+      continue;
+    }
+    const callName = typeof call.name === 'string' ? call.name : '';
+    if (isReadTool(callName)) {
+      const validRead = validateReadToolCall(callName, call.args, call.id || `read-${readCalls.length + 1}`);
+      if (validRead) {
+        if (readCalls.length < MAX_READ_CALLS) {
+          readCalls.push(validRead);
+        }
+      } else {
+        invalidCount += 1;
+      }
+      continue;
+    }
+
+    const validated = validateSingleToolCall(callName, call.args, options);
+    if (validated) {
+      actionCalls.push(validated);
+    } else {
+      invalidCount += 1;
+    }
+  }
+
+  return { readCalls, actionCalls, invalidCount };
+}
+
+/**
  * Validates an ordered list of raw Gemini FunctionCalls and builds the full
- * POST /api/command JSON response (including legacy fields for backward compatibility).
- *
- * @param {{
- *   functionCalls?: Array<{ name?: string, args?: unknown }>,
- *   transcript?: string,
- *   dishCatalog?: ReturnType<typeof getDefaultDishCatalog>
- * }} params
+ * POST /api/command JSON response (including Round 5 `status`/`modelUsed`/`answer`
+ * and legacy fields for backward compatibility).
  */
 export function buildCommandResponse({
   functionCalls = [],
   transcript = '',
   dishCatalog = getDefaultDishCatalog(),
   activeMealType = null,
+  modelUsed = null,
+  fallbackAnswer = null,
 } = {}) {
   const safeTranscript =
     typeof transcript === 'string'
@@ -773,10 +1129,13 @@ export function buildCommandResponse({
   const actions = [];
   let clarify = null;
   let cantDo = null;
+  let answer = null;
 
   if (Array.isArray(functionCalls)) {
     for (const call of functionCalls) {
       if (!call || typeof call !== 'object') continue;
+      if (isReadTool(call.name)) continue;
+
       const validated = validateSingleToolCall(call.name, call.args, {
         dishCatalog,
         transcript: safeTranscript,
@@ -791,6 +1150,10 @@ export function buildCommandResponse({
           cantDo = validated.cantDo;
         }
         continue;
+      }
+
+      if (validated.answer && !answer) {
+        answer = validated.answer;
       }
 
       if (actions.length >= MAX_PROPOSED_ACTIONS) {
@@ -808,6 +1171,10 @@ export function buildCommandResponse({
       }
       actions.push(actionObj);
     }
+  }
+
+  if (!answer && fallbackAnswer && typeof fallbackAnswer === 'object') {
+    answer = fallbackAnswer;
   }
 
   // Legacy fields populated strictly from the primary action when matching
@@ -838,8 +1205,10 @@ export function buildCommandResponse({
     }
   }
 
-  return {
+  const response = {
+    status: 'done',
     transcript: safeTranscript,
+    modelUsed: modelUsed || null,
     actions,
     clarify,
     cantDo,
@@ -851,4 +1220,10 @@ export function buildCommandResponse({
     fromDish,
     toDish,
   };
+
+  if (answer) {
+    response.answer = answer;
+  }
+
+  return response;
 }

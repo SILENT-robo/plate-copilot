@@ -380,6 +380,35 @@
   color: var(--ink, #17201C);
 }
 
+/* Live "Working on it" step rows */
+.pc-agent-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pc-agent-step-row {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.38;
+  font-weight: 500;
+  color: var(--muted, #5A655F);
+}
+
+.pc-agent-step-row--active {
+  font-weight: 700;
+  color: var(--ink, #17201C);
+}
+
+/* Batch Change confirmation rows */
+.pc-agent-batch-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line, #DCE1DE);
+}
+
 /* Short viewport fit (360x740 & 320x640) */
 @media (max-height: 740px) {
   .pc-agent-tray-slot {

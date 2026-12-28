@@ -64,8 +64,6 @@ export function resolveAgentNavigation(rawPage, { selectedDayKey = "", todayKey 
     return { kind: "push", page: "report" };
   }
   if (page === "progress") return { kind: "push", page: "week", params: { section: "today" } };
-  if (page === "numbers") return { kind: "push", page: "numbers" };
-  if (page === "weight") return { kind: "push", page: "numbers", params: { initialFocus: "weight" } };
   if (page === "more" || page === "settings") return { kind: "push", page: "more" };
   if (page === "menu" || page === "mess_menu" || page === "clear_menu") return { kind: "push", page: "menu" };
   if (page === "menu-upload" || page === "menu_upload") return { kind: "push", page: "menu-upload" };
@@ -76,10 +74,6 @@ export function resolveAgentNavigation(rawPage, { selectedDayKey = "", todayKey 
   if (page === "sources") return { kind: "push", page: "sources" };
   if (page === "account") return { kind: "push", page: "account" };
   if (page === "wipe" || page === "delete_all_data") return { kind: "push", page: "wipe" };
-  if (page === "gym" || page === "workout") return { kind: "push", page: "gym" };
-  if (page === "machine") return { kind: "push", page: "machine" };
-  if (page === "hevy" || page === "hevy_key") return { kind: "push", page: "hevy" };
-  if (page === "workouts") return { kind: "push", page: "workouts" };
 
   return { kind: "reset", page: "home", dayKey: todayKey };
 }

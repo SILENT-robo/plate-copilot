@@ -113,3 +113,17 @@ test("buildMealFromFavourite converts favourite into a logged meal with fresh ID
   assert.equal(logged.items[0].kcal, 165);
   assert.equal(buildMealFromFavourite(null), null);
 });
+
+test("Round 5 (item 23): FavouritesScreen lets user choose meal slot, names real save button, and passes fav on remove", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const favSrc = fs.readFileSync(path.resolve(__dirname, "../src/pages/FavouritesScreen.jsx"), "utf8");
+
+  assert.match(favSrc, /Save favourite/);
+  assert.doesNotMatch(favSrc, /Save as favourite/);
+  assert.match(favSrc, /onLogFavourite\?\.\(fav,\s*chosenMealType\)/);
+  assert.match(favSrc, /onRemoveFavourite\(fav\.id,\s*fav\)/);
+  assert.match(favSrc, /defaultMealType/);
+});

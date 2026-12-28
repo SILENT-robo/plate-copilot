@@ -9,11 +9,6 @@ export const DEFAULT_PORTION_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_MENU_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_PLAN_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_TEXT_MODEL = 'gemini-3.1-flash-lite';
-export const DEFAULT_WORKOUT_MODEL = 'gemini-3.1-flash-lite';
-export const DEFAULT_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
-export const DEFAULT_VIDEO_MODEL = 'veo-3.1-fast-generate-001';
-export const DEFAULT_FALLBACK_VIDEO_MODEL = 'veo-3.0-fast-generate-001';
-export const DEFAULT_VIDEO_LOCATION = 'us-central1';
 export const DEFAULT_VERTEX_LOCATION = 'global';
 
 function parsePositiveInt(value, fallback) {
@@ -52,12 +47,6 @@ export function loadConfig(env = process.env) {
     menuModel: trimOrEmpty(env.GEMINI_MENU_MODEL) || DEFAULT_MENU_MODEL,
     planModel: trimOrEmpty(env.GEMINI_PLAN_MODEL) || DEFAULT_PLAN_MODEL,
     textLogModel: trimOrEmpty(env.GEMINI_TEXT_MODEL) || DEFAULT_TEXT_MODEL,
-    workoutModel: trimOrEmpty(env.GEMINI_WORKOUT_MODEL) || DEFAULT_WORKOUT_MODEL,
-    ttsModel: trimOrEmpty(env.GEMINI_TTS_MODEL) || DEFAULT_TTS_MODEL,
-    videoModel: trimOrEmpty(env.GEMINI_VIDEO_MODEL) || DEFAULT_VIDEO_MODEL,
-    fallbackVideoModel:
-      trimOrEmpty(env.GEMINI_FALLBACK_VIDEO_MODEL) || DEFAULT_FALLBACK_VIDEO_MODEL,
-    videoLocation: trimOrEmpty(env.GEMINI_VIDEO_LOCATION) || DEFAULT_VIDEO_LOCATION,
     accountsGcsBucket: trimOrEmpty(env.ACCOUNTS_GCS_BUCKET),
     sessionSecret: trimOrEmpty(env.SESSION_SECRET),
     isProduction: trimOrEmpty(env.NODE_ENV).toLowerCase() === 'production',

@@ -1,11 +1,9 @@
 export { ProgressScreen, WeekScreen } from "./WeekScreen.jsx";
 export { DayScreen } from "./DayScreen.jsx";
 export { ReportScreen } from "./ReportScreen.jsx";
-export { NumbersScreen } from "./NumbersScreen.jsx";
 export {
   DEFAULT_PROGRESS_WATER_GOAL_ML,
   buildProgressModel,
-  buildTodayWorkouts,
   computeTodayBar,
   formatTodayBarLabel
 } from "./progressLogic.js";
@@ -18,11 +16,9 @@ export {
   buildReportCardViewModel,
   computeNumbersModel,
   computeWeekBars,
-  computeWeightChartModel,
   findTopBreadAndBestPlate,
   formatDayDishLabel,
   formatDayMealSummary,
-  formatWeightKg,
   sanitizeReportCardPublicData
 } from "./weekLogic.js";
 export {

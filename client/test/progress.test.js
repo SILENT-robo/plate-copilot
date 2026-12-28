@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import {
   DEFAULT_PROGRESS_WATER_GOAL_ML,
   buildProgressModel,
-  buildTodayWorkouts,
   computeTodayBar,
   formatTodayBarLabel
 } from "../src/week/progressLogic.js";
@@ -49,57 +48,6 @@ describe("computeTodayBar and formatTodayBarLabel", () => {
   });
 });
 
-describe("buildTodayWorkouts", () => {
-  it("returns today's workouts with duration in minutes and estimated kcal", () => {
-    const workoutLogs = [
-      {
-        id: "w1",
-        dateKey: "2026-12-28",
-        timestamp: 2000,
-        name: "Push day",
-        durationSeconds: 2700,
-        estimatedKcalBurned: 280
-      },
-      {
-        id: "w2",
-        dateKey: "2026-12-28",
-        timestamp: 1000,
-        name: "Evening run",
-        durationSeconds: 1200,
-        estimatedKcalBurned: 0,
-        exercises: [{ name: "Running", met: 8, sets: 1 }]
-      },
-      {
-        id: "w-old",
-        dateKey: "2026-12-27",
-        timestamp: 500,
-        name: "Yesterday leg day",
-        durationSeconds: 3600,
-        estimatedKcalBurned: 340
-      }
-    ];
-
-    const list = buildTodayWorkouts(workoutLogs, "2026-12-28", { weightKg: 70 });
-    assert.equal(list.length, 2);
-    assert.equal(list[0].id, "w1");
-    assert.equal(list[0].name, "Push day");
-    assert.equal(list[0].durationMinutes, 45);
-    assert.equal(list[0].estimatedKcal, 280);
-    assert.equal(list[0].metaLabel, "45\u00A0min · 280\u00A0kcal");
-
-    // w2 computes burn deterministically via MET when estimatedKcalBurned is 0
-    assert.equal(list[1].id, "w2");
-    assert.equal(list[1].durationMinutes, 20);
-    assert.ok(list[1].estimatedKcal > 0);
-    assert.ok(list[1].metaLabel.includes("20\u00A0min"));
-    assert.ok(list[1].metaLabel.includes("kcal"));
-  });
-
-  it("returns empty array when no workouts exist for today", () => {
-    assert.deepEqual(buildTodayWorkouts([], "2026-12-28"), []);
-  });
-});
-
 describe("buildProgressModel", () => {
   it("detects empty state when nothing is logged in the last 7 days", () => {
     const model = buildProgressModel({
@@ -113,9 +61,6 @@ describe("buildProgressModel", () => {
         }
       ],
       waterByDate: { "2026-12-10": { ml: 1500, goalMl: 2500 } },
-      workoutLogs: [
-        { id: "old-w", dateKey: "2026-12-10", name: "Old workout", durationSeconds: 1800 }
-      ],
       targets: { kcal: 2680, protein: 82, carbs: 408, fat: 80 },
       todayKey: "2026-12-28"
     });
@@ -125,14 +70,12 @@ describe("buildProgressModel", () => {
     assert.equal(model.today.totals.protein, 0);
     assert.equal(model.today.waterMl, 0);
     assert.equal(model.today.waterGoalMl, DEFAULT_PROGRESS_WATER_GOAL_ML);
-    assert.equal(model.today.workouts.length, 0);
   });
 
-  it("treats water-only or workout-only logs in the last 7 days as non-empty", () => {
+  it("treats water-only logs in the last 7 days as non-empty", () => {
     const waterOnly = buildProgressModel({
       meals: [],
       waterByDate: { "2026-12-28": { ml: 750, goalMl: 2500 } },
-      workoutLogs: [],
       todayKey: "2026-12-28"
     });
     assert.equal(waterOnly.isEmpty, false);
@@ -140,23 +83,6 @@ describe("buildProgressModel", () => {
     assert.equal(waterOnly.week.water.daysCount, 1);
     assert.equal(waterOnly.week.averages.loggedDaysCount, 0);
     assert.equal(waterOnly.week.averages.rows[0].valueText, "—");
-
-    const workoutOnly = buildProgressModel({
-      meals: [],
-      waterByDate: {},
-      workoutLogs: [
-        {
-          id: "w-today",
-          dateKey: "2026-12-28",
-          name: "Upper body",
-          durationSeconds: 2400,
-          estimatedKcalBurned: 220
-        }
-      ],
-      todayKey: "2026-12-28"
-    });
-    assert.equal(workoutOnly.isEmpty, false);
-    assert.equal(workoutOnly.today.workouts.length, 1);
   });
 
   it("builds complete Today and This week sections from 7-day data", () => {
@@ -210,15 +136,6 @@ describe("buildProgressModel", () => {
         "2026-12-26": { ml: 1500, goalMl: 2500 },
         "2026-12-28": { ml: 2100, goalMl: 3000 }
       },
-      workoutLogs: [
-        {
-          id: "w1",
-          dateKey: "2026-12-28",
-          name: "Pull day",
-          durationSeconds: 3000,
-          estimatedKcalBurned: 310
-        }
-      ],
       todayKey: "2026-12-28"
     });
 
@@ -241,12 +158,10 @@ describe("buildProgressModel", () => {
     assert.equal(model.today.slots[2].hasMeals, false);
     assert.equal(model.today.slots[3].hasMeals, false);
 
-    // Today water & workouts
+    // Today water
     assert.equal(model.today.waterMl, 2100);
     assert.equal(model.today.waterGoalMl, 3000);
-    assert.equal(model.today.workouts.length, 1);
-    assert.equal(model.today.workouts[0].name, "Pull day");
-    assert.equal(model.today.workouts[0].metaLabel, "50\u00A0min · 310\u00A0kcal");
+    assert.equal("workouts" in model.today, false);
 
     // This week bars & pattern (>= 3 logged days unlocks weekHeadline + shortfallInsight)
     assert.equal(model.week.loggedDaysCount, 3);
@@ -303,6 +218,30 @@ describe("buildProgressModel", () => {
     assert.equal(model.week.bars.hasTarget, false);
     assert.equal(model.week.averages.rows[0].valueText, "300\u00A0kcal");
   });
+
+  it("supports skippedMealsByDate without marking skipped meals as forgotten or empty (item 31)", () => {
+    const model = buildProgressModel({
+      meals: [],
+      waterByDate: {},
+      skippedMealsByDate: {
+        "2026-12-28": {
+          dinner: { reason: "mess_closed", timestamp: 1700000000000 },
+          lunch: { reason: "skipped", timestamp: 1700000000001 }
+        }
+      },
+      todayKey: "2026-12-28"
+    });
+
+    assert.equal(model.isEmpty, false);
+    assert.equal(model.today.slots[1].isSkipped, true);
+    assert.equal(model.today.slots[1].skippedLabel, "Skipped");
+    assert.equal(model.today.slots[3].isSkipped, true);
+    assert.equal(model.today.slots[3].skippedLabel, "Mess closed");
+
+    const todayBar = model.week.bars.rows.find((r) => r.dayKey === "2026-12-28");
+    assert.equal(todayBar.skippedCount, 2);
+    assert.equal(todayBar.hasSkipped, true);
+  });
 });
 
 describe("ProgressScreen / WeekScreen source contract & safety", () => {
@@ -320,7 +259,10 @@ describe("ProgressScreen / WeekScreen source contract & safety", () => {
     assert.match(src, /WaterGlass3D/);
     assert.match(src, /Log your first meal/);
     assert.match(src, /Report card/);
-    assert.match(src, /More numbers/);
+    assert.doesNotMatch(src, /More numbers/);
+    assert.doesNotMatch(src, /Workouts/);
+    assert.match(src, /skippedMealsByDate/);
+    assert.match(src, /commandBar/);
     assert.match(src, /<Disclaimer\s*\/>/);
 
     // Zero health claims about water

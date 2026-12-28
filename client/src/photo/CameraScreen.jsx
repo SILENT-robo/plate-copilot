@@ -1,4 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  MEAL_TYPE_OPTIONS,
+  formatMealHeaderLabel,
+  isWrongFileError
+} from "./checkLogLogic.js";
+import { formatMealTypeLabel } from "./labelBoxes.js";
 import "./photo.css";
 
 function stopMediaStream(stream) {
@@ -13,7 +19,17 @@ function stopMediaStream(stream) {
   }
 }
 
-export function CameraScreen({ onSelectFile, onCancel, errorMessage }) {
+export function CameraScreen({
+  mealType = "dinner",
+  targetDayKey = "",
+  todayKey = "",
+  onChangeMealType,
+  onSelectFile,
+  onCancel,
+  errorMessage,
+  isWrongFile = false,
+  onChooseAnother
+}) {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const cameraInputRef = useRef(null);
@@ -23,6 +39,12 @@ export function CameraScreen({ onSelectFile, onCancel, errorMessage }) {
 
   const [streamStatus, setStreamStatus] = useState("starting"); // "starting" | "live" | "fallback"
   const [capturing, setCapturing] = useState(false);
+  const [localMealType, setLocalMealType] = useState(mealType || "dinner");
+  const [mealPickerOpen, setMealPickerOpen] = useState(false);
+
+  useEffect(() => {
+    setLocalMealType(mealType || "dinner");
+  }, [mealType]);
 
   useEffect(() => {
     if (streamStatus === "fallback") {
@@ -99,7 +121,7 @@ export function CameraScreen({ onSelectFile, onCancel, errorMessage }) {
     event.target.value = "";
     if (!file) return;
     releaseStream();
-    onSelectFile?.(file);
+    onSelectFile?.(file, localMealType);
   };
 
   const handleShutter = () => {
@@ -146,7 +168,7 @@ export function CameraScreen({ onSelectFile, onCancel, errorMessage }) {
             typeof File === "function"
               ? new File([blob], "plate.jpg", { type: "image/jpeg" })
               : blob;
-          onSelectFile?.(file);
+          onSelectFile?.(file, localMealType);
         },
         "image/jpeg",
         0.9
@@ -159,6 +181,22 @@ export function CameraScreen({ onSelectFile, onCancel, errorMessage }) {
   };
 
   const handleOpenGallery = () => {
+    if (galleryInputRef.current) {
+      galleryInputRef.current.value = "";
+    }
+    galleryInputRef.current?.click();
+  };
+
+  const handleChooseAnother = () => {
+    if (cameraInputRef.current) {
+      cameraInputRef.current.value = "";
+    }
+    if (galleryInputRef.current) {
+      galleryInputRef.current.value = "";
+    }
+    if (typeof onChooseAnother === "function") {
+      onChooseAnother();
+    }
     galleryInputRef.current?.click();
   };
 
@@ -167,9 +205,49 @@ export function CameraScreen({ onSelectFile, onCancel, errorMessage }) {
     onCancel?.();
   };
 
+  const handlePickMeal = (slot) => {
+    setLocalMealType(slot);
+    setMealPickerOpen(false);
+    onChangeMealType?.(slot);
+  };
+
+  const headerLabel = formatMealHeaderLabel(localMealType, targetDayKey, todayKey);
+  const showChooseAnother = Boolean(isWrongFile || isWrongFileError(errorMessage));
+
   return (
     <div className="pc-camera-screen">
       <div className="pc-camera-viewport">
+        <div className="pc-camera-meal-bar">
+          <button
+            type="button"
+            className="pc-camera-meal-btn"
+            aria-expanded={mealPickerOpen}
+            aria-label={`Meal: ${headerLabel}. Tap to change meal`}
+            onClick={() => setMealPickerOpen((prev) => !prev)}
+          >
+            <span>{headerLabel}</span>
+            <span aria-hidden="true">{mealPickerOpen ? "▴" : "▾"}</span>
+          </button>
+          {mealPickerOpen ? (
+            <div className="pc-camera-meal-picker" role="group" aria-label="Choose meal">
+              {MEAL_TYPE_OPTIONS.map((slot) => {
+                const active = slot === localMealType;
+                return (
+                  <button
+                    key={slot}
+                    type="button"
+                    aria-pressed={active}
+                    className={`pc-camera-meal-option${active ? " pc-camera-meal-option--active" : ""}`}
+                    onClick={() => handlePickMeal(slot)}
+                  >
+                    {formatMealTypeLabel(slot)}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+
         <video
           ref={videoRef}
           className="pc-camera-video"
@@ -196,7 +274,16 @@ export function CameraScreen({ onSelectFile, onCancel, errorMessage }) {
 
         {errorMessage && (
           <div className="pc-camera-error-banner" role="alert">
-            {errorMessage}
+            <span>{errorMessage}</span>
+            {showChooseAnother ? (
+              <button
+                type="button"
+                className="pc-camera-choose-another-btn"
+                onClick={handleChooseAnother}
+              >
+                Choose another
+              </button>
+            ) : null}
           </div>
         )}
       </div>

@@ -1,7 +1,8 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { normalizeAllergies } from "../lib/allergens.js";
 import { MenuAskScreen } from "./MenuAskScreen.jsx";
 import { MenuReadScreen } from "./MenuReadScreen.jsx";
+import { createStepHistoryController } from "./onboardingHelpers.js";
 import { Under18Screen } from "./Under18Screen.jsx";
 import { WelcomeScreen } from "./WelcomeScreen.jsx";
 import { YouOnboardingScreen } from "./YouOnboardingScreen.jsx";
@@ -26,6 +27,47 @@ export function FirstTimeFlow({
   const [step, setStep] = useState(initialStep);
   const [selectedFile, setSelectedFile] = useState(null);
   const [savedMenu, setSavedMenu] = useState(initialMenu);
+  const historyCtrlRef = useRef(null);
+
+  useEffect(() => {
+    const ctrl = createStepHistoryController({
+      flowId: "onboarding",
+      initialStep,
+      onStepChange: (nextStep) => {
+        if (nextStep !== "menu-read") {
+          setSelectedFile(null);
+        }
+        setStep(nextStep);
+      }
+    });
+    historyCtrlRef.current = ctrl;
+    return () => {
+      ctrl.dispose();
+      historyCtrlRef.current = null;
+    };
+  }, [initialStep]);
+
+  const goToStep = useCallback((nextStep, { replace = false } = {}) => {
+    const ctrl = historyCtrlRef.current;
+    if (ctrl) {
+      if (replace) {
+        ctrl.replace(nextStep);
+      } else {
+        ctrl.push(nextStep);
+      }
+    } else {
+      setStep(nextStep);
+    }
+  }, []);
+
+  const goBackTo = useCallback((fallbackStep) => {
+    const ctrl = historyCtrlRef.current;
+    if (ctrl && ctrl.back()) {
+      return;
+    }
+    setSelectedFile(null);
+    setStep(fallbackStep);
+  }, []);
 
   const safePreferences = {
     ...(initialPreferences && typeof initialPreferences === "object" ? initialPreferences : {}),
@@ -37,12 +79,12 @@ export function FirstTimeFlow({
     return (
       <Under18Screen
         screenKey="onb-under18"
-        onBack={() => setStep("welcome")}
+        onBack={() => goBackTo("welcome")}
       />
     );
   }
 
-  if (step === "menu-ask") {
+  if (step === "menu-ask" || (step === "menu-read" && !selectedFile)) {
     return (
       <MenuAskScreen
         allowSkip
@@ -51,11 +93,11 @@ export function FirstTimeFlow({
         screenKey="onb-menu-ask"
         onSelectFile={(file) => {
           setSelectedFile(file);
-          setStep("menu-read");
+          goToStep("menu-read");
         }}
         onSkip={() => {
           onSkipMenu?.({ menu: savedMenu });
-          setStep("you");
+          goToStep("you");
         }}
       />
     );
@@ -75,20 +117,21 @@ export function FirstTimeFlow({
           setSavedMenu(menu);
           onMenuSaved?.(menu);
           setSelectedFile(null);
-          setStep("you");
+          // Replace transient upload step so Back from You lands directly on menu-ask (no dead press)
+          goToStep("you", { replace: true });
         }}
         onCancel={() => {
           setSelectedFile(null);
-          setStep("menu-ask");
+          goBackTo("menu-ask");
         }}
         onRetry={() => {
           setSelectedFile(null);
-          setStep("menu-ask");
+          goBackTo("menu-ask");
         }}
         onSkip={() => {
           setSelectedFile(null);
           onSkipMenu?.({ menu: savedMenu });
-          setStep("you");
+          goToStep("you", { replace: true });
         }}
       />
     );
@@ -133,9 +176,9 @@ export function FirstTimeFlow({
       screenKey="onb-welcome"
       onConfirmAdult={() => {
         onConfirmAdult?.();
-        setStep("menu-ask");
+        goToStep("menu-ask");
       }}
-      onDeclineAdult={() => setStep("under18")}
+      onDeclineAdult={() => goToStep("under18")}
     />
   );
 }

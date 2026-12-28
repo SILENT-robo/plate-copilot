@@ -307,6 +307,87 @@
   letter-spacing: -0.5px;
   color: var(--ink, #17201C);
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pc-home-extra-row {
+  min-height: var(--pc-home-row-min-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--line, #DCE1DE);
+  padding: 4px 0;
+}
+
+.pc-home-extra-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted, #5A655F);
+}
+
+.pc-home-extra-add-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink, #17201C);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 4px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  cursor: pointer;
+  flex: none;
+}
+
+.pc-home-primary-block {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pc-home-ate-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.pc-home-ate-row .pc-btn {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.pc-home-quiet-link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted, #5A655F);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  min-height: 44px;
+  padding: 0 2px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  cursor: pointer;
+  flex: none;
+  align-self: flex-start;
+  white-space: nowrap;
+}
+
+.pc-home-ate-row .pc-home-quiet-link {
+  align-self: center;
+}
+
+.pc-home-same-link {
+  font-size: 14px;
+  min-height: 36px;
 }
 
 .pc-home-dish-name--unmarked {

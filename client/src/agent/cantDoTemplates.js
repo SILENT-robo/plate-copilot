@@ -1,6 +1,11 @@
 import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 
 /**
+ * Exact medical refusal sentence required across the app (Section A item 7).
+ */
+export const EXACT_MEDICAL_REFUSAL = "I can't give medical advice. Please ask a doctor.";
+
+/**
  * Hardcoded plain-English templates for CantDo responses.
  * NEVER renders Gemini-generated free text, and NEVER uses the word "sorry".
  */
@@ -11,10 +16,15 @@ export const CANT_DO_TEMPLATES = Object.freeze({
     nearest: Object.freeze({ label: "Check canteen", page: "canteen" })
   }),
   medical_advice: Object.freeze({
-    heading: "I can\u2019t diagnose medical conditions.",
-    message:
-      "Plate Copilot gives general meal planning estimates, not medical advice. Talk to a doctor for health concerns.",
+    heading: "I can\u2019t give medical advice.",
+    message: EXACT_MEDICAL_REFUSAL,
     nearest: Object.freeze({ label: "See where numbers come from", page: "sources" })
+  }),
+  workout_logging: Object.freeze({
+    heading: "I can\u2019t log workouts.",
+    message:
+      "Plate Copilot tracks food and water only. Ask what to eat before or after the gym instead.",
+    nearest: Object.freeze({ label: "Back to home", page: "home" })
   }),
   delete_all_data: Object.freeze({
     heading: "I can\u2019t delete all your data from the bar.",
@@ -33,7 +43,7 @@ export const CANT_DO_TEMPLATES = Object.freeze({
   }),
   external_app: Object.freeze({
     heading: "I can\u2019t control other apps.",
-    message: "I only work with your meals, mess menu, and workouts inside Plate Copilot.",
+    message: "I only work with your meals, water, and mess menu inside Plate Copilot.",
     nearest: Object.freeze({ label: "Back to home", page: "home" })
   }),
   web_search: Object.freeze({
@@ -66,13 +76,16 @@ export function inferCantDoCategory(rawText = "") {
   if (/\b(diagnos|doctor|medical|medicine|tablet|pill|prescription|disease|illness|symptom|diabetes|thyroid|injury|fever|cure|treat|sick)\b/.test(s)) {
     return "medical_advice";
   }
+  if (/\b(log|record|track|add|save|delete|remove)\b.*\b(workout|exercise|gym\s+session|reps?|sets?|bench\s+press|squat|deadlift|cardio|treadmill|hevy)\b/.test(s)) {
+    return "workout_logging";
+  }
   if (/\b(delete\s+all|wipe|erase\s+everything|clear\s+all\s+data|factory\s+reset)\b/.test(s)) {
     return "delete_all_data";
   }
   if (/\b(clear\s+menu|delete\s+menu|remove\s+menu)\b/.test(s)) {
     return "clear_menu";
   }
-  if (/\b(password|login|log\s+in|sign\s+in|sign\s+out|logout|delete\s+account|email\s+change|sync\s+account)\b/.test(s)) {
+  if (/\b(password|login|log\s+in|sign\s+in|sign\s+out|logout|delete\s+account|email\s+change|sync\s+account|api\s*key)\b/.test(s)) {
     return "account_action";
   }
   if (/\b(remind|reminder|alarm|timer|schedule\s+notification|notify\s+me)\b/.test(s)) {

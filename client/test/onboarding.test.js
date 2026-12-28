@@ -7,6 +7,7 @@ import {
   BMI_LOSE_WARNING,
   checkSampleMenuAvailable,
   countDayDishes,
+  createStepHistoryController,
   DEFAULT_ONBOARDING_PROFILE,
   EMPTY_ONBOARDING_PROFILE,
   evaluateProfile,
@@ -334,4 +335,90 @@ test("Welcome tray matches storyboard items and onboarding assets stay clean", (
   const youSrc = readFileSync(path.join(ONBOARDING_DIR, "YouOnboardingScreen.jsx"), "utf8");
   assert.doesNotMatch(youSrc, /DEFAULT_ONBOARDING_PROFILE/);
   assert.match(youSrc, /disabled=\{!evaluation\.valid\}/);
+});
+
+test("step history controller syncs browser back and in-app back with zero dead presses or duplicate pushes (item 22)", () => {
+  const entries = [{ pcFlow: "root" }];
+  let cursor = 0;
+  const listeners = new Set();
+
+  const fakeWindow = {
+    history: {
+      get state() {
+        return entries[cursor] ?? null;
+      },
+      pushState(state) {
+        entries.splice(cursor + 1);
+        entries.push(state);
+        cursor = entries.length - 1;
+      },
+      replaceState(state) {
+        entries[cursor] = state;
+      },
+      back() {
+        if (cursor <= 0) return;
+        cursor -= 1;
+        for (const fn of listeners) fn({ state: entries[cursor] });
+      }
+    },
+    addEventListener(type, fn) {
+      if (type === "popstate") listeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === "popstate") listeners.delete(fn);
+    }
+  };
+
+  const seenSteps = [];
+  const ctrl = createStepHistoryController({
+    flowId: "onboarding",
+    initialStep: "welcome",
+    windowObj: fakeWindow,
+    onStepChange: (step) => seenSteps.push(step)
+  });
+
+  // Replace current entry instead of pushing duplicate on mount
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].pcFlow, "onboarding");
+  assert.equal(entries[0].step, "welcome");
+
+  // Push welcome -> menu-ask
+  ctrl.push("menu-ask");
+  assert.equal(entries.length, 2);
+  assert.equal(entries[1].step, "menu-ask");
+
+  // Duplicate push of same step is ignored
+  ctrl.push("menu-ask");
+  assert.equal(entries.length, 2);
+
+  // Push menu-ask -> menu-read
+  ctrl.push("menu-read");
+  assert.equal(entries.length, 3);
+  assert.equal(entries[2].step, "menu-read");
+
+  // Transient menu-read -> you uses replace so Back skips finished upload screen (no dead press!)
+  ctrl.replace("you");
+  assert.equal(entries.length, 3);
+  assert.equal(entries[2].step, "you");
+
+  // Browser back from you -> lands directly on menu-ask
+  fakeWindow.history.back();
+  assert.equal(seenSteps[seenSteps.length - 1], "menu-ask");
+
+  // In-app back from menu-ask -> calls history.back() and lands on welcome
+  assert.equal(ctrl.back(), true);
+  assert.equal(seenSteps[seenSteps.length - 1], "welcome");
+  assert.equal(cursor, 0);
+
+  // No further back entries inside the flow
+  assert.equal(ctrl.back(), false);
+
+  ctrl.dispose();
+  assert.equal(listeners.size, 0);
+
+  // Verify FirstTimeFlow.jsx and MenuUploadFlow.jsx wire step history + popstate
+  const firstSrc = readFileSync(path.join(ONBOARDING_DIR, "FirstTimeFlow.jsx"), "utf8");
+  const uploadSrc = readFileSync(path.join(ONBOARDING_DIR, "MenuUploadFlow.jsx"), "utf8");
+  assert.match(firstSrc, /createStepHistoryController/);
+  assert.match(uploadSrc, /createStepHistoryController/);
 });

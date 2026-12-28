@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, ButtonRow, Disclaimer, ScreenFrame, Sentence } from "../ui/index.js";
+import { NO_FOOD_MESSAGE } from "./checkLogLogic.js";
 import {
   PHOTO_OBJECT_POSITION,
   formatPhotoLabelText,
@@ -139,13 +140,19 @@ export function ReadingScreen({
 
       <div className="pc-photo-reading-body">
         <h1 ref={headingRef} tabIndex={-1} className="pc-heading">
-          {errorMessage ? "Couldn’t read that photo" : "Finding the food"}
+          {errorMessage === NO_FOOD_MESSAGE
+            ? NO_FOOD_MESSAGE
+            : errorMessage
+              ? "Couldn’t read that photo"
+              : "Finding the food"}
         </h1>
 
         <Sentence size="lg">
-          {errorMessage
-            ? errorMessage
-            : `${foundCount} found so far. This takes 4 to 8 seconds.`}
+          {errorMessage === NO_FOOD_MESSAGE
+            ? "Move closer with good lighting and try again. Nothing was logged."
+            : errorMessage
+              ? errorMessage
+              : `${foundCount} found so far. This takes 4 to 8 seconds.`}
         </Sentence>
 
         <div className="pc-spacer" />

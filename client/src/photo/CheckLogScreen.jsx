@@ -16,11 +16,16 @@ import {
   MEAL_TYPE_OPTIONS,
   buildCheckLogSummary,
   createItemFromCatalogEntry,
+  filterCatalogForPreferences,
   findCloseDishMatches,
   formatCheckLogPortion,
   formatLogButtonLabel,
+  formatMealHeaderLabel,
   formatRemovedNotice,
   formatSecondaryButtonLabel,
+  getAllergenAddWarning,
+  getMealMenuDishesForSlot,
+  isFavouriteDuplicate,
   renameItemToCatalogEntry,
   resolveUnknownDishAddition,
   restoreRemovedItem,
@@ -44,14 +49,30 @@ export function CheckLogScreen({
   mode = "draft",
   source = "photo",
   mealType = "dinner",
+  targetDayKey = "",
+  todayKey = "",
   photoUrl = "",
   items = [],
+  loggedMeal = null,
   menuDishes = [],
+  currentMealMenuDishes = [],
+  menuDay = null,
+  allergies = [],
+  dislikes = [],
+  diet = "nonveg",
+  favourites = [],
+  isFavouriteSaved = false,
+  canSaveFavourite = true,
   dayTotals = { kcal: 0, protein: 0 },
   targets = null,
   deviceId = "",
   isOffline = false,
   onChangeDraft,
+  onChangeMealType,
+  onSaveFavourite,
+  onUndoEdit,
+  onDeleteMeal,
+  onRemoveLastDish,
   onSubmit,
   onSecondary,
   onBack
@@ -73,6 +94,10 @@ export function CheckLogScreen({
   const [addQuery, setAddQuery] = useState("");
   const [isResolvingAdd, setIsResolvingAdd] = useState(false);
   const [removedUndo, setRemovedUndo] = useState(null);
+  const [editHistory, setEditHistory] = useState([]);
+  const [confirmDeleteMeal, setConfirmDeleteMeal] = useState(false);
+  const [pendingAllergenAdd, setPendingAllergenAdd] = useState(null);
+  const [justSavedFav, setJustSavedFav] = useState(false);
 
   const [containerSize, setContainerSize] = useState(DEFAULT_HERO_SIZE);
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
@@ -84,6 +109,10 @@ export function CheckLogScreen({
 
   useEffect(() => {
     setDraftItems(Array.isArray(items) ? items.map(normalizePhotoItemForDisplay) : []);
+    setEditHistory([]);
+    setConfirmDeleteMeal(false);
+    setPendingAllergenAdd(null);
+    setJustSavedFav(false);
   }, [items]);
 
   useEffect(() => {
@@ -175,13 +204,19 @@ export function CheckLogScreen({
     });
   };
 
+  const pushEditHistory = () => {
+    setEditHistory((prev) => [...prev.slice(-19), draftItems.map((it) => ({ ...it }))]);
+  };
+
   const handleSelectMealType = (nextType) => {
     setDraftMealType(nextType);
     setMealPickerOpen(false);
+    onChangeMealType?.(nextType);
     emitDraftChange(nextType, draftItems);
   };
 
   const handleStep = (index, direction) => {
+    pushEditHistory();
     const result = stepCheckLogItem(draftItems, index, direction);
     setDraftItems(result.items);
     if (result.removed) {
@@ -204,9 +239,25 @@ export function CheckLogScreen({
     emitDraftChange(draftMealType, restored);
   };
 
+  const handleUndoEdit = () => {
+    if (removedUndo) {
+      handleUndoRemove();
+      return;
+    }
+    if (editHistory.length > 0) {
+      const previous = editHistory[editHistory.length - 1];
+      setEditHistory((prev) => prev.slice(0, -1));
+      setDraftItems(previous);
+      emitDraftChange(draftMealType, previous);
+      return;
+    }
+    onUndoEdit?.();
+  };
+
   const handleToggleRename = (index) => {
     setAddOpen(false);
     setAddQuery("");
+    setPendingAllergenAdd(null);
     if (renamingIndex === index) {
       setRenamingIndex(null);
       setRenameQuery("");
@@ -219,6 +270,7 @@ export function CheckLogScreen({
   const handlePickRenameMatch = (index, catalogEntry) => {
     const current = draftItems[index];
     if (!current) return;
+    pushEditHistory();
     const updated = renameItemToCatalogEntry(current, catalogEntry);
     const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
     setDraftItems(nextItems);
@@ -231,6 +283,7 @@ export function CheckLogScreen({
     const trimmed = String(customText || "").trim();
     const current = draftItems[index];
     if (!current || !trimmed) return;
+    pushEditHistory();
     const updated = renameItemToCatalogEntry(current, { dish: trimmed, spec: findDishSpec(trimmed) });
     const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
     setDraftItems(nextItems);
@@ -243,21 +296,37 @@ export function CheckLogScreen({
     setRenamingIndex(null);
     setRenameQuery("");
     setMealPickerOpen(false);
+    setPendingAllergenAdd(null);
     setAddOpen((prev) => !prev);
     setAddQuery("");
   };
 
-  const handlePickKnownAdd = (catalogEntry) => {
+  const commitKnownAdd = (catalogEntry) => {
+    pushEditHistory();
     const newItem = createItemFromCatalogEntry(catalogEntry, generateUuidV4());
     const nextItems = [...draftItems, newItem];
     setDraftItems(nextItems);
     setAddOpen(false);
     setAddQuery("");
+    setPendingAllergenAdd(null);
     setRemovedUndo(null);
     emitDraftChange(draftMealType, nextItems);
   };
 
-  const handleAddUnknown = async (rawText) => {
+  const handlePickKnownAdd = (catalogEntry) => {
+    const warning = getAllergenAddWarning(catalogEntry?.dish || catalogEntry?.displayName || "", allergies);
+    if (warning.warn) {
+      setPendingAllergenAdd({
+        kind: "catalog",
+        entry: catalogEntry,
+        message: warning.message
+      });
+      return;
+    }
+    commitKnownAdd(catalogEntry);
+  };
+
+  const commitUnknownAdd = async (rawText) => {
     const trimmed = String(rawText || "").trim();
     if (!trimmed || isResolvingAdd) return;
     addAbortRef.current?.abort();
@@ -274,10 +343,12 @@ export function CheckLogScreen({
       });
       if (controller.signal.aborted) return;
       if (result.items.length > 0) {
+        pushEditHistory();
         const nextItems = [...draftItems, ...result.items];
         setDraftItems(nextItems);
         setAddOpen(false);
         setAddQuery("");
+        setPendingAllergenAdd(null);
         setRemovedUndo(null);
         emitDraftChange(draftMealType, nextItems);
       }
@@ -293,9 +364,46 @@ export function CheckLogScreen({
     }
   };
 
+  const handleAddUnknown = async (rawText) => {
+    const trimmed = String(rawText || "").trim();
+    if (!trimmed || isResolvingAdd) return;
+    const warning = getAllergenAddWarning(trimmed, allergies);
+    if (warning.warn) {
+      setPendingAllergenAdd({
+        kind: "unknown",
+        text: trimmed,
+        message: warning.message
+      });
+      return;
+    }
+    await commitUnknownAdd(trimmed);
+  };
+
+  const handleConfirmAllergenAdd = async () => {
+    if (!pendingAllergenAdd) return;
+    const pending = pendingAllergenAdd;
+    setPendingAllergenAdd(null);
+    if (pending.kind === "catalog") {
+      commitKnownAdd(pending.entry);
+    } else {
+      await commitUnknownAdd(pending.text);
+    }
+  };
+
   const handleSubmit = () => {
     const cleanItems = sanitizeCheckLogItems(draftItems);
     if (mode === "draft" && cleanItems.length === 0) return;
+    // Item 17: removing the last dish in edit mode cleanly deletes the meal with Undo
+    if (mode === "edit" && cleanItems.length === 0) {
+      if (typeof onRemoveLastDish === "function") {
+        onRemoveLastDish(loggedMeal?.id);
+        return;
+      }
+      if (typeof onSubmit === "function") {
+        onSubmit({ mealType: draftMealType, items: [] });
+        return;
+      }
+    }
     onSubmit?.({
       mealType: draftMealType,
       items: cleanItems
@@ -315,10 +423,30 @@ export function CheckLogScreen({
     [draftItems, mealTotals, dayTotals, targets, mode]
   );
 
-  const mealLabel = formatMealTypeLabel(draftMealType);
+  const mealLabel = formatMealHeaderLabel(draftMealType, targetDayKey, todayKey);
   const primaryLabel = formatLogButtonLabel(draftMealType, mode);
   const secondaryLabel = formatSecondaryButtonLabel(source, mode);
   const primaryDisabled = mode === "draft" && sanitizeCheckLogItems(draftItems).length === 0;
+  const canUndoEdit = Boolean(removedUndo) || editHistory.length > 0 || Boolean(onUndoEdit);
+  const alreadySavedFav =
+    Boolean(isFavouriteSaved) ||
+    justSavedFav ||
+    isFavouriteDuplicate(favourites, { mealType: draftMealType, items: draftItems });
+
+  // Item 36: "+ Add an item" lists THIS meal's dishes first, never breakfast's for lunch/dinner
+  const activeMealDishes = useMemo(() => {
+    const fromMenuDay = getMealMenuDishesForSlot(menuDay, draftMealType, []);
+    if (fromMenuDay.length > 0) return fromMenuDay;
+    if (draftMealType === mealType && Array.isArray(currentMealMenuDishes) && currentMealMenuDishes.length > 0) {
+      return currentMealMenuDishes;
+    }
+    return menuDishes;
+  }, [menuDay, draftMealType, mealType, currentMealMenuDishes, menuDishes]);
+
+  const filterPrefs = useMemo(
+    () => ({ allergies, dislikes, diet, menuDay }),
+    [allergies, dislikes, diet, menuDay]
+  );
 
   const renameMatches = useMemo(() => {
     if (renamingIndex === null || !draftItems[renamingIndex]) return [];
@@ -327,16 +455,24 @@ export function CheckLogScreen({
       draftItems[renamingIndex].dish ||
       draftItems[renamingIndex].name ||
       "";
-    return findCloseDishMatches(targetName, menuDishes, {
+    const matches = findCloseDishMatches(targetName, activeMealDishes, {
       query: renameQuery,
       limit: 6
     });
-  }, [renamingIndex, draftItems, menuDishes, renameQuery]);
+    return filterCatalogForPreferences(matches, {
+      ...filterPrefs,
+      includeAllergens: Boolean(renameQuery.trim())
+    });
+  }, [renamingIndex, draftItems, activeMealDishes, renameQuery, filterPrefs]);
 
   const addMatches = useMemo(() => {
     if (!addOpen) return [];
-    return searchDishes(addQuery, menuDishes, { limit: 8 });
-  }, [addOpen, addQuery, menuDishes]);
+    return searchDishes(addQuery, menuDishes, {
+      currentMealDishes: activeMealDishes,
+      limit: 8,
+      preferences: filterPrefs
+    });
+  }, [addOpen, addQuery, menuDishes, activeMealDishes, filterPrefs]);
 
   const trimmedAddQuery = addQuery.trim();
   const showAddUnknownOption = Boolean(trimmedAddQuery) && !findDishSpec(trimmedAddQuery);
@@ -422,6 +558,11 @@ export function CheckLogScreen({
             {mealPickerOpen ? "▴" : "▾"}
           </span>
         </button>
+        {canUndoEdit ? (
+          <Button variant="text" className="pc-check-header-undo" onClick={handleUndoEdit}>
+            Undo
+          </Button>
+        ) : null}
       </div>
 
       {mealPickerOpen ? (
@@ -545,7 +686,9 @@ export function CheckLogScreen({
                         >
                           <span className="pc-check-match-name">{entry.displayName}</span>
                           {entry.fromMenu ? (
-                            <span className="pc-check-match-tag">Today’s menu</span>
+                            <span className="pc-check-match-tag">
+                              {formatMealTypeLabel(draftMealType)} menu
+                            </span>
                           ) : null}
                         </button>
                       ))}
@@ -623,7 +766,9 @@ export function CheckLogScreen({
                   >
                     <span className="pc-check-match-name">{entry.displayName}</span>
                     {entry.fromMenu ? (
-                      <span className="pc-check-match-tag">Today’s menu</span>
+                      <span className="pc-check-match-tag">
+                        {formatMealTypeLabel(draftMealType)} menu
+                      </span>
                     ) : null}
                   </button>
                 ))}
@@ -645,12 +790,73 @@ export function CheckLogScreen({
                   </button>
                 ) : null}
               </div>
+
+              {pendingAllergenAdd ? (
+                <div className="pc-check-allergen-confirm" role="alertdialog" aria-label={pendingAllergenAdd.message}>
+                  <span className="pc-check-allergen-msg">{pendingAllergenAdd.message}</span>
+                  <div className="pc-check-allergen-actions">
+                    <Button variant="danger" onClick={handleConfirmAllergenAdd}>
+                      Add anyway
+                    </Button>
+                    <Button variant="secondary" onClick={() => setPendingAllergenAdd(null)}>
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : null}
         </div>
+
+        {mode === "edit" && onDeleteMeal ? (
+          confirmDeleteMeal ? (
+            <div className="pc-photo-delete-confirm" role="alertdialog" aria-label="Delete this meal?">
+              <span className="pc-photo-delete-prompt">Delete this meal?</span>
+              <div className="pc-photo-delete-actions">
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    setConfirmDeleteMeal(false);
+                    onDeleteMeal(loggedMeal?.id);
+                  }}
+                >
+                  Delete
+                </Button>
+                <Button variant="secondary" onClick={() => setConfirmDeleteMeal(false)}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="pc-photo-fix-remove pc-photo-delete-trigger"
+              onClick={() => setConfirmDeleteMeal(true)}
+            >
+              Delete meal
+            </button>
+          )
+        ) : null}
       </div>
 
       <div className="pc-footer pc-check-footer">
+        {canSaveFavourite && onSaveFavourite && draftItems.length > 0 ? (
+          <Button
+            variant="secondary"
+            disabled={alreadySavedFav || isResolvingAdd}
+            onClick={() => {
+              if (alreadySavedFav) return;
+              setJustSavedFav(true);
+              onSaveFavourite({
+                ...(loggedMeal || null),
+                mealType: draftMealType,
+                items: sanitizeCheckLogItems(draftItems)
+              });
+            }}
+          >
+            {alreadySavedFav ? "Saved" : "Save favourite"}
+          </Button>
+        ) : null}
         <ButtonRow>
           <Button
             variant="primary"

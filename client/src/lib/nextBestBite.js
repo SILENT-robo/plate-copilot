@@ -1,6 +1,9 @@
 import { findDishSpec, cleanDishName } from "../../../data/dishesTable.js";
 import { getLogicalDayKey } from "./dayBoundary.js";
-import { matchesUserAllergyOrDislike } from "./allergens.js";
+import {
+  isDishAllowedForPreferences,
+  matchesUserAllergyOrDislike
+} from "./allergens.js";
 import {
   calculateMealTotals,
   createItemFromFoodMatch,
@@ -236,13 +239,16 @@ export function computeNextBestBite({
   meal = null,
   dayMeals = [],
   menu = null,
+  canteen = null,
   todayPlan = null,
   targets = null,
   diet = "nonveg",
   preferences = {},
   dismissedIds = []
 } = {}) {
-  if (!meal || !meal.mealType || !menu) return null;
+  if (!meal || !meal.mealType) return null;
+  const hasCanteen = Array.isArray(canteen?.items) && canteen.items.length > 0;
+  if (!menu && !hasCanteen) return null;
   if (!targets || typeof targets.kcal !== "number" || targets.kcal <= 0) return null;
   if (typeof targets.protein !== "number" || targets.protein <= 0) return null;
 
@@ -264,11 +270,11 @@ export function computeNextBestBite({
 
   const mealDayKey =
     meal.dayKey || (meal.timestamp ? getLogicalDayKey(meal.timestamp) : getLogicalDayKey(new Date()));
-  const menuDay = findMenuDayForDate(menu, mealDayKey);
+  const menuDay = menu ? findMenuDayForDate(menu, mealDayKey) : null;
   const menuDishes = Array.isArray(menuDay?.meals?.[meal.mealType])
     ? menuDay.meals[meal.mealType]
     : [];
-  if (menuDishes.length === 0) {
+  if (menuDishes.length === 0 && !hasCanteen) {
     return null;
   }
 
@@ -276,6 +282,11 @@ export function computeNextBestBite({
   const allowedTypes = ALLOWED_TYPES_BY_DIET[normalizedDiet];
   const userAllergies = Array.isArray(preferences?.allergies) ? preferences.allergies : [];
   const userDislikes = Array.isArray(preferences?.dislikes) ? preferences.dislikes : [];
+  const prefs = {
+    diet: normalizedDiet,
+    allergies: userAllergies,
+    dislikes: userDislikes
+  };
 
   // Track dishes already on this meal's plate (exact cleaned name + canonical typical dish)
   const plateNames = new Set();
@@ -294,53 +305,83 @@ export function computeNextBestBite({
     ? todayPlan.meals[meal.mealType]
     : [];
 
-  const candidates = [];
-  const seenCandidates = new Set();
+  const collectCandidates = (entries, source) => {
+    const list = [];
+    const seen = new Set();
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object") continue;
+      const dishName =
+        source === "canteen"
+          ? typeof entry.name === "string"
+            ? entry.name.trim()
+            : typeof entry.dish === "string"
+              ? entry.dish.trim()
+              : ""
+          : typeof entry.dish === "string"
+            ? entry.dish.trim()
+            : "";
+      if (!dishName) continue;
 
-  for (const entry of menuDishes) {
-    if (!entry || typeof entry !== "object") continue;
-    const dishName = typeof entry.dish === "string" ? entry.dish.trim() : "";
-    if (!dishName) continue;
+      const cleaned = cleanDishName(dishName);
+      if (!cleaned || seen.has(cleaned)) continue;
+      seen.add(cleaned);
 
-    const cleaned = cleanDishName(dishName);
-    if (!cleaned || seenCandidates.has(cleaned)) continue;
-    seenCandidates.add(cleaned);
+      const dishType = ["veg", "egg", "nonveg", "unknown"].includes(entry.type)
+        ? entry.type
+        : "unknown";
+      if (!allowedTypes.has(dishType)) continue;
 
-    const dishType = ["veg", "egg", "nonveg", "unknown"].includes(entry.type)
-      ? entry.type
-      : "unknown";
-    if (!allowedTypes.has(dishType)) continue;
+      if (!isDishAllowedForPreferences(dishName, { ...prefs, dishType })) {
+        continue;
+      }
 
-    if (matchesUserAllergyOrDislike(dishName, userAllergies, userDislikes)) {
-      continue;
+      if (matchesUserAllergyOrDislike(dishName, userAllergies, userDislikes)) {
+        continue;
+      }
+
+      if (isExcludedProteinSuggestion(dishName)) {
+        continue;
+      }
+
+      const normalizedEntry = source === "canteen" ? { ...entry, dish: dishName } : entry;
+      const nutrition = resolveCandidateNutrition(normalizedEntry, planMealItems);
+      if (!nutrition) continue;
+
+      if (isExcludedProteinSuggestion(nutrition.canonicalKey)) {
+        continue;
+      }
+
+      // Exclude dishes already on the plate
+      if (plateNames.has(cleaned) || plateCanonical.has(nutrition.canonicalKey)) {
+        continue;
+      }
+
+      // Never pass the day's calorie target; must add at least 5 g protein
+      if (
+        nutrition.kcal <= 0 ||
+        nutrition.kcal > remainingKcal ||
+        nutrition.protein < MIN_PROTEIN_SUGGESTION_G
+      ) {
+        continue;
+      }
+
+      list.push({
+        ...nutrition,
+        source,
+        priceRupees:
+          source === "canteen" &&
+          typeof entry.priceRupees === "number" &&
+          Number.isFinite(entry.priceRupees)
+            ? entry.priceRupees
+            : null
+      });
     }
+    return list;
+  };
 
-    if (isExcludedProteinSuggestion(dishName)) {
-      continue;
-    }
-
-    const nutrition = resolveCandidateNutrition(entry, planMealItems);
-    if (!nutrition) continue;
-
-    if (isExcludedProteinSuggestion(nutrition.canonicalKey)) {
-      continue;
-    }
-
-    // Exclude dishes already on the plate
-    if (plateNames.has(cleaned) || plateCanonical.has(nutrition.canonicalKey)) {
-      continue;
-    }
-
-    // Never pass the day's calorie target; must add at least 5 g protein
-    if (
-      nutrition.kcal <= 0 ||
-      nutrition.kcal > remainingKcal ||
-      nutrition.protein < MIN_PROTEIN_SUGGESTION_G
-    ) {
-      continue;
-    }
-
-    candidates.push(nutrition);
+  let candidates = collectCandidates(menuDishes, "mess");
+  if (candidates.length === 0 && hasCanteen) {
+    candidates = collectCandidates(canteen.items, "canteen");
   }
 
   if (candidates.length === 0) {
@@ -380,6 +421,8 @@ export function computeNextBestBite({
     mealId: meal.id || null,
     mealType: meal.mealType,
     dish: best.dish,
+    source: best.source,
+    priceRupees: best.priceRupees,
     quantity: 1,
     unit: best.unit,
     grams: best.grams,

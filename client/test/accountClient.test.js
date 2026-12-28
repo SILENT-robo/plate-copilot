@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   AccountError,
+  deleteAccountState,
   fetchAccountState,
   fetchMe,
   loginAccount,
@@ -32,8 +33,9 @@ test("accountClient sends credentials same-origin on all endpoints", async () =>
   await logoutAccount({ fetchImpl });
   await fetchAccountState({ fetchImpl });
   await saveAccountState({ version: 4, meals: [] }, { fetchImpl });
+  await deleteAccountState({ fetchImpl });
 
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 7);
   for (const call of calls) {
     assert.equal(call.init.credentials, "same-origin");
   }
@@ -55,6 +57,8 @@ test("accountClient sends credentials same-origin on all endpoints", async () =>
   assert.equal(calls[5].url, "/api/account/state");
   assert.equal(calls[5].init.method, "PUT");
   assert.deepEqual(JSON.parse(calls[5].init.body), { state: { version: 4, meals: [] } });
+  assert.equal(calls[6].url, "/api/account/state");
+  assert.equal(calls[6].init.method, "DELETE");
 });
 
 test("accountClient maps HTTP errors and network failures into typed AccountError", async () => {

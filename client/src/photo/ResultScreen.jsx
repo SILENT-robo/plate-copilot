@@ -2,9 +2,9 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import { calculateMealTotals, formatNumber, formatUncountedNotice } from "../lib/nutrition.js";
 import { Button, Disclaimer, ScreenFrame, Sentence } from "../ui/index.js";
+import { formatMealHeaderLabel, isFavouriteDuplicate } from "./checkLogLogic.js";
 import {
   PHOTO_OBJECT_POSITION,
-  formatMealTypeLabel,
   formatPhotoLabelText,
   formatPhotoPortion,
   layoutPhotoLabels,
@@ -38,10 +38,16 @@ function buildResultSummary({ mealTotals, dayTotals, targets }) {
 
 export function ResultScreen({
   mealType,
+  targetDayKey = "",
+  todayKey = "",
   photoUrl,
   loggedMeal,
   dayTotals,
   targets,
+  favourites = [],
+  isFavouriteSaved = false,
+  canSaveFavourite = true,
+  onSaveFavourite,
   onUndo,
   onSelectItem
 }) {
@@ -52,14 +58,21 @@ export function ResultScreen({
   const [containerSize, setContainerSize] = useState(DEFAULT_RESULT_SIZE);
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
   const [measuredSizes, setMeasuredSizes] = useState({});
+  const [justSavedFav, setJustSavedFav] = useState(false);
 
   const items = Array.isArray(loggedMeal?.items) ? loggedMeal.items : [];
   const mealTotals = loggedMeal?.totals || calculateMealTotals(items);
-  const mealLabel = formatMealTypeLabel(mealType || loggedMeal?.mealType);
+  const resolvedMealType = mealType || loggedMeal?.mealType;
+  const mealLabel = formatMealHeaderLabel(resolvedMealType, targetDayKey, todayKey);
   const summaryText = buildResultSummary({ mealTotals, dayTotals, targets });
+  const alreadySavedFav =
+    Boolean(isFavouriteSaved) ||
+    justSavedFav ||
+    isFavouriteDuplicate(favourites, { mealType: resolvedMealType, items });
 
   useEffect(() => {
     headingRef.current?.focus();
+    setJustSavedFav(false);
   }, [loggedMeal?.id]);
 
   useEffect(() => {
@@ -208,7 +221,7 @@ export function ResultScreen({
                 className="pc-photo-result-row"
                 onClick={() => onSelectItem?.(idx)}
               >
-                <span>
+                <span className="pc-photo-result-row-name">
                   {displayName}
                   {isLow && (
                     <>
@@ -222,6 +235,20 @@ export function ResultScreen({
             );
           })}
         </div>
+
+        {canSaveFavourite && onSaveFavourite && items.length > 0 ? (
+          <Button
+            variant="secondary"
+            disabled={alreadySavedFav}
+            onClick={() => {
+              if (alreadySavedFav) return;
+              setJustSavedFav(true);
+              onSaveFavourite(loggedMeal);
+            }}
+          >
+            {alreadySavedFav ? "Saved" : "Save favourite"}
+          </Button>
+        ) : null}
       </div>
 
       <Disclaimer />

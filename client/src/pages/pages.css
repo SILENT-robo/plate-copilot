@@ -361,6 +361,24 @@
   flex-wrap: wrap;
 }
 
+.pc-fav-meal-label {
+  display: inline-flex;
+  align-items: center;
+}
+
+.pc-fav-meal-select {
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .pc-canteen-price-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 104px;

@@ -24,6 +24,7 @@ export {
   WELCOME_TRAY_ITEMS,
   checkSampleMenuAvailable,
   countDayDishes,
+  createStepHistoryController,
   evaluateProfile,
   fetchSampleMenuFile,
   formatActivityLabel,

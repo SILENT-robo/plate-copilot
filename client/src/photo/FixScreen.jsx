@@ -1,16 +1,24 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { findDishSpec } from "../../../data/dishesTable.js";
 import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import { formatNumber, formatNutritionSource } from "../lib/nutrition.js";
 import { getPortionStepGrams } from "../lib/portions.js";
 import {
   Button,
   ButtonRow,
+  CloseIcon,
   Disclaimer,
   ScreenFrame,
   TopBar
 } from "../ui/index.js";
 import {
-  formatMealTypeLabel,
+  filterCatalogForPreferences,
+  findCloseDishMatches,
+  formatMealHeaderLabel,
+  isFavouriteDuplicate,
+  renameItemToCatalogEntry
+} from "./checkLogLogic.js";
+import {
   formatPhotoLikelyRangeText,
   formatPhotoPortion,
   normalizePhotoItemForDisplay,
@@ -45,11 +53,21 @@ function pickInitialIndex(items, initialSelectedIndex) {
 
 export function FixScreen({
   mealType,
+  targetDayKey = "",
+  todayKey = "",
   loggedMeal,
+  menuDishes = [],
+  allergies = [],
+  dislikes = [],
+  diet = "nonveg",
+  favourites = [],
+  isFavouriteSaved = false,
   initialSelectedIndex,
   canSaveFavourite = true,
   onBack,
-  onUndo,
+  onUndoEdit,
+  onDeleteMeal,
+  onRemoveLastDish,
   onUpdateMeal,
   onRemoveItem,
   onSaveFavourite,
@@ -61,9 +79,20 @@ export function FixScreen({
   const [selectedIndex, setSelectedIndex] = useState(() =>
     pickInitialIndex(items, initialSelectedIndex)
   );
+  // Item 16: local edit undo stack reverses ONLY the dish edit, never deletes the whole meal
+  const [editHistory, setEditHistory] = useState([]);
+  const [confirmDeleteMeal, setConfirmDeleteMeal] = useState(false);
+  const [renamingIndex, setRenamingIndex] = useState(null);
+  const [renameQuery, setRenameQuery] = useState("");
+  const [justSavedFav, setJustSavedFav] = useState(false);
 
   useEffect(() => {
     headingRef.current?.focus();
+    setEditHistory([]);
+    setConfirmDeleteMeal(false);
+    setRenamingIndex(null);
+    setRenameQuery("");
+    setJustSavedFav(false);
   }, [loggedMeal?.id]);
 
   useEffect(() => {
@@ -92,17 +121,40 @@ export function FixScreen({
     }
   }, [initialSelectedIndex, loggedMeal?.id]);
 
-  const mealLabel = formatMealTypeLabel(mealType || loggedMeal?.mealType);
+  const resolvedMealType = mealType || loggedMeal?.mealType;
+  const mealLabel = formatMealHeaderLabel(resolvedMealType, targetDayKey, todayKey);
+  const alreadySavedFavourite =
+    Boolean(isFavouriteSaved) ||
+    justSavedFav ||
+    isFavouriteDuplicate(favourites, { mealType: resolvedMealType, items });
+
+  const pushHistory = () => {
+    setEditHistory((prev) => [...prev.slice(-19), items.map((it) => ({ ...it }))]);
+  };
 
   const handleStep = (index, direction) => {
     const current = items[index];
     if (!current) return;
+    pushHistory();
     const updatedItem = stepPhotoItemPortion(current, direction);
     const nextItems = items.map((entry, i) => (i === index ? updatedItem : entry));
     onUpdateMeal?.(loggedMeal?.id, nextItems);
   };
 
   const handleRemove = (index) => {
+    // Item 17: removing the last dish deletes the meal cleanly with Undo
+    if (items.length <= 1) {
+      if (typeof onRemoveLastDish === "function") {
+        onRemoveLastDish(loggedMeal?.id);
+      } else if (typeof onUpdateMeal === "function") {
+        onUpdateMeal(loggedMeal?.id, []);
+      } else {
+        onRemoveItem?.(loggedMeal?.id, index);
+      }
+      setSelectedIndex(-1);
+      return;
+    }
+    pushHistory();
     onRemoveItem?.(loggedMeal?.id, index);
     setSelectedIndex((prev) => {
       const remaining = items.length - 1;
@@ -111,6 +163,84 @@ export function FixScreen({
       return prev;
     });
   };
+
+  const handleUndoEdit = () => {
+    if (editHistory.length > 0) {
+      const previous = editHistory[editHistory.length - 1];
+      setEditHistory((prev) => prev.slice(0, -1));
+      onUpdateMeal?.(loggedMeal?.id, previous);
+      return;
+    }
+    onUndoEdit?.();
+  };
+
+  const handleToggleRename = (index) => {
+    if (renamingIndex === index) {
+      setRenamingIndex(null);
+      setRenameQuery("");
+      return;
+    }
+    setRenamingIndex(index);
+    setRenameQuery("");
+  };
+
+  const handlePickRenameMatch = (index, catalogEntry) => {
+    const current = items[index];
+    if (!current) return;
+    pushHistory();
+    const updated = renameItemToCatalogEntry(current, catalogEntry);
+    const nextItems = items.map((entry, i) => (i === index ? updated : entry));
+    onUpdateMeal?.(loggedMeal?.id, nextItems);
+    setRenamingIndex(null);
+    setRenameQuery("");
+  };
+
+  const handlePickCustomRename = (index, customText) => {
+    const trimmed = String(customText || "").trim();
+    const current = items[index];
+    if (!current || !trimmed) return;
+    pushHistory();
+    const updated = renameItemToCatalogEntry(current, {
+      dish: trimmed,
+      spec: findDishSpec(trimmed)
+    });
+    const nextItems = items.map((entry, i) => (i === index ? updated : entry));
+    onUpdateMeal?.(loggedMeal?.id, nextItems);
+    setRenamingIndex(null);
+    setRenameQuery("");
+  };
+
+  const handleSaveFav = () => {
+    if (alreadySavedFavourite) return;
+    setJustSavedFav(true);
+    onSaveFavourite?.(loggedMeal);
+  };
+
+  const renameMatches = useMemo(() => {
+    if (renamingIndex === null || !items[renamingIndex]) return [];
+    const targetName =
+      items[renamingIndex].item ||
+      items[renamingIndex].dish ||
+      items[renamingIndex].name ||
+      "";
+    const matches = findCloseDishMatches(targetName, menuDishes, {
+      query: renameQuery,
+      limit: 6
+    });
+    return filterCatalogForPreferences(matches, {
+      allergies,
+      dislikes,
+      diet,
+      includeAllergens: Boolean(renameQuery.trim())
+    });
+  }, [renamingIndex, items, menuDishes, renameQuery, allergies, dislikes, diet]);
+
+  const trimmedRenameQuery = renameQuery.trim();
+  const showCustomRenameOption =
+    Boolean(trimmedRenameQuery) &&
+    !renameMatches.some(
+      (m) => m.dish.toLowerCase() === trimmedRenameQuery.toLowerCase()
+    );
 
   const lowConfidenceItem = items.find((entry) => entry?.confidence === "low");
   const hintDishRaw =
@@ -123,6 +253,7 @@ export function FixScreen({
     ? hintDishFormatted
     : hintDishFormatted.toLowerCase();
   const hintText = `Wrong food? Say it: “that’s not ${hintDishText}, it’s baingan”.`;
+  const canUndoEdit = editHistory.length > 0 || Boolean(onUndoEdit);
 
   return (
     <ScreenFrame>
@@ -134,8 +265,8 @@ export function FixScreen({
           </h1>
         }
         right={
-          onUndo ? (
-            <Button variant="text" onClick={onUndo}>
+          canUndoEdit ? (
+            <Button variant="text" onClick={handleUndoEdit}>
               Undo
             </Button>
           ) : null
@@ -151,6 +282,7 @@ export function FixScreen({
               "Item";
             const portionLabel = formatPhotoPortion(normalizedItem);
             const isExpanded = idx === selectedIndex;
+            const isRenaming = renamingIndex === idx;
 
             if (isExpanded) {
               const canStep =
@@ -168,11 +300,71 @@ export function FixScreen({
                   className="pc-photo-fix-card"
                 >
                   <div className="pc-photo-fix-card-head">
-                    <span className="pc-photo-fix-card-name">{displayName}</span>
+                    <button
+                      type="button"
+                      className="pc-photo-fix-card-name-btn"
+                      aria-expanded={isRenaming}
+                      onClick={() => handleToggleRename(idx)}
+                    >
+                      <span className="pc-photo-fix-card-name">{displayName}</span>
+                    </button>
                     {readout && (
                       <span className="pc-photo-fix-card-meta">{readout}</span>
                     )}
                   </div>
+
+                  {isRenaming ? (
+                    <div className="pc-check-inline-panel" role="region" aria-label={`Rename ${displayName}`}>
+                      <div className="pc-check-panel-search-row">
+                        <input
+                          type="search"
+                          className="pc-check-search-input"
+                          value={renameQuery}
+                          onChange={(e) => setRenameQuery(e.target.value)}
+                          placeholder="Rename dish"
+                          aria-label="Search dish to rename"
+                          autoFocus
+                        />
+                        <button
+                          type="button"
+                          className="pc-check-panel-close"
+                          aria-label="Close dish picker"
+                          onClick={() => {
+                            setRenamingIndex(null);
+                            setRenameQuery("");
+                          }}
+                        >
+                          <CloseIcon size={18} />
+                        </button>
+                      </div>
+                      <div className="pc-check-match-list">
+                        {renameMatches.map((entry) => (
+                          <button
+                            key={entry.key}
+                            type="button"
+                            className="pc-check-match-row"
+                            onClick={() => handlePickRenameMatch(idx, entry)}
+                          >
+                            <span className="pc-check-match-name">{entry.displayName}</span>
+                            {entry.fromMenu ? (
+                              <span className="pc-check-match-tag">On menu</span>
+                            ) : null}
+                          </button>
+                        ))}
+                        {showCustomRenameOption ? (
+                          <button
+                            type="button"
+                            className="pc-check-match-row pc-check-match-row--custom"
+                            onClick={() => handlePickCustomRename(idx, trimmedRenameQuery)}
+                          >
+                            <span className="pc-check-match-name">
+                              Use “{trimmedRenameQuery}”
+                            </span>
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
 
                   <div className="pc-photo-fix-stepper">
                     <button
@@ -234,6 +426,36 @@ export function FixScreen({
           {hintText}
         </button>
 
+        {onDeleteMeal ? (
+          confirmDeleteMeal ? (
+            <div className="pc-photo-delete-confirm" role="alertdialog" aria-label="Delete this meal?">
+              <span className="pc-photo-delete-prompt">Delete this meal?</span>
+              <div className="pc-photo-delete-actions">
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    setConfirmDeleteMeal(false);
+                    onDeleteMeal(loggedMeal?.id);
+                  }}
+                >
+                  Delete
+                </Button>
+                <Button variant="secondary" onClick={() => setConfirmDeleteMeal(false)}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="pc-photo-fix-remove pc-photo-delete-trigger"
+              onClick={() => setConfirmDeleteMeal(true)}
+            >
+              Delete meal
+            </button>
+          )
+        ) : null}
+
         <div className="pc-spacer" />
 
         <ButtonRow>
@@ -243,9 +465,10 @@ export function FixScreen({
           {canSaveFavourite && (
             <Button
               variant="secondary"
-              onClick={() => onSaveFavourite?.(loggedMeal)}
+              disabled={alreadySavedFavourite}
+              onClick={handleSaveFav}
             >
-              Favourite
+              {alreadySavedFavourite ? "Saved" : "Save favourite"}
             </Button>
           )}
         </ButtonRow>

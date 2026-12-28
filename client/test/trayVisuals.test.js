@@ -785,6 +785,10 @@ test("D9: counted foods render real counts 1-5 and dry snacks sit in BIG area at
         assert.ok(tris > 0 && tris < 60000, `${n}x ${dish} exceeded 60k tris: ${tris}`);
       }
     }
+    // Boiled eggs prefer large well 4 when curd is absent (even for 1 or 2 eggs)
+    const eggSolo = buildTrayLayout([{ dish: "Boiled Egg", count: 2 }]);
+    assert.equal(eggSolo.wells[0]?.wellIndex, 4, "2 boiled eggs should use large well 4 when curd is absent");
+
     // Boiled eggs with curd occupying well 4 still show all 5 eggs in a small round well
     const eggWithCurd = buildTrayLayout([{ dish: "Curd" }, { dish: "Boiled Egg", count: 5 }]);
     const eggGroup = buildTraySceneGroup(eggWithCurd, pool);

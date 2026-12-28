@@ -10,11 +10,9 @@ import {
   buildReportCardViewModel,
   computeNumbersModel,
   computeWeekBars,
-  computeWeightChartModel,
   findTopBreadAndBestPlate,
   formatDayDishLabel,
   formatDayMealSummary,
-  formatWeightKg,
   sanitizeReportCardPublicData
 } from "../src/week/weekLogic.js";
 
@@ -273,40 +271,6 @@ describe("report card gate, bread stack cap, and privacy", () => {
   });
 });
 
-describe("computeWeightChartModel", () => {
-  it("handles empty, single, and multiple entries cleanly", () => {
-    assert.equal(formatWeightKg(68), "68");
-    assert.equal(formatWeightKg(68.46), "68.5");
-
-    const empty = computeWeightChartModel([]);
-    assert.equal(empty.entries.length, 0);
-    assert.equal(empty.linePath, "");
-    assert.equal(empty.latest, null);
-
-    const single = computeWeightChartModel([{ dateKey: "2026-12-21", weightKg: 68 }]);
-    assert.equal(single.points.length, 1);
-    assert.equal(single.latest.weightKg, 68);
-    assert.ok(single.linePath.startsWith("M"));
-
-    const multi = computeWeightChartModel([
-      { dateKey: "2026-12-28", weightKg: 69 },
-      { dateKey: "2026-12-20", weightKg: 67.5 },
-      { dateKey: "2026-12-24", weightKg: 68.2 }
-    ]);
-    // Sorted chronologically
-    assert.deepEqual(
-      multi.entries.map((e) => e.dateKey),
-      ["2026-12-20", "2026-12-24", "2026-12-28"]
-    );
-    assert.equal(multi.latest.weightKg, 69);
-    // Higher weight sits higher on screen (smaller y coordinate)
-    assert.ok(multi.points[2].y < multi.points[0].y);
-    // Left-to-right monotonic x coordinates
-    assert.ok(multi.points[0].x < multi.points[1].x && multi.points[1].x < multi.points[2].x);
-    assert.ok(multi.linePath.includes("L"));
-  });
-});
-
 describe("computeNumbersModel", () => {
   it("computes averages over logged days only, includes veg/fruit days, and has NO water goal", () => {
     const meals = [
@@ -337,7 +301,6 @@ describe("computeNumbersModel", () => {
         "2026-12-26": { ml: 1500, goalMl: 2500 },
         "2026-12-28": { ml: 2100, goalMl: 2500 }
       },
-      weightLog: [{ dateKey: "2026-12-21", weightKg: 68 }],
       todayKey: "2026-12-28"
     });
 
@@ -362,7 +325,7 @@ describe("computeNumbersModel", () => {
     assert.equal(model.fruitDaysCount, 1);
     assert.equal(model.foodGroups.vegetables, 1);
     assert.equal(model.foodGroups.fruits, 1);
-    assert.equal(model.weightChart.latest.weightKg, 68);
+    assert.equal("weightChart" in model, false);
   });
 });
 
@@ -383,5 +346,46 @@ describe("WeekScreen and ReportScreen UI regressions (F15)", () => {
     assert.ok(gatedMatch, "Expected model.needsMoreDays branch in ReportScreen.jsx");
     assert.doesNotMatch(gatedMatch[1], /send/i);
     assert.doesNotMatch(gatedMatch[1], /in the picture/i);
+    assert.match(src, /commandBar/);
+  });
+
+  it("buildDaySlots marks skipped and mess_closed meals without looking forgotten (items 15, 31)", () => {
+    const slots = buildDaySlots([], "2026-12-26", {
+      breakfast: { reason: "skipped", timestamp: 1000 },
+      dinner: { reason: "mess_closed", timestamp: 2000 }
+    });
+    assert.equal(slots[0].isSkipped, true);
+    assert.equal(slots[0].skippedLabel, "Skipped");
+    assert.equal(slots[1].isSkipped, false);
+    assert.equal(slots[3].isSkipped, true);
+    assert.equal(slots[3].skippedLabel, "Mess closed");
+
+    // Logged meal wins over skip entry
+    const loggedWins = buildDaySlots(
+      [
+        {
+          id: "m1",
+          dayKey: "2026-12-26",
+          mealType: "breakfast",
+          items: [{ item: "Poha", kcal: 200, protein: 4 }]
+        }
+      ],
+      "2026-12-26",
+      { breakfast: { reason: "skipped", timestamp: 1000 } }
+    );
+    assert.equal(loggedWins[0].hasMeals, true);
+    assert.equal(loggedWins[0].isSkipped, false);
+  });
+
+  it("DayScreen supports Back to today, logs to exact dayKey, shows skipped meals, and accepts commandBar (items 8, 15, 31)", () => {
+    const src = readFileSync(path.join(weekDir, "DayScreen.jsx"), "utf8");
+    assert.match(src, /Back to today/);
+    assert.match(src, /onBackToToday/);
+    assert.match(src, /onAddMeal\?\.\(dayKey\)/);
+    assert.match(src, /New meals added here log to/);
+    assert.match(src, /skippedMeals/);
+    assert.match(src, /onUndoSkip/);
+    assert.match(src, /commandBar/);
+    assert.doesNotMatch(src, /Working out today's plan/i);
   });
 });

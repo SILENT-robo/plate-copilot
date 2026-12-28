@@ -28,10 +28,13 @@ import {
   buildMealSentence,
   classifyAllergyMenuDishes,
   enforcePlanLimits,
+  filterDishesByPreferences,
   formatDiffPortion,
+  formatSkipBadgeText,
   formatWaterToast,
   getShortDishButtonLabel,
   rebalanceMealWithAddedDish,
+  resolveCanteenExtrasForMeal,
   shouldLeadWithAddSuggestion,
   sortDishesProteinFirst
 } from "./homeLogic.js";
@@ -89,7 +92,18 @@ export function HomeView({
   onUndoAdjust,
   onUpdatePlanMeal,
   onOpenMenuUpload,
+  onOpenYou,
   onGeneratePlan,
+  onChangeTomorrowPlan,
+  onBackToToday,
+  menuPlanNeedsRefresh = false,
+  canteenExtras = null,
+  onAddCanteenExtra,
+  skippedMeals = null,
+  onSkipMeal,
+  onUndoSkipMeal,
+  sameAsLastCandidate = null,
+  onRepeatLastMeal,
   mealDraft = null,
   onFinishDraft,
   onDiscardDraft,
@@ -132,9 +146,14 @@ export function HomeView({
   const autoPlannedDaysRef = useRef(new Set());
 
   const isTomorrow = Boolean(tomorrowKey && selectedDayKey === tomorrowKey);
+  const isPastDay = Boolean(todayKey && selectedDayKey && selectedDayKey < todayKey);
   const normalizedAllergies = useMemo(() => normalizeAllergies(allergies), [allergies]);
   const hasAllergies = normalizedAllergies.length > 0;
   const dailyTargetKcal = Number(targets?.kcal) || 0;
+  const filterPrefs = useMemo(
+    () => ({ diet, allergies: normalizedAllergies, dislikes, menuDay }),
+    [diet, normalizedAllergies, dislikes, menuDay]
+  );
 
   const effectivePlan = useMemo(() => {
     if (!activePlan) return null;
@@ -143,7 +162,9 @@ export function HomeView({
 
   const dayKeyForPlan = selectedDayKey || todayKey || "";
   const hasPlanError = Boolean(planError);
+  // Item 15: NEVER trigger auto-planning for today when viewing a past day
   const shouldAutoPlan = Boolean(
+    !isPastDay &&
     hasMenu &&
     hasTargets &&
     !effectivePlan &&
@@ -178,6 +199,8 @@ export function HomeView({
 
   const latestActiveMeal = activeMealLogs.length > 0 ? activeMealLogs[activeMealLogs.length - 1] : null;
   const isMealLogged = !isTomorrow && activeMealLogs.length > 0;
+  const skipEntry = !isTomorrow && skippedMeals ? skippedMeals[activeMealType] : null;
+  const isMealSkipped = Boolean(skipEntry && !isMealLogged);
 
   const activeLoggedItems = useMemo(() => {
     const out = [];
@@ -194,33 +217,33 @@ export function HomeView({
     [effectivePlan, activeMealType]
   );
 
-  const safePlannedItems = useMemo(() => {
-    const sorted = sortDishesProteinFirst(rawPlannedItems);
-    if (!hasAllergies) return sorted;
-    return sorted.filter((it) => {
-      const info = getDishAllergenInfo(getEntryName(it), normalizedAllergies);
-      return info.matchedAllergens.length === 0 && !info.isUnknownIngredients;
-    });
-  }, [rawPlannedItems, hasAllergies, normalizedAllergies]);
+  // Item 13: filter planned items, empty-plan list, and "also on the menu" using allergies, dislikes, and diet
+  const safePlannedItems = useMemo(
+    () => filterDishesByPreferences(sortDishesProteinFirst(rawPlannedItems), filterPrefs),
+    [rawPlannedItems, filterPrefs]
+  );
 
   const menuDishes = useMemo(
     () => getNormalizedMenuList(menuDay, activeMealType),
     [menuDay, activeMealType]
   );
 
+  const safeMenuDishes = useMemo(
+    () => filterDishesByPreferences(menuDishes, filterPrefs),
+    [menuDishes, filterPrefs]
+  );
+
   const alsoOnMenuDishes = useMemo(() => {
-    if (menuDishes.length === 0) return [];
+    if (safeMenuDishes.length === 0) return [];
     const currentSet = new Set(safePlannedItems.map((it) => cleanDishName(getEntryName(it))));
-    return menuDishes.filter((name) => {
-      const clean = cleanDishName(name);
-      if (currentSet.has(clean)) return false;
-      if (hasAllergies) {
-        const info = getDishAllergenInfo(name, normalizedAllergies);
-        if (info.matchedAllergens.length > 0 || info.isUnknownIngredients) return false;
-      }
-      return true;
-    });
-  }, [menuDishes, safePlannedItems, hasAllergies, normalizedAllergies]);
+    return safeMenuDishes.filter((name) => !currentSet.has(cleanDishName(name)));
+  }, [safeMenuDishes, safePlannedItems]);
+
+  // Item 12: canteen extras shown separately with ₹ price and "add", NEVER included in "I ate this"
+  const activeCanteenExtras = useMemo(
+    () => resolveCanteenExtrasForMeal(effectivePlan, activeMealType, canteenExtras, filterPrefs),
+    [effectivePlan, activeMealType, canteenExtras, filterPrefs]
+  );
 
   const allergyGroups = useMemo(
     () => classifyAllergyMenuDishes(menuDishes, safePlannedItems, normalizedAllergies),
@@ -260,6 +283,7 @@ export function HomeView({
   }, [showAdjust, activeAdjust, activeMealType]);
 
   const isAutoPlanning = Boolean(
+    !isPastDay &&
     hasMenu &&
     hasTargets &&
     !effectivePlan &&
@@ -268,10 +292,12 @@ export function HomeView({
     (isGeneratingPlan || !autoPlannedDaysRef.current.has(dayKeyForPlan))
   );
   const showWorkingOutPlan = Boolean(
+    !isPastDay &&
     hasMenu &&
     hasTargets &&
     !effectivePlan &&
     !isMealLogged &&
+    !isMealSkipped &&
     !showAdd &&
     !showAdjust &&
     !showSwap &&
@@ -279,10 +305,12 @@ export function HomeView({
     (isGeneratingPlan || isAutoPlanning)
   );
   const showRetryPlanButton = Boolean(
+    !isPastDay &&
     hasMenu &&
     hasTargets &&
     !effectivePlan &&
     !isMealLogged &&
+    !isMealSkipped &&
     !showAdd &&
     !showAdjust &&
     !showSwap &&
@@ -290,6 +318,10 @@ export function HomeView({
     !isGeneratingPlan &&
     !isAutoPlanning &&
     (hasPlanError || isOffline)
+  );
+  // Item 38: when a draft waits, its Finish/Discard row replaces "I ate this"
+  const hasWaitingDraft = Boolean(
+    mealDraft && !isTomorrow && !isPastDay && !showAdd && !waterToast && !mealLoggedToast
   );
 
   const tomorrowTotals = useMemo(() => {
@@ -465,6 +497,10 @@ export function HomeView({
     setSwapState(null);
     setManualSlotView(false);
     setTrayAnim("load");
+    if (typeof onBackToToday === "function") {
+      onBackToToday();
+      return;
+    }
     if (todayKey && typeof onSelectDayKey === "function") {
       onSelectDayKey(todayKey);
     }
@@ -573,12 +609,14 @@ export function HomeView({
               const isActive = type === activeMealType && !showDone;
               const isTabActive = type === activeMealType;
               const isChecked = !isTomorrow && loggedSlotSet.has(type);
+              const isSkippedTab = !isTomorrow && !isChecked && Boolean(skippedMeals?.[type]);
               return (
                 <button
                   key={type}
                   type="button"
                   className={`pc-home-tab ${isTabActive ? "pc-home-tab--active" : ""}`.trim()}
                   aria-current={isActive ? "true" : undefined}
+                  aria-label={isSkippedTab ? `${getMealLabel(type)}, skipped` : undefined}
                   onClick={() => handleSelectTab(type)}
                 >
                   <span>{getMealLabel(type)}</span>
@@ -767,6 +805,21 @@ export function HomeView({
               </div>
               <p className="pc-home-sentence">{displaySentence}</p>
             </>
+          ) : isMealSkipped ? (
+            <div className="pc-home-empty">
+              <p className="pc-home-sentence pc-home-sentence--lg" role="status">
+                {formatSkipBadgeText(skipEntry)}
+              </p>
+              {onUndoSkipMeal ? (
+                <button
+                  type="button"
+                  className="pc-home-quiet-link"
+                  onClick={() => onUndoSkipMeal(activeMealType)}
+                >
+                  Undo
+                </button>
+              ) : null}
+            </div>
           ) : !hasMenu ? (
             <div className="pc-home-empty">
               <h1 className="pc-home-empty-title">Add your mess menu.</h1>
@@ -789,15 +842,22 @@ export function HomeView({
             <div className="pc-home-empty">
               <p className="pc-home-sentence">
                 {planError ||
-                  (isOffline && !effectivePlan
-                    ? "You’re offline. Connect to work out a plan, or tap a dish below."
-                    : hasTargets
-                      ? `No ${getMealLabel(activeMealType).toLowerCase()} plan yet.`
-                      : "Set your daily target to get portion picks.")}
+                  (isPastDay
+                    ? `No ${getMealLabel(activeMealType).toLowerCase()} logged on this day.`
+                    : isOffline && !effectivePlan
+                      ? "You’re offline. Connect to work out a plan, or tap a dish below."
+                      : hasTargets
+                        ? `No ${getMealLabel(activeMealType).toLowerCase()} plan yet.`
+                        : "Set your daily target to get portion picks.")}
               </p>
-              {menuDishes.length > 0 ? (
+              {hasMenu && !hasTargets && !isPastDay && onOpenYou ? (
+                <Button variant="primary" onClick={onOpenYou}>
+                  Set your daily target
+                </Button>
+              ) : null}
+              {!isPastDay && safeMenuDishes.length > 0 ? (
                 <div className="pc-home-dishes">
-                  {menuDishes.map((dishName) => (
+                  {safeMenuDishes.map((dishName) => (
                     <button
                       key={`menu-${dishName}`}
                       type="button"
@@ -833,6 +893,42 @@ export function HomeView({
                   );
                 })}
 
+                {activeCanteenExtras.map((extra) => (
+                  <div key={`extra-${extra.id}`} className="pc-home-extra-row">
+                    <span className="pc-home-extra-name">
+                      {formatDishName(extra.name)}
+                      {typeof extra.priceRupees === "number" ? ` · ₹${extra.priceRupees}` : ""}
+                    </span>
+                    <button
+                      type="button"
+                      className="pc-home-extra-add-btn"
+                      onClick={() => onAddCanteenExtra?.(extra, activeMealType)}
+                    >
+                      add
+                    </button>
+                  </div>
+                ))}
+
+                {alsoOnMenuDishes.length > 0 && !showOldMenu && !waterToast ? (
+                  <div className="pc-home-also">
+                    <span>Also on the menu:</span>
+                    {alsoOnMenuDishes.map((dishName, idx) => {
+                      const display = DEVANAGARI_RE.test(dishName) ? dishName : dishName.toLowerCase();
+                      return (
+                        <button
+                          key={`also-${dishName}`}
+                          type="button"
+                          className="pc-home-also-btn"
+                          onClick={() => handleTapAlsoDish(dishName)}
+                        >
+                          {display}
+                          {idx < alsoOnMenuDishes.length - 1 ? "," : ""}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
                 {hasAllergies && !isTomorrow ? (
                   <>
                     {allergyGroups.containsRows.map((row) => (
@@ -852,24 +948,6 @@ export function HomeView({
                       </div>
                     ))}
                   </>
-                ) : alsoOnMenuDishes.length > 0 && !showOldMenu && !waterToast ? (
-                  <div className="pc-home-also">
-                    <span>Also on the menu:</span>
-                    {alsoOnMenuDishes.map((dishName, idx) => {
-                      const display = DEVANAGARI_RE.test(dishName) ? dishName : dishName.toLowerCase();
-                      return (
-                        <button
-                          key={`also-${dishName}`}
-                          type="button"
-                          className="pc-home-also-btn"
-                          onClick={() => handleTapAlsoDish(dishName)}
-                        >
-                          {display}
-                          {idx < alsoOnMenuDishes.length - 1 ? "," : ""}
-                        </button>
-                      );
-                    })}
-                  </div>
                 ) : null}
               </div>
 
@@ -896,12 +974,22 @@ export function HomeView({
                   {displaySentence}
                 </p>
               )}
+
+              {menuPlanNeedsRefresh && !isTomorrow && !isPastDay && typeof onGeneratePlan === "function" ? (
+                <button
+                  type="button"
+                  className="pc-home-quiet-link"
+                  onClick={onGeneratePlan}
+                >
+                  Plan again
+                </button>
+              ) : null}
             </>
           )}
         </div>
 
         {/* Fixed single-line Water tracker — long dish lists scroll above it */}
-        {!isTomorrow && !showAdd && !showOldMenu && !showWorkingOutPlan ? (
+        {!isTomorrow && !isPastDay && !showAdd && !showOldMenu && !showWorkingOutPlan ? (
           <div className="pc-home-water-slot">
             <WaterLine
               ml={waterMl}
@@ -912,8 +1000,8 @@ export function HomeView({
           </div>
         ) : null}
 
-        {/* Unlogged meal draft notice */}
-        {mealDraft && !isTomorrow && !showAdd && !waterToast && !mealLoggedToast ? (
+        {/* Unlogged meal draft notice — replaces "I ate this" row (item 38) */}
+        {hasWaitingDraft ? (
           <div className="pc-home-draft-bar" role="status">
             <span className="pc-home-draft-text">
               {getMealLabel(mealDraft.mealType || activeMealType)} isn’t logged yet
@@ -1021,15 +1109,21 @@ export function HomeView({
               Put it back
             </Button>
           </ButtonRow>
+        ) : isPastDay ? (
+          <ButtonRow className="pc-home-actions">
+            <Button variant="secondary" onClick={handleBackToToday}>
+              Back to today
+            </Button>
+          </ButtonRow>
         ) : isTomorrow ? (
           showWorkingOutPlan ? null : showRetryPlanButton ? (
             <ButtonRow className="pc-home-actions">
               <Button
                 variant="primary"
                 disabled={isGeneratingPlan}
-                onClick={onGeneratePlan}
+                onClick={onChangeTomorrowPlan || onGeneratePlan}
               >
-                Plan tomorrow
+                Change plan
               </Button>
               <Button variant="secondary" onClick={handleBackToToday}>
                 Back to today
@@ -1040,9 +1134,9 @@ export function HomeView({
               <Button
                 variant="secondary"
                 disabled={isGeneratingPlan}
-                onClick={onGeneratePlan}
+                onClick={onChangeTomorrowPlan || onGeneratePlan}
               >
-                {isGeneratingPlan ? "Planning…" : "Plan it again"}
+                {isGeneratingPlan ? "Planning…" : "Change plan"}
               </Button>
               <Button variant="secondary" onClick={handleBackToToday}>
                 Back to today
@@ -1055,7 +1149,7 @@ export function HomeView({
               Add menu photo
             </Button>
           </ButtonRow>
-        ) : isMealLogged && !waterToast && !mealLoggedToast ? (
+        ) : hasWaitingDraft ? null : isMealLogged && !waterToast && !mealLoggedToast ? (
           <ButtonRow className="pc-home-actions">
             <Button
               variant="secondary"
@@ -1064,12 +1158,32 @@ export function HomeView({
               Edit
             </Button>
           </ButtonRow>
-        ) : !isMealLogged && safePlannedItems.length > 0 && !waterToast && !mealLoggedToast ? (
-          <ButtonRow className="pc-home-actions">
-            <Button variant="primary" onClick={handleAteThis}>
-              I ate this
-            </Button>
-          </ButtonRow>
+        ) : isMealSkipped ? null : !isMealLogged && safePlannedItems.length > 0 && !waterToast && !mealLoggedToast ? (
+          <div className="pc-home-primary-block">
+            <div className="pc-home-ate-row">
+              <Button variant="primary" onClick={handleAteThis}>
+                I ate this
+              </Button>
+              {onSkipMeal ? (
+                <button
+                  type="button"
+                  className="pc-home-quiet-link"
+                  onClick={() => onSkipMeal(activeMealType)}
+                >
+                  Didn’t eat
+                </button>
+              ) : null}
+            </div>
+            {sameAsLastCandidate?.meal && onRepeatLastMeal ? (
+              <button
+                type="button"
+                className="pc-home-quiet-link pc-home-same-link"
+                onClick={() => onRepeatLastMeal(activeMealType, sameAsLastCandidate.meal)}
+              >
+                {sameAsLastCandidate.label || "Same as yesterday"}
+              </button>
+            ) : null}
+          </div>
         ) : showRetryPlanButton && !waterToast && !mealLoggedToast ? (
           <ButtonRow className="pc-home-actions">
             <Button

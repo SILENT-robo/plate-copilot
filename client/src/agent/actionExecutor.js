@@ -1,6 +1,7 @@
+import { getBarActionIds } from "../../../data/actionRegistry.js";
 import { validateProposedAction } from "./actionValidator.js";
 
-const MAX_ACTIONS = 3;
+export const MAX_ACTIONS = 8;
 
 /**
  * Create an idempotency lock so double-taps or slow duplicate replies
@@ -47,36 +48,196 @@ export function buildActionIdempotencyKey(action, batchKey = "") {
 }
 
 /**
- * Execute a batch of validated proposed actions (max 3) in order:
+ * Combine multiple undo tokens (from sequential actions in one sentence) into
+ * ONE whole-request undo token that reverses every action in reverse order (item 16).
+ * Supports both callback tokens (`{ undo: fn }` / `fn`) and structured entry tokens.
+ * @param {Array<object>} doneEntries
+ */
+export function createBatchUndoToken(doneEntries = []) {
+  const tokens = (Array.isArray(doneEntries) ? doneEntries : [])
+    .map((entry) => entry?.undoToken || entry)
+    .filter(Boolean);
+  if (tokens.length === 0) return null;
+  if (tokens.length === 1) return tokens[0];
+  return {
+    kind: "batch",
+    count: tokens.length,
+    entries: [...tokens].reverse(),
+    message: `Undid ${tokens.length} actions.`
+  };
+}
+
+function summarizeActionLabel(action) {
+  const type = action?.type || "";
+  const args = action?.args || {};
+  switch (type) {
+    case "log_meal":
+      return `Logged ${args.mealType || "meal"}`;
+    case "add_item_to_logged_meal":
+      return `Added ${args.dish || "item"}`;
+    case "remove_item_from_logged_meal":
+      return `Removed ${args.dish || "item"}`;
+    case "edit_logged_item":
+      return `Updated ${args.dish || "item"}`;
+    case "rename_logged_item":
+      return `Renamed ${args.fromDish || "item"} to ${args.toDish || "item"}`;
+    case "add_water":
+      return `Added ${args.amountMl || 250} ml water`;
+    case "remove_water":
+      return `Removed ${args.amountMl || 250} ml water`;
+    case "set_water":
+      return `Set water to ${args.amountMl ?? 0} ml`;
+    case "skip_meal":
+      return args.reason === "mess_closed"
+        ? `Marked ${args.mealType || "meal"} as mess closed`
+        : `Skipped ${args.mealType || "meal"}`;
+    case "skip_day":
+      return `Marked ${args.day || "day"} as mess closed`;
+    case "repeat_meal":
+      return `Repeated meal for ${args.targetDay || "today"}`;
+    case "move_meal":
+      return `Moved meal to ${args.toMealType || "slot"}`;
+    case "add_canteen_item":
+      return `Added ${args.name || "item"} to canteen`;
+    case "add_menu_dish":
+      return `Added ${args.dish || "dish"} to menu`;
+    case "remove_menu_dish":
+      return `Removed ${args.dish || "dish"} from menu`;
+    case "edit_menu_dish":
+      return `Updated ${args.oldDish || args.fromDish || "dish"} in menu`;
+    case "plan_day":
+      return `Planned ${args.days > 1 ? `${args.days} days` : args.day || "today"}`;
+    default:
+      return type ? type.replace(/_/g, " ") : "action";
+  }
+}
+
+/**
+ * Default executor descriptor registry covering every bar-exposed action ID in
+ * `data/actionRegistry.js`. Guarantees (tested by `actionRegistry.test.js`) that
+ * no bar tool is shipped without a real execution path on the phone.
+ */
+export const BAR_ACTION_EXECUTORS = Object.freeze({
+  // draft
+  draft_step_item: { mode: "handler", handlerKey: "draft_step_item" },
+  draft_add_item: { mode: "handler", handlerKey: "draft_add_item" },
+  draft_remove_item: { mode: "handler", handlerKey: "draft_remove_item" },
+  draft_rename_item: { mode: "handler", handlerKey: "draft_rename_item" },
+  finish_draft: { mode: "handler", handlerKey: "finish_draft" },
+  discard_draft: { mode: "handler", handlerKey: "discard_draft" },
+
+  // log & edit
+  log_meal: { mode: "handler", handlerKey: "log_meal" },
+  log_planned_meal: { mode: "handler", handlerKey: "log_planned_meal" },
+  log_favourite: { mode: "handler", handlerKey: "log_favourite" },
+  repeat_meal: { mode: "handler", handlerKey: "repeat_meal" },
+  edit_logged_item: { mode: "handler", handlerKey: "edit_logged_item" },
+  add_item_to_logged_meal: { mode: "handler", handlerKey: "add_item_to_logged_meal" },
+  remove_item_from_logged_meal: { mode: "handler", handlerKey: "remove_item_from_logged_meal" },
+  rename_logged_item: { mode: "handler", handlerKey: "rename_logged_item" },
+  save_meal_changes: { mode: "handler", handlerKey: "save_meal_changes" },
+  move_meal: { mode: "handler", handlerKey: "move_meal" },
+
+  // skip / mess closed
+  skip_meal: { mode: "handler", handlerKey: "skip_meal" },
+  skip_day: { mode: "handler", handlerKey: "skip_day" },
+
+  // water
+  add_water: { mode: "handler", handlerKey: "add_water" },
+  remove_water: { mode: "handler", handlerKey: "remove_water" },
+  set_water: { mode: "handler", handlerKey: "set_water" },
+
+  // fav / undo / nav
+  save_favourite: { mode: "handler", handlerKey: "save_favourite" },
+  undo_last_action: { mode: "handler", handlerKey: "undo_last_action" },
+  open_page: { mode: "handler", handlerKey: "open_page" },
+
+  // confirm
+  swap_dish: { mode: "confirm", handlerKey: "swap_dish" },
+  add_dish_to_plan: { mode: "confirm", handlerKey: "add_dish_to_plan" },
+  remove_dish_from_plan: { mode: "confirm", handlerKey: "remove_dish_from_plan" },
+  plan_day: { mode: "confirm", handlerKey: "plan_day" },
+  add_canteen_item: { mode: "confirm", handlerKey: "add_canteen_item" },
+  edit_menu_dish: { mode: "confirm", handlerKey: "edit_menu_dish" },
+  add_menu_dish: { mode: "confirm", handlerKey: "add_menu_dish" },
+  remove_menu_dish: { mode: "confirm", handlerKey: "remove_menu_dish" },
+  rename_favourite: { mode: "confirm", handlerKey: "rename_favourite" },
+  set_goal: { mode: "confirm", handlerKey: "set_goal" },
+  set_diet: { mode: "confirm", handlerKey: "set_diet" },
+  set_activity: { mode: "confirm", handlerKey: "set_activity" },
+  add_dislike: { mode: "confirm", handlerKey: "add_dislike" },
+  remove_dislike: { mode: "confirm", handlerKey: "remove_dislike" },
+
+  // delete
+  delete_meal: { mode: "delete", handlerKey: "delete_meal" },
+  delete_favourite: { mode: "delete", handlerKey: "delete_favourite" },
+  clear_day: { mode: "delete", handlerKey: "clear_day" },
+
+  // answers (code-computed)
+  suggest_meal: { mode: "answer", handlerKey: "suggest_meal" },
+  what_is_left: { mode: "answer", handlerKey: "what_is_left" },
+  explain_number: { mode: "answer", handlerKey: "explain_number" },
+  canteen_options: { mode: "answer", handlerKey: "canteen_options" },
+  week_summary: { mode: "answer", handlerKey: "week_summary" },
+  compare_weeks: { mode: "answer", handlerKey: "compare_weeks" },
+  dish_nutrition: { mode: "answer", handlerKey: "dish_nutrition" },
+  general_food_answer: { mode: "answer", handlerKey: "general_food_answer" },
+  medical_refusal: { mode: "answer", handlerKey: "medical_refusal" },
+  other_topic: { mode: "answer", handlerKey: "other_topic" },
+
+  // sensitive redirect & meta
+  open_sensitive_page: { mode: "handler", handlerKey: "open_sensitive_page" },
+  ask_clarification: { mode: "meta", handlerKey: "ask_clarification" },
+  cant_do: { mode: "meta", handlerKey: "cant_do" }
+});
+
+export function hasBarActionExecutor(actionId) {
+  return Object.hasOwn(BAR_ACTION_EXECUTORS, String(actionId || ""));
+}
+
+export function getMissingBarActionExecutors() {
+  return getBarActionIds().filter((id) => !hasBarActionExecutor(id));
+}
+
+/**
+ * Execute a batch of validated proposed actions (max 8) sequentially in order:
  * - "open_sensitive_page": returned immediately to open page and stop.
- * - "do": executed immediately in order (with Undo token collected).
- * - "confirm" / "delete": NEVER auto-executed; first one queued as pendingAction
- *   waiting for a tap on the same screen.
+ * - "do": executed immediately in order, each seeing updated state/previous results.
+ *   On partial failure, keeps earlier actions and records what was and wasn't done.
+ * - "confirm": NEVER auto-executed; ALL confirm actions are grouped into
+ *   `pendingConfirmBatch` so the user confirms once on a single Change screen.
+ * - "delete": NEVER auto-executed; queued as pending delete confirmation.
  * - "answer": returned for code-computed answer rendering.
+ * - "meta": returned as `clarifyAction` / `cantDoAction`.
  *
  * Idempotency lock guarantees double-tap or slow duplicate replies NEVER run an action twice.
- *
- * @param {Array<object>} rawActions
- * @param {Record<string, Function>} handlers
- * @param {{ stateContext?: object, lock?: ReturnType<typeof createActionLock>, batchKey?: string }} [options]
  */
 export async function executeAgentActions(rawActions = [], handlers = {}, options = {}) {
   const lock = options.lock || defaultLock;
   const batchKey = String(options.batchKey || "");
-  const stateContext = options.stateContext || null;
+  const getStateContext =
+    typeof options.getStateContext === "function"
+      ? options.getStateContext
+      : () => options.stateContext || null;
 
   const list = Array.isArray(rawActions) ? rawActions.slice(0, MAX_ACTIONS) : [];
   const doneActions = [];
   const rejectedActions = [];
   const answerActions = [];
   const queuedActions = [];
+  const pendingConfirmBatch = [];
   const skippedDuplicateIds = [];
   let pendingAction = null;
   let sensitiveAction = null;
+  let metaClarify = null;
+  let metaCantDo = null;
 
-  for (const raw of list) {
-    // Strictly validate every action before touching any handler
-    const checked = stateContext ? validateProposedAction(raw, stateContext) : validateProposedAction(raw);
+  for (let idx = 0; idx < list.length; idx += 1) {
+    const raw = list[idx];
+    const currentStateCtx = getStateContext();
+    const checked = currentStateCtx
+      ? validateProposedAction(raw, currentStateCtx)
+      : validateProposedAction(raw);
     if (!checked.ok) {
       rejectedActions.push({ action: raw, reason: checked.reason });
       continue;
@@ -104,12 +265,22 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
       break;
     }
 
+    if (action.tier === "meta") {
+      if (action.type === "ask_clarification") {
+        metaClarify = action.args;
+      } else if (action.type === "cant_do") {
+        metaCantDo = action.args;
+      }
+      continue;
+    }
+
     if (action.tier === "answer") {
       answerActions.push(action);
       continue;
     }
 
-    if (action.tier === "confirm" || action.tier === "delete") {
+    if (action.tier === "confirm") {
+      pendingConfirmBatch.push(action);
       if (!pendingAction) {
         pendingAction = action;
       } else {
@@ -118,7 +289,16 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
       continue;
     }
 
-    // tier === "do": execute immediately with idempotency lock
+    if (action.tier === "delete") {
+      if (!pendingAction) {
+        pendingAction = action;
+      } else {
+        queuedActions.push(action);
+      }
+      continue;
+    }
+
+    // tier === "do": execute immediately in order with idempotency lock
     const key = buildActionIdempotencyKey(action, batchKey);
     if (!lock.tryAcquire(key)) {
       skippedDuplicateIds.push(action.id);
@@ -133,7 +313,10 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
     }
 
     try {
-      const result = await handler(action);
+      const result = await handler(action, {
+        stepIndex: idx,
+        previousResults: doneActions.map((d) => ({ action: d.action, result: d.result }))
+      });
       lock.markDone(key);
       if (result && result.ok === false) {
         rejectedActions.push({
@@ -154,14 +337,26 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
     }
   }
 
+  const batchUndoToken = createBatchUndoToken(doneActions);
+  const partialSummary = {
+    hasPartialFailure: doneActions.length > 0 && rejectedActions.length > 0,
+    done: doneActions.map((d) => d.result?.message || summarizeActionLabel(d.action)),
+    notDone: rejectedActions.map((r) => r.reason || `Could not complete ${summarizeActionLabel(r.action)}`)
+  };
+
   return {
     doneActions,
     pendingAction,
+    pendingConfirmBatch,
     queuedActions,
     answerActions,
     sensitiveAction,
     rejectedActions,
-    skippedDuplicateIds
+    skippedDuplicateIds,
+    batchUndoToken,
+    partialSummary,
+    metaClarify,
+    metaCantDo
   };
 }
 
@@ -208,6 +403,44 @@ export async function confirmPendingAction(action, handlers = {}, options = {}) 
 }
 
 /**
+ * Execute multiple confirm-tier actions from one sentence after the user confirms ONCE.
+ * Keeps earlier successful actions on partial failure and returns a combined undo token.
+ */
+export async function confirmPendingBatch(actions = [], handlers = {}, options = {}) {
+  const list = Array.isArray(actions) ? actions.slice(0, MAX_ACTIONS) : [];
+  if (list.length === 0) {
+    return { ok: false, done: [], failed: [], undoToken: null, partialSummary: { hasPartialFailure: false, done: [], notDone: [] } };
+  }
+  const done = [];
+  const failed = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const act = list[i];
+    const res = await confirmPendingAction(act, handlers, {
+      ...options,
+      batchKey: `${options.batchKey || "batch"}:${i}`
+    });
+    if (res.skipped) continue;
+    if (res.ok) {
+      done.push({ action: act, result: res.result, undoToken: res.undoToken });
+    } else {
+      failed.push({ action: act, reason: res.reason || "Could not apply change." });
+    }
+  }
+  const undoToken = createBatchUndoToken(done);
+  return {
+    ok: done.length > 0 && failed.length === 0,
+    done,
+    failed,
+    undoToken,
+    partialSummary: {
+      hasPartialFailure: done.length > 0 && failed.length > 0,
+      done: done.map((d) => d.result?.message || summarizeActionLabel(d.action)),
+      notDone: failed.map((f) => f.reason)
+    }
+  };
+}
+
+/**
  * Return whether a meal-saving/editing action genuinely saved or edited a meal with real items.
  * The Logged screen may appear ONLY when this returns true.
  */
@@ -243,11 +476,12 @@ export function needsPlanBeforeSwap(pendingAction, plansByDate, { todayKey = "",
 /**
  * Single truthful mapping from executeAgentActions() outcome to the next AgentFlow screen.
  * Guarantees:
+ * - Never empty: always shows something done, an answer, one question, or a plain reason.
  * - open_page / navigation dismisses the bar with NO result/Logged screen.
- * - add_water (solo) dismisses the bar (inline toast is shown on Home).
+ * - Solo add_water / remove_water / set_water dismisses the bar (inline toast is shown on Home).
  * - mode: "logged" appears ONLY when a meal was genuinely saved or edited with non-empty items.
- * - Ambiguity (2+ matching favourites or no favourites with last meal offered) shows mode: "which".
- * - Non-meal doneActions or rejectedActions show truthful mode: "advice" messages (never fake Logged).
+ * - Multiple confirm actions group into ONE Change screen (`batchActions`).
+ * - Partial failure attaches `partialSummary` cleanly.
  */
 export function resolveAgentOutcomeScreen(outcome) {
   if (!outcome || typeof outcome !== "object") {
@@ -261,23 +495,46 @@ export function resolveAgentOutcomeScreen(outcome) {
   const doneActions = Array.isArray(outcome.doneActions) ? outcome.doneActions : [];
   const rejectedActions = Array.isArray(outcome.rejectedActions) ? outcome.rejectedActions : [];
   const answerActions = Array.isArray(outcome.answerActions) ? outcome.answerActions : [];
+  const pendingConfirmBatch = Array.isArray(outcome.pendingConfirmBatch) ? outcome.pendingConfirmBatch : [];
   const pendingAction = outcome.pendingAction || null;
+  const partialSummary = outcome.partialSummary || null;
+  const batchUndoToken = outcome.batchUndoToken || createBatchUndoToken(doneActions);
+
+  // Meta clarify / cant_do from server
+  if (outcome.metaClarify && doneActions.length === 0 && !pendingAction && answerActions.length === 0) {
+    return {
+      action: "show",
+      mode: "which",
+      clarify: outcome.metaClarify
+    };
+  }
+  if (outcome.metaCantDo && doneActions.length === 0 && !pendingAction && answerActions.length === 0) {
+    return {
+      action: "show",
+      mode: "cantdo",
+      cantDo: outcome.metaCantDo
+    };
+  }
 
   // Navigation (open_page) dismisses the bar with NO result screen
   const onlyNavigated =
     doneActions.length > 0 &&
     !pendingAction &&
+    rejectedActions.length === 0 &&
     answerActions.length === 0 &&
     doneActions.every((d) => d?.action?.type === "open_page" || d?.result?.dismiss === true || d?.result?.navigated === true);
   if (onlyNavigated) {
     return { action: "dismiss" };
   }
 
-  // Solo water addition uses inline toast on Home
+  // Solo water addition/removal/set uses inline toast on Home
   if (
     doneActions.length === 1 &&
-    doneActions[0]?.action?.type === "add_water" &&
+    (doneActions[0]?.action?.type === "add_water" ||
+      doneActions[0]?.action?.type === "remove_water" ||
+      doneActions[0]?.action?.type === "set_water") &&
     !pendingAction &&
+    rejectedActions.length === 0 &&
     answerActions.length === 0
   ) {
     return { action: "dismiss" };
@@ -285,7 +542,13 @@ export function resolveAgentOutcomeScreen(outcome) {
 
   // Answers computed strictly in code
   if (answerActions.length > 0 && !doneActions.some(isRealLoggedMealOutcome)) {
-    return { action: "answer", answerAction: answerActions[0], pendingAction };
+    return {
+      action: "answer",
+      answerAction: answerActions[0],
+      pendingAction,
+      batchActions: pendingConfirmBatch.length > 1 ? pendingConfirmBatch : undefined,
+      partialSummary
+    };
   }
 
   // Logged screen ONLY when a meal was genuinely saved or edited with real items
@@ -296,36 +559,75 @@ export function resolveAgentOutcomeScreen(outcome) {
       mode: "logged",
       doneActions,
       pendingAction,
-      rejectedActions
+      batchActions: pendingConfirmBatch.length > 1 ? pendingConfirmBatch : undefined,
+      rejectedActions,
+      undoToken: batchUndoToken,
+      partialSummary
     };
   }
 
   // Pending confirmation or delete
   if (pendingAction?.tier === "delete") {
-    return { action: "show", mode: "delete", pendingAction, doneActions, rejectedActions };
+    return {
+      action: "show",
+      mode: "delete",
+      pendingAction,
+      doneActions,
+      rejectedActions,
+      undoToken: batchUndoToken,
+      partialSummary
+    };
+  }
+  if (pendingConfirmBatch.length > 1) {
+    return {
+      action: "show",
+      mode: "change",
+      pendingAction: pendingConfirmBatch[0],
+      batchActions: pendingConfirmBatch,
+      doneActions,
+      rejectedActions,
+      undoToken: batchUndoToken,
+      partialSummary
+    };
   }
   if (pendingAction?.tier === "confirm") {
-    return { action: "show", mode: "change", pendingAction, doneActions, rejectedActions };
+    return {
+      action: "show",
+      mode: "change",
+      pendingAction,
+      doneActions,
+      rejectedActions,
+      undoToken: batchUndoToken,
+      partialSummary
+    };
   }
 
-  // Non-meal safe done action (e.g. log_workout, save_favourite, add_note, move_meal) -> truthful message, never Logged
+  // Non-meal safe done action (e.g. save_favourite, move_meal, skip_meal, skip_day, undo)
   const meaningfulDone = doneActions.find(
     (d) => d?.action?.type !== "open_page" && !d?.result?.dismiss && !d?.result?.navigated
   );
   if (meaningfulDone) {
     const res = meaningfulDone.result || {};
+    const extraCount = doneActions.length - 1;
+    const summaryText = partialSummary?.hasPartialFailure
+      ? `Done: ${partialSummary.done.join(", ")}. Not done: ${partialSummary.notDone.join(", ")}.`
+      : res.message || (extraCount > 0 ? doneActions.map((d) => d.result?.message || summarizeActionLabel(d.action)).join(" ") : "");
     return {
       action: "show",
       mode: "advice",
       answerData: {
         type: meaningfulDone.action?.type || "done",
-        heading: res.heading || "Done.",
+        heading: partialSummary?.hasPartialFailure
+          ? "Partly done."
+          : res.heading || "Done.",
         sections: [],
-        copy: res.message || "",
+        copy: summaryText,
         primaryButton: null,
         secondaryButton: { label: "Back" }
       },
       doneActions,
+      undoToken: batchUndoToken,
+      partialSummary,
       pendingAction: null
     };
   }
@@ -341,7 +643,7 @@ export function resolveAgentOutcomeScreen(outcome) {
     };
   }
 
-  // Any other rejected action (e.g. nothing to edit, no favourites and no past meal) -> honest message
+  // Any other rejected action -> honest message
   if (rejectedActions.length > 0) {
     const first = rejectedActions[0];
     const res = first?.result || {};
@@ -356,7 +658,8 @@ export function resolveAgentOutcomeScreen(outcome) {
         primaryButton: res.primaryButton || null,
         secondaryButton: { label: "Back" }
       },
-      rejectedActions
+      rejectedActions,
+      partialSummary
     };
   }
 

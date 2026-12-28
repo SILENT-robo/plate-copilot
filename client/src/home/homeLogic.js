@@ -2,9 +2,11 @@ import {
   cleanDishName,
   getAllergenLabel,
   getDishAllergenInfo,
+  matchesUserDislike,
   normalizeAllergies
 } from "../lib/allergens.js";
 import { getDefaultMealType, getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
+import { isDishAllowedForDiet } from "../lib/dietFilter.js";
 import {
   formatAllergenDishesLabel,
   formatAllergenModifier,
@@ -297,8 +299,8 @@ export function enforcePlanLimits(plan, dailyTargetKcal = 0) {
 
 /**
  * Pick the initial meal tab for Home:
- * - Next unlogged meal starting from the logical meal for `now` (wrapping around if needed)
- * - If all 4 meals are logged, returns "breakfast"
+ * - Next unlogged meal starting from the logical meal for `now` (never wrapping back to breakfast once dinner is logged)
+ * - If all 4 meals are logged or dinner is already logged, stays on "dinner"
  * @param {Array<object>} [dayMeals]
  * @param {Date | number | string} [now]
  * @returns {"breakfast" | "lunch" | "snacks" | "dinner"}
@@ -312,20 +314,149 @@ export function pickInitialMealType(dayMeals = [], now = new Date()) {
   }
 
   if (logged.size >= MEAL_TYPES.length) {
-    return "breakfast";
+    return "dinner";
   }
 
   const defaultMeal = getDefaultMealType(now);
   const startIdx = Math.max(0, MEAL_TYPES.indexOf(defaultMeal));
 
-  for (let offset = 0; offset < MEAL_TYPES.length; offset += 1) {
-    const candidate = MEAL_TYPES[(startIdx + offset) % MEAL_TYPES.length];
+  // First search forward from current clock meal slot (never wrap back to breakfast)
+  for (let i = startIdx; i < MEAL_TYPES.length; i += 1) {
+    const candidate = MEAL_TYPES[i];
     if (!logged.has(candidate)) {
       return candidate;
     }
   }
 
-  return "breakfast";
+  // If current slot is dinner and dinner is logged, stay on dinner instead of jumping to breakfast
+  if (defaultMeal === "dinner" || logged.has("dinner")) {
+    return "dinner";
+  }
+
+  return defaultMeal;
+}
+
+const BREAKFAST_TEXT_RE = /\b(breakfast|nashta|naashta|subah|morning|idli|dosa|poha|upma|paratha|cornflakes|oats)\b|नाश्ते|नाश्ता|सुबह|इडली|डोसा|पोहा|उपमा/i;
+const LUNCH_TEXT_RE = /\b(lunch|dopahar|afternoon)\b|दोपहर|लंच/i;
+const SNACKS_TEXT_RE = /\b(snacks?|evening|shaam|sham|samosa|pakora|pakoda|chai|tea|coffee|biscuit|maggi|momos?|burger|sandwich|kachori|vada\s*pav|bhel|cutlet|fries)\b|शाम|चाय|समोसा|पकौड़ा|पकौड़ी|स्नैक्स/i;
+const DINNER_TEXT_RE = /\b(dinner|raat|rat|night|supper)\b|रात|डिनर/i;
+
+/**
+ * Infer meal slot from meal words + clock (item 37).
+ * Explicit meal/snack words win; otherwise uses clock hour — NEVER returns breakfast at 8 PM.
+ * @param {string} text
+ * @param {Date | number | string} [now]
+ * @returns {"breakfast" | "lunch" | "snacks" | "dinner"}
+ */
+export function inferMealSlotFromTextAndClock(text = "", now = new Date()) {
+  const s = String(text || "").trim();
+  if (s) {
+    if (BREAKFAST_TEXT_RE.test(s) && !DINNER_TEXT_RE.test(s) && !SNACKS_TEXT_RE.test(s)) {
+      return "breakfast";
+    }
+    if (DINNER_TEXT_RE.test(s)) return "dinner";
+    if (LUNCH_TEXT_RE.test(s)) return "lunch";
+    if (SNACKS_TEXT_RE.test(s)) return "snacks";
+  }
+  return getDefaultMealType(now);
+}
+
+const UNACTIONABLE_KCAL_REASSURANCE_RE =
+  /(?:you['’]ll\s+end\s+(?:about\s+)?)?(?:calories?\s+(?:went|ended)\s+)?[\d,]+\s*(?:kcal\s+)?(?:under|over)[^.]*?(?:that['’]s\s+fine|doesn['’]t\s+matter|no\s+worries|is\s+fine)[^.]*\.?/gi;
+
+/**
+ * Strip unactionable calorie-shortfall reassurance lines (item 25), e.g.
+ * "1,308 kcal under, that's fine." or "You'll end about 730 kcal under, and that's fine for one day."
+ * @param {string} text
+ * @returns {string}
+ */
+export function stripUnactionableReassurance(text) {
+  if (typeof text !== "string" || !text.trim()) return "";
+  return text
+    .replace(UNACTIONABLE_KCAL_REASSURANCE_RE, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/**
+ * Filter dishes (strings or objects) by diet, allergies (including unknown ingredients),
+ * and dislikes (item 13). `diet: "egg"` never allows chicken/nonveg.
+ * @param {Array<string | object>} items
+ * @param {{ diet?: string, allergies?: string[], dislikes?: string[], menuDay?: object | null, menu?: object | null, canteen?: object | null }} [prefs]
+ * @returns {Array<string | object>}
+ */
+export function filterDishesByPreferences(items = [], prefs = {}) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const diet = prefs.diet || "nonveg";
+  const allergies = normalizeAllergies(prefs.allergies || []);
+  const dislikes = Array.isArray(prefs.dislikes) ? prefs.dislikes : [];
+  const sources = {
+    menuDay: prefs.menuDay || null,
+    menu: prefs.menu || null,
+    canteen: prefs.canteen || null
+  };
+
+  return items.filter((entry) => {
+    const name = getDishName(entry);
+    if (!name) return false;
+    if (entry && typeof entry === "object" && entry.type) {
+      if (diet === "veg" && entry.type !== "veg") return false;
+      if (diet === "egg" && entry.type !== "veg" && entry.type !== "egg") return false;
+    }
+    if (!isDishAllowedForDiet(name, diet, sources)) return false;
+    if (matchesUserDislike(name, dislikes)) return false;
+    if (allergies.length > 0) {
+      const info = getDishAllergenInfo(name, allergies);
+      if (info.matchedAllergens.length > 0 || info.isUnknownIngredients) return false;
+    }
+    return true;
+  });
+}
+
+/**
+ * Resolve canteen extras separately from mess meal items (item 12), filtered by prefs (item 13).
+ * @param {object | null} activePlan
+ * @param {string} mealType
+ * @param {Array<object> | null} [explicitExtras]
+ * @param {object} [prefs]
+ * @returns {Array<object>}
+ */
+export function resolveCanteenExtrasForMeal(activePlan, mealType, explicitExtras = null, prefs = {}) {
+  const rawList = Array.isArray(explicitExtras) && explicitExtras.length > 0
+    ? explicitExtras
+    : Array.isArray(activePlan?.canteenAddOns)
+      ? activePlan.canteenAddOns.filter((addon) => addon && (!addon.meal || addon.meal === mealType))
+      : [];
+  const normalized = rawList
+    .filter((entry) => entry && typeof entry === "object")
+    .map((entry, idx) => {
+      const name = getDishName(entry);
+      const price =
+        typeof entry.priceRupees === "number" && Number.isFinite(entry.priceRupees) && entry.priceRupees >= 0
+          ? entry.priceRupees
+          : null;
+      return {
+        ...entry,
+        id: entry.id || `extra-${mealType}-${idx}-${cleanDishName(name)}`,
+        name: name || "Canteen extra",
+        dish: entry.dish || name || "Canteen extra",
+        priceRupees: price
+      };
+    })
+    .filter((entry) => Boolean(entry.name));
+  return filterDishesByPreferences(normalized, prefs);
+}
+
+/**
+ * Format label for a skipped meal entry (item 31).
+ * @param {{ reason?: string } | boolean | null | undefined} skipEntry
+ * @returns {string}
+ */
+export function formatSkipBadgeText(skipEntry) {
+  if (skipEntry && typeof skipEntry === "object" && skipEntry.reason === "mess_closed") {
+    return "Mess closed";
+  }
+  return "Skipped";
 }
 
 /**
@@ -373,7 +504,8 @@ export function buildMealSentence({
   tomorrowTotals = null
 } = {}) {
   if (activeAdjust && typeof activeAdjust.kindMessage === "string" && activeAdjust.kindMessage.trim()) {
-    return activeAdjust.kindMessage.trim();
+    const cleaned = stripUnactionableReassurance(activeAdjust.kindMessage.trim());
+    if (cleaned) return cleaned;
   }
 
   const mealTotals = sumMealTotals(mealItems);
@@ -428,7 +560,7 @@ export function buildMealSentence({
 }
 
 /**
- * Plain Done-screen summary sentence (no guilt, nothing about bodies).
+ * Plain Done-screen summary sentence (actionable, no guilt, nothing about bodies, no unactionable reassurance).
  * @param {{ dayTotals?: { kcal?: number, protein?: number }, targets?: { kcal?: number, protein?: number } | null }} params
  * @returns {string}
  */
@@ -436,29 +568,16 @@ export function buildDoneSummary({ dayTotals = { kcal: 0, protein: 0 }, targets 
   const protein = Math.round(Number(dayTotals?.protein) || 0);
   const kcal = Math.round(Number(dayTotals?.kcal) || 0);
   const targetProtein = Math.round(Number(targets?.protein) || 0);
-  const targetKcal = Math.round(Number(targets?.kcal) || 0);
 
-  let proteinPart = `${formatNumberUnit(formatNumber(protein), "g")} protein`;
   if (targetProtein > 0) {
     if (protein >= targetProtein) {
-      proteinPart = `${formatNumberUnit(formatNumber(protein), "g")} protein, over your ${formatNumber(targetProtein)}`;
-    } else {
-      proteinPart = `${formatNumberUnit(formatNumber(protein), "g")} protein of ${formatNumber(targetProtein)}`;
+      return `${formatNumberUnit(formatNumber(protein), "g")} protein, over your ${formatNumber(targetProtein)}. ${formatNumberUnit(formatNumber(kcal), "kcal")} logged.`;
     }
+    const left = Math.max(0, targetProtein - protein);
+    return `${formatNumberUnit(formatNumber(protein), "g")} protein of ${formatNumber(targetProtein)}. ${formatNumberUnit(formatNumber(left), "g")} left for today.`;
   }
 
-  if (targetKcal <= 0) {
-    return `${proteinPart}, ${formatNumberUnit(formatNumber(kcal), "kcal")} logged.`;
-  }
-
-  const diff = kcal - targetKcal;
-  if (diff > 50) {
-    return `${proteinPart}. Calories went ${formatNumber(diff)} over, which doesn’t matter for one day.`;
-  }
-  if (diff < -50) {
-    return `${proteinPart}. Calories ended ${formatNumber(Math.abs(diff))} under, which doesn’t matter for one day.`;
-  }
-  return `${proteinPart}. Right around your calories for the day.`;
+  return `${formatNumberUnit(formatNumber(protein), "g")} protein, ${formatNumberUnit(formatNumber(kcal), "kcal")} logged.`;
 }
 
 function getShortLowerDish(name) {

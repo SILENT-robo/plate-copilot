@@ -18,6 +18,7 @@ import {
   WATER_GLASS_ML
 } from "../src/lib/water.js";
 import {
+  buildQuarterLitreMarks,
   buildWaterLineAriaLabel,
   clientYToGlassFill,
   clientYToWaterMl,
@@ -32,6 +33,7 @@ import {
   TUMBLER_INNER_BOTTOM_Y,
   TUMBLER_INNER_TOP_R,
   TUMBLER_INNER_TOP_Y,
+  WATER_GLASS_COLORS,
   WATER_STEP_ML
 } from "../src/water/waterGlassLogic.js";
 
@@ -242,6 +244,68 @@ test("waterGlassLogic spoken a11y labels are clear and contain zero health claim
     buildWaterLineAriaLabel(0, 2500),
     "Water, 0 of 2.5 litres. Tap to add 250 ml."
   );
+});
+
+test("waterGlassLogic quarter-litre graduation marks cover 0.25 L steps accurately", () => {
+  const defaultMarks = buildQuarterLitreMarks(2500, 250);
+  assert.equal(defaultMarks.length, 10);
+  assert.equal(defaultMarks[0].ml, 250);
+  assert.ok(Math.abs(defaultMarks[0].fillRatio - 0.1) < 1e-6);
+  assert.equal(defaultMarks[0].isLitre, false);
+  assert.equal(defaultMarks[0].isHalfLitre, false);
+  assert.equal(defaultMarks[0].label, null);
+
+  assert.equal(defaultMarks[1].ml, 500);
+  assert.equal(defaultMarks[1].isHalfLitre, true);
+  assert.equal(defaultMarks[1].label, "0.5");
+
+  assert.equal(defaultMarks[3].ml, 1000);
+  assert.equal(defaultMarks[3].isLitre, true);
+  assert.equal(defaultMarks[3].label, "1 L");
+
+  assert.equal(defaultMarks[7].ml, 2000);
+  assert.equal(defaultMarks[7].isLitre, true);
+  assert.equal(defaultMarks[7].label, "2 L");
+
+  assert.equal(defaultMarks[9].ml, 2500);
+  assert.equal(defaultMarks[9].fillRatio, 1);
+  assert.equal(defaultMarks[9].label, "2.5 L");
+
+  const extendedMarks = buildQuarterLitreMarks(3000, 250);
+  assert.equal(extendedMarks.length, 12);
+  assert.equal(extendedMarks[11].label, "3 L");
+});
+
+test("water glasses use clear glass, bright blue-tinted water, light studio, quarter marks, and reduced-motion wave", () => {
+  const glassSrc = fs.readFileSync(path.resolve(__dirname, "../src/water/WaterGlass3D.jsx"), "utf8");
+  const lineSrc = fs.readFileSync(path.resolve(__dirname, "../src/water/WaterLine.jsx"), "utf8");
+  const cssSrc = fs.readFileSync(path.resolve(__dirname, "../src/water/water.css"), "utf8");
+
+  // No dark opaque steel wall or dark studio box hiding the water inside
+  assert.equal(glassSrc.includes("0x5d6163"), false, "dark studio box must be replaced with light studio");
+  assert.equal(glassSrc.includes("steelMat"), false, "opaque steelMat must not hide water inside glass");
+  assert.equal(glassSrc.includes("0x99aca8"), false, "muddy grey-green water must be replaced with bright blue tint");
+  assert.match(glassSrc, /0xf4f7f9/i);
+  assert.match(glassSrc, /depthWrite:\s*false/);
+  assert.match(glassSrc, /makeQuarterMarksTexture/);
+  assert.match(glassSrc, /buildQuarterLitreMarks/);
+  assert.match(glassSrc, /setMaxMl/);
+  assert.match(glassSrc, /prefers-reduced-motion:\s*reduce/);
+  assert.match(glassSrc, /marksTex\.dispose\(\)/);
+  assert.match(glassSrc, /waterWallTex\.dispose\(\)/);
+  assert.match(glassSrc, /glassSheenTex\.dispose\(\)/);
+
+  // Consistent bright blue-tinted water across 3D, SVG fallback, and Home WaterLine
+  assert.equal(WATER_GLASS_COLORS.waterMidCss, "#38A3E8");
+  assert.equal(WATER_GLASS_COLORS.waterBrightCss, "#5EC2F7");
+  assert.equal(WATER_GLASS_COLORS.meniscusCss, "#E8F7FF");
+  assert.match(lineSrc, /WATER_GLASS_COLORS\.waterBrightCss/);
+  assert.match(lineSrc, /WATER_GLASS_COLORS\.meniscusCss/);
+  assert.match(lineSrc, /pc-water-line-wave--idle/);
+  assert.equal(lineSrc.includes("steelGradId"), false, "Home water glass should read as clear glass");
+
+  // Slow wave animations must disable cleanly under prefers-reduced-motion
+  assert.match(cssSrc, /@media \(prefers-reduced-motion: reduce\)[\s\S]*pc-water-line-wave--idle[\s\S]*pc-water-glass-wave-path[\s\S]*animation:\s*none/i);
 });
 
 test("water modules contain zero health claims in source or copy", () => {

@@ -14,18 +14,15 @@ import {
   addCustomDislike,
   addMenuDish,
   computeWipeSummary,
-  countWorkoutsThisWeek,
   formatAccountRowValue,
   formatAllergiesRowValue,
   formatCanteenPrice,
   formatDishInSentenceList,
   formatFavouriteSummary,
   formatFavouritesRowValue,
-  formatGymRowValue,
   formatMealDishSummary,
   formatMenuRowValue,
   formatTargetsRowValue,
-  formatWeightRowValue,
   getFriendlyAccountError,
   getMenuDayEntry,
   getSyncStatusText,
@@ -69,33 +66,6 @@ describe("MoreScreen row value formatters", () => {
   it("formats Favourites count", () => {
     assert.equal(formatFavouritesRowValue([]), "0");
     assert.equal(formatFavouritesRowValue([{}, {}, {}, {}]), "4");
-  });
-
-  it("counts Gym workouts in the current 7-day window", () => {
-    const now = new Date(2026, 11, 28, 14, 0, 0);
-    const workouts = [
-      { dayKey: "2026-12-28" },
-      { dayKey: "2026-12-23" },
-      { dayKey: "2026-12-20" } // older than 7 days
-    ];
-    assert.equal(countWorkoutsThisWeek(workouts, now), 2);
-    assert.equal(formatGymRowValue(workouts, now), "2 this week");
-    assert.equal(formatGymRowValue([], now), "0 this week");
-  });
-
-  it("formats latest Weight with non-breaking space or Not added", () => {
-    assert.equal(formatWeightRowValue([], null), "Not added");
-    assert.equal(formatWeightRowValue([], { weightKg: 68 }), "68\u00A0kg");
-    assert.equal(
-      formatWeightRowValue(
-        [
-          { date: "2026-12-01", weightKg: 70 },
-          { date: "2026-12-28", weightKg: 67.5 }
-        ],
-        { weightKg: 68 }
-      ),
-      "67.5\u00A0kg"
-    );
   });
 
   it("formats Account and backup status", () => {
@@ -259,15 +229,13 @@ describe("Favourites, Wipe, and Account helpers", () => {
       meals: new Array(46).fill({}),
       menu: { days: [{ day: "monday", meals: {} }] },
       plansByDate: { "2026-12-28": {} },
-      weightLogs: [{ weightKg: 68 }],
-      workouts: [{ id: "w1" }],
       favourites: [{ id: "f1" }]
     });
     assert.equal(summary.mealCount, 46);
     assert.equal(summary.hasMenu, true);
     assert.equal(
       summary.sentence,
-      "That’s 46 meals, your menu, plans, weight, workouts and favourites. It can’t be undone."
+      "That’s 46 meals, your menu, plans and favourites. It can’t be undone."
     );
 
     const minimal = computeWipeSummary({ meals: [{}] });
@@ -331,5 +299,12 @@ describe("Round 3 page regressions (C6, F14, F15)", () => {
     assert.match(jsxBody, /<TopBar[\s\S]*?<h1[^>]*data-screen-heading[^>]*>\s*Where the numbers come from\s*<\/h1>/);
     assert.doesNotMatch(jsxBody, /data\/dishes\.csv/i);
     assert.doesNotMatch(jsxBody, /\.(csv|json|jsx?|tsx?)\b/i);
+  });
+
+  it("MoreScreen shows CommandBar cleanly and has zero Gym, Weight, or Numbers rows", () => {
+    const src = readFileSync(path.join(pagesDir, "MoreScreen.jsx"), "utf8");
+    assert.match(src, /<CommandBar/);
+    assert.doesNotMatch(src, /id:\s*["'](gym|weight|numbers)["']/);
+    assert.doesNotMatch(src, /label:\s*["'](Gym|Weight|More numbers)["']/);
   });
 });

@@ -1,10 +1,6 @@
 import { buildCommandContext } from "../agent/privacyGuard.js";
 import { normalizeAllergies, normalizeDislikes } from "../lib/allergens.js";
 import {
-  computeDailyCalorieBalance,
-  getWorkoutsForDay
-} from "../lib/calorieBalance.js";
-import {
   dishMatchesNeedle,
   findMealsToDelete,
   formatCleanPortion,
@@ -77,21 +73,11 @@ function getDayWord(dayKey, todayKey, tomorrowKey) {
 }
 
 /**
- * Compute workout-adjusted effective targets for today (zero mutation of base targets).
+ * Compute effective daily targets from the user's profile.
  */
-export function computeEffectiveTodayTargets(latestState, todayKey) {
+export function computeEffectiveTodayTargets(latestState) {
   const baseTargets = latestState?.profile ? computeTargets(latestState.profile) : null;
   if (!baseTargets?.valid) return null;
-  const dayMealsNow = getMealsForLogicalDay(latestState.meals, todayKey);
-  const bal = computeDailyCalorieBalance({
-    targetsResult: baseTargets,
-    dayMeals: dayMealsNow,
-    dayWorkouts: getWorkoutsForDay(latestState.workoutLogs, todayKey),
-    profile: latestState.profile
-  });
-  if (bal.workoutBurnKcal > 0 && bal.effectiveIntakeBudgetKcal > 0) {
-    return { ...baseTargets, kcal: bal.effectiveIntakeBudgetKcal };
-  }
   return baseTargets;
 }
 
@@ -146,17 +132,13 @@ export function createAgentHandlers({
   handleUpdateMeal,
   handleAddWater,
   handleUndoWater,
-  handleSaveWorkoutLog,
-  handleDeleteWorkoutLog,
   handleSaveFavourite,
-  handleSaveNote,
   navigateAgentPage,
   handleSavePlanForDate,
   handleGenerateTomorrowPlan,
   handleGenerateTodayPlan,
   handleSaveProfileFromYou,
   handleUpdatePreferences,
-  handleSaveWeight,
   handleRemoveFavourite,
   handleUpdatePlanMealItems,
   handleUpdateMenu,
@@ -711,34 +693,6 @@ export function createAgentHandlers({
       };
     },
 
-    async log_workout(action) {
-      const name = String(action.args?.name || "").trim().slice(0, 80);
-      if (!name) {
-        return { ok: false, showLogged: false, heading: "Nothing logged.", reason: "Missing workout name." };
-      }
-      const mins = Number(action.args?.durationMin ?? action.args?.durationMinutes ?? action.args?.minutes) || 45;
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
-      const entry = {
-        id: generateUuidV4(),
-        dateKey: dayKey,
-        name,
-        durationSeconds: Math.max(60, Math.round(mins * 60)),
-        estimatedKcalBurned: Math.max(50, Number(action.args?.kcalBurned) || 220),
-        exercises: [],
-        timestamp: Date.now()
-      };
-      handleSaveWorkoutLog(entry);
-      lastActionUndoRef.current = () => handleDeleteWorkoutLog(entry.id);
-      return {
-        ok: true,
-        showLogged: false,
-        heading: "Workout logged",
-        message: `${entry.name}, ${Math.round(mins)} min.`,
-        workout: entry,
-        undoToken: { kind: "delete_workout", id: entry.id }
-      };
-    },
-
     async save_favourite(action) {
       const latest = getLatest();
       const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
@@ -780,30 +734,6 @@ export function createAgentHandlers({
         heading: "Saved to favourites",
         message: `\u201C${favName}\u201D is saved for quick logging.`,
         favourite
-      };
-    },
-
-    async add_note(action) {
-      const latest = getLatest();
-      const text = String(action.args?.note || action.args?.text || "").trim();
-      if (!text) {
-        return {
-          ok: false,
-          showLogged: false,
-          heading: "Nothing saved.",
-          reason: "Write a short note first."
-        };
-      }
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
-      const prevNote = latest.notesByDate?.[dayKey] || "";
-      handleSaveNote(dayKey, text);
-      lastActionUndoRef.current = () => handleSaveNote(dayKey, prevNote);
-      return {
-        ok: true,
-        showLogged: false,
-        heading: "Note saved",
-        message: `\u201C${text}\u201D`,
-        note: text
       };
     },
 
@@ -1098,10 +1028,10 @@ export function createAgentHandlers({
       if (!Number.isFinite(kg) || kg < 25 || kg > 250) {
         return { ok: false, showLogged: false, reason: "Weight must be between 25 and 250 kg." };
       }
-      handleSaveWeight(todayKey, kg);
-      if (latest.profile) {
-        handleSaveProfileFromYou({ ...latest.profile, weightKg: kg });
+      if (!latest.profile) {
+        return { ok: false, showLogged: false, reason: "Set up your profile on the You page first." };
       }
+      handleSaveProfileFromYou({ ...latest.profile, weightKg: kg });
       return { ok: true, showLogged: false, kg };
     },
 
@@ -1174,20 +1104,6 @@ export function createAgentHandlers({
       return { ok: true, showLogged: false, dayKey, deletedCount: dayMeals.length };
     },
 
-    async delete_workout(action) {
-      const latest = getLatest();
-      const logs = Array.isArray(latest.workoutLogs) ? latest.workoutLogs : [];
-      const needle = String(action.args?.name || "").toLowerCase().trim();
-      const target = needle
-        ? logs.find((w) => String(w?.name || "").toLowerCase().includes(needle))
-        : logs[0];
-      if (!target?.id) {
-        return { ok: false, showLogged: false, reason: "No matching workout found to delete." };
-      }
-      handleDeleteWorkoutLog(target.id);
-      return { ok: true, showLogged: false, workout: target };
-    },
-
     async delete_favourite(action) {
       const latest = getLatest();
       const needle = String(action.args?.name || "").toLowerCase().trim();
@@ -1205,17 +1121,6 @@ export function createAgentHandlers({
       }
       handleRemoveFavourite(hit.id);
       return { ok: true, showLogged: false, favourite: hit };
-    },
-
-    async delete_note(action) {
-      const latest = getLatest();
-      const dayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
-      const existing = String(latest.notesByDate?.[dayKey] || "").trim();
-      if (!existing) {
-        return { ok: false, showLogged: false, reason: "No note to delete." };
-      }
-      handleSaveNote(dayKey, "");
-      return { ok: true, showLogged: false, cleared: true, dayKey };
     }
   };
 }

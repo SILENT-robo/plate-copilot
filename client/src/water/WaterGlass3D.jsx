@@ -5,9 +5,12 @@ import {
   BufferAttribute,
   BufferGeometry,
   CanvasTexture,
+  CircleGeometry,
   Color,
+  CylinderGeometry,
   DirectionalLight,
   DoubleSide,
+  FrontSide,
   Group,
   HemisphereLight,
   LatheGeometry,
@@ -21,6 +24,7 @@ import {
   RingGeometry,
   Scene,
   SRGBColorSpace,
+  TorusGeometry,
   Vector2,
   WebGLRenderer
 } from "three";
@@ -30,13 +34,18 @@ import {
   MAX_WATER_ML
 } from "../lib/water.js";
 import {
+  buildQuarterLitreMarks,
   clientYToWaterMl,
   computeFillRatio,
   computeGlassMaxMl,
   computeTumblerLiquidDimensions,
   formatSpokenWaterValue,
+  getTumblerInnerRadiusAtY,
   snapWaterMl,
   stepWaterMl,
+  TUMBLER_LIQUID_MAX_Y,
+  TUMBLER_LIQUID_MIN_Y,
+  WATER_GLASS_COLORS,
   WATER_STEP_ML
 } from "./waterGlassLogic.js";
 import "./water.css";
@@ -84,11 +93,11 @@ function makeGlassShadowTexture() {
   const ctx = c.getContext("2d");
   if (ctx) {
     ctx.clearRect(0, 0, 128, 128);
-    const gr = ctx.createRadialGradient(64, 64, 8, 64, 64, 58);
-    gr.addColorStop(0, "rgba(23, 32, 28, 0.42)");
-    gr.addColorStop(0.5, "rgba(23, 32, 28, 0.22)");
-    gr.addColorStop(0.8, "rgba(23, 32, 28, 0.07)");
-    gr.addColorStop(1, "rgba(23, 32, 28, 0)");
+    const gr = ctx.createRadialGradient(64, 64, 10, 64, 64, 58);
+    gr.addColorStop(0, "rgba(24, 54, 78, 0.24)");
+    gr.addColorStop(0.45, "rgba(56, 138, 196, 0.14)");
+    gr.addColorStop(0.75, "rgba(24, 54, 78, 0.05)");
+    gr.addColorStop(1, "rgba(24, 54, 78, 0)");
     ctx.fillStyle = gr;
     ctx.fillRect(0, 0, 128, 128);
   }
@@ -97,19 +106,119 @@ function makeGlassShadowTexture() {
   return tex;
 }
 
+function makeWaterColumnTexture() {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 256;
+  const ctx = c.getContext("2d");
+  if (ctx) {
+    const gr = ctx.createLinearGradient(0, 0, 0, 256);
+    gr.addColorStop(0, "#6ECBFF");
+    gr.addColorStop(0.28, "#44B2F2");
+    gr.addColorStop(0.75, "#2B96DF");
+    gr.addColorStop(1, "#1D7DC4");
+    ctx.fillStyle = gr;
+    ctx.fillRect(0, 0, 64, 256);
+  }
+  const tex = new CanvasTexture(c);
+  tex.colorSpace = SRGBColorSpace;
+  return tex;
+}
+
+function makeGlassSheenTexture() {
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext("2d");
+  if (ctx) {
+    ctx.clearRect(0, 0, 256, 256);
+    // Subtle vertical studio softbox streaks + crisp side glass refraction tint
+    const edgeGr = ctx.createLinearGradient(0, 0, 256, 0);
+    edgeGr.addColorStop(0, "rgba(88, 132, 160, 0.34)");
+    edgeGr.addColorStop(0.08, "rgba(180, 218, 240, 0.14)");
+    edgeGr.addColorStop(0.24, "rgba(255, 255, 255, 0.42)");
+    edgeGr.addColorStop(0.32, "rgba(255, 255, 255, 0.04)");
+    edgeGr.addColorStop(0.5, "rgba(255, 255, 255, 0.0)");
+    edgeGr.addColorStop(0.76, "rgba(255, 255, 255, 0.03)");
+    edgeGr.addColorStop(0.84, "rgba(255, 255, 255, 0.24)");
+    edgeGr.addColorStop(0.93, "rgba(180, 218, 240, 0.12)");
+    edgeGr.addColorStop(1, "rgba(88, 132, 160, 0.34)");
+    ctx.fillStyle = edgeGr;
+    ctx.fillRect(0, 0, 256, 256);
+  }
+  const tex = new CanvasTexture(c);
+  tex.colorSpace = SRGBColorSpace;
+  return tex;
+}
+
+function makeQuarterMarksTexture(maxMl) {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext("2d");
+  if (ctx) {
+    ctx.clearRect(0, 0, 512, 512);
+    const marks = buildQuarterLitreMarks(maxMl, WATER_STEP_ML);
+    const centerX = 256;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.lineCap = "round";
+
+    for (const mark of marks) {
+      const y = Math.round(512 - mark.fillRatio * 476 - 18);
+      const tickLen = mark.isLitre ? 58 : mark.isHalfLitre ? 42 : 26;
+      const xStart = centerX - Math.round(tickLen * 0.5);
+      const xEnd = centerX + Math.round(tickLen * 0.5);
+
+      // Subtle white etched halo so ticks read cleanly over bright blue water and white studio
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+      ctx.lineWidth = mark.isLitre ? 5.5 : 4;
+      ctx.beginPath();
+      ctx.moveTo(xStart, y);
+      ctx.lineTo(xEnd, y);
+      ctx.stroke();
+
+      ctx.strokeStyle = mark.isLitre
+        ? "rgba(33, 62, 82, 0.92)"
+        : "rgba(47, 78, 99, 0.72)";
+      ctx.lineWidth = mark.isLitre ? 3.2 : 2.2;
+      ctx.beginPath();
+      ctx.moveTo(xStart, y);
+      ctx.lineTo(xEnd, y);
+      ctx.stroke();
+
+      if (mark.label) {
+        const fontSize = mark.isLitre ? 25 : 21;
+        ctx.font = `${mark.isLitre ? 700 : 600} ${fontSize}px system-ui, -apple-system, sans-serif`;
+        const lx = xEnd + 10;
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+        ctx.strokeText(mark.label, lx, y + 1);
+        ctx.fillStyle = mark.isLitre ? "#1E3A4D" : "#34566D";
+        ctx.fillText(mark.label, lx, y + 1);
+      }
+    }
+  }
+  const tex = new CanvasTexture(c);
+  tex.colorSpace = SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
 function createStudioScene() {
   const sc = new Scene();
+  // Bright airy white studio box so clear glass never looks dark or muddy
   sc.add(
     new Mesh(
       new BoxGeometry(30, 16, 30),
-      new MeshBasicMaterial({ color: 0x5d6163, side: BackSide })
+      new MeshBasicMaterial({ color: 0xf4f7f9, side: BackSide })
     )
   );
-  const addPanel = (w, h, x, y, z, rx, ry, intensity) => {
+  const addPanel = (w, h, x, y, z, rx, ry, r, g, b) => {
     const m = new Mesh(
       new PlaneGeometry(w, h),
       new MeshBasicMaterial({
-        color: new Color(intensity, intensity, intensity * 0.98),
+        color: new Color(r, g, b),
         side: DoubleSide
       })
     );
@@ -117,15 +226,15 @@ function createStudioScene() {
     m.rotation.set(rx, ry, 0);
     sc.add(m);
   };
-  addPanel(7, 2.2, -4.5, 7.6, -8.6, Math.PI / 2, 0, 4.2);
-  addPanel(16, 3, 0, 7.7, -3.2, Math.PI / 2, 0, 1.05);
-  addPanel(4, 4, 5, 7.6, -6.5, Math.PI / 2, 0, 1.7);
-  addPanel(3, 8, 9, 7.4, 1, Math.PI / 2, 0, 5);
-  addPanel(14, 5, 0, 3, -14, 0, 0, 3.2);
-  addPanel(5, 9, -14, 3, 2, 0, Math.PI / 2, 2.4);
+  // Soft white & pale-sky studio softboxes for crisp clear-glass highlights
+  addPanel(10, 4, -5.5, 7.6, -6, Math.PI / 2, 0, 2.2, 2.28, 2.38);
+  addPanel(8, 5, 6.5, 6.5, -2, Math.PI / 2, -0.25, 1.9, 2.0, 2.15);
+  addPanel(18, 6, 0, 2.5, -14, 0, 0, 1.45, 1.55, 1.65);
+  addPanel(5, 10, -14, 2.5, 3, 0, Math.PI / 2, 2.0, 2.1, 2.2);
+  addPanel(5, 10, 14, 2.5, 3, 0, -Math.PI / 2, 1.45, 1.62, 1.78);
   const floor = new Mesh(
     new PlaneGeometry(30, 30),
-    new MeshBasicMaterial({ color: 0x8a8780 })
+    new MeshBasicMaterial({ color: 0xf8fafc })
   );
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = -7;
@@ -143,7 +252,7 @@ function disposeStudioScene(sc) {
   });
 }
 
-function createWaterSurfaceGeometry(rings = 10, seg = 36) {
+function createWaterSurfaceGeometry(rings = 12, seg = 40) {
   const vertexCount = (rings + 1) * seg;
   const positions = new Float32Array(vertexCount * 3);
   const indices = [];
@@ -173,18 +282,16 @@ function updateWaterSurfaceGeometry(surfaceObj, radius, yBase, phase, waveAmp) {
   for (let i = 0; i <= rings; i += 1) {
     const t = i / rings;
     const q = t * radius;
-    const edgeFade = 1 - t ** 4;
+    const edgeFade = 1 - t ** 3 * 0.55;
     for (let j = 0; j < seg; j += 1) {
       const a = (j / seg) * Math.PI * 2;
       const x = Math.cos(a) * q;
       const z = Math.sin(a) * q;
-      const wave =
-        waveAmp > 0
-          ? edgeFade *
-            waveAmp *
-            (Math.sin(q * 11 - phase * 2.6) * 0.65 +
-              Math.sin(x * 7.2 + phase * 1.9) * Math.cos(z * 6.4 - phase * 1.4) * 0.35)
-          : 0;
+      const slowSwell =
+        Math.sin(x * 3.8 + phase * 1.65) * 0.6 +
+        Math.cos(z * 3.1 - phase * 1.2) * 0.35;
+      const ripple = Math.sin(q * 9.5 - phase * 2.15) * 0.45 * (1 - t * 0.4);
+      const wave = waveAmp > 0 ? edgeFade * waveAmp * (slowSwell + ripple) : 0;
       arr[ptr] = x;
       arr[ptr + 1] = yBase + wave;
       arr[ptr + 2] = z;
@@ -196,8 +303,9 @@ function updateWaterSurfaceGeometry(surfaceObj, radius, yBase, phase, waveAmp) {
   geo.computeVertexNormals();
 }
 
-function createWaterWallGeometry(seg = 36) {
+function createWaterWallGeometry(seg = 40) {
   const positions = new Float32Array((seg + 1) * 2 * 3);
+  const uvs = new Float32Array((seg + 1) * 2 * 2);
   const indices = [];
   for (let j = 0; j < seg; j += 1) {
     const topA = j * 2;
@@ -208,39 +316,67 @@ function createWaterWallGeometry(seg = 36) {
   }
   const geo = new BufferGeometry();
   geo.setAttribute("position", new BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   return { geo, seg };
 }
 
-function updateWaterWallGeometry(wallObj, dims) {
+function updateWaterWallGeometry(wallObj, dims, phase = 0, waveAmp = 0) {
   const { geo, seg } = wallObj;
-  const attr = geo.getAttribute("position");
-  const arr = attr.array;
+  const posAttr = geo.getAttribute("position");
+  const uvAttr = geo.getAttribute("uv");
+  const arr = posAttr.array;
+  const uvArr = uvAttr.array;
   let ptr = 0;
+  let uptr = 0;
   for (let j = 0; j <= seg; j += 1) {
-    const a = (j / seg) * Math.PI * 2;
+    const u = j / seg;
+    const a = u * Math.PI * 2;
     const cos = Math.cos(a);
     const sin = Math.sin(a);
-    arr[ptr] = cos * dims.topRadius;
-    arr[ptr + 1] = dims.surfaceY;
-    arr[ptr + 2] = sin * dims.topRadius;
+    const topX = cos * dims.topRadius;
+    const topZ = sin * dims.topRadius;
+    const edgeWave =
+      waveAmp > 0
+        ? waveAmp *
+          0.45 *
+          (Math.sin(topX * 3.8 + phase * 1.65) * 0.6 +
+            Math.cos(topZ * 3.1 - phase * 1.2) * 0.35 +
+            Math.sin(dims.topRadius * 9.5 - phase * 2.15) * 0.27)
+        : 0;
+
+    arr[ptr] = topX;
+    arr[ptr + 1] = dims.surfaceY + edgeWave;
+    arr[ptr + 2] = topZ;
     ptr += 3;
     arr[ptr] = cos * dims.bottomRadius;
     arr[ptr + 1] = dims.bottomY;
     arr[ptr + 2] = sin * dims.bottomRadius;
     ptr += 3;
+
+    uvArr[uptr] = u;
+    uvArr[uptr + 1] = 1;
+    uptr += 2;
+    uvArr[uptr] = u;
+    uvArr[uptr + 1] = 0;
+    uptr += 2;
   }
-  attr.needsUpdate = true;
+  posAttr.needsUpdate = true;
+  uvAttr.needsUpdate = true;
   geo.computeVertexNormals();
 }
 
-function mountWaterGlass3D(canvas, { initialFill = 0, onReady, onFallback } = {}) {
+function mountWaterGlass3D(
+  canvas,
+  { initialFill = 0, initialMaxMl = DEFAULT_WATER_GOAL_ML, onReady, onFallback } = {}
+) {
   let dead = false;
   let rafId = 0;
 
   let targetFill = Math.max(0, Math.min(1, initialFill));
   let currentFill = targetFill;
-  let sloshEnergy = 0;
+  let currentMaxMl = initialMaxMl;
+  let sloshAmount = 0;
   let dragging = false;
 
   const box = canvas.parentElement || canvas;
@@ -265,137 +401,287 @@ function mountWaterGlass3D(canvas, { initialFill = 0, onReady, onFallback } = {}
     });
   } catch {
     onFallback?.();
-    return { setFill() {}, dispose() {} };
+    return { setFill() {}, setMaxMl() {}, dispose() {} };
   }
 
   renderer.setPixelRatio(dpr);
   renderer.setSize(init.w, init.h, false);
   renderer.toneMapping = NeutralToneMapping;
-  renderer.toneMappingExposure = 0.94;
+  renderer.toneMappingExposure = 1.06;
 
   const scene = new Scene();
 
-  // Studio PMREM lighting matching trayModel.js brushed steel reflections
+  // Bright studio environment for clear drinking glass reflections
   const pmrem = new PMREMGenerator(renderer);
   const studio = createStudioScene();
-  const envTarget = pmrem.fromScene(studio, 0.02);
+  const envTarget = pmrem.fromScene(studio, 0.03);
   scene.environment = envTarget.texture;
   disposeStudioScene(studio);
   pmrem.dispose();
 
-  const keyLight = new DirectionalLight(0xfff0d8, 2.1);
-  keyLight.position.set(-4, 8, 3);
+  const keyLight = new DirectionalLight(0xffffff, 1.85);
+  keyLight.position.set(-3.5, 6.5, 5.5);
   scene.add(keyLight);
 
-  const hemiLight = new HemisphereLight(0xffffff, 0xb8a48a, 0.35);
+  const fillLight = new DirectionalLight(0xd9efff, 0.9);
+  fillLight.position.set(4.5, 3.0, 4.0);
+  scene.add(fillLight);
+
+  const hemiLight = new HemisphereLight(0xffffff, 0xe3eff7, 0.92);
   scene.add(hemiLight);
 
   const root = new Group();
   scene.add(root);
 
-  // Soft contact shadow directly under the steel tumbler
-  const shadowGeo = new PlaneGeometry(1.75, 1.75);
+  // Soft cool contact shadow under the clear glass base
+  const shadowGeo = new PlaneGeometry(1.65, 1.65);
   const shadowTex = makeGlassShadowTexture();
   const shadowMat = new MeshBasicMaterial({
     map: shadowTex,
     transparent: true,
-    opacity: 0.62,
+    opacity: 0.72,
     depthWrite: false
   });
   const shadowMesh = new Mesh(shadowGeo, shadowMat);
   shadowMesh.rotation.x = -Math.PI / 2;
-  shadowMesh.position.set(0.08, -0.01, -0.06);
-  shadowMesh.renderOrder = -1;
+  shadowMesh.position.set(0.03, -0.01, -0.02);
+  shadowMesh.renderOrder = -2;
   root.add(shadowMesh);
 
-  // Flared stainless steel hostel tumbler matching trayModel.js buildSteelGlass
-  const steelMat = new MeshPhysicalMaterial({
-    color: 0xc9ced1,
-    metalness: 1,
-    roughness: 0.23,
-    side: DoubleSide,
-    envMapIntensity: 1.05
-  });
-
-  const tumblerProfile = [
-    [0, 0],
-    [0.39, 0],
-    [0.44, 0.04],
-    [0.56, 1.24],
-    [0.60, 1.30],
-    [0.56, 1.32],
-    [0.54, 1.24],
-    [0.40, 0.08],
-    [0, 0.08]
+  // Glass outer profile (flared clear drinking glass)
+  const outerProfile = [
+    [0.37, 0],
+    [0.42, 0.04],
+    [0.56, 1.24]
   ].map((p) => new Vector2(p[0], p[1]));
-  const tumblerGeo = new LatheGeometry(tumblerProfile, 44);
-  const tumblerMesh = new Mesh(tumblerGeo, steelMat);
-  root.add(tumblerMesh);
 
-  // Translucent water column + dynamic wave surface inside the steel tumbler
-  const waterWallObj = createWaterWallGeometry(36);
-  const waterWallMat = new MeshPhysicalMaterial({
-    color: 0x99aca8,
-    roughness: 0.14,
-    metalness: 0.06,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.1,
+  // Thick solid glass base slab with gentle sky tint
+  const baseSlabGeo = new CylinderGeometry(0.415, 0.405, 0.095, 44);
+  const baseSlabMat = new MeshPhysicalMaterial({
+    color: 0xd9eefb,
+    roughness: 0.08,
+    metalness: 0.05,
+    clearcoat: 1,
+    clearcoatRoughness: 0.04,
     transparent: true,
-    opacity: 0.68,
-    side: DoubleSide,
-    envMapIntensity: 0.85
+    opacity: 0.48,
+    depthWrite: false,
+    envMapIntensity: 1.25
   });
-  const waterWallMesh = new Mesh(waterWallObj.geo, waterWallMat);
-  waterWallMesh.renderOrder = 1;
-  root.add(waterWallMesh);
+  const baseSlabMesh = new Mesh(baseSlabGeo, baseSlabMat);
+  baseSlabMesh.position.y = 0.048;
+  baseSlabMesh.renderOrder = 0;
+  root.add(baseSlabMesh);
 
-  const waterTopObj = createWaterSurfaceGeometry(10, 36);
-  const waterTopMat = new MeshPhysicalMaterial({
-    color: 0xaabbb7,
-    roughness: 0.1,
-    metalness: 0.08,
-    clearcoat: 0.98,
-    clearcoatRoughness: 0.06,
+  // Subtle base refraction ring so the glass clearly rests on white background
+  const baseEdgeGeo = new RingGeometry(0.36, 0.41, 44);
+  const baseEdgeMat = new MeshBasicMaterial({
+    color: 0x8bb6d0,
+    transparent: true,
+    opacity: 0.42,
+    side: DoubleSide,
+    depthWrite: false
+  });
+  const baseEdgeMesh = new Mesh(baseEdgeGeo, baseEdgeMat);
+  baseEdgeMesh.rotation.x = -Math.PI / 2;
+  baseEdgeMesh.position.y = 0.008;
+  baseEdgeMesh.renderOrder = 0;
+  root.add(baseEdgeMesh);
+
+  // Back clear glass wall (renders behind water)
+  const backGlassGeo = new LatheGeometry(outerProfile, 44);
+  const backGlassMat = new MeshPhysicalMaterial({
+    color: WATER_GLASS_COLORS.glassTintHex,
+    roughness: 0.06,
+    metalness: 0.04,
+    clearcoat: 1,
+    clearcoatRoughness: 0.04,
+    transparent: true,
+    opacity: 0.24,
+    side: BackSide,
+    depthWrite: false,
+    envMapIntensity: 1.15
+  });
+  const backGlassMesh = new Mesh(backGlassGeo, backGlassMat);
+  backGlassMesh.renderOrder = 0;
+  root.add(backGlassMesh);
+
+  // Water bottom disc (gives bright blue depth at low fill levels)
+  const waterBottomGeo = new CircleGeometry(1, 40);
+  const waterBottomMat = new MeshBasicMaterial({
+    color: WATER_GLASS_COLORS.waterBottomHex,
     transparent: true,
     opacity: 0.78,
     side: DoubleSide,
-    envMapIntensity: 1.0
+    depthWrite: false
+  });
+  const waterBottomMesh = new Mesh(waterBottomGeo, waterBottomMat);
+  waterBottomMesh.rotation.x = -Math.PI / 2;
+  waterBottomMesh.renderOrder = 1;
+  root.add(waterBottomMesh);
+
+  // Bright blue-tinted water column wall with vertical gradient
+  const waterWallObj = createWaterWallGeometry(40);
+  const waterWallTex = makeWaterColumnTexture();
+  const waterWallMat = new MeshPhysicalMaterial({
+    map: waterWallTex,
+    color: 0xffffff,
+    emissive: new Color(0x166ba6),
+    emissiveIntensity: 0.2,
+    roughness: 0.08,
+    metalness: 0.02,
+    clearcoat: 0.95,
+    clearcoatRoughness: 0.06,
+    transparent: true,
+    opacity: 0.84,
+    side: FrontSide,
+    depthWrite: false,
+    envMapIntensity: 0.85
+  });
+  const waterWallMesh = new Mesh(waterWallObj.geo, waterWallMat);
+  waterWallMesh.renderOrder = 2;
+  root.add(waterWallMesh);
+
+  // Luminous cyan-blue water top surface with slow gentle wave
+  const waterTopObj = createWaterSurfaceGeometry(12, 40);
+  const waterTopMat = new MeshPhysicalMaterial({
+    color: WATER_GLASS_COLORS.waterTopHex,
+    emissive: new Color(0x1e7ab8),
+    emissiveIntensity: 0.24,
+    roughness: 0.06,
+    metalness: 0.04,
+    clearcoat: 1,
+    clearcoatRoughness: 0.04,
+    transparent: true,
+    opacity: 0.9,
+    side: DoubleSide,
+    depthWrite: false,
+    envMapIntensity: 1.25
   });
   const waterTopMesh = new Mesh(waterTopObj.geo, waterTopMat);
-  waterTopMesh.renderOrder = 2;
+  waterTopMesh.renderOrder = 3;
   root.add(waterTopMesh);
 
-  // Crisp meniscus highlight ring hugging the inner steel wall
-  const meniscusGeo = new RingGeometry(0.955, 1.0, 44);
+  // Crisp bright meniscus ring hugging the water surface edge
+  const meniscusGeo = new RingGeometry(0.92, 1.0, 44);
   const meniscusMat = new MeshBasicMaterial({
-    color: 0xe6ecea,
+    color: WATER_GLASS_COLORS.meniscusHex,
     transparent: true,
-    opacity: 0.58,
+    opacity: 0.94,
     side: DoubleSide,
     depthWrite: false
   });
   const meniscusMesh = new Mesh(meniscusGeo, meniscusMat);
   meniscusMesh.rotation.x = -Math.PI / 2;
-  meniscusMesh.renderOrder = 3;
+  meniscusMesh.renderOrder = 4;
   root.add(meniscusMesh);
 
-  // Elevated 3/4 studio camera (~46 deg) so the full steel silhouette AND every
-  // 250 ml water level from bottom to rim are clearly visible at a glance
+  // Front clear glass wall with soft studio sheen & edge tint (NEVER hides water!)
+  const frontGlassGeo = new LatheGeometry(outerProfile, 44);
+  const glassSheenTex = makeGlassSheenTexture();
+  const frontGlassMat = new MeshPhysicalMaterial({
+    map: glassSheenTex,
+    color: 0xffffff,
+    roughness: 0.04,
+    metalness: 0.05,
+    clearcoat: 1,
+    clearcoatRoughness: 0.02,
+    transparent: true,
+    opacity: 0.42,
+    side: FrontSide,
+    depthWrite: false,
+    envMapIntensity: 1.35
+  });
+  const frontGlassMesh = new Mesh(frontGlassGeo, frontGlassMat);
+  frontGlassMesh.renderOrder = 5;
+  root.add(frontGlassMesh);
+
+  // Crisp top drinking glass rim (outer lip + subtle dark edge accent for white background)
+  const rimGeo = new TorusGeometry(0.562, 0.018, 12, 48);
+  const rimMat = new MeshPhysicalMaterial({
+    color: WATER_GLASS_COLORS.glassRimHex,
+    roughness: 0.1,
+    metalness: 0.12,
+    clearcoat: 1,
+    transparent: true,
+    opacity: 0.85,
+    envMapIntensity: 1.2
+  });
+  const rimMesh = new Mesh(rimGeo, rimMat);
+  rimMesh.rotation.x = Math.PI / 2;
+  rimMesh.position.y = 1.242;
+  rimMesh.renderOrder = 6;
+  root.add(rimMesh);
+
+  const rimOutlineGeo = new TorusGeometry(0.575, 0.006, 8, 48);
+  const rimOutlineMat = new MeshBasicMaterial({
+    color: 0x587a90,
+    transparent: true,
+    opacity: 0.48
+  });
+  const rimOutlineMesh = new Mesh(rimOutlineGeo, rimOutlineMat);
+  rimOutlineMesh.rotation.x = Math.PI / 2;
+  rimOutlineMesh.position.y = 1.244;
+  rimOutlineMesh.renderOrder = 6;
+  root.add(rimOutlineMesh);
+
+  // Curved front arc for quarter-litre etched graduation marks aligned 1:1 to liquid height
+  const markBottomR = getTumblerInnerRadiusAtY(TUMBLER_LIQUID_MIN_Y) + 0.048;
+  const markTopR = getTumblerInnerRadiusAtY(TUMBLER_LIQUID_MAX_Y) + 0.048;
+  const markHeight = TUMBLER_LIQUID_MAX_Y - TUMBLER_LIQUID_MIN_Y;
+  const markArcAngle = Math.PI * 0.62;
+  const marksGeo = new CylinderGeometry(
+    markTopR,
+    markBottomR,
+    markHeight,
+    28,
+    1,
+    true,
+    -markArcAngle * 0.5,
+    markArcAngle
+  );
+  // Flip V range padding slightly so marks match exact tick heights without edge clipping
+  const markPad = 18 / 512;
+  const markUv = marksGeo.getAttribute("uv");
+  for (let i = 0; i < markUv.count; i += 1) {
+    const v = markUv.getY(i);
+    markUv.setY(i, markPad + v * (1 - markPad * 2));
+  }
+  markUv.needsUpdate = true;
+
+  let marksTex = makeQuarterMarksTexture(currentMaxMl);
+  const marksMat = new MeshBasicMaterial({
+    map: marksTex,
+    transparent: true,
+    opacity: 0.96,
+    side: FrontSide,
+    depthWrite: false
+  });
+  const marksMesh = new Mesh(marksGeo, marksMat);
+  marksMesh.position.y = (TUMBLER_LIQUID_MIN_Y + TUMBLER_LIQUID_MAX_Y) * 0.5;
+  marksMesh.renderOrder = 7;
+  root.add(marksMesh);
+
+  // Studio 3/4 camera: shows full clear column, every 0.25 L mark, AND slow top wave clearly
   const camera = new PerspectiveCamera(30, init.w / init.h, 0.1, 40);
-  camera.position.set(0, 3.25, 3.0);
-  camera.lookAt(0, 0.56, 0);
+  camera.position.set(0, 1.92, 3.85);
+  camera.lookAt(0, 0.6, 0);
 
   let firstRendered = false;
   let lastTime = performance.now();
 
   const applyWaterPose = (fill, timeS, waveAmp) => {
     const dims = computeTumblerLiquidDimensions(fill);
+    waterBottomMesh.visible = dims.visible;
     waterWallMesh.visible = dims.visible;
     waterTopMesh.visible = dims.visible;
     meniscusMesh.visible = dims.visible;
     if (!dims.visible) return;
 
-    updateWaterWallGeometry(waterWallObj, dims);
+    waterBottomMesh.position.y = dims.bottomY + 0.002;
+    waterBottomMesh.scale.set(dims.bottomRadius, dims.bottomRadius, 1);
+
+    updateWaterWallGeometry(waterWallObj, dims, timeS, waveAmp);
     updateWaterSurfaceGeometry(
       waterTopObj,
       dims.topRadius,
@@ -403,7 +689,10 @@ function mountWaterGlass3D(canvas, { initialFill = 0, onReady, onFallback } = {}
       timeS,
       waveAmp
     );
-    meniscusMesh.position.y = dims.surfaceY + 0.004;
+    const tiltX = waveAmp > 0 ? Math.sin(timeS * 1.4) * waveAmp * 0.35 : 0;
+    const tiltZ = waveAmp > 0 ? Math.cos(timeS * 1.65) * waveAmp * 0.3 : 0;
+    meniscusMesh.position.y = dims.surfaceY + 0.006;
+    meniscusMesh.rotation.set(-Math.PI / 2 + tiltX, tiltZ, 0);
     meniscusMesh.scale.set(dims.topRadius, dims.topRadius, 1);
   };
 
@@ -422,7 +711,7 @@ function mountWaterGlass3D(canvas, { initialFill = 0, onReady, onFallback } = {}
 
     if (calm) {
       currentFill = targetFill;
-      sloshEnergy = 0;
+      sloshAmount = 0;
       applyWaterPose(currentFill, 0, 0);
       renderer.render(scene, camera);
       if (!firstRendered) {
@@ -436,14 +725,14 @@ function mountWaterGlass3D(canvas, { initialFill = 0, onReady, onFallback } = {}
     const diff = targetFill - currentFill;
     if (Math.abs(diff) > 0.0005) {
       currentFill += diff * Math.min(1, dt * followSpeed);
-      sloshEnergy = Math.min(1, sloshEnergy + Math.abs(diff) * 4.5);
+      sloshAmount = Math.min(1, sloshAmount + Math.abs(diff) * 4.5);
     } else {
       currentFill = targetFill;
     }
 
-    sloshEnergy = Math.max(0, sloshEnergy - dt * 0.95);
-    const ambientAmp = currentFill > 0.004 ? 0.0085 : 0;
-    const waveAmp = ambientAmp + sloshEnergy * 0.022;
+    sloshAmount = Math.max(0, sloshAmount - dt * 0.9);
+    const ambientAmp = currentFill > 0.004 ? 0.022 : 0;
+    const waveAmp = ambientAmp + sloshAmount * 0.032;
     const timeS = now * 0.001;
 
     applyWaterPose(currentFill, timeS, waveAmp);
@@ -457,7 +746,7 @@ function mountWaterGlass3D(canvas, { initialFill = 0, onReady, onFallback } = {}
     const hidden = typeof document !== "undefined" && document.hidden;
     if (
       !hidden &&
-      (currentFill > 0.004 || Math.abs(targetFill - currentFill) > 0.0005 || sloshEnergy > 0.01)
+      (currentFill > 0.004 || Math.abs(targetFill - currentFill) > 0.0005 || sloshAmount > 0.01)
     ) {
       schedule();
     }
@@ -499,10 +788,20 @@ function mountWaterGlass3D(canvas, { initialFill = 0, onReady, onFallback } = {}
     setFill(nextFill, isDrag = false) {
       const clamped = Math.max(0, Math.min(1, nextFill));
       if (Math.abs(clamped - targetFill) > 0.002 && !isReducedMotion()) {
-        sloshEnergy = Math.min(1, sloshEnergy + 0.55);
+        sloshAmount = Math.min(1, sloshAmount + 0.58);
       }
       targetFill = clamped;
       dragging = Boolean(isDrag);
+      schedule();
+    },
+    setMaxMl(nextMaxMl) {
+      if (nextMaxMl === currentMaxMl || !Number.isFinite(nextMaxMl) || nextMaxMl <= 0) return;
+      currentMaxMl = nextMaxMl;
+      const oldTex = marksTex;
+      marksTex = makeQuarterMarksTexture(currentMaxMl);
+      marksMat.map = marksTex;
+      marksMat.needsUpdate = true;
+      oldTex.dispose();
       schedule();
     },
     dispose() {
@@ -516,10 +815,27 @@ function mountWaterGlass3D(canvas, { initialFill = 0, onReady, onFallback } = {}
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", handleVisibility);
       }
-      tumblerGeo.dispose();
-      steelMat.dispose();
+      baseSlabGeo.dispose();
+      baseSlabMat.dispose();
+      baseEdgeGeo.dispose();
+      baseEdgeMat.dispose();
+      backGlassGeo.dispose();
+      backGlassMat.dispose();
+      frontGlassGeo.dispose();
+      frontGlassMat.dispose();
+      glassSheenTex.dispose();
+      rimGeo.dispose();
+      rimMat.dispose();
+      rimOutlineGeo.dispose();
+      rimOutlineMat.dispose();
+      marksGeo.dispose();
+      marksMat.dispose();
+      marksTex.dispose();
+      waterBottomGeo.dispose();
+      waterBottomMat.dispose();
       waterWallObj.geo.dispose();
       waterWallMat.dispose();
+      waterWallTex.dispose();
       waterTopObj.geo.dispose();
       waterTopMat.dispose();
       meniscusGeo.dispose();
@@ -561,7 +877,8 @@ export function WaterGlass3D({
   const lastEmittedRef = useRef(clampedMl);
   const dragMaxRef = useRef(maxMl);
 
-  const steelGradId = useId();
+  const glassGradId = useId();
+  const waterGradId = useId();
   const clipId = useId();
 
   lastEmittedRef.current = dragState ? dragState.ml : clampedMl;
@@ -578,6 +895,7 @@ export function WaterGlass3D({
 
     const ctrl = mountWaterGlass3D(canvasRef.current, {
       initialFill: visualFill,
+      initialMaxMl: maxMl,
       onReady: () => {
         if (!cancelled) setReady3D(true);
       },
@@ -601,6 +919,10 @@ export function WaterGlass3D({
   useEffect(() => {
     glCtrlRef.current?.setFill(visualFill, Boolean(dragState));
   }, [visualFill, dragState]);
+
+  useEffect(() => {
+    glCtrlRef.current?.setMaxMl(maxMl);
+  }, [maxMl]);
 
   const emitWaterChange = (nextMl) => {
     const safeNext = Math.max(0, Math.min(MAX_WATER_ML, Math.round(nextMl)));
@@ -660,7 +982,10 @@ export function WaterGlass3D({
 
   const spokenValue = formatSpokenWaterValue(displayedMl, safeGoal);
   const sliderPct = maxMl > 0 ? Math.min(100, Math.max(0, (displayedMl / maxMl) * 100)) : 0;
-  const svgWaterY = 178 - visualFill * 140;
+  const svgBottomY = 172;
+  const svgSpanH = 132;
+  const svgWaterY = svgBottomY - visualFill * svgSpanH;
+  const quarterMarks = buildQuarterLitreMarks(maxMl, WATER_STEP_ML);
 
   return (
     <div className="pc-water-glass">
@@ -690,63 +1015,143 @@ export function WaterGlass3D({
             focusable="false"
           >
             <defs>
-              <linearGradient id={steelGradId} x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor="#AEB6B9" />
-                <stop offset="28%" stopColor="#E4E8E9" />
-                <stop offset="62%" stopColor="#C9CED1" />
-                <stop offset="100%" stopColor="#8E9893" />
+              <linearGradient id={glassGradId} x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor="#CBE5F6" stopOpacity="0.6" />
+                <stop offset="18%" stopColor="#FFFFFF" stopOpacity="0.92" />
+                <stop offset="76%" stopColor="#F2F8FC" stopOpacity="0.68" />
+                <stop offset="100%" stopColor="#C1DFF2" stopOpacity="0.62" />
+              </linearGradient>
+              <linearGradient id={waterGradId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={WATER_GLASS_COLORS.waterBrightCss} />
+                <stop offset="55%" stopColor={WATER_GLASS_COLORS.waterMidCss} />
+                <stop offset="100%" stopColor={WATER_GLASS_COLORS.waterBottomCss} />
               </linearGradient>
               <clipPath id={clipId}>
-                <path d="M37 32 L143 32 L129 178 L51 178 Z" />
+                <path d="M36 30 L144 30 L129 172 L51 172 Z" />
               </clipPath>
             </defs>
 
-            <ellipse cx="94" cy="190" rx="52" ry="9" fill="#17201C" fillOpacity="0.14" />
+            {/* Soft cool contact shadow */}
+            <ellipse cx="92" cy="191" rx="52" ry="9" fill="#2A5876" fillOpacity="0.14" />
 
+            {/* Clear drinking glass body */}
             <path
-              d="M31 28 L149 28 L134 180 Q133 188 124 188 L56 188 Q47 188 46 180 Z"
-              fill={`url(#${steelGradId})`}
-              stroke="#5A655F"
+              d="M32 28 L148 28 L133 178 Q132 187 123 187 L57 187 Q48 187 47 178 Z"
+              fill={`url(#${glassGradId})`}
+              stroke={WATER_GLASS_COLORS.glassEdgeCss}
               strokeWidth="2"
               strokeLinejoin="round"
             />
 
+            {/* Thick clear base slab */}
             <path
-              d="M38 33 L142 33 L128 177 L52 177 Z"
-              fill="#FFFFFF"
-              fillOpacity="0.54"
+              d="M50 172 L130 172 L129 179 Q128 184 121 184 L59 184 Q52 184 51 179 Z"
+              fill="#BFE0F4"
+              fillOpacity="0.52"
             />
 
+            {/* Bright blue-tinted water fill with animated slow wave */}
             {visualFill > 0.004 && (
               <g clipPath={`url(#${clipId})`}>
                 <g
                   className="pc-water-line-fill"
                   style={{ transform: `translateY(${svgWaterY.toFixed(1)}px)` }}
                 >
-                  <path
-                    d="M20 4 Q55 -4 90 4 T160 4 L160 190 L20 190 Z"
-                    fill="#8E9893"
-                    fillOpacity="0.6"
-                  />
-                  <path
-                    d="M20 4 Q55 -4 90 4 T160 4"
-                    fill="none"
-                    stroke="#17201C"
-                    strokeOpacity="0.45"
-                    strokeWidth="2"
-                  />
+                  <g className="pc-water-glass-wave-path">
+                    <path
+                      d="M0 4 Q28 -3 56 4 T112 4 T168 4 T224 4 L224 190 L0 190 Z"
+                      fill={`url(#${waterGradId})`}
+                      fillOpacity="0.88"
+                    />
+                    <path
+                      d="M0 4 Q28 -3 56 4 T112 4 T168 4 T224 4"
+                      fill="none"
+                      stroke={WATER_GLASS_COLORS.meniscusCss}
+                      strokeWidth="2.8"
+                    />
+                    <path
+                      d="M0 6.5 Q28 -0.5 56 6.5 T112 6.5 T168 6.5 T224 6.5"
+                      fill="none"
+                      stroke={WATER_GLASS_COLORS.waterTopCss}
+                      strokeOpacity="0.8"
+                      strokeWidth="1.8"
+                    />
+                  </g>
                 </g>
               </g>
             )}
 
+            {/* Vertical glossy glass reflection streak */}
+            <path
+              d="M46 42 L57 166"
+              stroke="#FFFFFF"
+              strokeOpacity="0.8"
+              strokeWidth="4.5"
+              strokeLinecap="round"
+            />
+            <path
+              d="M132 42 L121 166"
+              stroke="#FFFFFF"
+              strokeOpacity="0.45"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+            />
+
+            {/* Etched quarter-litre graduation marks */}
+            {quarterMarks.map((mark) => {
+              const y = svgBottomY - mark.fillRatio * svgSpanH;
+              const t = (svgBottomY - y) / (svgBottomY - 30);
+              const rightWallX = 129 + t * (144 - 129);
+              const tickLen = mark.isLitre ? 18 : mark.isHalfLitre ? 13 : 8;
+              const x1 = rightWallX - tickLen - 6;
+              const x2 = rightWallX - 6;
+              return (
+                <g key={mark.ml}>
+                  <line
+                    x1={x1}
+                    y1={y}
+                    x2={x2}
+                    y2={y}
+                    stroke="#FFFFFF"
+                    strokeOpacity="0.85"
+                    strokeWidth={mark.isLitre ? "3.2" : "2.4"}
+                    strokeLinecap="round"
+                  />
+                  <line
+                    x1={x1}
+                    y1={y}
+                    x2={x2}
+                    y2={y}
+                    stroke={WATER_GLASS_COLORS.markCss}
+                    strokeOpacity={mark.isLitre ? "0.92" : "0.7"}
+                    strokeWidth={mark.isLitre ? "1.8" : "1.3"}
+                    strokeLinecap="round"
+                  />
+                  {mark.label && (
+                    <text
+                      x={rightWallX + 8}
+                      y={y + 3.5}
+                      fontSize={mark.isLitre ? "10" : "9"}
+                      fontWeight={mark.isLitre ? "700" : "600"}
+                      fill={WATER_GLASS_COLORS.markCss}
+                    >
+                      {mark.label}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+
+            {/* Crisp clear glass top rim */}
             <ellipse
               cx="90"
               cy="28"
-              rx="59"
-              ry="10"
-              fill="none"
-              stroke="#17201C"
-              strokeWidth="2.2"
+              rx="58"
+              ry="9.5"
+              fill="#FFFFFF"
+              fillOpacity="0.34"
+              stroke={WATER_GLASS_COLORS.glassEdgeCss}
+              strokeWidth="2.1"
             />
           </svg>
         </div>

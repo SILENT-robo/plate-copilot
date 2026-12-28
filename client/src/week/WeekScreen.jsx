@@ -42,16 +42,17 @@ export function WeekScreen({
   profile = null,
   preferences = {},
   waterByDate = {},
-  workoutLogs = [],
+  skippedMealsByDate = {},
   todayKey = getLogicalDayKey(new Date()),
   initialSection = "today",
   onBack,
   onSelectDay,
   onEditMeal,
   onSetWaterMl,
+  onUndoSkipMeal,
   onLogFirstMeal,
   onOpenReport,
-  onOpenNumbers
+  commandBar = null
 }) {
   const model = useMemo(
     () =>
@@ -63,7 +64,7 @@ export function WeekScreen({
         profile,
         preferences,
         waterByDate,
-        workoutLogs,
+        skippedMealsByDate,
         todayKey
       }),
     [
@@ -74,7 +75,7 @@ export function WeekScreen({
       profile,
       preferences,
       waterByDate,
-      workoutLogs,
+      skippedMealsByDate,
       todayKey
     ]
   );
@@ -116,7 +117,7 @@ export function WeekScreen({
             Nothing logged yet.
           </h1>
           <p className="pc-sentence pc-sentence--lg pc-sentence--muted">
-            Today&apos;s meals, water, workouts, and your weekly protein bars and patterns will show up here once you start logging.
+            Today&apos;s meals, water, and your weekly protein bars and patterns will show up here once you start logging.
           </p>
           <div className="pc-spacer" />
         </div>
@@ -127,6 +128,7 @@ export function WeekScreen({
               Log your first meal
             </Button>
           </ButtonRow>
+          {commandBar}
           <Disclaimer />
         </footer>
       </ScreenFrame>
@@ -185,6 +187,30 @@ export function WeekScreen({
                 );
               }
 
+              if (slot.isSkipped) {
+                return (
+                  <div key={slot.mealType} className="pc-progress-meal-empty">
+                    <span className="pc-progress-meal-empty-label">
+                      {slot.label}
+                    </span>
+                    <span className="pc-progress-meal-skip-right">
+                      <span className="pc-progress-meal-empty-val">
+                        {slot.skippedLabel}
+                      </span>
+                      {onUndoSkipMeal && (
+                        <button
+                          type="button"
+                          className="pc-day-skip-undo pc-day-skip-undo--inline"
+                          onClick={() => onUndoSkipMeal(slot.mealType, todayKey)}
+                        >
+                          Undo
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                );
+              }
+
               return (
                 <div key={slot.mealType} className="pc-progress-meal-empty">
                   <span className="pc-progress-meal-empty-label">
@@ -205,36 +231,6 @@ export function WeekScreen({
               goalMl={today.waterGoalMl}
               onChangeMl={onSetWaterMl}
             />
-          </div>
-
-          <div className="pc-progress-subblock pc-progress-subblock--divided">
-            <h2 className="pc-progress-subhead">Workouts</h2>
-            {today.workouts.length > 0 ? (
-              <div className="pc-list" aria-label="Today's workouts">
-                {today.workouts.map((workout) => (
-                  <div
-                    key={workout.id}
-                    className="pc-list-row pc-progress-workout-row"
-                  >
-                    <span className="pc-list-row-title pc-progress-workout-name">
-                      {workout.name}
-                    </span>
-                    {workout.metaLabel && (
-                      <span className="pc-list-row-value pc-progress-workout-meta">
-                        {workout.metaLabel}
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p
-                className="pc-sentence pc-sentence--muted"
-                style={{ fontSize: "15px" }}
-              >
-                No workouts logged today
-              </p>
-            )}
           </div>
         </section>
 
@@ -353,10 +349,8 @@ export function WeekScreen({
           <Button variant="primary" onClick={onOpenReport}>
             Report card
           </Button>
-          <Button variant="secondary" onClick={onOpenNumbers}>
-            More numbers
-          </Button>
         </ButtonRow>
+        {commandBar}
         <Disclaimer />
       </footer>
     </ScreenFrame>

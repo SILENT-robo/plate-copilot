@@ -1,14 +1,13 @@
 import {
-  formatShortDate,
   getLogicalDayKey,
   MEAL_LABELS,
   MEAL_TYPES,
-  parseDayKey,
   shiftDayKey
 } from "../lib/dayBoundary.js";
 import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import { computeMessReportCard } from "../lib/messReportCard.js";
 import { calculateMealTotals, formatNumber } from "../lib/nutrition.js";
+import { formatSkippedMealLabel } from "../lib/quickLog.js";
 import { getWaterForDay } from "../lib/water.js";
 import { classifyFoodGroups, computeWeeklyFoodGroups } from "../lib/weekStats.js";
 
@@ -107,17 +106,6 @@ function getItemPieceCount(item, defaultGramsPerPiece = 40) {
 }
 
 /**
- * Format a weight value cleanly ("68", "68.5").
- * @param {number | null | undefined} value
- * @returns {string}
- */
-export function formatWeightKg(value) {
-  if (typeof value !== "number" || !Number.isFinite(value)) return "";
-  const rounded = Math.round(value * 10) / 10;
-  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
-}
-
-/**
  * Compute bar percentages and dashed target line position for WeekScreen.
  * @param {Array<{ dayKey: string, shortDay?: string, protein?: number, hasLogs?: boolean, hitTarget?: boolean }>} days
  * @param {number | null | undefined} proteinTargetG
@@ -210,21 +198,29 @@ export function formatDayMealSummary(items = []) {
 }
 
 /**
- * Build the 4 slot rows (Breakfast, Lunch, Snacks, Dinner) for DayScreen.
+ * Build the 4 slot rows (Breakfast, Lunch, Snacks, Dinner) for DayScreen / WeekScreen.
+ * Accepts optional skippedMeals map so skipped/mess_closed meals never look forgotten.
  * @param {Array<object>} meals
  * @param {string} dayKey
+ * @param {object | null} [skippedMeals]
  */
-export function buildDaySlots(meals = [], dayKey = "") {
+export function buildDaySlots(meals = [], dayKey = "", skippedMeals = null) {
   const safeMeals = Array.isArray(meals) ? meals : [];
   const filtered = dayKey
     ? safeMeals.filter((m) => getMealDayKey(m) === dayKey)
     : safeMeals;
+  const safeSkipped = skippedMeals && typeof skippedMeals === "object" ? skippedMeals : {};
 
   return MEAL_TYPES.map((slot) => {
     const slotMeals = filtered.filter((m) => m?.mealType === slot);
     const items = slotMeals.flatMap((m) => (Array.isArray(m?.items) ? m.items : []));
     const totals = calculateMealTotals(items);
     const summaryText = formatDayMealSummary(items);
+    const hasMeals = slotMeals.length > 0 && items.length > 0;
+    const rawSkip = !hasMeals && safeSkipped[slot] && typeof safeSkipped[slot] === "object"
+      ? safeSkipped[slot]
+      : null;
+    const isSkipped = Boolean(rawSkip);
 
     return {
       mealType: slot,
@@ -235,7 +231,10 @@ export function buildDaySlots(meals = [], dayKey = "") {
       summaryText,
       protein: totals.protein,
       kcal: totals.kcal,
-      hasMeals: slotMeals.length > 0 && items.length > 0
+      hasMeals,
+      skipEntry: rawSkip,
+      isSkipped,
+      skippedLabel: isSkipped ? formatSkippedMealLabel(rawSkip) : ""
     };
   });
 }
@@ -441,119 +440,13 @@ export function buildReportCardViewModel({
 }
 
 /**
- * Compute minimalist SVG weight chart points (flat line + dots, zero gradients/shadows).
- * @param {Array<object>} weightLog
- * @param {{ width?: number, height?: number, padTop?: number, padRight?: number, padBottom?: number, padLeft?: number }} [dims]
- */
-export function computeWeightChartModel(weightLog = [], dims = {}) {
-  const width = dims.width ?? 342;
-  const height = dims.height ?? 148;
-  const padTop = dims.padTop ?? 16;
-  const padRight = dims.padRight ?? 14;
-  const padBottom = dims.padBottom ?? 26;
-  const padLeft = dims.padLeft ?? 42;
-  const plotW = Math.max(1, width - padLeft - padRight);
-  const plotH = Math.max(1, height - padTop - padBottom);
-
-  const safeLog = Array.isArray(weightLog) ? weightLog : [];
-  const entries = safeLog
-    .map((entry) => {
-      if (!entry || typeof entry !== "object") return null;
-      const val = typeof entry.weightKg === "number" ? entry.weightKg : entry.kg;
-      const weightKg = typeof val === "number" && Number.isFinite(val) && val > 0 ? Math.round(val * 10) / 10 : null;
-      const dateKey = typeof entry.dateKey === "string" ? entry.dateKey.trim() : "";
-      if (weightKg === null || !dateKey) return null;
-      return {
-        id: entry.id || `${dateKey}-${weightKg}`,
-        dateKey,
-        weightKg
-      };
-    })
-    .filter(Boolean)
-    .sort((a, b) => a.dateKey.localeCompare(b.dateKey))
-    .slice(-14);
-
-  if (entries.length === 0) {
-    return {
-      entries: [],
-      latest: null,
-      points: [],
-      linePath: "",
-      width,
-      height,
-      padLeft,
-      padRight,
-      padTop,
-      padBottom,
-      yMin: 0,
-      yMax: 1,
-      ySpan: 1,
-      yTicks: [],
-      firstLabel: "",
-      lastLabel: ""
-    };
-  }
-
-  const weights = entries.map((e) => e.weightKg);
-  const rawMin = Math.min(...weights);
-  const rawMax = Math.max(...weights);
-  const span = rawMax - rawMin;
-  const yMin = span < 1 ? Math.max(0, Math.floor(rawMin - 1)) : Math.floor(rawMin - 0.5);
-  const yMax = span < 1 ? Math.ceil(rawMax + 1) : Math.ceil(rawMax + 0.5);
-  const ySpan = Math.max(1, yMax - yMin);
-
-  const points = entries.map((entry, idx) => {
-    const x =
-      entries.length === 1
-        ? padLeft + plotW / 2
-        : padLeft + (idx / (entries.length - 1)) * plotW;
-    const y = padTop + plotH - ((entry.weightKg - yMin) / ySpan) * plotH;
-    return {
-      ...entry,
-      x: Math.round(x * 10) / 10,
-      y: Math.round(y * 10) / 10
-    };
-  });
-
-  const linePath = points
-    .map((pt, i) => `${i === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`)
-    .join(" ");
-
-  const yTicks = [0, 0.5, 1].map((frac) => ({
-    frac,
-    y: Math.round((padTop + plotH - frac * plotH) * 10) / 10,
-    label: formatWeightKg(yMin + frac * ySpan)
-  }));
-
-  return {
-    entries,
-    latest: entries[entries.length - 1],
-    points,
-    linePath,
-    width,
-    height,
-    padLeft,
-    padRight,
-    padTop,
-    padBottom,
-    yMin,
-    yMax,
-    ySpan,
-    yTicks,
-    firstLabel: formatShortDate(entries[0].dateKey),
-    lastLabel: formatShortDate(entries[entries.length - 1].dateKey)
-  };
-}
-
-/**
- * Compute all figures for NumbersScreen, preserving every figure from legacy ProgressTab
+ * Compute 7-day average & food group figures used by Your progress,
  * while strictly omitting any water goal or streak.
  */
 export function computeNumbersModel({
   meals = [],
   targets = null,
   waterByDate = {},
-  weightLog = [],
   todayKey = getLogicalDayKey(new Date())
 } = {}) {
   const safeMeals = Array.isArray(meals) ? meals : [];
@@ -703,7 +596,6 @@ export function computeNumbersModel({
   }
 
   const foodGroups = computeWeeklyFoodGroups(safeMeals, todayKey);
-  const weightChart = computeWeightChartModel(weightLog);
 
   return {
     loggedDaysCount,
@@ -722,7 +614,6 @@ export function computeNumbersModel({
     mealSlotStats,
     weakestMeal,
     weakestInsight,
-    foodGroups,
-    weightChart
+    foodGroups
   };
 }

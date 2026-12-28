@@ -1,0 +1,620 @@
+import {
+  cleanDishName,
+  getDishAllergenInfo,
+  matchesUserDislike
+} from "../lib/allergens.js";
+import { getLogicalDayKey, getWeekdayName, MEAL_TYPES, parseDayKey, shiftDayKey } from "../lib/dayBoundary.js";
+import { isDishAllowedForDiet } from "../lib/dietFilter.js";
+import { formatDishName } from "../lib/dishFormat.js";
+import { calculateMealTotals } from "../lib/nutrition.js";
+import { computeDishNutrition, formatPortionAmount, lookupDishPortion, round1 } from "../lib/portions.js";
+import { formatWaterTotal, getWaterForDay, getWaterGoalForDay, WATER_GLASS_ML } from "../lib/water.js";
+import { findDishSpec } from "../../../data/dishesTable.js";
+import { matchDish } from "../../../data/dishMatch.js";
+import { DISH_ROWS } from "../../../data/dishesTable.js";
+
+/**
+ * Private user fields that phone-local read tools must NEVER expose to the model.
+ * Asking for any of these returns `{ blocked: true, openPage: 'you' | 'allergies' }`.
+ */
+export const BLOCKED_PRIVATE_FIELDS = Object.freeze(
+  new Set([
+    "weight",
+    "weightkg",
+    "height",
+    "heightcm",
+    "age",
+    "sex",
+    "gender",
+    "bmi",
+    "name",
+    "displayname",
+    "email",
+    "phone",
+    "password",
+    "token",
+    "apikey",
+    "allergy",
+    "allergies"
+  ])
+);
+
+const ALLERGY_FIELD_RE = /\b(allerg(?:y|ies|ic)|intoleran)/i;
+const ONION_RE = /\b(onion|onions|pyaz|pyaaz|pyaaza|do\s+pyaza|kanda|shallot)\b|प्याज|प्याज़/i;
+const GARLIC_RE = /\b(garlic|lahsun|lehsun|lasoon)\b|लहसुन/i;
+const NONVEG_RE = /\b(chicken|murgh|mutton|lamb|goat|pork|beef|meat|keema|fish|machli|machhli|macchi|prawn|prawns|shrimp|crab|lobster|jhinga|shellfish|seafood)\b/i;
+
+const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const MAX_RETURN_DISHES = 20;
+
+function resolveReadDayKey(rawDay, todayKey) {
+  const fallback = todayKey || getLogicalDayKey(new Date());
+  if (!rawDay) return fallback;
+  const s = String(rawDay).trim().toLowerCase();
+  if (!s || s === "today" || s === "aaj" || s === "आज") return fallback;
+  if (s === "tomorrow" || s === "kal" || s === "कल") return shiftDayKey(fallback, 1);
+  if (s === "yesterday" || s === "beeta kal" || s === "बीता कल") return shiftDayKey(fallback, -1);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s) && parseDayKey(s)) return s;
+
+  const wdMatch = /(?:(last|next|this)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/.exec(s);
+  if (wdMatch) {
+    const mod = wdMatch[1] || "";
+    const targetIdx = WEEKDAYS.indexOf(wdMatch[2]);
+    const todayIdx = WEEKDAYS.indexOf(getWeekdayName(fallback));
+    if (targetIdx !== -1 && todayIdx !== -1) {
+      let delta = targetIdx - todayIdx;
+      if (mod === "last") {
+        if (delta >= 0) delta -= 7;
+      } else if (mod === "next") {
+        if (delta <= 0) delta += 7;
+      } else if (delta < 0) {
+        delta += 7;
+      }
+      return shiftDayKey(fallback, delta);
+    }
+  }
+  return fallback;
+}
+
+function getMealDayKey(meal) {
+  if (!meal || typeof meal !== "object") return "";
+  if (typeof meal.dayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(meal.dayKey.trim())) {
+    return meal.dayKey.trim();
+  }
+  if (typeof meal.timestamp === "number" && Number.isFinite(meal.timestamp)) {
+    return getLogicalDayKey(meal.timestamp);
+  }
+  return "";
+}
+
+function getPrefsFromState(appState = {}) {
+  const prefs = appState?.preferences && typeof appState.preferences === "object" ? appState.preferences : {};
+  const profile = appState?.profile && typeof appState.profile === "object" ? appState.profile : {};
+  const allergies = Array.isArray(prefs.allergies)
+    ? prefs.allergies
+    : Array.isArray(appState?.allergies)
+      ? appState.allergies
+      : [];
+  const dislikes = Array.isArray(prefs.dislikes)
+    ? prefs.dislikes
+    : Array.isArray(appState?.dislikes)
+      ? appState.dislikes
+      : [];
+  const diet = profile.diet || appState?.diet || "nonveg";
+  return { allergies, dislikes, diet };
+}
+
+function matchesExtraExclude(dishName, extraExcludes = []) {
+  if (!Array.isArray(extraExcludes) || extraExcludes.length === 0) return false;
+  const cleaned = cleanDishName(dishName);
+  if (!cleaned) return false;
+  for (const rawExcl of extraExcludes) {
+    const token = cleanDishName(String(rawExcl || ""));
+    if (!token) continue;
+    if (token === "onion" || token === "pyaz" || token === "pyaaz") {
+      if (ONION_RE.test(dishName) || /\b(do\s+pyaza|bhindi\s+do\s+pyaza|paneer\s+do\s+pyaza|chole|rajma|pav\s+bhaji|bhel|sambar|kadai)\b/i.test(cleaned)) {
+        // Explicit onion dish or common onion-base gravy; keep plain foods like steamed rice, curd, fruit, roti safe
+        if (ONION_RE.test(dishName) || /\b(chole|rajma|kadai|do\s+pyaza)\b/i.test(cleaned)) {
+          return true;
+        }
+      }
+      continue;
+    }
+    if (token === "garlic" || token === "lahsun" || token === "lehsun") {
+      if (GARLIC_RE.test(dishName)) return true;
+      continue;
+    }
+    if (cleaned === token || cleaned.includes(token)) return true;
+  }
+  return false;
+}
+
+/**
+ * Post-filter any offered/suggested food items against local allergies, dislikes,
+ * strict diet (`egg` NEVER allows chicken/nonveg; `veg` blocks egg & nonveg),
+ * and any extra request exclusions (e.g. `["onion", "garlic"]`, `["paneer"]`).
+ */
+export function filterFoodItemsForUser(items = [], appState = {}, extraExcludes = []) {
+  if (!Array.isArray(items)) return { items: [], filteredOutCount: 0 };
+  const { allergies, dislikes, diet } = getPrefsFromState(appState);
+  const menu = appState?.menu || null;
+  const canteen = appState?.canteen || appState?.canteenItems || null;
+  const kept = [];
+  let filteredOutCount = 0;
+
+  for (const entry of items) {
+    const rawName = typeof entry === "string" ? entry : entry?.dish || entry?.name || entry?.item || "";
+    const dishType = typeof entry === "object" && entry ? entry.type : undefined;
+    if (!rawName) continue;
+
+    // Hard diet safety: veg/egg never allow nonveg type or meat/fish keywords
+    if (diet === "veg" && (dishType === "egg" || dishType === "nonveg")) {
+      filteredOutCount += 1;
+      continue;
+    }
+    if (diet === "egg" && (dishType === "nonveg" || NONVEG_RE.test(rawName))) {
+      filteredOutCount += 1;
+      continue;
+    }
+    if (!isDishAllowedForDiet(rawName, diet, { menu, canteen })) {
+      filteredOutCount += 1;
+      continue;
+    }
+    if (matchesUserDislike(rawName, dislikes)) {
+      filteredOutCount += 1;
+      continue;
+    }
+    if (Array.isArray(allergies) && allergies.length > 0) {
+      const info = getDishAllergenInfo(rawName, allergies);
+      if (info.matchedAllergens.length > 0 || info.isUnknownIngredients) {
+        filteredOutCount += 1;
+        continue;
+      }
+    }
+    if (matchesExtraExclude(rawName, extraExcludes)) {
+      filteredOutCount += 1;
+      continue;
+    }
+    kept.push(entry);
+  }
+
+  return { items: kept, filteredOutCount };
+}
+
+function findMenuDayEntry(menu, dayKey) {
+  if (!menu || !Array.isArray(menu.days) || !dayKey) return null;
+  const weekday = getWeekdayName(dayKey);
+  const exact = menu.days.find((d) => String(d?.day || d?.weekday || d?.name || "").trim().toLowerCase() === weekday || d?.dateKey === dayKey);
+  if (exact) return exact;
+  return menu.days.find((d) => String(d?.day || "").trim().toLowerCase() === "any") || null;
+}
+
+function summarizeMealsForDay(allMeals, dayKey) {
+  const dayMeals = (Array.isArray(allMeals) ? allMeals : []).filter(
+    (m) => m && typeof m === "object" && getMealDayKey(m) === dayKey
+  );
+  const items = dayMeals.flatMap((m) => (Array.isArray(m.items) ? m.items : []));
+  const totals = calculateMealTotals(items);
+  return {
+    dayMeals,
+    totals: {
+      kcal: Math.round(totals.kcal || 0),
+      protein: round1(totals.protein || 0),
+      carbs: round1(totals.carbs || 0),
+      fat: round1(totals.fat || 0)
+    }
+  };
+}
+
+function summarizeWeekWindow(allMeals, waterByDate, endDayKey) {
+  const days = [];
+  let loggedDaysCount = 0;
+  let totalKcal = 0;
+  let totalProtein = 0;
+  let waterDaysCount = 0;
+  let totalWaterMl = 0;
+
+  for (let offset = 6; offset >= 0; offset -= 1) {
+    const dk = shiftDayKey(endDayKey, -offset);
+    const { dayMeals, totals } = summarizeMealsForDay(allMeals, dk);
+    const waterMl = getWaterForDay(waterByDate, dk);
+    const hasLogs = dayMeals.length > 0;
+    if (hasLogs) {
+      loggedDaysCount += 1;
+      totalKcal += totals.kcal;
+      totalProtein += totals.protein;
+    }
+    if (waterMl > 0) {
+      waterDaysCount += 1;
+      totalWaterMl += waterMl;
+    }
+    days.push({
+      dayKey: dk,
+      weekday: getWeekdayName(dk),
+      hasLogs,
+      mealCount: dayMeals.length,
+      kcal: totals.kcal,
+      protein: totals.protein,
+      waterMl
+    });
+  }
+
+  return {
+    startKey: shiftDayKey(endDayKey, -6),
+    endKey: endDayKey,
+    loggedDaysCount,
+    totalKcal: Math.round(totalKcal),
+    totalProtein: round1(totalProtein),
+    avgKcal: loggedDaysCount > 0 ? Math.round(totalKcal / loggedDaysCount) : 0,
+    avgProtein: loggedDaysCount > 0 ? round1(totalProtein / loggedDaysCount) : 0,
+    avgWaterMl: waterDaysCount > 0 ? Math.round(totalWaterMl / waterDaysCount) : 0,
+    days
+  };
+}
+
+function checkPrivateFieldRequest(name, args) {
+  const loweredName = String(name || "").trim().toLowerCase().replace(/^get_/, "");
+  if (BLOCKED_PRIVATE_FIELDS.has(loweredName) || ALLERGY_FIELD_RE.test(loweredName)) {
+    return {
+      blocked: true,
+      openPage: ALLERGY_FIELD_RE.test(loweredName) ? "allergies" : "you"
+    };
+  }
+  const rawField = String(args?.field || args?.topic || args?.metric || "").trim().toLowerCase();
+  if (rawField) {
+    const cleanField = rawField.replace(/[^a-z]/g, "");
+    if (BLOCKED_PRIVATE_FIELDS.has(cleanField) || ALLERGY_FIELD_RE.test(rawField)) {
+      return {
+        blocked: true,
+        openPage: ALLERGY_FIELD_RE.test(rawField) ? "allergies" : "you"
+      };
+    }
+  }
+  return null;
+}
+
+export const READ_TOOL_EXECUTORS = Object.freeze({
+  get_day_meals(args = {}, appState = {}, options = {}) {
+    const todayKey = options.todayKey || appState?.todayKey || getLogicalDayKey(options.now || new Date());
+    const dayKey = resolveReadDayKey(args.day || args.dayKey, todayKey);
+    const { dayMeals, totals } = summarizeMealsForDay(appState?.meals || [], dayKey);
+    const mealTypeFilter = args.mealType ? String(args.mealType).trim().toLowerCase() : null;
+    const filtered = mealTypeFilter
+      ? dayMeals.filter((m) => m.mealType === mealTypeFilter)
+      : dayMeals;
+    const skippedMeals = appState?.skippedMealsByDate?.[dayKey] || {};
+
+    return {
+      dayKey,
+      mealCount: filtered.length,
+      meals: filtered.slice(0, 12).map((m) => {
+        const items = Array.isArray(m.items) ? m.items : [];
+        const mt = calculateMealTotals(items);
+        return {
+          id: m.id || "",
+          mealType: m.mealType || "meal",
+          itemCount: items.length,
+          kcal: Math.round(mt.kcal || 0),
+          protein: round1(mt.protein || 0),
+          items: items.slice(0, 12).map((it) => ({
+            dish: formatDishName(it.dish || it.item || it.name || ""),
+            portion: formatPortionAmount(it),
+            kcal: Math.round(Number(it.kcal) || 0),
+            protein: round1(Number(it.protein) || 0)
+          }))
+        };
+      }),
+      totals,
+      skippedMeals: Object.keys(skippedMeals)
+    };
+  },
+
+  get_week_totals(args = {}, appState = {}, options = {}) {
+    const todayKey = options.todayKey || appState?.todayKey || getLogicalDayKey(options.now || new Date());
+    const weekOffset = Number.isInteger(args.weekOffset) ? Math.max(-4, Math.min(0, args.weekOffset)) : 0;
+    const endKey = shiftDayKey(todayKey, weekOffset * 7);
+    const waterByDate = appState?.waterByDate || {};
+    const current = summarizeWeekWindow(appState?.meals || [], waterByDate, endKey);
+
+    if (args.compareWithPrevious || args.compare) {
+      const prevEndKey = shiftDayKey(endKey, -7);
+      const previous = summarizeWeekWindow(appState?.meals || [], waterByDate, prevEndKey);
+      return {
+        todayKey,
+        weekOffset,
+        ...current,
+        previousWeek: previous,
+        delta: {
+          avgKcal: current.avgKcal - previous.avgKcal,
+          avgProtein: round1(current.avgProtein - previous.avgProtein),
+          avgWaterMl: current.avgWaterMl - previous.avgWaterMl,
+          loggedDays: current.loggedDaysCount - previous.loggedDaysCount
+        }
+      };
+    }
+
+    return {
+      todayKey,
+      weekOffset,
+      ...current
+    };
+  },
+
+  get_day_plan(args = {}, appState = {}, options = {}) {
+    const todayKey = options.todayKey || appState?.todayKey || getLogicalDayKey(options.now || new Date());
+    const dayKey = resolveReadDayKey(args.day || args.dayKey, todayKey);
+    const plan = appState?.plansByDate?.[dayKey] || null;
+    const skippedMeals = appState?.skippedMealsByDate?.[dayKey] || {};
+    const extraExcludes = Array.isArray(args.excludeDishes) ? args.excludeDishes : [];
+
+    if (!plan || !plan.meals) {
+      return {
+        dayKey,
+        hasPlan: false,
+        meals: { breakfast: [], lunch: [], snacks: [], dinner: [] },
+        totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+        skippedMeals: Object.keys(skippedMeals)
+      };
+    }
+
+    const outMeals = {};
+    let filteredOutCount = 0;
+    let totalKcal = 0;
+    let totalProtein = 0;
+    let totalCarbs = 0;
+    let totalFat = 0;
+
+    for (const slot of MEAL_TYPES) {
+      const rawList = Array.isArray(plan.meals[slot]) ? plan.meals[slot] : [];
+      const res = filterFoodItemsForUser(rawList, appState, extraExcludes);
+      filteredOutCount += res.filteredOutCount;
+      outMeals[slot] = res.items.slice(0, 10).map((it) => {
+        totalKcal += Number(it.kcal) || 0;
+        totalProtein += Number(it.protein) || 0;
+        totalCarbs += Number(it.carbs) || 0;
+        totalFat += Number(it.fat) || 0;
+        return {
+          dish: formatDishName(it.dish || it.name || ""),
+          quantity: it.quantity ?? 1,
+          unit: it.unit || "katori",
+          kcal: Math.round(Number(it.kcal) || 0),
+          protein: round1(Number(it.protein) || 0)
+        };
+      });
+    }
+
+    return {
+      dayKey,
+      hasPlan: true,
+      meals: outMeals,
+      totals: {
+        kcal: Math.round(totalKcal),
+        protein: round1(totalProtein),
+        carbs: round1(totalCarbs),
+        fat: round1(totalFat)
+      },
+      filteredOutCount,
+      skippedMeals: Object.keys(skippedMeals)
+    };
+  },
+
+  get_day_menu(args = {}, appState = {}, options = {}) {
+    const todayKey = options.todayKey || appState?.todayKey || getLogicalDayKey(options.now || new Date());
+    const dayKey = resolveReadDayKey(args.day || args.dayKey, todayKey);
+    const weekday = getWeekdayName(dayKey);
+    const menuDay = findMenuDayEntry(appState?.menu, dayKey);
+    const extraExcludes = Array.isArray(args.excludeDishes) ? args.excludeDishes : [];
+
+    if (!menuDay || !menuDay.meals) {
+      return {
+        dayKey,
+        weekday,
+        hasMenu: false,
+        meals: { breakfast: [], lunch: [], snacks: [], dinner: [] },
+        filteredOutCount: 0
+      };
+    }
+
+    const outMeals = {};
+    let filteredOutCount = 0;
+    for (const slot of MEAL_TYPES) {
+      const rawList = Array.isArray(menuDay.meals[slot]) ? menuDay.meals[slot] : [];
+      const res = filterFoodItemsForUser(rawList, appState, extraExcludes);
+      filteredOutCount += res.filteredOutCount;
+      outMeals[slot] = res.items
+        .slice(0, MAX_RETURN_DISHES)
+        .map((entry) => formatDishName(typeof entry === "string" ? entry : entry?.dish || entry?.name || ""));
+    }
+
+    return {
+      dayKey,
+      weekday,
+      hasMenu: true,
+      meals: outMeals,
+      filteredOutCount
+    };
+  },
+
+  get_favourites(args = {}, appState = {}) {
+    const rawFavs = Array.isArray(appState?.favourites) ? appState.favourites : [];
+    const mealTypeFilter = args.mealType ? String(args.mealType).trim().toLowerCase() : null;
+    const onlySafe = args.onlySafe === true;
+    const { allergies, dislikes, diet } = getPrefsFromState(appState);
+
+    const out = [];
+    for (const fav of rawFavs) {
+      if (!fav || typeof fav !== "object") continue;
+      if (mealTypeFilter && fav.mealType && fav.mealType !== mealTypeFilter) continue;
+      const items = Array.isArray(fav.items) ? fav.items : [];
+      const totals = calculateMealTotals(items);
+      const safeCheck = filterFoodItemsForUser(items, { ...appState, preferences: { allergies, dislikes }, profile: { diet } });
+      const hasConflict = safeCheck.filteredOutCount > 0;
+      if (onlySafe && hasConflict) continue;
+      out.push({
+        id: fav.id || "",
+        name: String(fav.name || "").trim(),
+        mealType: fav.mealType || null,
+        kcal: Math.round(totals.kcal || 0),
+        protein: round1(totals.protein || 0),
+        items: items.slice(0, 8).map((it) => formatDishName(it.dish || it.item || it.name || "")),
+        ...(hasConflict ? { conflictsWithPreferences: true } : {})
+      });
+      if (out.length >= 20) break;
+    }
+
+    return {
+      count: out.length,
+      favourites: out
+    };
+  },
+
+  get_water(args = {}, appState = {}, options = {}) {
+    const todayKey = options.todayKey || appState?.todayKey || getLogicalDayKey(options.now || new Date());
+    const dayKey = resolveReadDayKey(args.day || args.dayKey, todayKey);
+    const waterByDate = appState?.waterByDate || {};
+    const ml = getWaterForDay(waterByDate, dayKey);
+    const goalMl = getWaterGoalForDay(waterByDate, dayKey);
+    return {
+      dayKey,
+      ml,
+      goalMl,
+      formatted: formatWaterTotal(ml),
+      glasses: Math.round((ml / WATER_GLASS_ML) * 10) / 10
+    };
+  },
+
+  get_canteen_items(args = {}, appState = {}) {
+    const rawItems = Array.isArray(appState?.canteen)
+      ? appState.canteen
+      : Array.isArray(appState?.canteen?.items)
+        ? appState.canteen.items
+        : Array.isArray(appState?.canteenItems)
+          ? appState.canteenItems
+          : [];
+    const maxPrice =
+      typeof args.maxPrice === "number" && Number.isFinite(args.maxPrice)
+        ? args.maxPrice
+        : typeof args.budgetRupees === "number" && Number.isFinite(args.budgetRupees)
+          ? args.budgetRupees
+          : null;
+    const extraExcludes = Array.isArray(args.excludeDishes) ? args.excludeDishes : [];
+
+    const filtered = filterFoodItemsForUser(rawItems, appState, extraExcludes);
+    const items = filtered.items
+      .filter((it) => {
+        if (maxPrice === null) return true;
+        return typeof it.priceRupees === "number" && Number.isFinite(it.priceRupees) && it.priceRupees <= maxPrice;
+      })
+      .sort((a, b) => (Number(a.priceRupees) || 9999) - (Number(b.priceRupees) || 9999))
+      .slice(0, MAX_RETURN_DISHES)
+      .map((it) => ({
+        name: formatDishName(it.name || it.dish || ""),
+        priceRupees: typeof it.priceRupees === "number" ? Math.round(it.priceRupees) : null,
+        type: it.type || "unknown"
+      }));
+
+    return {
+      count: items.length,
+      items,
+      filteredOutCount: filtered.filteredOutCount
+    };
+  },
+
+  get_targets_left(args = {}, appState = {}, options = {}) {
+    const todayKey = options.todayKey || appState?.todayKey || getLogicalDayKey(options.now || new Date());
+    const dayKey = resolveReadDayKey(args.day || args.dayKey, todayKey);
+    const targets = appState?.targets || options.targets || null;
+    const { totals } = summarizeMealsForDay(appState?.meals || [], dayKey);
+
+    const hasTargets = Boolean(targets && Number.isFinite(targets.kcal) && targets.kcal > 0);
+    const targetKcal = hasTargets ? Math.round(targets.kcal) : 0;
+    const targetProtein = hasTargets && Number.isFinite(targets.protein) ? Math.round(targets.protein) : 0;
+
+    // Strictly target/eaten/remaining — NEVER weight, height, age, sex, or BMI
+    return {
+      dayKey,
+      hasTargets,
+      targetKcal,
+      targetProtein,
+      eatenKcal: totals.kcal,
+      eatenProtein: totals.protein,
+      leftKcal: hasTargets ? Math.max(0, targetKcal - totals.kcal) : 0,
+      leftProtein: hasTargets ? Math.max(0, Math.round(targetProtein - totals.protein)) : 0
+    };
+  },
+
+  get_dish_nutrition(args = {}, appState = {}) {
+    const rawName = String(args.dish || args.name || args.query || "").trim();
+    if (!rawName) {
+      return { found: false, dish: "", isEstimate: true };
+    }
+    const spec = findDishSpec(rawName) || matchDish(rawName, DISH_ROWS);
+    const portionSpec = spec || lookupDishPortion(rawName);
+    const qty =
+      typeof args.quantity === "number" && Number.isFinite(args.quantity) && args.quantity > 0
+        ? Math.min(20, args.quantity)
+        : 1;
+    const unit = args.unit ? String(args.unit).trim().toLowerCase() : portionSpec?.unit || "katori";
+
+    if (!portionSpec) {
+      return {
+        found: false,
+        dish: formatDishName(rawName),
+        quantity: qty,
+        unit,
+        isEstimate: true
+      };
+    }
+
+    const computed = computeDishNutrition(portionSpec.dish || rawName, qty, unit, portionSpec.per100g || null);
+    const { allergies, dislikes, diet } = getPrefsFromState(appState);
+    const allowedForDiet = isDishAllowedForDiet(portionSpec.dish || rawName, diet, {
+      menu: appState?.menu || null,
+      canteen: appState?.canteen || null
+    });
+    const allergenInfo = getDishAllergenInfo(portionSpec.dish || rawName, allergies);
+    const disliked = matchesUserDislike(portionSpec.dish || rawName, dislikes);
+
+    return {
+      found: true,
+      dish: formatDishName(portionSpec.dish || rawName),
+      quantity: qty,
+      unit,
+      grams: Math.round(computed.grams || portionSpec.gramsPerUnit || 150),
+      kcal: Math.round(computed.kcal || 0),
+      protein: round1(computed.protein || 0),
+      carbs: round1(computed.carbs || 0),
+      fat: round1(computed.fat || 0),
+      per100g: portionSpec.per100g ? { ...portionSpec.per100g } : null,
+      allowedForDiet,
+      conflictsWithPreferences: !allowedForDiet || disliked || allergenInfo.matchedAllergens.length > 0,
+      isEstimate: true
+    };
+  }
+});
+
+/**
+ * Execute a phone-local read tool safely.
+ * Strictly blocks any attempt to read weight, height, age, sex, name, email, or allergies.
+ *
+ * @param {string} name
+ * @param {object} [args]
+ * @param {object} [appState]
+ * @param {{ todayKey?: string, now?: Date | number | string, targets?: object | null }} [options]
+ */
+export function executeReadTool(name, args = {}, appState = {}, options = {}) {
+  const blocked = checkPrivateFieldRequest(name, args);
+  if (blocked) {
+    return blocked;
+  }
+
+  const key = String(name || "").trim();
+  const executor = Object.hasOwn(READ_TOOL_EXECUTORS, key) ? READ_TOOL_EXECUTORS[key] : null;
+  if (!executor) {
+    return {
+      error: `Unknown read tool "${key}".`
+    };
+  }
+
+  return executor(args && typeof args === "object" ? args : {}, appState || {}, options || {});
+}

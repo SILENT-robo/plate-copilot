@@ -4,7 +4,8 @@ import {
   getLogicalDayKey,
   getMealLabel,
   getWeekdayName,
-  MEAL_TYPES
+  MEAL_TYPES,
+  shiftDayKey
 } from "./dayBoundary.js";
 import { filterMenuForDiet, filterPlanForPreferences } from "./dietFilter.js";
 import {
@@ -1017,4 +1018,66 @@ export function computeNextBestBite({
     allergyMatches: best.allergyMatches,
     itemPayload: best.itemPayload
   };
+}
+
+function getMealDayKeyPreferExplicit(meal) {
+  if (!meal || typeof meal !== "object") return "";
+  if (typeof meal.dayKey === "string" && meal.dayKey.trim()) return meal.dayKey.trim();
+  if (typeof meal.timestamp === "number" && Number.isFinite(meal.timestamp)) {
+    return getLogicalDayKey(meal.timestamp);
+  }
+  return "";
+}
+
+/**
+ * Item 32: Find a repeat candidate for `mealType` before `targetDayKey` using `dayKey`.
+ * Checks yesterday (-1) first -> `{ meal, sourceDayKey, label: "Same as yesterday" }`.
+ * Otherwise scans -2..-7 -> `{ meal, sourceDayKey, label: "Same as <Weekday>" }`.
+ * @param {Array<object>} meals
+ * @param {"breakfast" | "lunch" | "snacks" | "dinner"} mealType
+ * @param {string} [targetDayKey]
+ * @returns {{ meal: object, sourceDayKey: string, label: string } | null}
+ */
+export function findSameAsYesterdayCandidate(
+  meals,
+  mealType,
+  targetDayKey = getLogicalDayKey(new Date())
+) {
+  if (!Array.isArray(meals) || meals.length === 0 || !MEAL_TYPES.includes(mealType)) {
+    return null;
+  }
+  const baseKey = typeof targetDayKey === "string" ? targetDayKey.trim() : "";
+  if (!baseKey) return null;
+
+  const valid = meals.filter(
+    (m) => m && m.mealType === mealType && Array.isArray(m.items) && m.items.length > 0
+  );
+  if (valid.length === 0) return null;
+
+  for (let offset = 1; offset <= 7; offset += 1) {
+    const sourceDayKey = shiftDayKey(baseKey, -offset);
+    const onDay = valid
+      .filter((m) => getMealDayKeyPreferExplicit(m) === sourceDayKey)
+      .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+    if (onDay.length > 0) {
+      if (offset === 1) {
+        return { meal: onDay[0], sourceDayKey, label: "Same as yesterday" };
+      }
+      const weekday = getWeekdayName(sourceDayKey);
+      const capitalized = weekday.charAt(0).toUpperCase() + weekday.slice(1);
+      return { meal: onDay[0], sourceDayKey, label: `Same as ${capitalized}` };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Item 31: Human-readable label for a skipped meal entry.
+ * @param {{ reason?: string } | null | undefined} skipEntry
+ * @returns {"Mess closed" | "Skipped"}
+ */
+export function formatSkippedMealLabel(skipEntry) {
+  if (skipEntry && skipEntry.reason === "mess_closed") return "Mess closed";
+  return "Skipped";
 }

@@ -56,8 +56,18 @@
   transform-origin: center;
 }
 
+.pc-water-line-wave--idle {
+  animation: pc-water-slow-sway 3.8s ease-in-out infinite;
+}
+
 .pc-water-line-wave--active {
   animation: pc-water-wave-ripple 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pc-water-glass-wave-path {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pc-water-fallback-wave 4.2s ease-in-out infinite;
 }
 
 .pc-water-line-label {
@@ -300,6 +310,26 @@
   }
 }
 
+@keyframes pc-water-slow-sway {
+  0%,
+  100% {
+    transform: translateX(-0.9px);
+  }
+  50% {
+    transform: translateX(0.9px);
+  }
+}
+
+@keyframes pc-water-fallback-wave {
+  0%,
+  100% {
+    transform: translateX(-5px);
+  }
+  50% {
+    transform: translateX(5px);
+  }
+}
+
 /* Short phone fit (360x740) */
 @media (max-height: 760px) {
   .pc-water-line-label {
@@ -341,7 +371,9 @@
   }
 
   .pc-water-line-wave,
-  .pc-water-line-wave--active {
+  .pc-water-line-wave--idle,
+  .pc-water-line-wave--active,
+  .pc-water-glass-wave-path {
     animation: none !important;
   }
 }

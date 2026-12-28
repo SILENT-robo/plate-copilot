@@ -396,7 +396,8 @@ export function getDishAllergenInfo(dishName, userAllergies = []) {
 }
 
 /**
- * Normalize user dislikes into unique cleaned search terms.
+ * Expand dislike phrases like "without onion and garlic" or "no onion no garlic"
+ * into concrete normalized terms.
  * @param {Array<string> | null | undefined} dislikes
  * @returns {string[]}
  */
@@ -404,18 +405,56 @@ export function normalizeDislikes(dislikes) {
   if (!Array.isArray(dislikes) || dislikes.length === 0) return [];
   const seen = new Set();
   const terms = [];
+  const pushTerm = (t) => {
+    const clean = cleanDishName(t);
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    terms.push(clean);
+  };
+
   for (const raw of dislikes) {
     if (typeof raw !== "string") continue;
     const cleaned = cleanDishName(raw);
-    if (!cleaned || seen.has(cleaned)) continue;
-    seen.add(cleaned);
-    terms.push(cleaned);
+    if (!cleaned) continue;
+
+    if (
+      /\b(without|no|avoid)\s+onion\s*(?:and|,|&|no)?\s*garlic\b/.test(cleaned) ||
+      cleaned === "onion and garlic" ||
+      cleaned === "jain"
+    ) {
+      pushTerm("onion");
+      pushTerm("garlic");
+      continue;
+    }
+
+    const stripped = cleaned
+      .replace(/^(without|no|avoid|skip|exclude)\s+/, "")
+      .trim();
+
+    if (/\band\b/.test(stripped) && /^(onion|garlic)\s+and\s+(onion|garlic)$/.test(stripped)) {
+      pushTerm("onion");
+      pushTerm("garlic");
+      continue;
+    }
+
+    pushTerm(stripped || cleaned);
   }
   return terms;
 }
 
+const ONION_KEYWORD_RE =
+  /\b(onion|onions|pyaz|pyaaz|pyaaza|kanda|shallot|shallots|scallion|scallions|do pyaza|do pyaaza)\b/;
+const ONION_FREE_RE =
+  /\b(no onion|without onion|onion free|no onion and garlic|without onion and garlic|no onion no garlic|jain)\b/;
+const GARLIC_KEYWORD_RE =
+  /\b(garlic|lahsun|lasun|lasoon|lasooni|lehsun|lehsan)\b/;
+const GARLIC_FREE_RE =
+  /\b(no garlic|without garlic|garlic free|no onion and garlic|without onion and garlic|no onion no garlic|jain)\b/;
+
 /**
  * Return true if dishName matches any disliked dish or ingredient term.
+ * Handles "onion", "garlic", and "without onion and garlic" cleanly while
+ * avoiding false positives on explicitly onion/garlic-free or unrelated dishes.
  * @param {string} dishName
  * @param {Array<string>} [userDislikes]
  * @returns {boolean}
@@ -425,6 +464,16 @@ export function matchesUserDislike(dishName, userDislikes = []) {
   if (!cleanedName) return false;
   const terms = normalizeDislikes(userDislikes);
   for (const term of terms) {
+    if (term === "onion" || term === "onions") {
+      if (ONION_FREE_RE.test(cleanedName)) continue;
+      if (ONION_KEYWORD_RE.test(cleanedName)) return true;
+      continue;
+    }
+    if (term === "garlic") {
+      if (GARLIC_FREE_RE.test(cleanedName)) continue;
+      if (GARLIC_KEYWORD_RE.test(cleanedName)) return true;
+      continue;
+    }
     if (term.length >= 2) {
       if (cleanedName.includes(term)) return true;
     } else {
@@ -433,6 +482,202 @@ export function matchesUserDislike(dishName, userDislikes = []) {
     }
   }
   return false;
+}
+
+const ALLOWED_TYPES_BY_DIET_PREF = {
+  veg: new Set(["veg"]),
+  egg: new Set(["veg", "egg"]),
+  nonveg: new Set(["veg", "egg", "nonveg", "unknown"])
+};
+
+const MEAT_FISH_KEYWORD_RE =
+  /\b(chicken|murgh|mutton|lamb|goat|pork|beef|meat|fish|machli|machhli|macchi|rohu|katla|pomfret|hilsa|tuna|salmon|sardine|mackerel|surmai|basa|prawn|prawns|shrimp|shrimps|crab|crabs|lobster|jhinga|shellfish|seafood|squid|calamari|bacon|ham|sausage|salami|pepperoni|turkey|duck|nonveg|non veg)\b/;
+const KEEMA_KEYWORD_RE = /\b(keema|kheema)\b/;
+const PLANT_KEEMA_RE = /\b(veg|soya|soy|nutrela|mock|plant|paneer|mushroom)\s+(keema|kheema)\b/;
+const EGG_KEYWORD_RE = /\b(egg|eggs|anda|ande|omelette|omlette)\b/;
+const EGGLESS_KEYWORD_RE = /\beggless\b/;
+
+/**
+ * Normalize diet string aliases ("veg", "veg and egg", "eggetarian", "non-veg") to canonical values.
+ * @param {string | null | undefined} diet
+ * @returns {"veg" | "egg" | "nonveg"}
+ */
+export function normalizeDietPreference(diet) {
+  const raw = cleanDishName(String(diet || ""));
+  if (raw === "veg" || raw === "vegetarian") return "veg";
+  if (raw === "egg" || raw === "eggetarian" || raw === "veg and egg" || raw === "veg egg") {
+    return "egg";
+  }
+  return "nonveg";
+}
+
+/**
+ * Return true if the dish name clearly indicates meat, poultry, fish, or shellfish.
+ * Allows explicit plant-based forms such as "soya keema" or "veg keema".
+ * @param {string} dishName
+ * @returns {boolean}
+ */
+export function isNonVegDishName(dishName) {
+  const cleaned = cleanDishName(dishName);
+  if (!cleaned) return false;
+  if (MEAT_FISH_KEYWORD_RE.test(cleaned)) return true;
+  if (KEEMA_KEYWORD_RE.test(cleaned) && !PLANT_KEEMA_RE.test(cleaned)) return true;
+  const tableAllergens = Object.prototype.hasOwnProperty.call(DISH_ALLERGEN_MAP, cleaned)
+    ? DISH_ALLERGEN_MAP[cleaned]
+    : [];
+  return tableAllergens.includes("fish") || tableAllergens.includes("shellfish");
+}
+
+/**
+ * Return true if the dish name clearly indicates egg (excluding "eggless" and "eggplant").
+ * @param {string} dishName
+ * @returns {boolean}
+ */
+export function isEggDishName(dishName) {
+  const cleaned = cleanDishName(dishName);
+  if (!cleaned) return false;
+  if (EGGLESS_KEYWORD_RE.test(cleaned)) return false;
+  if (EGG_KEYWORD_RE.test(cleaned)) return true;
+  const tableAllergens = Object.prototype.hasOwnProperty.call(DISH_ALLERGEN_MAP, cleaned)
+    ? DISH_ALLERGEN_MAP[cleaned]
+    : [];
+  return tableAllergens.includes("egg");
+}
+
+function extractDishNameAndType(dishOrName, explicitDishType) {
+  if (typeof dishOrName === "string") {
+    return {
+      name: dishOrName.trim(),
+      dishType: explicitDishType || null
+    };
+  }
+  if (dishOrName && typeof dishOrName === "object") {
+    const name =
+      typeof dishOrName.dish === "string"
+        ? dishOrName.dish.trim()
+        : typeof dishOrName.name === "string"
+          ? dishOrName.name.trim()
+          : typeof dishOrName.item === "string"
+            ? dishOrName.item.trim()
+            : "";
+    const dishType = explicitDishType ?? dishOrName.type ?? dishOrName.dishType ?? null;
+    return { name, dishType };
+  }
+  return { name: "", dishType: explicitDishType || null };
+}
+
+/**
+ * Strict unified check used everywhere food is offered or suggested:
+ * enforces diet (name keywords AND dishType), allergies (including unknown-ingredient
+ * exclusion when user has any allergy), and dislikes (incl. "without onion and garlic").
+ * @param {string | object} dishOrName
+ * @param {{
+ *   diet?: "veg" | "egg" | "nonveg" | string,
+ *   allergies?: string[],
+ *   dislikes?: string[],
+ *   dishType?: string | null
+ * }} [prefs]
+ * @returns {boolean}
+ */
+export function isDishAllowedForPreferences(
+  dishOrName,
+  { diet = "nonveg", allergies = [], dislikes = [], dishType = null } = {}
+) {
+  const { name, dishType: resolvedType } = extractDishNameAndType(dishOrName, dishType);
+  if (!name) return false;
+
+  const normalizedDiet = normalizeDietPreference(diet);
+  if (normalizedDiet !== "nonveg") {
+    const allowedSet = ALLOWED_TYPES_BY_DIET_PREF[normalizedDiet];
+    if (resolvedType && typeof resolvedType === "string") {
+      const cleanType = resolvedType.trim().toLowerCase();
+      if (cleanType && !allowedSet.has(cleanType)) {
+        return false;
+      }
+    }
+    // Always enforce dish-name check even if a dish was mislabeled as "veg" or "egg"
+    if (isNonVegDishName(name)) {
+      return false;
+    }
+    if (normalizedDiet === "veg" && isEggDishName(name)) {
+      return false;
+    }
+  }
+
+  if (matchesUserAllergyOrDislike(name, allergies, dislikes)) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Filter any list of dish strings or dish objects against diet, allergies, and dislikes.
+ * @template T
+ * @param {Array<T>} list
+ * @param {{
+ *   diet?: "veg" | "egg" | "nonveg" | string,
+ *   allergies?: string[],
+ *   dislikes?: string[]
+ * }} [prefs]
+ * @returns {Array<T>}
+ */
+export function filterDishesForPreferences(list, prefs = {}) {
+  if (!Array.isArray(list) || list.length === 0) return [];
+  return list.filter((entry) => isDishAllowedForPreferences(entry, prefs));
+}
+
+/**
+ * Warning helper for manual dish additions: when a person explicitly adds a dish
+ * containing their allergen (or with unknown ingredients while they have an allergy),
+ * return `{ blocked, matchedAllergens, isUnknownIngredients, message }` so the UI can warn first.
+ * @param {string} dishName
+ * @param {Array<string>} [allergies]
+ * @returns {{
+ *   blocked: boolean,
+ *   matchedAllergens: string[],
+ *   isUnknownIngredients: boolean,
+ *   message: string
+ * }}
+ */
+export function getAllergenWarningForManualAdd(dishName, allergies = []) {
+  const cleanName = typeof dishName === "string" ? dishName.trim() : "";
+  const normalizedUser = normalizeAllergies(allergies);
+  if (!cleanName || normalizedUser.length === 0) {
+    return {
+      blocked: false,
+      matchedAllergens: [],
+      isUnknownIngredients: false,
+      message: ""
+    };
+  }
+
+  const info = getDishAllergenInfo(cleanName, normalizedUser);
+  if (info.matchedAllergens.length > 0) {
+    const verb = info.inTable ? "contains" : "may contain";
+    return {
+      blocked: true,
+      matchedAllergens: info.matchedAllergens,
+      isUnknownIngredients: info.isUnknownIngredients,
+      message: `${cleanName} ${verb} ${info.labels.join(", ")}. Are you sure you want to add it?`
+    };
+  }
+
+  if (info.isUnknownIngredients) {
+    return {
+      blocked: true,
+      matchedAllergens: [],
+      isUnknownIngredients: true,
+      message: `Ingredients in ${cleanName} aren't listed here, so check with the mess staff. Are you sure you want to add it?`
+    };
+  }
+
+  return {
+    blocked: false,
+    matchedAllergens: [],
+    isUnknownIngredients: false,
+    message: ""
+  };
 }
 
 /**

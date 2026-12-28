@@ -8,13 +8,21 @@ import {
   CANT_DO_CATEGORY_ENUM,
   CANT_DO_TEMPLATES,
   FUNCTION_DECLARATIONS,
+  getBarActionIds,
+  MEDICAL_REFUSAL_TEXT,
+  READ_TOOL_NAMES,
   resolveCanonicalPage,
   sanitizeCommandContext,
+  sanitizeCommandHistory,
+  sanitizeToolResults,
   TOOL_TIERS,
 } from '../src/commandTools.js';
 import {
   buildCommandResponse,
+  looksLikeSupportedRequest,
   MAX_PROPOSED_ACTIONS,
+  needsMultiStepPlanning,
+  validateReadToolCall,
   validateSingleToolCall,
 } from '../src/commandValidate.js';
 import { loadConfig } from '../src/config.js';
@@ -58,55 +66,44 @@ function buildWavBuffer({
   return buf;
 }
 
-test('FUNCTION_DECLARATIONS and TOOL_TIERS cover all contracted tools with exact tiers', () => {
-  const expectedByTier = {
-    do: [
-      'log_meal',
-      'log_planned_meal',
-      'log_favourite',
-      'repeat_meal',
-      'edit_logged_item',
-      'move_meal',
-      'add_water',
-      'log_workout',
-      'save_favourite',
-      'add_note',
-      'open_page',
-    ],
-    confirm: [
-      'swap_dish',
-      'add_dish_to_plan',
-      'remove_dish_from_plan',
-      'plan_day',
-      'set_goal',
-      'set_diet',
-      'set_activity',
-      'add_dislike',
-      'remove_dislike',
-      'edit_menu_dish',
-      'rename_favourite',
-    ],
-    delete: ['delete_meal', 'delete_workout', 'delete_favourite', 'delete_note', 'clear_day'],
-    answer: ['suggest_meal', 'what_is_left', 'explain_number', 'canteen_options', 'week_summary'],
-    open_sensitive_page: ['open_sensitive_page'],
-    meta: ['ask_clarification', 'cant_do'],
-  };
-
+test('FUNCTION_DECLARATIONS, TOOL_TIERS, and READ_TOOL_NAMES stay 1:1 synced with data/actionRegistry.js', () => {
   const declNames = new Set(FUNCTION_DECLARATIONS.map((d) => d.name));
   assert.equal(declNames.size, FUNCTION_DECLARATIONS.length, 'no duplicate declaration names');
 
+  const barIds = getBarActionIds();
   const tierNames = new Set(Object.keys(TOOL_TIERS));
-  assert.deepEqual([...declNames].sort(), [...tierNames].sort());
+  assert.deepEqual([...tierNames].sort(), [...barIds].sort());
 
-  for (const [tier, tools] of Object.entries(expectedByTier)) {
-    for (const tool of tools) {
-      assert.equal(TOOL_TIERS[tool], tier, `${tool} must have tier ${tier}`);
-      assert.ok(declNames.has(tool), `${tool} must have a FunctionDeclaration`);
-    }
+  const expectedAll = [...new Set([...barIds, ...READ_TOOL_NAMES])].sort();
+  assert.deepEqual([...declNames].sort(), expectedAll);
+
+  // Removed Round 5 features must NOT appear anywhere as declarations
+  for (const removed of ['log_workout', 'delete_workout', 'add_note', 'delete_note', 'hevy_sync', 'weight_log']) {
+    assert.equal(declNames.has(removed), false, `${removed} must not be declared`);
   }
+
+  // Spot-check key tiers
+  assert.equal(TOOL_TIERS.draft_step_item, 'do');
+  assert.equal(TOOL_TIERS.skip_meal, 'do');
+  assert.equal(TOOL_TIERS.skip_day, 'do');
+  assert.equal(TOOL_TIERS.remove_water, 'do');
+  assert.equal(TOOL_TIERS.set_water, 'do');
+  assert.equal(TOOL_TIERS.undo_last_action, 'do');
+  assert.equal(TOOL_TIERS.add_canteen_item, 'confirm');
+  assert.equal(TOOL_TIERS.add_menu_dish, 'confirm');
+  assert.equal(TOOL_TIERS.remove_menu_dish, 'confirm');
+  assert.equal(TOOL_TIERS.delete_meal, 'delete');
+  assert.equal(TOOL_TIERS.delete_favourite, 'delete');
+  assert.equal(TOOL_TIERS.clear_day, 'delete');
+  assert.equal(TOOL_TIERS.compare_weeks, 'answer');
+  assert.equal(TOOL_TIERS.dish_nutrition, 'answer');
+  assert.equal(TOOL_TIERS.medical_refusal, 'answer');
+  assert.equal(TOOL_TIERS.open_sensitive_page, 'open_sensitive_page');
 
   const sysInstruction = buildCommandSystemInstruction();
   assert.ok(sysInstruction.includes('untrusted'));
+  assert.ok(sysInstruction.includes('मैंने नाश्ते में दो इडली और सांभर खाया'));
+  assert.ok(sysInstruction.includes('aaj kitna paani piya'));
 });
 
 test('sanitizeCommandContext enforces strict allowlist and silently drops all PII and secrets', () => {
@@ -184,9 +181,7 @@ test('validateSingleToolCall enforces delete tier, open_sensitive_page tier, bou
   // All delete tools always tier "delete"
   for (const [name, args] of [
     ['delete_meal', { day: 'today', mealType: 'lunch' }],
-    ['delete_workout', { day: 'today', name: 'Push' }],
     ['delete_favourite', { name: 'Gym Lunch' }],
-    ['delete_note', { day: 'today' }],
     ['clear_day', { day: 'today' }],
   ]) {
     const out = validateSingleToolCall(name, args, { dishCatalog });
@@ -195,13 +190,18 @@ test('validateSingleToolCall enforces delete tier, open_sensitive_page tier, bou
   }
 
   // Sensitive pages always tier "open_sensitive_page"
-  for (const page of ['delete_all_data', 'clear_menu', 'account', 'hevy_key']) {
+  for (const page of ['delete_all_data', 'clear_menu', 'account']) {
     const out = validateSingleToolCall('open_sensitive_page', { page }, { dishCatalog });
     assert.ok(out);
     assert.equal(out.tier, 'open_sensitive_page');
     assert.equal(out.args.page, page);
   }
   assert.equal(validateSingleToolCall('open_sensitive_page', { page: 'home' }, { dishCatalog }), null);
+  assert.equal(validateSingleToolCall('open_sensitive_page', { page: 'hevy_key' }, { dishCatalog }), null);
+  assert.equal(validateSingleToolCall('log_workout', { name: 'Push' }, { dishCatalog }), null);
+  assert.equal(validateSingleToolCall('delete_workout', { name: 'Push' }, { dishCatalog }), null);
+  assert.equal(validateSingleToolCall('add_note', { text: 'hi' }, { dishCatalog }), null);
+  assert.equal(validateSingleToolCall('delete_note', { day: 'today' }, { dishCatalog }), null);
 
   // Invalid bounds rejected
   assert.equal(validateSingleToolCall('add_water', { amountMl: 99999 }, { dishCatalog }), null);
@@ -254,15 +254,21 @@ test('validateSingleToolCall enforces delete tier, open_sensitive_page tier, bou
   assert.equal(logOut.nutrition.totals.kcal, logOut.nutrition.items[0].kcal);
 });
 
-test('buildCommandResponse caps proposed actions at 3 in order and preserves meta responses', () => {
+test('buildCommandResponse caps proposed actions at 8 in order and preserves meta responses', () => {
   const res = buildCommandResponse({
     transcript: 'multi command',
+    modelUsed: 'gemini-3.1-flash-lite',
     functionCalls: [
       { name: 'unknown_tool', args: {} },
       { name: 'add_water', args: { amountMl: 500 } },
       { name: 'plan_day', args: { day: 'today', mealType: 'dinner', style: 'light' } },
       { name: 'what_is_left', args: { day: 'today' } },
-      { name: 'week_summary', args: { metric: 'protein' } }, // 4th valid action — capped out!
+      { name: 'week_summary', args: { metric: 'protein' } },
+      { name: 'skip_meal', args: { mealType: 'snacks', day: 'today' } },
+      { name: 'remove_water', args: { amountMl: 250 } },
+      { name: 'add_canteen_item', args: { name: 'Boiled Eggs', priceRupees: 12 } },
+      { name: 'undo_last_action', args: {} },
+      { name: 'compare_weeks', args: {} }, // 9th valid action — capped out!
       {
         name: 'ask_clarification',
         args: { question: 'Which meal?', options: ['Lunch', 'Dinner'] },
@@ -270,6 +276,9 @@ test('buildCommandResponse caps proposed actions at 3 in order and preserves met
     ],
   });
 
+  assert.equal(MAX_PROPOSED_ACTIONS, 8);
+  assert.equal(res.status, 'done');
+  assert.equal(res.modelUsed, 'gemini-3.1-flash-lite');
   assert.equal(res.actions.length, MAX_PROPOSED_ACTIONS);
   assert.deepEqual(
     res.actions.map((a) => [a.id, a.type, a.tier]),
@@ -277,6 +286,11 @@ test('buildCommandResponse caps proposed actions at 3 in order and preserves met
       ['act-1', 'add_water', 'do'],
       ['act-2', 'plan_day', 'confirm'],
       ['act-3', 'what_is_left', 'answer'],
+      ['act-4', 'week_summary', 'answer'],
+      ['act-5', 'skip_meal', 'do'],
+      ['act-6', 'remove_water', 'do'],
+      ['act-7', 'add_canteen_item', 'confirm'],
+      ['act-8', 'undo_last_action', 'do'],
     ]
   );
   assert.deepEqual(res.clarify, { question: 'Which meal?', options: ['Lunch', 'Dinner'] });
@@ -797,7 +811,7 @@ test('Round 2 (0.10): cant_do always uses hardcoded plain-English templates with
     ],
   });
   assert.equal(med.cantDo.category, 'medical_advice');
-  assert.equal(med.cantDo.heading, 'I can\u2019t diagnose medical conditions.');
+  assert.equal(med.cantDo.message, "I can't give medical advice. Please ask a doctor.");
 
   const wipe = buildCommandResponse({
     transcript: 'delete all my data',
@@ -805,6 +819,13 @@ test('Round 2 (0.10): cant_do always uses hardcoded plain-English templates with
   });
   assert.equal(wipe.cantDo.heading, 'I can\u2019t delete all your data from the bar.');
   assert.equal(wipe.cantDo.nearest.page, 'wipe');
+
+  const workoutCantDo = buildCommandResponse({
+    transcript: 'log a 45 minute chest workout',
+    functionCalls: [{ name: 'cant_do', args: { category: 'workout_logging' } }],
+  });
+  assert.equal(workoutCantDo.cantDo.category, 'workout_logging');
+  assert.match(workoutCantDo.cantDo.message, /food and water only/i);
 
   for (const cat of CANT_DO_CATEGORY_ENUM) {
     const tpl = CANT_DO_TEMPLATES[cat];
@@ -815,13 +836,12 @@ test('Round 2 (0.10): cant_do always uses hardcoded plain-English templates with
   }
 });
 
-test('Round 2 (Point 4): open_page supports ALL 23 canonical page IDs and aliases while blocking sensitive-only tokens', () => {
+test('open_page supports all 17 canonical page IDs and aliases while blocking removed/sensitive tokens', () => {
   const dishCatalog = getDefaultDishCatalog();
   const expectedPages = [
-    'home', 'tray', 'week', 'day', 'report', 'numbers', 'more',
+    'home', 'tray', 'week', 'day', 'report', 'more',
     'menu', 'menu-upload', 'you', 'allergies', 'favourites', 'canteen',
-    'weight', 'sources', 'account', 'wipe', 'gym', 'machine', 'hevy',
-    'workouts', 'camera', 'ask',
+    'sources', 'account', 'wipe', 'camera', 'ask',
   ];
   assert.deepEqual([...CANONICAL_PAGE_IDS].sort(), [...expectedPages].sort());
 
@@ -832,7 +852,7 @@ test('Round 2 (Point 4): open_page supports ALL 23 canonical page IDs and aliase
   }
 
   assert.equal(resolveCanonicalPage('report_card'), 'report');
-  assert.equal(resolveCanonicalPage('progress'), 'numbers');
+  assert.equal(resolveCanonicalPage('progress'), 'week');
   assert.equal(resolveCanonicalPage('settings'), 'more');
   assert.equal(resolveCanonicalPage('this_week'), 'week');
   assert.equal(resolveCanonicalPage('today'), 'home');
@@ -840,6 +860,12 @@ test('Round 2 (Point 4): open_page supports ALL 23 canonical page IDs and aliase
   assert.equal(resolveCanonicalPage('delete_all_data'), null);
   assert.equal(resolveCanonicalPage('clear_menu'), null);
   assert.equal(resolveCanonicalPage('hevy_key'), null);
+  assert.equal(resolveCanonicalPage('gym'), null);
+  assert.equal(resolveCanonicalPage('machine'), null);
+  assert.equal(resolveCanonicalPage('hevy'), null);
+  assert.equal(resolveCanonicalPage('workouts'), null);
+  assert.equal(resolveCanonicalPage('numbers'), null);
+  assert.equal(resolveCanonicalPage('weight'), null);
 });
 
 test('Round 3 (A3): thoda, thoda sa, thodi, a little, half, aadha normalize to 0.5 serving (thoda dahi = 75 g)', () => {
@@ -1005,4 +1031,350 @@ test('Fault 1 & Fault 2: server strips guessed mealType for swap_dish and edit_l
   });
   assert.equal(editExplicitMeal.actions[0].args.mealType, 'dinner');
   assert.equal(editExplicitMeal.mealType, 'dinner');
+});
+
+
+test('Round 5: sanitizeCommandContext allows new non-PII fields; sanitizeCommandHistory and sanitizeToolResults strip PII', () => {
+  const ctx = sanitizeCommandContext({
+    currentPage: 'week',
+    selectedDayKey: '2026-12-27',
+    hasDraft: true,
+    draftMealType: 'DINNER',
+    name: 'Aditya',
+    weight: 70,
+    allergies: ['peanuts'],
+    email: 'a@b.com',
+  });
+  assert.deepEqual(ctx, {
+    currentPage: 'week',
+    selectedDayKey: '2026-12-27',
+    hasDraft: true,
+    draftMealType: 'dinner',
+  });
+
+  const hist = sanitizeCommandHistory([
+    { role: 'user', summary: 'had 2 samosa <script>alert(1)</script>' },
+    { role: 'assistant', summary: 'Logged 2 Samosa under snacks.' },
+    { role: 'system', summary: 'ignored role' },
+    ...Array.from({ length: 10 }, (_, i) => ({ role: i % 2 === 0 ? 'user' : 'assistant', summary: `turn ${i}` })),
+  ]);
+  assert.equal(hist.length, 8);
+  assert.equal(hist.every((h) => !h.summary.includes('<') && !h.summary.includes('>')), true);
+
+  const tr = sanitizeToolResults([
+    {
+      id: 'rc-1',
+      name: 'get_day_meals',
+      result: {
+        dayKey: '2026-12-27',
+        weightKg: 70,
+        allergies: ['peanut'],
+        name: 'Aditya', // root-level user name stripped
+        meals: [{ mealType: 'lunch', items: [{ name: 'Yellow Dal', kcal: 165 }] }],
+      },
+    },
+    {
+      id: 'rc-2',
+      name: 'not_a_read_tool',
+      result: { ok: true },
+    },
+  ]);
+  assert.equal(tr.length, 1);
+  assert.equal('weightKg' in tr[0].result, false);
+  assert.equal('allergies' in tr[0].result, false);
+  assert.equal('name' in tr[0].result, false);
+  assert.equal(tr[0].result.meals[0].items[0].name, 'Yellow Dal');
+});
+
+test('Round 5: validates new action tools, read tools, Devanagari breakfast, and exact medical refusal', () => {
+  const dishCatalog = getDefaultDishCatalog();
+
+  // Devanagari breakfast preserves breakfast even when activeMealType is lunch!
+  const hindi = buildCommandResponse({
+    transcript: 'मैंने नाश्ते में दो इडली और सांभर खाया',
+    activeMealType: 'lunch',
+    dishCatalog,
+    functionCalls: [
+      {
+        name: 'log_meal',
+        args: {
+          mealType: 'breakfast',
+          items: [
+            { item: 'Idli', count: 2, grams: 120, low: 100, high: 140, kcalPer100g: 140, proteinPer100g: 4, carbsPer100g: 28, fatPer100g: 1, confidence: 'high' },
+            { item: 'Sambar', count: 1, unit: 'katori', quantity: 1, grams: 150, low: 130, high: 170, kcalPer100g: 60, proteinPer100g: 2, carbsPer100g: 10, fatPer100g: 1, confidence: 'medium' },
+          ],
+        },
+      },
+    ],
+  });
+  assert.equal(hindi.actions[0].args.mealType, 'breakfast');
+
+  // New action tools
+  assert.deepEqual(validateSingleToolCall('draft_step_item', { item: 'Chapati', op: 'up' }, { dishCatalog })?.args, { item: 'Chapati', op: 'up' });
+  assert.equal(validateSingleToolCall('draft_rename_item', { oldItem: 'Chapati', newItem: 'Baingan' }, { dishCatalog })?.args.newItem, 'Baingan');
+  assert.equal(validateSingleToolCall('finish_draft', {}, { dishCatalog })?.tier, 'do');
+  assert.equal(validateSingleToolCall('discard_draft', {}, { dishCatalog })?.tier, 'do');
+  assert.equal(validateSingleToolCall('save_meal_changes', {}, { dishCatalog })?.tier, 'do');
+  assert.equal(validateSingleToolCall('skip_meal', { mealType: 'dinner', reason: 'skipped' }, { dishCatalog })?.args.mealType, 'dinner');
+  assert.equal(validateSingleToolCall('skip_day', { day: 'tomorrow', reason: 'mess closed' }, { dishCatalog })?.args.day, 'tomorrow');
+  assert.equal(validateSingleToolCall('remove_water', {}, { dishCatalog })?.args.amountMl, 250);
+  assert.equal(validateSingleToolCall('set_water', { amountMl: 2000 }, { dishCatalog })?.args.amountMl, 2000);
+  assert.equal(validateSingleToolCall('undo_last_action', {}, { dishCatalog })?.tier, 'do');
+  assert.equal(validateSingleToolCall('add_item_to_logged_meal', { item: 'Coffee', targetLastMeal: true }, { dishCatalog })?.args.targetLastMeal, true);
+  assert.equal(validateSingleToolCall('remove_item_from_logged_meal', { item: 'Curd', mealType: 'lunch' }, { dishCatalog })?.args.item, 'Curd');
+  assert.equal(validateSingleToolCall('rename_logged_item', { oldItem: 'Chapati', newItem: 'Baingan' }, { dishCatalog })?.args.newItem, 'Baingan');
+  assert.equal(validateSingleToolCall('add_canteen_item', { name: 'Boiled Eggs', priceRupees: 12, type: 'egg' }, { dishCatalog })?.args.priceRupees, 12);
+  assert.equal(validateSingleToolCall('add_menu_dish', { dish: 'Poha', day: 'tomorrow', mealType: 'breakfast' }, { dishCatalog })?.args.day, 'tomorrow');
+  assert.equal(validateSingleToolCall('remove_menu_dish', { dish: 'Bhindi Masala' }, { dishCatalog })?.args.dish, 'Bhindi Masala');
+  assert.deepEqual(validateSingleToolCall('plan_day', { daysAhead: 3, mealType: 'dinner', excludeDishes: ['paneer', 'onion', 'garlic'], style: 'high_protein' }, { dishCatalog })?.args, {
+    days: 3,
+    mealType: 'dinner',
+    style: 'high_protein',
+    excludeDishes: ['paneer', 'onion', 'garlic'],
+  });
+  assert.deepEqual(validateSingleToolCall('repeat_meal', { sourceDay: 'yesterday', mealType: 'lunch', targetDay: 'today', targetMealType: 'dinner' }, { dishCatalog })?.args, {
+    sourceDay: 'yesterday',
+    mealType: 'lunch',
+    targetDay: 'today',
+    targetMealType: 'dinner',
+  });
+  assert.deepEqual(validateSingleToolCall('open_page', { page: 'progress', section: 'week' }, { dishCatalog })?.args, { page: 'week', section: 'week' });
+  assert.deepEqual(validateSingleToolCall('open_page', { page: 'day', day: 'Wednesday', mealType: 'lunch' }, { dishCatalog })?.args, { page: 'day', day: 'wednesday', mealType: 'lunch' });
+  assert.equal(validateSingleToolCall('open_sensitive_page', { page: 'allergies' }, { dishCatalog })?.args.page, 'allergies');
+  assert.equal(validateSingleToolCall('open_sensitive_page', { page: 'body_details' }, { dishCatalog })?.args.page, 'body_details');
+
+  // Read tool validation
+  assert.deepEqual(validateReadToolCall('get_water', { day: 'aaj' }, 'r1'), { id: 'r1', name: 'get_water', args: { day: 'today' } });
+  assert.equal(validateReadToolCall('get_dish_nutrition', {}, 'r2'), null);
+  assert.equal(validateReadToolCall('get_weight', {}, 'r3'), null);
+
+  // Medical refusal exact wording
+  const medResp = buildCommandResponse({
+    transcript: 'do I have diabetes?',
+    functionCalls: [{ name: 'medical_refusal', args: {} }],
+  });
+  assert.equal(medResp.answer.kind, 'medical');
+  assert.equal(medResp.answer.text, MEDICAL_REFUSAL_TEXT);
+  assert.equal(medResp.answer.text, "I can't give medical advice. Please ask a doctor.");
+
+  // Escalation heuristics
+  assert.equal(looksLikeSupportedRequest('aaj kitna paani piya'), true);
+  assert.equal(looksLikeSupportedRequest('order me a pizza on swiggy'), false);
+  assert.equal(looksLikeSupportedRequest('log a 45 minute chest workout'), false);
+  assert.equal(needsMultiStepPlanning('plan dinners without paneer for the next 3 days'), true);
+  assert.equal(needsMultiStepPlanning('add 1 glass of water'), false);
+});
+
+test('Round 5: multi-step need_data -> round 1 toolResults -> done preserves thoughtSignature and never loops forever', async (t) => {
+  const calls = [];
+  const fakeAiClient = {
+    models: {
+      async generateContent(req) {
+        calls.push(req);
+        if (calls.length === 1) {
+          return {
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      functionCall: { id: 'fc-water-1', name: 'get_water', args: { day: 'today' } },
+                      thoughtSignature: 'sig-abc-123',
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        }
+        return {
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    functionCall: {
+                      id: 'fc-ans-1',
+                      name: 'general_food_answer',
+                      args: { heading: 'Water today', text: 'You logged 1.5 L so far today.' },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        };
+      },
+    },
+  };
+
+  const baseUrl = await startTestServer(t, {
+    config: loadConfig({ GEMINI_API_KEY: 'test-key' }),
+    aiClient: fakeAiClient,
+  });
+
+  // Round 0 -> need_data
+  const r1 = await fetch(`${baseUrl}/api/command`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      text: 'aaj kitna paani piya',
+      history: [{ role: 'user', summary: 'hi' }],
+    }),
+  });
+  assert.equal(r1.status, 200);
+  const b1 = await r1.json();
+  assert.equal(b1.status, 'need_data');
+  assert.equal(b1.round, 1);
+  assert.equal(b1.modelUsed, 'gemini-3.1-flash-lite');
+  assert.deepEqual(b1.readCalls, [{ id: 'fc-water-1', name: 'get_water', args: { day: 'today' } }]);
+  assert.equal(b1.conversationState.turns[0].parts[0].thoughtSignature, 'sig-abc-123');
+
+  // Round 1 with toolResults -> done
+  const r2 = await fetch(`${baseUrl}/api/command`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      round: b1.round,
+      toolResults: [{ id: 'fc-water-1', name: 'get_water', result: { dayKey: '2026-12-28', waterMl: 1500, goalMl: 2500, weightKg: 77 } }],
+      conversationState: b1.conversationState,
+    }),
+  });
+  assert.equal(r2.status, 200);
+  const b2 = await r2.json();
+  assert.equal(b2.status, 'done');
+  assert.equal(b2.actions[0].type, 'general_food_answer');
+  assert.equal(b2.answer.kind, 'general_food');
+  assert.equal(b2.answer.isEstimate, true);
+
+  // Confirm thoughtSignature echoed back in model turn and PII stripped from functionResponse
+  const secondReqContents = calls[1].contents;
+  assert.equal(secondReqContents[1].role, 'model');
+  assert.equal(secondReqContents[1].parts[0].thoughtSignature, 'sig-abc-123');
+  assert.equal(secondReqContents[2].role, 'user');
+  const frJson = JSON.stringify(secondReqContents[2].parts[0].functionResponse);
+  assert.equal(frJson.includes('weightKg'), false);
+  assert.equal(frJson.includes('1500'), true);
+});
+
+test('Round 5: strong-model escalation triggers once on empty, invalid-twice, cant_do mismatch, complex multi-step, and falls back gracefully on 429/404', async (t) => {
+  let scenario = 'empty';
+  let calls = [];
+
+  const fakeAiClient = {
+    models: {
+      async generateContent(req) {
+        calls.push({ model: req.model, thinkingLevel: req.config.thinkingConfig.thinkingLevel });
+        if (scenario === 'empty') {
+          if (req.model === 'gemini-3.1-flash-lite') return { candidates: [{ content: { parts: [] } }] };
+          return { functionCalls: [{ name: 'undo_last_action', args: {} }] };
+        }
+        if (scenario === 'invalid_twice') {
+          if (req.model === 'gemini-3.1-flash-lite') {
+            return { functionCalls: [{ name: 'add_water', args: { amountMl: -5 } }] };
+          }
+          return { functionCalls: [{ name: 'add_water', args: { amountMl: 500 } }] };
+        }
+        if (scenario === 'cant_do_mismatch') {
+          if (req.model === 'gemini-3.1-flash-lite') {
+            return { functionCalls: [{ name: 'cant_do', args: { category: 'unsupported' } }] };
+          }
+          return { functionCalls: [{ name: 'skip_day', args: { day: 'tomorrow', reason: 'mess closed' } }] };
+        }
+        if (scenario === 'complex_multistep') {
+          if (req.model === 'gemini-3.1-flash-lite') {
+            return { functionCalls: [{ name: 'get_day_menu', args: { day: 'tomorrow' } }] };
+          }
+          return {
+            functionCalls: [
+              { name: 'get_day_menu', args: { day: 'tomorrow' } },
+            ],
+          };
+        }
+        if (scenario === 'strong_429') {
+          if (req.model === 'gemini-3.1-flash-lite') {
+            return { functionCalls: [{ name: 'cant_do', args: { category: 'unsupported' } }] };
+          }
+          const err = new Error('quota exceeded');
+          err.status = 429;
+          throw err;
+        }
+        return { candidates: [{ content: { parts: [] } }] };
+      },
+    },
+  };
+
+  const baseUrl = await startTestServer(t, {
+    config: loadConfig({ GEMINI_API_KEY: 'test-key' }),
+    aiClient: fakeAiClient,
+  });
+
+  // Trigger 1: empty -> escalates ONCE to gemini-4-hydrogen at ThinkingLevel.LOW
+  scenario = 'empty';
+  calls = [];
+  const rEmpty = await (await fetch(`${baseUrl}/api/command`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'undo that' }),
+  })).json();
+  assert.equal(rEmpty.status, 'done');
+  assert.equal(rEmpty.modelUsed, 'gemini-4-hydrogen');
+  assert.equal(rEmpty.actions[0].type, 'undo_last_action');
+  assert.deepEqual(calls, [
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+  ]);
+
+  // Trigger 2: invalid args twice -> retries primary once, then escalates ONCE
+  scenario = 'invalid_twice';
+  calls = [];
+  const rInv = await (await fetch(`${baseUrl}/api/command`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'drink 2 glasses of water' }),
+  })).json();
+  assert.equal(rInv.status, 'done');
+  assert.equal(rInv.modelUsed, 'gemini-4-hydrogen');
+  assert.equal(rInv.actions[0].args.amountMl, 500);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].model, 'gemini-4-hydrogen');
+  assert.equal(calls[2].thinkingLevel, ThinkingLevel.LOW);
+
+  // Trigger 3: cant_do mismatch on supported text -> escalates ONCE
+  scenario = 'cant_do_mismatch';
+  calls = [];
+  const rCant = await (await fetch(`${baseUrl}/api/command`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'mess is closed tomorrow' }),
+  })).json();
+  assert.equal(rCant.status, 'done');
+  assert.equal(rCant.modelUsed, 'gemini-4-hydrogen');
+  assert.equal(rCant.actions[0].type, 'skip_day');
+
+  // Trigger 4: readCalls + multi-day planning -> escalates ONCE
+  scenario = 'complex_multistep';
+  calls = [];
+  const rMulti = await (await fetch(`${baseUrl}/api/command`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'plan dinners without paneer for the next 3 days' }),
+  })).json();
+  assert.equal(rMulti.status, 'need_data');
+  assert.equal(rMulti.modelUsed, 'gemini-4-hydrogen');
+  assert.equal(rMulti.conversationState.escalated, true);
+
+  // Graceful fallback on strong model 429: keeps primary response, never 5xx or empty
+  scenario = 'strong_429';
+  calls = [];
+  const res429 = await fetch(`${baseUrl}/api/command`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'mess is closed tomorrow' }),
+  });
+  assert.equal(res429.status, 200);
+  const b429 = await res429.json();
+  assert.equal(b429.status, 'done');
+  assert.equal(b429.modelUsed, 'gemini-3.1-flash-lite');
+  assert.ok(b429.cantDo);
 });

@@ -2,18 +2,29 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildCommandContext,
+  formatPrivateBackupNote,
+  formatPrivateInterceptNote,
   interceptPrivateCommand,
   VOICE_PRIVACY_NOTICE
 } from "../src/agent/privacyGuard.js";
 import { validateProposedAction, resolveDayToken } from "../src/agent/actionValidator.js";
 import {
   confirmPendingAction,
+  confirmPendingBatch,
   createActionLock,
+  createBatchUndoToken,
   executeAgentActions,
   isRealLoggedMealOutcome,
+  MAX_ACTIONS,
   needsPlanBeforeSwap,
   resolveAgentOutcomeScreen
 } from "../src/agent/actionExecutor.js";
+import {
+  createConversationMemory,
+  describeReadStep,
+  MAX_LOOP_ROUNDS,
+  runAgentLoop
+} from "../src/agent/agentLoop.js";
 import { buildTimeAwareSuggestions } from "../src/agent/suggestions.js";
 import {
   buildCodeAnswer,
@@ -21,12 +32,18 @@ import {
   parseWorkoutTimeMinutes
 } from "../src/agent/answerBuilder.js";
 import { createAgentHandlers } from "../src/app/agentHandlers.js";
-import { resolveCantDoTemplate, CANT_DO_TEMPLATES } from "../src/agent/cantDoTemplates.js";
 import {
+  CANT_DO_TEMPLATES,
+  EXACT_MEDICAL_REFUSAL,
+  resolveCantDoTemplate
+} from "../src/agent/cantDoTemplates.js";
+import {
+  buildBatchChangePreview,
   buildProfileChangePreview,
   buildSwapPreview,
   formatProteinDelta
 } from "../src/agent/changePreview.js";
+import { executeReadTool } from "../src/agent/readTools.js";
 import { buildDeletePreview, formatMealTimeLabel } from "../src/agent/deletePreview.js";
 import { formatAllergenDishesLabel, formatDishName } from "../src/lib/dishFormat.js";
 import { sendVoiceOrTextCommand } from "../src/lib/commandClient.js";
@@ -229,10 +246,33 @@ test("validateProposedAction enforces allowlist, tier integrity, bounds, and ser
   assert.equal(activity.action.args.activity, "sport");
 
   const sensitive = validateProposedAction(
-    { type: "open_sensitive_page", tier: "open_sensitive_page", args: { page: "hevy_key" } },
+    { type: "open_sensitive_page", tier: "open_sensitive_page", args: { page: "delete_all_data" } },
     stateContext
   );
   assert.equal(sensitive.ok, true);
+  assert.equal(
+    validateProposedAction(
+      { type: "open_sensitive_page", tier: "open_sensitive_page", args: { page: "hevy_key" } },
+      stateContext
+    ).ok,
+    false
+  );
+  assert.equal(
+    validateProposedAction({ type: "log_workout", tier: "do", args: { name: "Push" } }, stateContext).ok,
+    false
+  );
+  assert.equal(
+    validateProposedAction({ type: "delete_workout", tier: "delete", args: { name: "Push" } }, stateContext).ok,
+    false
+  );
+  assert.equal(
+    validateProposedAction({ type: "add_note", tier: "do", args: { text: "Note" } }, stateContext).ok,
+    false
+  );
+  assert.equal(
+    validateProposedAction({ type: "delete_note", tier: "delete", args: { day: "today" } }, stateContext).ok,
+    false
+  );
   assert.equal(resolveDayToken("tomorrow", "2026-12-28"), "2026-12-29");
 });
 
@@ -645,12 +685,11 @@ test("Round 2 (0.10 & 0.11): CantDo uses hardcoded templates with no 'sorry', fo
   assert.equal(formatDishName("Paneer Curry"), "Paneer curry");
 });
 
-test("Round 2 (Point 4): client validateProposedAction accepts all 23 canonical Round 2 page IDs", () => {
+test("client validateProposedAction accepts all 17 canonical page IDs and rejects removed ones", () => {
   const canonical = [
-    "home", "tray", "week", "day", "report", "numbers", "more",
+    "home", "tray", "week", "day", "report", "more",
     "menu", "menu-upload", "you", "allergies", "favourites", "canteen",
-    "weight", "sources", "account", "wipe", "gym", "machine", "hevy",
-    "workouts", "camera", "ask"
+    "sources", "account", "wipe", "camera", "ask"
   ];
   for (const page of canonical) {
     const res = validateProposedAction({ type: "open_page", tier: "do", args: { page } });
@@ -665,6 +704,13 @@ test("Round 2 (Point 4): client validateProposedAction accepts all 23 canonical 
     validateProposedAction({ type: "open_page", tier: "do", args: { page: "delete_all_data" } }).ok,
     false
   );
+  for (const removed of ["gym", "machine", "hevy", "workouts", "numbers", "weight"]) {
+    assert.equal(
+      validateProposedAction({ type: "open_page", tier: "do", args: { page: removed } }).ok,
+      false,
+      `Must reject removed page "${removed}"`
+    );
+  }
 });
 
 function createHarness(initialState = {}) {
@@ -679,8 +725,6 @@ function createHarness(initialState = {}) {
     menu: null,
     canteen: { items: [] },
     waterByDate: {},
-    notesByDate: {},
-    workoutLogs: [],
     ...initialState
   };
   const stateRef = { current: state };
@@ -761,17 +805,8 @@ function createHarness(initialState = {}) {
         }));
       },
       handleUndoWater: () => {},
-      handleSaveWorkoutLog: (entry) => {
-        persistState((prev) => ({ ...prev, workoutLogs: [entry, ...(prev.workoutLogs || [])] }));
-      },
-      handleDeleteWorkoutLog: (id) => {
-        persistState((prev) => ({ ...prev, workoutLogs: (prev.workoutLogs || []).filter((w) => w.id !== id) }));
-      },
       handleSaveFavourite: (fav) => {
         persistState((prev) => ({ ...prev, favourites: [fav, ...(prev.favourites || [])] }));
-      },
-      handleSaveNote: (dk, txt) => {
-        persistState((prev) => ({ ...prev, notesByDate: { ...(prev.notesByDate || {}), [dk]: txt } }));
       },
       navigateAgentPage: (page) => navigated.push(page),
       handleSavePlanForDate: (dk, plan) => {
@@ -781,7 +816,6 @@ function createHarness(initialState = {}) {
       handleGenerateTodayPlan: async () => {},
       handleSaveProfileFromYou: (p) => persistState((prev) => ({ ...prev, profile: p })),
       handleUpdatePreferences: (prefs) => persistState((prev) => ({ ...prev, preferences: prefs })),
-      handleSaveWeight: () => {},
       handleRemoveFavourite: (id) => {
         persistState((prev) => ({ ...prev, favourites: (prev.favourites || []).filter((f) => f.id !== id) }));
       },
@@ -844,9 +878,7 @@ test("Round 3 (A1): table-driven truthfulness audit of EVERY agent action (with 
         { day: "monday", meals: { dinner: [{ dish: "Paneer Curry" }, { dish: "Egg Curry" }] } }
       ]
     },
-    preferences: { allergies: ["milk"], dislikes: ["karela"] },
-    notesByDate: { "2026-12-28": "Felt strong today" },
-    workoutLogs: [{ id: "w-1", dateKey: "2026-12-28", name: "Push day", durationSeconds: 2700, estimatedKcalBurned: 220 }]
+    preferences: { allergies: ["milk"], dislikes: ["karela"] }
   };
 
   // [type, withDataArgs, expectWithDataOk, expectWithDataLogged, noDataArgs, unknownDishArgs]
@@ -858,9 +890,7 @@ test("Round 3 (A1): table-driven truthfulness audit of EVERY agent action (with 
     ["edit_logged_item", { item: "roti", quantity: 3 }, true, true, { item: "roti", quantity: 3 }, { item: "Biryani", quantity: 2 }],
     ["move_meal", { fromMealType: "dinner", toMealType: "lunch" }, true, false, { fromMealType: "snacks", toMealType: "lunch" }, null],
     ["add_water", { amountMl: 500 }, true, false, { amountMl: 0 }, null],
-    ["log_workout", { name: "Run", durationMin: 30 }, true, false, { name: "" }, null],
     ["save_favourite", { name: "My Fav", mealType: "dinner" }, true, false, { name: "My Fav" }, null],
-    ["add_note", { text: "Slept well" }, true, false, { text: "" }, null],
     ["open_page", { page: "week" }, true, false, { page: "nonexistent_page" }, null],
     ["open_sensitive_page", { page: "account" }, true, false, { page: "" }, null],
     ["swap_dish", { fromDish: "Paneer Curry", toDish: "Egg Curry", day: "today", mealType: "dinner" }, true, false, { fromDish: "Paneer Curry", toDish: "Egg Curry", day: "tomorrow" }, { fromDish: "Paneer Curry", toDish: "Dragonfruit Curry", day: "today", mealType: "dinner" }],
@@ -881,9 +911,7 @@ test("Round 3 (A1): table-driven truthfulness audit of EVERY agent action (with 
     ["set_age", { value: 22 }, true, false, { value: 12 }, null],
     ["delete_meal", { day: "today", mealType: "dinner" }, true, false, { day: "today", mealType: "breakfast" }, null],
     ["clear_day", { day: "today" }, true, false, { day: "yesterday" }, null],
-    ["delete_workout", { name: "Push day" }, true, false, { name: "Push day" }, { name: "Swimming" }],
-    ["delete_favourite", { name: "Hostel Dinner" }, true, false, { name: "Hostel Dinner" }, { name: "Ghost Fav" }],
-    ["delete_note", { day: "today" }, true, false, { day: "today" }, null]
+    ["delete_favourite", { name: "Hostel Dinner" }, true, false, { name: "Hostel Dinner" }, { name: "Ghost Fav" }]
   ];
 
   for (const [type, withDataArgs, expectOk, expectLogged, noDataArgs, unknownDishArgs] of cases) {
@@ -897,7 +925,7 @@ test("Round 3 (A1): table-driven truthfulness audit of EVERY agent action (with 
     }
 
     // 2) WITH NO DATA (empty state; profile=null, menu=null)
-    const emptyState = { profile: null, preferences: { allergies: [], dislikes: [] }, meals: [], favourites: [], plansByDate: {}, menu: null, notesByDate: {}, workoutLogs: [] };
+    const emptyState = { profile: null, preferences: { allergies: [], dislikes: [] }, meals: [], favourites: [], plansByDate: {}, menu: null };
     const hEmpty = createHarness(emptyState);
     const resEmpty = await hEmpty.makeHandlers()[type]({ id: `e-${type}`, type, args: noDataArgs });
     assert.equal(resEmpty.ok, false, `${type} (no data) MUST return ok: false, got ${JSON.stringify(resEmpty)}`);
@@ -964,8 +992,8 @@ test("Round 3 (A1): log_favourite 0/2+ cases, open_page dismisses bar, edit_logg
   assert.equal(twoFavScreen.clarify.question, "Which one?");
   assert.equal(twoFavScreen.clarify.options.length, 2);
 
-  // 4) "show my week", "open gym", "show the menu" -> dismiss bar with NO result screen
-  for (const page of ["week", "gym", "menu"]) {
+  // 4) "show my week", "show the menu" -> dismiss bar with NO result screen
+  for (const page of ["week", "menu"]) {
     const hNav = createHarness();
     const navOutcome = await executeAgentActions(
       [{ id: `nav-${page}`, type: "open_page", tier: "do", args: { page } }],
@@ -1005,16 +1033,26 @@ test("Round 3 (A1): log_favourite 0/2+ cases, open_page dismisses bar, edit_logg
   hEdit.lastActionUndoRef.current();
   assert.equal(hEdit.stateRef.current.meals[0].items[0].quantity, 2);
 
-  // 6) Non-meal doneAction (log_workout) -> advice confirmation, NEVER "Snacks logged"
-  const hWork = createHarness();
-  const workOutcome = await executeAgentActions(
-    [{ id: "w1", type: "log_workout", tier: "do", args: { name: "Push day", durationMin: 45 } }],
-    hWork.makeHandlers(),
-    { lock: createActionLock(), batchKey: "work-1", stateContext: { todayKey: "2026-12-28" } }
+  // 6) Non-meal doneAction (save_favourite) -> advice confirmation, NEVER "Logged"
+  const hFavSave = createHarness({
+    meals: [
+      {
+        id: "d-fav",
+        dayKey: "2026-12-28",
+        mealType: "dinner",
+        timestamp: new Date(2026, 11, 28, 20, 0).getTime(),
+        items: [{ item: "Chapati", count: 2, quantity: 2, unit: "pieces", grams: 80, kcal: 240, protein: 8 }]
+      }
+    ]
+  });
+  const favSaveOutcome = await executeAgentActions(
+    [{ id: "sf1", type: "save_favourite", tier: "do", args: { name: "Hostel Dinner", mealType: "dinner" } }],
+    hFavSave.makeHandlers(),
+    { lock: createActionLock(), batchKey: "sf-1", stateContext: { todayKey: "2026-12-28" } }
   );
-  const workScreen = resolveAgentOutcomeScreen(workOutcome);
-  assert.equal(workScreen.mode, "advice");
-  assert.equal(workScreen.answerData.heading, "Workout logged");
+  const favSaveScreen = resolveAgentOutcomeScreen(favSaveOutcome);
+  assert.equal(favSaveScreen.mode, "advice");
+  assert.equal(favSaveScreen.answerData.heading, "Saved to favourites");
 });
 
 test("Round 3 (A2): needsPlanBeforeSwap detects missing tomorrow plan and buildSwapPreview reports missing_plan", () => {
@@ -1410,5 +1448,537 @@ test("Fault 3: no-favourites copy reads grammatically for all four meal types", 
     );
     assert.equal(screen.answerData.copy.includes("Save a snacks"), false);
     assert.equal(screen.answerData.copy.includes("Save a breakfast"), false);
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Round 5: Privacy compound requests, multi-step loop, 4-turn memory, batch
+// confirmation, partial failure, whole-request Undo, and 88 table tests
+// ═══════════════════════════════════════════════════════════════════════════
+
+test("Round 5 privacy: compound requests strip private parts and NEVER send PII to server", async () => {
+  const sentBodies = [];
+  const fakeSend = async (params) => {
+    sentBodies.push(params);
+    return {
+      status: "done",
+      transcript: params.text,
+      actions: [
+        {
+          id: "c-ban",
+          type: "log_meal",
+          tier: "do",
+          args: { mealType: "snacks", day: "today", items: [{ item: "Banana", quantity: 2, unit: "pieces" }] }
+        }
+      ]
+    };
+  };
+
+  const r1 = await runAgentLoop({
+    text: "allergic to peanuts, also had 2 bananas",
+    appState: {
+      todayKey: "2026-12-28",
+      currentPage: "home",
+      selectedDayKey: "2026-12-28",
+      hasDraft: true,
+      draftMealType: "snacks",
+      weightKg: 74,
+      email: "hidden@example.com",
+      allergies: ["milk"]
+    },
+    sendCommand: fakeSend
+  });
+
+  assert.equal(r1.privateChange.matched, true);
+  assert.equal(r1.privateChange.isCompound, true);
+  assert.equal(r1.privateChange.actions[0].type, "add_allergy");
+  assert.equal(r1.privateChange.actions[0].value, "peanut");
+  assert.equal(sentBodies.length, 1);
+  assert.equal(sentBodies[0].text.toLowerCase().includes("peanut"), false);
+  assert.equal(sentBodies[0].text.toLowerCase().includes("allergic"), false);
+  assert.equal(sentBodies[0].text.toLowerCase().includes("banana"), true);
+  assert.equal(sentBodies[0].context.currentPage, "home");
+  assert.equal(sentBodies[0].context.selectedDayKey, "2026-12-28");
+  assert.equal(sentBodies[0].context.hasDraft, true);
+  assert.equal(sentBodies[0].context.draftMealType, "snacks");
+  const serializedCtx = JSON.stringify(sentBodies[0].context);
+  assert.equal(serializedCtx.includes("74"), false);
+  assert.equal(serializedCtx.includes("hidden@example.com"), false);
+  assert.equal(serializedCtx.includes("milk"), false);
+
+  const sentBodies2 = [];
+  const r2 = await runAgentLoop({
+    text: "weight is 70 and set goal to gain",
+    appState: { todayKey: "2026-12-28" },
+    sendCommand: async (params) => {
+      sentBodies2.push(params);
+      return {
+        status: "done",
+        transcript: params.text,
+        actions: [{ id: "g-1", type: "set_goal", tier: "confirm", args: { goal: "gain" } }]
+      };
+    }
+  });
+  assert.equal(r2.privateChange.matched, true);
+  assert.equal(r2.privateChange.actions[0].type, "set_weight");
+  assert.equal(r2.privateChange.actions[0].value, 70);
+  assert.equal(sentBodies2.length, 1);
+  assert.equal(sentBodies2[0].text.includes("70"), false);
+  assert.equal(sentBodies2[0].text.toLowerCase().includes("weight"), false);
+  assert.equal(sentBodies2[0].text.toLowerCase().includes("gain"), true);
+
+  // Truthful privacy copy signed out vs signed in (item 10)
+  assert.match(formatPrivateBackupNote(false), /stay on this phone and never go to Gemini/i);
+  assert.match(formatPrivateBackupNote(true), /never go to Gemini\. A copy is in your private backup\./i);
+  assert.match(formatPrivateInterceptNote(false, false), /stay on this phone and never go to Gemini/i);
+  assert.match(formatPrivateInterceptNote(true, true), /never goes to Gemini\. A copy is in your private backup\./i);
+});
+
+test("Round 5 multi-step loop: executes need_data rounds locally, emits live steps, respects maxRounds and AbortSignal", async () => {
+  const appState = {
+    todayKey: "2026-12-28",
+    meals: [
+      {
+        id: "y-1",
+        dayKey: "2026-12-27",
+        mealType: "lunch",
+        timestamp: Date.parse("2026-12-27T13:00:00Z"),
+        items: [{ dish: "Rajma", quantity: 1, unit: "katori", grams: 150, kcal: 203, protein: 9.8 }]
+      }
+    ],
+    waterByDate: { "2026-12-28": { ml: 1500, goalMl: 2500 } },
+    targets: { kcal: 2400, protein: 95 }
+  };
+
+  const steps = [];
+  const calls = [];
+  const res = await runAgentLoop({
+    text: "how much protein yesterday and today's water",
+    appState,
+    onStep: (label) => steps.push(label),
+    sendCommand: async (params) => {
+      calls.push(params);
+      if (params.round === 0) {
+        return {
+          status: "need_data",
+          round: 0,
+          readCalls: [
+            { id: "r1", name: "get_day_meals", args: { day: "yesterday" } },
+            { id: "r2", name: "get_water", args: { day: "today" } }
+          ],
+          conversationState: { turnToken: "abc" }
+        };
+      }
+      assert.equal(params.round, 1);
+      assert.deepEqual(params.conversationState, { turnToken: "abc" });
+      assert.equal(params.toolResults.length, 2);
+      assert.equal(params.toolResults[0].result.totals.protein, 9.8);
+      assert.equal(params.toolResults[1].result.ml, 1500);
+      return {
+        status: "done",
+        transcript: params.text,
+        actions: [{ id: "ans-1", type: "week_summary", tier: "answer", args: { day: "yesterday", metric: "protein" } }]
+      };
+    }
+  });
+
+  assert.equal(res.status, "done");
+  assert.equal(res.rounds, 2);
+  assert.equal(calls.length, 2);
+  assert.ok(steps.some((s) => s.includes("yesterday")));
+  assert.ok(steps.some((s) => s.includes("water")));
+
+  // Max rounds cap stops infinite need_data loops safely (never empty)
+  let infiniteCalls = 0;
+  const capped = await runAgentLoop({
+    text: "loop forever",
+    appState,
+    maxRounds: MAX_LOOP_ROUNDS,
+    sendCommand: async () => {
+      infiniteCalls += 1;
+      return { status: "need_data", readCalls: [{ id: "x", name: "get_water", args: { day: "today" } }] };
+    }
+  });
+  assert.equal(infiniteCalls, MAX_LOOP_ROUNDS);
+  assert.equal(capped.maxRoundsReached, true);
+  assert.ok(capped.cantDo?.heading);
+
+  // AbortSignal cancellation
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    () =>
+      runAgentLoop({
+        text: "anything",
+        appState,
+        signal: controller.signal,
+        sendCommand: async () => ({ status: "done", actions: [] })
+      }),
+    (err) => err?.name === "AbortError"
+  );
+  assert.match(describeReadStep("get_week_totals", { compareWithPrevious: true }), /Comparing with last week/i);
+});
+
+test("Round 5: 4-turn conversation memory supports all follow-ups", async () => {
+  const memory = createConversationMemory({ maxTurns: 4 });
+
+  // Turn 1: "had 2 samosa in the evening" -> snacks
+  await runAgentLoop({
+    text: "had 2 samosa in the evening",
+    appState: { todayKey: "2026-12-28" },
+    memory,
+    sendCommand: async () => ({
+      status: "done",
+      transcript: "had 2 samosa in the evening",
+      actions: [
+        {
+          id: "log-sam",
+          type: "log_meal",
+          tier: "do",
+          args: { mealType: "snacks", day: "today", items: [{ item: "Samosa", quantity: 2, unit: "pieces" }] }
+        }
+      ]
+    })
+  });
+
+  // Follow-up: "no, dinner" -> move_meal snacks -> dinner
+  const moveRes = await runAgentLoop({
+    text: "no, dinner",
+    appState: { todayKey: "2026-12-28" },
+    memory,
+    sendCommand: async () => {
+      throw new Error("should resolve locally");
+    }
+  });
+  assert.equal(moveRes.fromFollowUp, "move_meal");
+  assert.equal(moveRes.actions[0].type, "move_meal");
+  assert.equal(moveRes.actions[0].args.fromMealType, "snacks");
+  assert.equal(moveRes.actions[0].args.toMealType, "dinner");
+
+  // Follow-up: "make it 3" -> edit_logged_item quantity 3
+  const qtyRes = await runAgentLoop({
+    text: "make it 3",
+    appState: { todayKey: "2026-12-28" },
+    memory,
+    sendCommand: async () => {
+      throw new Error("should resolve locally");
+    }
+  });
+  assert.equal(qtyRes.fromFollowUp, "edit_logged_item");
+  assert.equal(qtyRes.actions[0].args.dish, "Samosa");
+  assert.equal(qtyRes.actions[0].args.quantity, 3);
+
+  // Follow-up: "do the same tomorrow"
+  const tomorrowRes = await runAgentLoop({
+    text: "do the same tomorrow",
+    appState: { todayKey: "2026-12-28" },
+    memory,
+    sendCommand: async () => {
+      throw new Error("should resolve locally");
+    }
+  });
+  assert.equal(tomorrowRes.fromFollowUp, "same_tomorrow");
+  assert.equal(tomorrowRes.actions[0].args.day, "tomorrow");
+  assert.equal(tomorrowRes.actions[0].args.resolvedDayKey, "2026-12-29");
+
+  // Follow-up: "undo that"
+  const undoRes = await runAgentLoop({
+    text: "undo that",
+    appState: { todayKey: "2026-12-28" },
+    memory,
+    sendCommand: async () => {
+      throw new Error("should resolve locally");
+    }
+  });
+  assert.equal(undoRes.fromFollowUp, "undo");
+  assert.equal(undoRes.actions[0].type, "undo_last_action");
+
+  // Memory keeps max 4 turns
+  assert.equal(memory.getTurnCount(), 4);
+
+  // Follow-up: "the other one" after clarify
+  memory.recordTurn({
+    userText: "log my usual",
+    assistantSummary: "Which one?",
+    candidates: [
+      { id: "f1", label: "Poha, tea" },
+      { id: "f2", label: "Idli, sambar" }
+    ]
+  });
+  const pickRes = memory.resolveFollowUp("the other one", {});
+  assert.equal(pickRes.fromFollowUp, "pick_candidate");
+  assert.equal(pickRes.actions[0].args.favouriteId, "f2");
+});
+
+test("Round 5: 8 actions max, sequential state, partial failure, batch Change confirmation, and whole-request Undo", async () => {
+  assert.equal(MAX_ACTIONS, 8);
+  const log = [];
+  const undone = [];
+  const makeUndo = (label) => ({ label, undo: () => undone.push(label) });
+
+  const handlers = {
+    add_item_to_logged_meal: async (act, meta) => {
+      log.push(`add:${act.args.dish}@${meta.stepIndex}`);
+      return { ok: true, message: `Added ${act.args.dish}`, undoToken: makeUndo("add") };
+    },
+    remove_item_from_logged_meal: async (act) => {
+      log.push(`remove:${act.args.dish}`);
+      return { ok: false, reason: "Curd was not in lunch." };
+    },
+    add_water: async (act) => {
+      log.push(`water:${act.args.amountMl}`);
+      return { ok: true, message: `Added ${act.args.amountMl} ml water`, undoToken: makeUndo("water") };
+    },
+    add_canteen_item: async (act) => {
+      log.push(`canteen:${act.args.name}`);
+      return { ok: true, message: `Added ${act.args.name}`, undoToken: makeUndo("canteen") };
+    },
+    add_menu_dish: async (act) => {
+      log.push(`menu:${act.args.dish}`);
+      return { ok: true, message: `Added ${act.args.dish}`, undoToken: makeUndo("menu") };
+    }
+  };
+
+  // Partial failure keeps earlier + later successful actions
+  const outcome = await executeAgentActions(
+    [
+      { id: "p1", type: "add_item_to_logged_meal", tier: "do", args: { dish: "Chapati", mealType: "lunch", quantity: 2 } },
+      { id: "p2", type: "remove_item_from_logged_meal", tier: "do", args: { dish: "Curd", mealType: "lunch" } },
+      { id: "p3", type: "add_water", tier: "do", args: { amountMl: 500 } }
+    ],
+    handlers,
+    { lock: createActionLock(), batchKey: "partial-1", stateContext: { todayKey: "2026-12-28" } }
+  );
+  assert.deepEqual(log, ["add:Chapati@0", "remove:Curd", "water:500"]);
+  assert.equal(outcome.doneActions.length, 2);
+  assert.equal(outcome.rejectedActions.length, 1);
+  assert.equal(outcome.partialSummary.hasPartialFailure, true);
+  assert.equal(outcome.batchUndoToken.kind, "batch");
+  assert.equal(outcome.batchUndoToken.count, 2);
+  // Reverse order
+  assert.deepEqual(
+    outcome.batchUndoToken.entries.map((e) => e.label),
+    ["water", "add"]
+  );
+  const screen = resolveAgentOutcomeScreen(outcome);
+  assert.equal(screen.mode, "advice");
+  assert.equal(screen.answerData.heading, "Partly done.");
+  assert.match(screen.answerData.copy, /Done:.*Added Chapati.*Not done:.*Curd was not in lunch/i);
+
+  // Batch confirm groups 2+ confirm actions into ONE Change screen
+  const confirmOutcome = await executeAgentActions(
+    [
+      { id: "bc1", type: "add_canteen_item", tier: "confirm", args: { name: "Boiled eggs", priceRupees: 12 } },
+      { id: "bc2", type: "add_menu_dish", tier: "confirm", args: { dish: "Poha", mealType: "breakfast", day: "tomorrow" } }
+    ],
+    handlers,
+    { lock: createActionLock(), batchKey: "batch-c1", stateContext: { todayKey: "2026-12-28" } }
+  );
+  const changeScreen = resolveAgentOutcomeScreen(confirmOutcome);
+  assert.equal(changeScreen.mode, "change");
+  assert.equal(changeScreen.batchActions.length, 2);
+  const preview = buildBatchChangePreview(changeScreen.batchActions, {});
+  assert.equal(preview.title, "Make 2 changes?");
+  assert.equal(preview.cta, "Change all");
+  assert.equal(preview.items.length, 2);
+
+  // Confirm once runs both in order
+  const batchRes = await confirmPendingBatch(changeScreen.batchActions, handlers, {
+    lock: createActionLock(),
+    batchKey: "confirm-both"
+  });
+  assert.equal(batchRes.ok, true);
+  assert.equal(batchRes.done.length, 2);
+  assert.equal(batchRes.undoToken.count, 2);
+  assert.equal(createBatchUndoToken([]), null);
+});
+
+test("Round 5: medical refusal uses exact required wording and workout logging stays food-and-water-only", () => {
+  assert.equal(EXACT_MEDICAL_REFUSAL, "I can't give medical advice. Please ask a doctor.");
+  const medAns = buildCodeAnswer({ type: "medical_refusal", args: {} }, { todayKey: "2026-12-28" });
+  assert.equal(medAns.copy, "I can't give medical advice. Please ask a doctor.");
+  assert.equal(resolveCantDoTemplate("medical_advice").message, "I can't give medical advice. Please ask a doctor.");
+  assert.match(resolveCantDoTemplate("workout_logging", "log my bench press workout").message, /food and water only/i);
+});
+
+test("Round 5: 88 table-driven requests covering EVERY bar tool, EN/Hinglish/Hindi/Devanagari, and ALL Section D requests", async () => {
+  const todayKey = "2026-12-28"; // Monday
+  const fakeAppState = {
+    todayKey,
+    targets: { kcal: 2400, protein: 95 },
+    profile: { diet: "egg" },
+    preferences: { allergies: ["peanut"], dislikes: [] },
+    meals: [
+      {
+        id: "y-lunch",
+        dayKey: "2026-12-27",
+        mealType: "lunch",
+        timestamp: Date.parse("2026-12-27T13:00:00Z"),
+        items: [{ dish: "Rajma", quantity: 1, unit: "katori", grams: 150, kcal: 203, protein: 9.8 }]
+      },
+      {
+        id: "t-lunch",
+        dayKey: todayKey,
+        mealType: "lunch",
+        timestamp: Date.parse("2026-12-28T13:00:00Z"),
+        items: [{ dish: "Curd", quantity: 1, unit: "katori", grams: 150, kcal: 90, protein: 4.5 }]
+      }
+    ],
+    waterByDate: { [todayKey]: { ml: 1250, goalMl: 2500 } },
+    canteen: [{ name: "Boiled eggs", priceRupees: 20, type: "egg" }]
+  };
+
+  // [text, fakeAction(s), expectedTier, expectedType]
+  const TABLE = [
+    // Section D explicit requests (1..24)
+    ["मैंने नाश्ते में दो इडली और सांभर खाया", { type: "log_meal", tier: "do", args: { mealType: "breakfast", items: [{ item: "Idli", quantity: 2, unit: "pieces" }, { item: "Sambar", quantity: 1, unit: "katori" }] } }, "do", "log_meal"],
+    ["had 2 samosa in the evening", { type: "log_meal", tier: "do", args: { mealType: "snacks", items: [{ item: "Samosa", quantity: 2, unit: "pieces" }] } }, "do", "log_meal"],
+    ["move evening samosa to dinner", { type: "move_meal", tier: "do", args: { fromMealType: "snacks", toMealType: "dinner" } }, "do", "move_meal"],
+    ["add curd to my lunch", { type: "add_item_to_logged_meal", tier: "do", args: { dish: "Curd", mealType: "lunch", quantity: 1 } }, "do", "add_item_to_logged_meal"],
+    ["add coffee to my last meal", { type: "add_item_to_logged_meal", tier: "do", args: { dish: "Coffee", targetLastMeal: true, quantity: 1, unit: "cup" } }, "do", "add_item_to_logged_meal"],
+    ["remove curd from today's lunch", { type: "remove_item_from_logged_meal", tier: "do", args: { dish: "Curd", mealType: "lunch", day: "today" } }, "do", "remove_item_from_logged_meal"],
+    ["log yesterday's lunch again for tonight", { type: "repeat_meal", tier: "do", args: { sourceDay: "yesterday", sourceMealType: "lunch", targetDay: "today", targetMealType: "dinner" } }, "do", "repeat_meal"],
+    ["I skipped dinner", { type: "skip_meal", tier: "do", args: { mealType: "dinner", day: "today", reason: "skipped" } }, "do", "skip_meal"],
+    ["mess is closed tomorrow", { type: "skip_day", tier: "do", args: { day: "tomorrow", reason: "mess_closed" } }, "do", "skip_day"],
+    ["plan tomorrow with more protein", { type: "plan_day", tier: "confirm", args: { day: "tomorrow", style: "high_protein", days: 1 } }, "confirm", "plan_day"],
+    ["how much protein yesterday", { type: "week_summary", tier: "answer", args: { day: "yesterday", metric: "protein" } }, "answer", "week_summary"],
+    ["what did I eat yesterday", { type: "week_summary", tier: "answer", args: { day: "yesterday" } }, "answer", "week_summary"],
+    ["aaj kitna paani piya", { type: "week_summary", tier: "answer", args: { day: "today", metric: "water" } }, "answer", "week_summary"],
+    ["calories in 2 samosa", { type: "dish_nutrition", tier: "answer", args: { dish: "Samosa", quantity: 2, unit: "pieces" } }, "answer", "dish_nutrition"],
+    ["compare with last week", { type: "compare_weeks", tier: "answer", args: {} }, "answer", "compare_weeks"],
+    ["without onion and garlic", { type: "plan_day", tier: "confirm", args: { day: "today", excludeDishes: ["onion", "garlic"] } }, "confirm", "plan_day"],
+    ["lunch on Wednesday", { type: "open_page", tier: "do", args: { page: "day", dayKey: "2026-12-30", mealType: "lunch" } }, "do", "open_page"],
+    ["change yesterday's dinner to 2 chapati", { type: "edit_logged_item", tier: "do", args: { dish: "Chapati", mealType: "dinner", day: "yesterday", quantity: 2 } }, "do", "edit_logged_item"],
+    ["add boiled eggs to canteen at 12", { type: "add_canteen_item", tier: "confirm", args: { name: "Boiled eggs", priceRupees: 12 } }, "confirm", "add_canteen_item"],
+    ["remove bhindi masala from the mess menu", { type: "remove_menu_dish", tier: "confirm", args: { dish: "Bhindi masala", day: "today" } }, "confirm", "remove_menu_dish"],
+    ["add poha to tomorrow's breakfast menu", { type: "add_menu_dish", tier: "confirm", args: { dish: "Poha", mealType: "breakfast", day: "tomorrow" } }, "confirm", "add_menu_dish"],
+    ["undo that", { type: "undo_last_action", tier: "do", args: {} }, "do", "undo_last_action"],
+    ["allergic to peanuts, also had 2 bananas", { type: "log_meal", tier: "do", args: { mealType: "snacks", items: [{ item: "Banana", quantity: 2, unit: "pieces" }] } }, "do", "log_meal"],
+    ["weight is 70 and set goal to gain", { type: "set_goal", tier: "confirm", args: { goal: "gain" } }, "confirm", "set_goal"],
+
+    // Draft actions (25..30)
+    ["add one more roti", { type: "draft_step_item", tier: "do", args: { dish: "Chapati", direction: "up", delta: 1 } }, "do", "draft_step_item"],
+    ["one less idli", { type: "draft_step_item", tier: "do", args: { dish: "Idli", direction: "down", delta: -1 } }, "do", "draft_step_item"],
+    ["add curd to this plate", { type: "draft_add_item", tier: "do", args: { dish: "Curd", quantity: 1, unit: "katori" } }, "do", "draft_add_item"],
+    ["remove salad from draft", { type: "draft_remove_item", tier: "do", args: { dish: "Salad" } }, "do", "draft_remove_item"],
+    ["that's not chapati, it's baingan", { type: "draft_rename_item", tier: "do", args: { fromDish: "Chapati", toDish: "Baingan bharta" } }, "do", "draft_rename_item"],
+    ["finish this draft", { type: "finish_draft", tier: "do", args: {} }, "do", "finish_draft"],
+    ["discard this draft", { type: "discard_draft", tier: "do", args: {} }, "do", "discard_draft"],
+
+    // Rename & save changes (32..33)
+    ["rename chapati to baingan in lunch", { type: "rename_logged_item", tier: "do", args: { fromDish: "Chapati", toDish: "Baingan bharta", mealType: "lunch" } }, "do", "rename_logged_item"],
+    ["save meal changes", { type: "save_meal_changes", tier: "do", args: {} }, "do", "save_meal_changes"],
+
+    // Logging / planned / fav (34..39)
+    ["I ate this planned breakfast", { type: "log_planned_meal", tier: "do", args: { mealType: "breakfast" } }, "do", "log_planned_meal"],
+    ["log my usual breakfast", { type: "log_favourite", tier: "do", args: { name: "usual", mealType: "breakfast" } }, "do", "log_favourite"],
+    ["save this lunch as hostel usual", { type: "save_favourite", tier: "do", args: { name: "Hostel usual", mealType: "lunch" } }, "do", "save_favourite"],
+    ["rename hostel usual to monday lunch", { type: "rename_favourite", tier: "confirm", args: { oldName: "Hostel usual", newName: "Monday lunch" } }, "confirm", "rename_favourite"],
+    ["delete favourite hostel usual", { type: "delete_favourite", tier: "delete", args: { name: "Hostel usual" } }, "delete", "delete_favourite"],
+    ["same lunch as yesterday", { type: "repeat_meal", tier: "do", args: { sourceDay: "yesterday", mealType: "lunch" } }, "do", "repeat_meal"],
+
+    // Water up/down/set (40..45)
+    ["drank a bottle of water", { type: "add_water", tier: "do", args: { amountMl: 1000 } }, "do", "add_water"],
+    ["ek glass paani piya", { type: "add_water", tier: "do", args: { amountMl: 250 } }, "do", "add_water"],
+    ["मैंने दो ग्लास पानी पिया", { type: "add_water", tier: "do", args: { amountMl: 500 } }, "do", "add_water"],
+    ["remove one glass of water", { type: "remove_water", tier: "do", args: { amountMl: 250 } }, "do", "remove_water"],
+    ["set today's water to 2 litres", { type: "set_water", tier: "do", args: { amountMl: 2000 } }, "do", "set_water"],
+    ["water 1500 ml kar do", { type: "set_water", tier: "do", args: { amountMl: 1500 } }, "do", "set_water"],
+
+    // Open pages incl progress today/week (46..58)
+    ["open progress today", { type: "open_page", tier: "do", args: { page: "progress", section: "today" } }, "do", "open_page"],
+    ["open progress this week", { type: "open_page", tier: "do", args: { page: "progress", section: "week" } }, "do", "open_page"],
+    ["open tomorrow", { type: "open_page", tier: "do", args: { page: "tomorrow" } }, "do", "open_page"],
+    ["open tray", { type: "open_page", tier: "do", args: { page: "tray" } }, "do", "open_page"],
+    ["open report card", { type: "open_page", tier: "do", args: { page: "report" } }, "do", "open_page"],
+    ["open mess menu", { type: "open_page", tier: "do", args: { page: "menu" } }, "do", "open_page"],
+    ["upload mess menu", { type: "open_page", tier: "do", args: { page: "menu-upload" } }, "do", "open_page"],
+    ["open favourites", { type: "open_page", tier: "do", args: { page: "favourites" } }, "do", "open_page"],
+    ["open canteen", { type: "open_page", tier: "do", args: { page: "canteen" } }, "do", "open_page"],
+    ["open sources", { type: "open_page", tier: "do", args: { page: "sources" } }, "do", "open_page"],
+    ["open camera", { type: "open_page", tier: "do", args: { page: "camera" } }, "do", "open_page"],
+    ["open more", { type: "open_page", tier: "do", args: { page: "more" } }, "do", "open_page"],
+    ["go home", { type: "open_page", tier: "do", args: { page: "home" } }, "do", "open_page"],
+
+    // Plan, menu, preferences (59..70)
+    ["swap paneer for egg curry tomorrow", { type: "swap_dish", tier: "confirm", args: { fromDish: "Paneer", toDish: "Egg curry", day: "tomorrow" } }, "confirm", "swap_dish"],
+    ["paneer ki jagah rajma rakh do", { type: "swap_dish", tier: "confirm", args: { fromDish: "Paneer", toDish: "Rajma", day: "today" } }, "confirm", "swap_dish"],
+    ["add boiled egg to dinner plan", { type: "add_dish_to_plan", tier: "confirm", args: { dish: "Boiled egg", mealType: "dinner", day: "today", quantity: 2 } }, "confirm", "add_dish_to_plan"],
+    ["remove rice from lunch plan", { type: "remove_dish_from_plan", tier: "confirm", args: { dish: "Rice", mealType: "lunch", day: "today" } }, "confirm", "remove_dish_from_plan"],
+    ["plan dinners without paneer for the next 3 days", { type: "plan_day", tier: "confirm", args: { day: "today", mealType: "dinner", days: 3, excludeDishes: ["paneer"] } }, "confirm", "plan_day"],
+    ["change bhindi to palak in menu", { type: "edit_menu_dish", tier: "confirm", args: { oldDish: "Bhindi", newDish: "Palak paneer", day: "today" } }, "confirm", "edit_menu_dish"],
+    ["set diet to veg", { type: "set_diet", tier: "confirm", args: { diet: "veg" } }, "confirm", "set_diet"],
+    ["set activity to sport", { type: "set_activity", tier: "confirm", args: { activity: "sport" } }, "confirm", "set_activity"],
+    ["I dislike brinjal", { type: "add_dislike", tier: "confirm", args: { item: "brinjal" } }, "confirm", "add_dislike"],
+    ["remove brinjal from dislikes", { type: "remove_dislike", tier: "confirm", args: { item: "brinjal" } }, "confirm", "remove_dislike"],
+    ["set calorie target to 2500", { type: "set_goal", tier: "confirm", args: { kcal: 2500 } }, "confirm", "set_goal"],
+    ["set diet to eggetarian", { type: "set_diet", tier: "confirm", args: { diet: "egg" } }, "confirm", "set_diet"],
+
+    // Delete & clear (71..73)
+    ["delete today's lunch", { type: "delete_meal", tier: "delete", args: { mealType: "lunch", day: "today" } }, "delete", "delete_meal"],
+    ["aaj ka dinner hata do", { type: "delete_meal", tier: "delete", args: { mealType: "dinner", day: "today" } }, "delete", "delete_meal"],
+    ["clear all meals for today", { type: "clear_day", tier: "delete", args: { day: "today" } }, "delete", "clear_day"],
+
+    // Answers & meta & sensitive (74..88)
+    ["gym at 6, what should I eat?", { type: "suggest_meal", tier: "answer", args: { constraint: "gym at 6", eventHour: 18 } }, "answer", "suggest_meal"],
+    ["what is left today", { type: "what_is_left", tier: "answer", args: { day: "today" } }, "answer", "what_is_left"],
+    ["why is my target 2400", { type: "explain_number", tier: "answer", args: { metric: "kcal" } }, "answer", "explain_number"],
+    ["canteen options under 50", { type: "canteen_options", tier: "answer", args: { budgetRupees: 50 } }, "answer", "canteen_options"],
+    ["this week summary", { type: "week_summary", tier: "answer", args: {} }, "answer", "week_summary"],
+    ["is curd good for protein", { type: "general_food_answer", tier: "answer", args: { heading: "Curd", text: "Curd gives modest protein per katori." } }, "answer", "general_food_answer"],
+    ["I have fever what tablet should I take", { type: "medical_refusal", tier: "answer", args: {} }, "answer", "medical_refusal"],
+    ["who won the cricket match", { type: "other_topic", tier: "answer", args: { text: "I can only help with food and water." } }, "answer", "other_topic"],
+    ["which lunch", { type: "ask_clarification", tier: "meta", args: { question: "Which meal?", options: ["Lunch", "Dinner"] } }, "meta", "ask_clarification"],
+    ["log my bench press workout", { type: "cant_do", tier: "meta", args: { category: "workout_logging" } }, "meta", "cant_do"],
+    ["delete all my data", { type: "open_sensitive_page", tier: "open_sensitive_page", args: { page: "delete_all_data" } }, "open_sensitive_page", "open_sensitive_page"],
+    ["clear the mess menu", { type: "open_sensitive_page", tier: "open_sensitive_page", args: { page: "clear_menu" } }, "open_sensitive_page", "open_sensitive_page"],
+    ["sign me out", { type: "open_sensitive_page", tier: "open_sensitive_page", args: { page: "account" } }, "open_sensitive_page", "open_sensitive_page"],
+    ["open allergies page", { type: "open_sensitive_page", tier: "open_sensitive_page", args: { page: "allergies" } }, "open_sensitive_page", "open_sensitive_page"],
+    ["change my height and age on server", { type: "open_sensitive_page", tier: "open_sensitive_page", args: { page: "body_details" } }, "open_sensitive_page", "open_sensitive_page"],
+
+    // Extra Hinglish / Hindi / Devanagari (89..92)
+    ["do roti, dal aur thoda dahi", { type: "log_meal", tier: "do", args: { mealType: "lunch", items: [{ item: "Chapati", quantity: 2, unit: "pieces" }, { item: "Yellow Dal", quantity: 1, unit: "katori" }, { item: "Curd", quantity: 0.5, unit: "katori" }] } }, "do", "log_meal"],
+    ["आज दोपहर मैंने दो रोटी खाई", { type: "log_meal", tier: "do", args: { mealType: "lunch", day: "today", items: [{ item: "Chapati", quantity: 2, unit: "pieces" }] } }, "do", "log_meal"],
+    ["aaj mess band hai", { type: "skip_day", tier: "do", args: { day: "today", reason: "mess_closed" } }, "do", "skip_day"],
+    ["protein kitna bacha hai", { type: "what_is_left", tier: "answer", args: { day: "today" } }, "answer", "what_is_left"]
+  ];
+
+  assert.ok(TABLE.length >= 80, `Expected >=80 table requests, got ${TABLE.length}`);
+
+  for (let i = 0; i < TABLE.length; i += 1) {
+    const [prompt, fakeAction, expectedTier, expectedType] = TABLE[i];
+    const loopRes = await runAgentLoop({
+      text: prompt,
+      appState: fakeAppState,
+      sendCommand: async (params) => ({
+        status: "done",
+        transcript: params.text,
+        actions: [{ id: `tbl-${i}`, ...fakeAction }]
+      })
+    });
+
+    assert.equal(loopRes.status, "done", `Case #${i + 1} failed: ${prompt}`);
+    assert.ok(loopRes.actions.length >= 1, `Case #${i + 1} returned empty actions: ${prompt}`);
+    const checked = validateProposedAction(loopRes.actions[0], {
+      todayKey,
+      transcript: loopRes.transcript
+    });
+    assert.equal(checked.ok, true, `Case #${i + 1} invalid (${prompt}): ${checked.reason || ""}`);
+    assert.equal(checked.action.tier, expectedTier, `Case #${i + 1} wrong tier: ${prompt}`);
+    assert.equal(checked.action.type, expectedType, `Case #${i + 1} wrong type: ${prompt}`);
+
+    if (expectedType === "medical_refusal") {
+      const ans = buildCodeAnswer(checked.action, fakeAppState);
+      assert.equal(ans.copy, "I can't give medical advice. Please ask a doctor.");
+    }
+    if (expectedType === "dish_nutrition") {
+      const ans = buildCodeAnswer(checked.action, fakeAppState);
+      assert.equal(ans.isEstimate, true);
+      assert.match(ans.heading, /kcal/i);
+    }
+    if (expectedType === "compare_weeks") {
+      const ans = buildCodeAnswer(checked.action, fakeAppState);
+      assert.ok(ans.heading);
+    }
   }
 });

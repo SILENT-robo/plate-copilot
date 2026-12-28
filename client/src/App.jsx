@@ -33,10 +33,6 @@ import {
 import { normalizeAllergies, normalizeDislikes } from "./lib/allergens.js";
 import { analyzePlatePhoto } from "./lib/analyzeClient.js";
 import { createAudioRecorder } from "./lib/audioRecorder.js";
-import {
-  computeDailyCalorieBalance,
-  getWorkoutsForDay
-} from "./lib/calorieBalance.js";
 import { sendVoiceOrTextCommand } from "./lib/commandClient.js";
 import {
   getDefaultMealType,
@@ -48,7 +44,6 @@ import {
   filterPlanForPreferences,
   reconcilePlansForPreferences
 } from "./lib/dietFilter.js";
-import { mergeImportedWorkouts } from "./lib/hevyImport.js";
 import { preparePhotoForUpload } from "./lib/imageResize.js";
 import { computeMessReportCard } from "./lib/messReportCard.js";
 import { computeNextBestBite } from "./lib/nextBestBite.js";
@@ -342,15 +337,6 @@ export function App() {
     [appState.favourites]
   );
   const safeWaterByDate = useMemo(() => appState.waterByDate || {}, [appState.waterByDate]);
-  const safeWeightLog = useMemo(
-    () => (Array.isArray(appState.weightLog) ? appState.weightLog : []),
-    [appState.weightLog]
-  );
-  const safeNotesByDate = useMemo(() => appState.notesByDate || {}, [appState.notesByDate]);
-  const safeWorkoutLogs = useMemo(
-    () => (Array.isArray(appState.workoutLogs) ? appState.workoutLogs : []),
-    [appState.workoutLogs]
-  );
 
   // Account & cloud sync
   const runCloudSync = useCallback(async (stateToSync) => {
@@ -369,11 +355,9 @@ export function App() {
       const cloud = await fetchAccountState();
       if (cloud?.state && typeof cloud.state === "object") {
         const localMeals = Array.isArray(stateRef.current.meals) ? stateRef.current.meals.length : 0;
-        const localWorkouts = Array.isArray(stateRef.current.workoutLogs) ? stateRef.current.workoutLogs.length : 0;
-        const hasLocal = Boolean(stateRef.current.profile) || localMeals > 0 || localWorkouts > 0;
+        const hasLocal = Boolean(stateRef.current.profile) || localMeals > 0;
         const cloudMeals = Array.isArray(cloud.state.meals) ? cloud.state.meals.length : 0;
-        const cloudWorkouts = Array.isArray(cloud.state.workoutLogs) ? cloud.state.workoutLogs.length : 0;
-        const hasCloud = Boolean(cloud.state.profile) || cloudMeals > 0 || cloudWorkouts > 0;
+        const hasCloud = Boolean(cloud.state.profile) || cloudMeals > 0;
 
         if (hasCloud && !hasLocal) {
           hydratingCloudRef.current = true;
@@ -429,75 +413,10 @@ export function App() {
     if (accountUser) runCloudSync(stateRef.current);
   };
 
-  // Workouts (raise today's food budget via calorieBalance)
-  const handleSaveWorkoutLog = useCallback(
-    (workoutLog) => {
-      if (!workoutLog) return;
-      persistState((prev) => ({
-        ...prev,
-        workoutLogs: [workoutLog, ...(Array.isArray(prev.workoutLogs) ? prev.workoutLogs : [])].slice(0, 365)
-      }));
-      showUndoToast({
-        kind: "added-workout",
-        workoutId: workoutLog.id,
-        message: `${workoutLog.name || "Workout"} logged · ${workoutLog.estimatedKcalBurned || 0}\u00A0kcal`
-      });
-    },
-    [persistState, showUndoToast]
+  const effectiveTodayTargets = useMemo(
+    () => (targetsResult?.valid ? targetsResult : null),
+    [targetsResult]
   );
-
-  const handleMergeWorkoutLogs = useCallback(
-    (incomingLogs) => {
-      const prevLogs = Array.isArray(stateRef.current.workoutLogs) ? stateRef.current.workoutLogs : [];
-      const { merged, addedCount, skippedCount } = mergeImportedWorkouts(prevLogs, incomingLogs);
-      if (addedCount > 0) persistState((prev) => ({ ...prev, workoutLogs: merged }));
-      return { addedCount, skippedCount };
-    },
-    [persistState]
-  );
-
-  const handleDeleteWorkoutLog = useCallback(
-    (workoutId) => {
-      if (!workoutId) return;
-      persistState((prev) => ({
-        ...prev,
-        workoutLogs: (Array.isArray(prev.workoutLogs) ? prev.workoutLogs : []).filter((w) => w && w.id !== workoutId)
-      }));
-    },
-    [persistState]
-  );
-
-  const todayMealsForBalance = useMemo(
-    () => getMealsForLogicalDay(appState.meals, todayKey),
-    [appState.meals, todayKey]
-  );
-  const todayWorkoutsForBalance = useMemo(
-    () => getWorkoutsForDay(safeWorkoutLogs, todayKey),
-    [safeWorkoutLogs, todayKey]
-  );
-  const todayCalorieBalance = useMemo(
-    () =>
-      computeDailyCalorieBalance({
-        targetsResult: targetsResult?.valid ? targetsResult : null,
-        dayMeals: todayMealsForBalance,
-        dayWorkouts: todayWorkoutsForBalance,
-        profile: appState.profile
-      }),
-    [targetsResult, todayMealsForBalance, todayWorkoutsForBalance, appState.profile]
-  );
-
-  const effectiveTodayTargets = useMemo(() => {
-    if (!targetsResult?.valid) return null;
-    if (todayCalorieBalance.workoutBurnKcal > 0 && todayCalorieBalance.effectiveIntakeBudgetKcal > 0) {
-      return {
-        ...targetsResult,
-        kcal: todayCalorieBalance.effectiveIntakeBudgetKcal,
-        baseKcal: targetsResult.kcal,
-        workoutBurnKcal: todayCalorieBalance.workoutBurnKcal
-      };
-    }
-    return targetsResult;
-  }, [targetsResult, todayCalorieBalance]);
 
   // Plans
   const handleSavePlanForDate = useCallback(
@@ -670,7 +589,7 @@ export function App() {
   const handleUpdateMenu = useCallback((menu) => persistState((prev) => ({ ...prev, menu })), [persistState]);
   const handleUpdateCanteen = useCallback((canteen) => persistState((prev) => ({ ...prev, canteen })), [persistState]);
 
-  // Meals, water, weight, notes, favourites
+  // Meals, water, favourites
   const appendMealWithNotice = useCallback(
     (newMeal, { offerUndo = false } = {}) => {
       if (!newMeal) return;
@@ -725,10 +644,6 @@ export function App() {
     setUndoEntry(null);
     if (entry.kind === "added" && entry.meal?.id) {
       persistState((prev) => ({ ...prev, meals: prev.meals.filter((m) => m.id !== entry.meal.id) }));
-      return;
-    }
-    if (entry.kind === "added-workout" && entry.workoutId) {
-      persistState((prev) => ({ ...prev, workoutLogs: (prev.workoutLogs || []).filter((w) => w && w.id !== entry.workoutId) }));
       return;
     }
     if (entry.kind === "deleted-multi" && Array.isArray(entry.meals)) {
@@ -787,25 +702,6 @@ export function App() {
       setLastWaterDelta(null);
     },
     [lastWaterDelta, persistState, todayKey]
-  );
-  const handleSaveWeight = useCallback(
-    (dayKey, weightKg) => {
-      const entry = { id: generateUuidV4(), dateKey: dayKey || todayKey, weightKg, timestamp: Date.now() };
-      persistState((prev) => ({ ...prev, weightLog: [entry, ...(Array.isArray(prev.weightLog) ? prev.weightLog : [])] }));
-    },
-    [persistState, todayKey]
-  );
-  const handleSaveNote = useCallback(
-    (dayKey, noteText) => {
-      const key = dayKey || todayKey;
-      persistState((prev) => {
-        const nextNotes = { ...(prev.notesByDate || {}) };
-        const trimmed = String(noteText || "").trim();
-        if (trimmed) nextNotes[key] = trimmed; else delete nextNotes[key];
-        return { ...prev, notesByDate: nextNotes };
-      });
-    },
-    [persistState, todayKey]
   );
   const handleSaveFavourite = useCallback(
     (favourite) => {
@@ -1330,20 +1226,18 @@ export function App() {
         appendMealWithNotice, persistState, setActiveMealType, setSelectedDayKey,
         setActiveAddBite, setWaterToast, handleAtePlannedHome, handleLogFavourite,
         handleSameAsLastTime, handleUpdateMeal, handleAddWater, handleUndoWater,
-        handleSaveWorkoutLog, handleDeleteWorkoutLog, handleSaveFavourite,
-        handleSaveNote, navigateAgentPage, handleSavePlanForDate,
+        handleSaveFavourite, navigateAgentPage, handleSavePlanForDate,
         handleGenerateTomorrowPlan, handleGenerateTodayPlan, handleSaveProfileFromYou,
-        handleUpdatePreferences, handleSaveWeight, handleRemoveFavourite,
+        handleUpdatePreferences, handleRemoveFavourite,
         handleUpdatePlanMealItems, handleUpdateMenu, handleDeleteMeals,
         onOpenMealDraft: handleOpenMealDraft
       }),
     [
       todayKey, tomorrowKey, activeMealType, appendMealWithNotice, persistState,
       handleAtePlannedHome, handleLogFavourite, handleSameAsLastTime, handleUpdateMeal,
-      handleAddWater, handleUndoWater, handleSaveWorkoutLog, handleDeleteWorkoutLog,
-      handleSaveFavourite, handleSaveNote, navigateAgentPage, handleSavePlanForDate,
-      handleGenerateTomorrowPlan, handleGenerateTodayPlan, handleSaveProfileFromYou,
-      handleUpdatePreferences, handleSaveWeight, handleRemoveFavourite,
+      handleAddWater, handleUndoWater, handleSaveFavourite, navigateAgentPage,
+      handleSavePlanForDate, handleGenerateTomorrowPlan, handleGenerateTodayPlan,
+      handleSaveProfileFromYou, handleUpdatePreferences, handleRemoveFavourite,
       handleUpdatePlanMealItems, handleUpdateMenu, handleDeleteMeals, handleOpenMealDraft
     ]
   );
@@ -1680,10 +1574,6 @@ export function App() {
     if (mealLogs.length > 0) return mealLogs.flatMap((m) => m.items || []);
     return Array.isArray(activePlatePlan?.meals?.[activeMealType]) ? activePlatePlan.meals[activeMealType] : [];
   }, [activeDayMeals, activeMealType, activePlatePlan]);
-  const latestWeightKg = useMemo(() => {
-    if (safeWeightLog.length === 0) return appState.profile?.weightKg || 65;
-    return [...safeWeightLog].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))[0]?.weightKg || appState.profile?.weightKg || 65;
-  }, [safeWeightLog, appState.profile?.weightKg]);
 
   if (onboardingActive) {
     return (
@@ -1936,11 +1826,10 @@ export function App() {
         currentRoute={currentRoute} appState={appState} selectedDayKey={selectedDayKey}
         todayKey={todayKey} tomorrowKey={tomorrowKey} activeMealType={activeMealType}
         targetsResult={targetsResult} homeTargets={homeTargets} safePreferences={safePreferences}
-        safeFavourites={safeFavourites} safeWaterByDate={safeWaterByDate} safeWeightLog={safeWeightLog}
-        safeNotesByDate={safeNotesByDate} safeWorkoutLogs={safeWorkoutLogs} activeDayMeals={activeDayMeals}
+        safeFavourites={safeFavourites} safeWaterByDate={safeWaterByDate}
+        activeDayMeals={activeDayMeals}
         activeDayTotals={activeDayTotals} activePlatePlan={activePlatePlan} activePlateMenuDay={activePlateMenuDay}
-        todayMealsForBalance={todayMealsForBalance} todayCalorieBalance={todayCalorieBalance}
-        messReportCard={messReportCard} currentTrayItems={currentTrayItems} latestWeightKg={latestWeightKg}
+        messReportCard={messReportCard} currentTrayItems={currentTrayItems}
         accountUser={accountUser} syncStatus={syncStatus} lastSyncedAt={lastSyncedAt} isOffline={isOffline}
         isGeneratingToday={isGeneratingToday} isGeneratingTomorrow={isGeneratingTomorrow}
         todayPlanError={todayPlanError} tomorrowError={tomorrowError} isCommandBusy={isCommandBusy}
@@ -1965,14 +1854,12 @@ export function App() {
         handleGenerateTodayPlan={handleGenerateTodayPlan} handleGenerateTomorrowPlan={handleGenerateTomorrowPlan}
         handleAddWaterGlass={handleAddWaterGlass} handleRemoveWaterGlass={handleRemoveWaterGlass}
         handleSetWaterMl={handleSetWaterMl}
-        handleUndoWater={handleUndoWater} handleSaveNote={handleSaveNote} handleSaveWeight={handleSaveWeight}
+        handleUndoWater={handleUndoWater}
         handleUpdateMenu={handleUpdateMenu} handleSaveProfileFromYou={handleSaveProfileFromYou}
         handleUpdatePreferences={handleUpdatePreferences} handleLogFavourite={handleLogFavourite}
         handleRenameFavourite={handleRenameFavourite} handleRemoveFavourite={handleRemoveFavourite}
         handleUpdateCanteen={handleUpdateCanteen} handleAuthSuccess={handleAuthSuccess}
         handleSyncNow={handleSyncNow} handleLogout={handleLogout} handleDeleteAllData={handleDeleteAllData}
-        handleSaveWorkoutLog={handleSaveWorkoutLog} handleDeleteWorkoutLog={handleDeleteWorkoutLog}
-        handleMergeWorkoutLogs={handleMergeWorkoutLogs}
       />
     );
   }

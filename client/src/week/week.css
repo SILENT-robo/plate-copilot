@@ -1,4 +1,4 @@
-/* Week, Day, Report, Numbers — flat storyboard UI, zero cards/shadows/gradients/pills/streaks */
+/* Week, Day, Report — flat storyboard UI, zero cards/shadows/gradients/pills/streaks */
 
 .pc-week-sr-only {
   position: absolute;
@@ -207,25 +207,6 @@
   color: var(--ink);
 }
 
-.pc-progress-workout-row {
-  min-height: 48px;
-  padding: 8px 0;
-}
-
-.pc-progress-workout-row:first-child {
-  border-top: 0;
-  padding-top: 0;
-}
-
-.pc-progress-workout-name {
-  font-size: 17px;
-  overflow-wrap: anywhere;
-}
-
-.pc-progress-workout-meta {
-  font-size: 15px;
-}
-
 .pc-progress-week-summary {
   display: flex;
   flex-direction: column;
@@ -265,14 +246,6 @@
 
   .pc-progress-meal-dishes {
     font-size: 17px;
-  }
-
-  .pc-progress-workout-name {
-    font-size: 16px;
-  }
-
-  .pc-progress-workout-meta {
-    font-size: 14px;
   }
 
   .pc-progress-stat-row .pc-list-row-title {
@@ -333,6 +306,7 @@ button.pc-day-slot:active {
   font-weight: 600;
   letter-spacing: -0.3px;
   color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
 .pc-day-slot-empty {
@@ -350,33 +324,30 @@ button.pc-day-slot:active {
   font-variant-numeric: proportional-nums;
 }
 
-.pc-day-note {
-  border-top: 1px solid var(--line);
-  padding-top: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.pc-day-note-title {
-  margin: 0;
-  font-size: 17px;
-  line-height: 1.3;
+.pc-day-skip-undo {
+  flex: none;
+  border: 0;
+  background: transparent;
+  padding: 6px 0 6px 10px;
+  padding-top: 22px;
+  font: inherit;
+  font-size: 15px;
   font-weight: 700;
   color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
 
-.pc-day-note-text {
-  margin: 0;
-  font-size: 17px;
-  line-height: 1.42;
-  font-weight: 500;
-  color: var(--ink);
-  text-wrap: pretty;
+.pc-day-skip-undo--inline {
+  padding: 0 0 0 10px;
+  font-size: 14px;
 }
 
-.pc-day-note-muted {
-  color: var(--muted);
+.pc-progress-meal-skip-right {
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
 }
 
 /* ── ReportScreen ─────────────────────────────────────────── */
@@ -443,124 +414,6 @@ button.pc-day-slot:active {
   text-align: center;
   font-size: 13px;
   line-height: 1.35;
-  font-weight: 500;
-  color: var(--ink);
-}
-
-/* ── NumbersScreen ────────────────────────────────────────── */
-.pc-numbers-section {
-  border-top: 1px solid var(--line);
-  padding-top: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.pc-numbers-section-title {
-  margin: 0;
-  font-size: 17px;
-  line-height: 1.3;
-  font-weight: 700;
-  color: var(--ink);
-}
-
-.pc-weight-chart-svg {
-  width: 100%;
-  height: auto;
-  display: block;
-}
-
-.pc-weight-form {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 6px;
-}
-
-.pc-weight-local-note {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--muted);
-}
-
-.pc-numbers-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 15px;
-  font-variant-numeric: proportional-nums;
-}
-
-.pc-numbers-table th {
-  text-align: left;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--muted);
-  padding: 6px 0 8px;
-  border-bottom: 1px solid var(--line);
-}
-
-.pc-numbers-table th:not(:first-child),
-.pc-numbers-table td:not(:first-child) {
-  text-align: right;
-}
-
-.pc-numbers-table td {
-  padding: 11px 0;
-  border-bottom: 1px solid var(--line);
-  font-weight: 500;
-  color: var(--ink);
-}
-
-.pc-numbers-table td:first-child {
-  font-weight: 600;
-}
-
-.pc-numbers-over {
-  color: var(--danger);
-  font-weight: 600;
-}
-
-.pc-numbers-slot-row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 10px 0;
-  border-top: 1px solid var(--line);
-}
-
-.pc-numbers-slot-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 12px;
-}
-
-.pc-numbers-slot-name {
-  font-size: 17px;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.pc-numbers-slot-days {
-  font-size: 15px;
-  font-weight: 500;
-  color: var(--muted);
-  font-variant-numeric: proportional-nums;
-  white-space: nowrap;
-}
-
-.pc-numbers-slot-meta {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--muted);
-  font-variant-numeric: proportional-nums;
-}
-
-.pc-numbers-insight {
-  margin: 4px 0 0;
-  font-size: 15px;
-  line-height: 1.42;
   font-weight: 500;
   color: var(--ink);
 }

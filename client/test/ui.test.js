@@ -221,3 +221,11 @@ test("F12: self-hosted fontsource unicode-ranges cover punctuation, digits, ₹,
     assert.match(muktaCss, /unicode-range:[^;]*U\+20B9/);
   }
 });
+
+test("Round 5: DishRow wraps long names at 320px and ScreenFrame supports optional persistent bottomBar", () => {
+  const uiCss = readText(uiCssPath);
+  const screenFrameSrc = readText(path.join(clientRoot, "src/ui/ScreenFrame.jsx"));
+  assert.match(uiCss, /\.pc-dish-row-name\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+  assert.match(uiCss, /\.pc-dish-row-main\s*\{[^}]*min-width:\s*0/s);
+  assert.match(screenFrameSrc, /bottomBar/);
+});

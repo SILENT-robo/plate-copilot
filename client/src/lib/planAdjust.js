@@ -1,4 +1,5 @@
 import { MEAL_MAX_SHARE, findDishSpec } from "../../../data/dishesTable.js";
+import { cleanDishName } from "./allergens.js";
 import { DAY_START_HOUR, MEAL_TYPES } from "./dayBoundary.js";
 import { filterPlanForPreferences } from "./dietFilter.js";
 import { calculateMealTotals, capitalizeFoodName, formatNumber } from "./nutrition.js";
@@ -73,6 +74,130 @@ export function formatCanteenAddonDetail(addon) {
       ? `, Rs ${formatNumber(addon.priceRupees)}`
       : "";
   return `+ ${kcal} kcal, ${protein} g protein${pricePart}`;
+}
+
+function isTaggedCanteenExtra(entry) {
+  if (!entry || typeof entry !== "object") return false;
+  return Boolean(
+    entry.source === "canteen" ||
+      entry.isCanteenExtra === true ||
+      entry.isAddon === true ||
+      entry.fromCanteen === true
+  );
+}
+
+function normalizeCanteenExtra(entry, mealType, index, canteenPriceByName) {
+  const rawName =
+    typeof entry?.name === "string" && entry.name.trim()
+      ? entry.name.trim()
+      : typeof entry?.dish === "string"
+        ? entry.dish.trim()
+        : "";
+  const cleanKey = cleanDishName(rawName);
+  const explicitPrice =
+    typeof entry?.priceRupees === "number" && Number.isFinite(entry.priceRupees) && entry.priceRupees >= 0
+      ? entry.priceRupees
+      : null;
+  const lookedUpPrice =
+    explicitPrice !== null
+      ? explicitPrice
+      : cleanKey && canteenPriceByName.has(cleanKey)
+        ? canteenPriceByName.get(cleanKey)
+        : null;
+
+  const extra = {
+    id: entry?.id || `canteen-${mealType}-${cleanKey || "item"}-${index}`,
+    name: rawName,
+    dish: rawName,
+    quantity: Number(entry?.quantity) || 1,
+    unit: String(entry?.unit || "serving"),
+    grams: Number(entry?.grams) || 0,
+    kcal: Math.round(Number(entry?.kcal) || 0),
+    protein: round1(Number(entry?.protein) || 0),
+    carbs: round1(Number(entry?.carbs) || 0),
+    fat: round1(Number(entry?.fat) || 0),
+    priceRupees: lookedUpPrice
+  };
+  return {
+    ...extra,
+    detail: formatCanteenAddonDetail(extra)
+  };
+}
+
+/**
+ * Split a planned meal strictly into mess-menu items (logged by "I ate this") and
+ * optional canteen extras (shown separately with price and only counted when explicitly taken).
+ * @param {object | null | undefined} plan
+ * @param {string} mealType
+ * @param {{ items?: Array<{ name?: string, priceRupees?: number | null }> } | null | undefined} [canteen]
+ * @returns {{
+ *   messItems: Array<object>,
+ *   canteenExtras: Array<{
+ *     id: string,
+ *     name: string,
+ *     dish: string,
+ *     quantity: number,
+ *     unit: string,
+ *     grams: number,
+ *     kcal: number,
+ *     protein: number,
+ *     carbs: number,
+ *     fat: number,
+ *     priceRupees: number | null,
+ *     detail: string
+ *   }>
+ * }}
+ */
+export function splitPlanMealAndExtras(plan, mealType, canteen = null) {
+  if (!plan || typeof plan !== "object" || !mealType) {
+    return { messItems: [], canteenExtras: [] };
+  }
+
+  const canteenPriceByName = new Map();
+  const canteenList = Array.isArray(canteen?.items)
+    ? canteen.items
+    : Array.isArray(canteen)
+      ? canteen
+      : [];
+  for (const cItem of canteenList) {
+    const key = cleanDishName(cItem?.name || cItem?.dish || "");
+    if (!key) continue;
+    if (
+      typeof cItem?.priceRupees === "number" &&
+      Number.isFinite(cItem.priceRupees) &&
+      cItem.priceRupees >= 0
+    ) {
+      canteenPriceByName.set(key, cItem.priceRupees);
+    }
+  }
+
+  const rawMealItems = Array.isArray(plan.meals?.[mealType]) ? plan.meals[mealType] : [];
+  const messItems = [];
+  const canteenExtras = [];
+
+  for (let i = 0; i < rawMealItems.length; i += 1) {
+    const entry = rawMealItems[i];
+    if (!entry || typeof entry !== "object") continue;
+    if (isTaggedCanteenExtra(entry)) {
+      canteenExtras.push(
+        normalizeCanteenExtra(entry, mealType, canteenExtras.length, canteenPriceByName)
+      );
+    } else {
+      messItems.push(entry);
+    }
+  }
+
+  const rawAddOns = Array.isArray(plan.canteenAddOns) ? plan.canteenAddOns : [];
+  for (let i = 0; i < rawAddOns.length; i += 1) {
+    const addon = rawAddOns[i];
+    if (!addon || typeof addon !== "object") continue;
+    if (addon.meal !== mealType) continue;
+    canteenExtras.push(
+      normalizeCanteenExtra(addon, mealType, canteenExtras.length, canteenPriceByName)
+    );
+  }
+
+  return { messItems, canteenExtras };
 }
 
 function isWholeUnit(unit) {
@@ -256,24 +381,16 @@ function buildChangesSummary(itemDiffs, stillToComeMealTypes) {
   return sentences.join(". ");
 }
 
-function buildKindMessage({ triggerMealType, totalsKcal, targetKcal, shortfallKcal, reachedGoal }) {
+function buildKindMessage({ shortfallKcal, reachedGoal }) {
   if (reachedGoal) {
-    return "You're set to land right around your goal today.";
+    return "";
   }
 
   if (shortfallKcal > 0) {
-    const formatted = formatNumber(shortfallKcal);
-    if (triggerMealType === "lunch") {
-      return `Lunch was light, so dinner grew a little. You'll end about ${formatted} kcal under, and that's fine for one day.`;
-    }
-    if (triggerMealType === "breakfast") {
-      return `Breakfast was light, so we bumped the rest of the day within comfortable limits. You'll end about ${formatted} kcal under, and that's fine for one day.`;
-    }
-    return `We kept every dish at a comfortable amount. You'll end about ${formatted} kcal under, and that's fine for one day.`;
+    return "Portions hit their usual meal limit. Add a snack or canteen extra if you want more.";
   }
 
-  const overKcal = Math.max(0, Math.round(totalsKcal - targetKcal));
-  return `We trimmed what's left a little. You'll end about ${formatNumber(overKcal)} kcal over, and that's fine for one day.`;
+  return "Remaining meals are at minimum portions. Skip an extra snack if you want less.";
 }
 
 /**

@@ -537,3 +537,105 @@ export async function fetchSampleMenuFile(fetchImpl = globalThis.fetch, url = SA
   }
   return blob;
 }
+
+/**
+ * Item 22: Synchronize multi-step onboarding/upload flow steps with browser History API
+ * so browser Back matches in-app Back step-for-step with zero dead presses or duplicate pushes.
+ * @param {{
+ *   flowId: string,
+ *   initialStep: string,
+ *   windowObj?: Window | object | null,
+ *   onStepChange?: (step: string, state: object) => void
+ * }} options
+ */
+export function createStepHistoryController({
+  flowId,
+  initialStep,
+  windowObj = typeof window !== "undefined" ? window : null,
+  onStepChange
+}) {
+  let currentStep = initialStep;
+  let currentDepth = 0;
+
+  const historyApi = windowObj?.history;
+  const hasHistory =
+    Boolean(historyApi) &&
+    typeof historyApi.pushState === "function" &&
+    typeof historyApi.replaceState === "function";
+
+  const makeEntry = (step, depth) => ({
+    ...(historyApi?.state && typeof historyApi.state === "object" ? historyApi.state : {}),
+    pcFlow: flowId,
+    step,
+    depth
+  });
+
+  if (hasHistory) {
+    const existing = historyApi.state;
+    if (
+      existing &&
+      typeof existing === "object" &&
+      existing.pcFlow === flowId &&
+      typeof existing.step === "string"
+    ) {
+      currentStep = existing.step;
+      currentDepth = Number.isInteger(existing.depth) && existing.depth >= 0 ? existing.depth : 0;
+    } else {
+      historyApi.replaceState(makeEntry(initialStep, 0), "");
+    }
+  }
+
+  const handlePopState = (event) => {
+    const next = event?.state;
+    if (!next || typeof next !== "object" || next.pcFlow !== flowId || typeof next.step !== "string") {
+      return;
+    }
+    currentStep = next.step;
+    currentDepth = Number.isInteger(next.depth) && next.depth >= 0 ? next.depth : 0;
+    onStepChange?.(currentStep, next);
+  };
+
+  if (windowObj && typeof windowObj.addEventListener === "function") {
+    windowObj.addEventListener("popstate", handlePopState);
+  }
+
+  return {
+    getStep() {
+      return currentStep;
+    },
+    getDepth() {
+      return currentDepth;
+    },
+    push(nextStep) {
+      if (!nextStep || nextStep === currentStep) return;
+      currentStep = nextStep;
+      currentDepth += 1;
+      if (hasHistory) {
+        historyApi.pushState(makeEntry(nextStep, currentDepth), "");
+      }
+      onStepChange?.(currentStep, { pcFlow: flowId, step: currentStep, depth: currentDepth });
+    },
+    replace(nextStep) {
+      if (!nextStep) return;
+      currentStep = nextStep;
+      if (hasHistory) {
+        historyApi.replaceState(makeEntry(nextStep, currentDepth), "");
+      }
+      onStepChange?.(currentStep, { pcFlow: flowId, step: currentStep, depth: currentDepth });
+    },
+    back() {
+      if (currentDepth <= 0) return false;
+      if (hasHistory && typeof historyApi.back === "function") {
+        historyApi.back();
+        return true;
+      }
+      currentDepth -= 1;
+      return true;
+    },
+    dispose() {
+      if (windowObj && typeof windowObj.removeEventListener === "function") {
+        windowObj.removeEventListener("popstate", handlePopState);
+      }
+    }
+  };
+}

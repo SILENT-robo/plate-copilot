@@ -44,13 +44,13 @@ test("pickInitialMealType picks next unlogged meal and returns breakfast when al
     "dinner"
   );
 
-  // Dinner already logged at 8 PM wraps around to earliest unlogged meal
+  // Dinner already logged at 8 PM stays on dinner (never wraps to breakfast)
   assert.equal(
     pickInitialMealType([{ mealType: "dinner" }], evening),
-    "breakfast"
+    "dinner"
   );
 
-  // All 4 logged -> breakfast
+  // All 4 logged -> stays on dinner (NOT breakfast)
   assert.equal(
     pickInitialMealType(
       [
@@ -61,7 +61,7 @@ test("pickInitialMealType picks next unlogged meal and returns breakfast when al
       ],
       evening
     ),
-    "breakfast"
+    "dinner"
   );
 });
 
@@ -115,7 +115,8 @@ test("buildMealSentence produces calm deterministic copy with zero guilt or body
     },
     hasMenu: true
   });
-  assert.match(adjust, /fine for one day/);
+  assert.equal(adjust, "Lunch was light, so dinner grew a little.");
+  assert.doesNotMatch(adjust, /fine for one day|kcal under/i);
   assert.doesNotMatch(adjust, BANNED_GUILT_OR_BODY_RE);
 
   const tomorrow = buildMealSentence({
@@ -131,25 +132,27 @@ test("buildMealSentence produces calm deterministic copy with zero guilt or body
   assert.doesNotMatch(noMenu, BANNED_GUILT_OR_BODY_RE);
 });
 
-test("buildDoneSummary is kind and free of guilt or body words", () => {
+test("buildDoneSummary is kind, actionable, and free of unactionable kcal reassurance or guilt/body words", () => {
   const over = buildDoneSummary({
     dayTotals: { kcal: 2620, protein: 107 },
     targets: { kcal: 2400, protein: 82 }
   });
   assert.equal(
     over,
-    "107\u00A0g protein, over your 82. Calories went 220 over, which doesn’t matter for one day."
+    "107\u00A0g protein, over your 82. 2,620\u00A0kcal logged."
   );
+  assert.doesNotMatch(over, /doesn’t matter|that’s fine|under, that/i);
   assert.doesNotMatch(over, BANNED_GUILT_OR_BODY_RE);
 
   const under = buildDoneSummary({
-    dayTotals: { kcal: 1900, protein: 70 },
+    dayTotals: { kcal: 1092, protein: 70 },
     targets: { kcal: 2400, protein: 82 }
   });
   assert.equal(
     under,
-    "70\u00A0g protein of 82. Calories ended 500 under, which doesn’t matter for one day."
+    "70\u00A0g protein of 82. 12\u00A0g left for today."
   );
+  assert.doesNotMatch(under, /doesn’t matter|that’s fine|kcal under/i);
   assert.doesNotMatch(under, BANNED_GUILT_OR_BODY_RE);
 });
 
@@ -411,4 +414,92 @@ test("Round 4 (E21 & E17/E18): truthful protein sentence when day target is met/
   );
   assert.equal(repaired.plan.meals.dinner[0].quantity, 0.5);
   assert.equal(repaired.plan.meals.dinner[0].grams, 75);
+});
+
+test("Round 5: HomeView wiring, diet/allergy/dislike filtering, canteen extras, skips, draft replacement, tomorrow & past day", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const homeLogic = await import("../src/home/homeLogic.js");
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const homeViewSrc = fs.readFileSync(path.resolve(__dirname, "../src/home/HomeView.jsx"), "utf8");
+  const homeCssSrc = fs.readFileSync(path.resolve(__dirname, "../src/home/home.css"), "utf8");
+
+  // Item 25: strip unactionable calorie reassurance lines
+  assert.equal(typeof homeLogic.stripUnactionableReassurance, "function");
+  assert.equal(homeLogic.stripUnactionableReassurance("1,308 kcal under, that's fine."), "");
+  assert.equal(
+    homeLogic.stripUnactionableReassurance("Lunch was light, so dinner grew a little. You’ll end about 730 kcal under, and that’s fine for one day."),
+    "Lunch was light, so dinner grew a little."
+  );
+
+  // Item 37: infer meal slot from text and clock (never breakfast at 8 PM)
+  assert.equal(typeof homeLogic.inferMealSlotFromTextAndClock, "function");
+  const eightPm = new Date("2026-12-28T20:15:00");
+  assert.equal(homeLogic.inferMealSlotFromTextAndClock("samosa and chai", eightPm), "snacks");
+  assert.equal(homeLogic.inferMealSlotFromTextAndClock("dal roti", eightPm), "dinner");
+  assert.equal(homeLogic.inferMealSlotFromTextAndClock("मैंने नाश्ते में दो इडली खाया", eightPm), "breakfast");
+
+  // Item 13: egg diet NEVER shows chicken or nonveg
+  assert.equal(typeof homeLogic.filterDishesByPreferences, "function");
+  const menuDay = {
+    meals: {
+      dinner: [
+        { dish: "Chicken Curry", type: "nonveg" },
+        { dish: "Boiled Egg", type: "egg" },
+        { dish: "Yellow Dal", type: "veg" },
+        { dish: "Poha", type: "veg" },
+        { dish: "Paneer Curry", type: "veg" },
+        { dish: "Mystery Sabzi", type: "veg" }
+      ]
+    }
+  };
+  const filteredEgg = homeLogic.filterDishesByPreferences(
+    ["Chicken Curry", "Boiled Egg", "Yellow Dal", "Poha", "Paneer Curry", "Mystery Sabzi"],
+    { diet: "egg", allergies: ["milk"], dislikes: ["poha"], menuDay }
+  );
+  assert.deepEqual(filteredEgg, ["Boiled Egg", "Yellow Dal"]);
+
+  // Item 12: canteen extras separated from "I ate this"
+  assert.equal(typeof homeLogic.resolveCanteenExtrasForMeal, "function");
+  const extras = homeLogic.resolveCanteenExtrasForMeal(
+    {
+      canteenAddOns: [
+        { name: "Boiled egg", meal: "dinner", priceRupees: 15, quantity: 2, unit: "pieces" },
+        { name: "Chicken Roll", meal: "dinner", priceRupees: 60, quantity: 1, unit: "pieces" },
+        { name: "Curd", meal: "lunch", priceRupees: 20, quantity: 1, unit: "katori" }
+      ]
+    },
+    "dinner",
+    null,
+    { diet: "egg", allergies: [], dislikes: [], menuDay }
+  );
+  assert.equal(extras.length, 1);
+  assert.equal(extras[0].name, "Boiled egg");
+  assert.equal(extras[0].priceRupees, 15);
+
+  // Item 31: skip badge text
+  assert.equal(typeof homeLogic.formatSkipBadgeText, "function");
+  assert.equal(homeLogic.formatSkipBadgeText({ reason: "mess_closed" }), "Mess closed");
+  assert.equal(homeLogic.formatSkipBadgeText({ reason: "skipped" }), "Skipped");
+
+  // HomeView source checks for Round 5 props & UI requirements
+  assert.match(homeViewSrc, /Change plan/);
+  assert.match(homeViewSrc, /Back to today/);
+  assert.match(homeViewSrc, /isPastDay/);
+  assert.match(homeViewSrc, /onAddCanteenExtra/);
+  assert.match(homeViewSrc, /menuPlanNeedsRefresh/);
+  assert.match(homeViewSrc, /Plan again/);
+  assert.match(homeViewSrc, /Set your daily target/);
+  assert.match(homeViewSrc, /onOpenYou/);
+  assert.match(homeViewSrc, /Didn’t eat/);
+  assert.match(homeViewSrc, /skippedMeals/);
+  assert.match(homeViewSrc, /onSkipMeal/);
+  assert.match(homeViewSrc, /onUndoSkipMeal/);
+  assert.match(homeViewSrc, /sameAsLastCandidate/);
+  assert.match(homeViewSrc, /onRepeatLastMeal/);
+  assert.match(homeViewSrc, /hasWaitingDraft/);
+
+  // Item 25: wrapping for long dish names at 320px
+  assert.match(homeCssSrc, /overflow-wrap:\s*anywhere/);
 });

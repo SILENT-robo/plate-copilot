@@ -382,3 +382,48 @@ test("visual variants & culinary distinctions: triangle paratha, papad vs fryums
     globalThis.document = prevDoc;
   }
 });
+
+test("boiled_egg renders real-sized peeled ovoids with whole/halved mix and velvety yolk", () => {
+  const prevDoc = globalThis.document;
+  delete globalThis.document;
+  const pool = createResourcePool();
+  const largeWell = { area: "well", radius: 0.72, yBase: -0.42 };
+  const smallWell = { area: "well", radius: 0.52, yBase: -0.42 };
+
+  try {
+    // 1 egg: real-sized halved peeled egg (cup + cut face + yolk collar + domed yolk)
+    const egg1 = buildDryFoodMesh(pool, { kind: "boiled_egg" }, 1, largeWell, makeRng(17));
+    const b1 = inspectGroupBounds(egg1);
+    const inner1 = egg1.children[0];
+    assert.equal(inner1.children.length, 1);
+    assert.equal(inner1.children[0].isGroup, true, "single boiled egg should be a halved peeled egg group");
+    assert.ok(inner1.children[0].children.length >= 4, "halved egg should include cup, cut face, collar, and yolk dome");
+    assert.ok(b1.width >= 0.55 || b1.depth >= 0.55, `boiled egg too small: ${b1.width.toFixed(3)} x ${b1.depth.toFixed(3)}`);
+    assert.ok(b1.height >= 0.25, `halved boiled egg looks too flat like a fried egg: h=${b1.height.toFixed(3)}`);
+
+    // 2 eggs: 1 halved + 1 whole peeled egg nestled in large well
+    const egg2 = buildDryFoodMesh(pool, { kind: "boiled_egg" }, 2, largeWell, makeRng(17));
+    const inner2 = egg2.children[0];
+    assert.equal(inner2.children.length, 2);
+    assert.equal(inner2.children[0].isGroup, true, "first egg should be halved");
+    assert.equal(inner2.children[1].isMesh, true, "second egg should be whole peeled ovoid");
+
+    // 5 eggs: 2 halved + 3 whole, grounded & strictly inside small and large wells
+    for (const slot of [largeWell, smallWell]) {
+      const egg5 = buildDryFoodMesh(pool, { kind: "boiled_egg" }, 5, slot, makeRng(17));
+      const b5 = inspectGroupBounds(egg5);
+      const inner5 = egg5.children[0];
+      assert.equal(inner5.children.length, 5);
+      const halvedCount = inner5.children.filter((c) => c.isGroup).length;
+      const wholeCount = inner5.children.filter((c) => c.isMesh).length;
+      assert.equal(halvedCount, 2);
+      assert.equal(wholeCount, 3);
+      assert.ok(b5.maxR <= slot.radius + 0.01);
+      assert.ok(b5.minY >= slot.yBase - 0.03 && b5.minY <= slot.yBase + 0.03);
+    }
+
+    pool.dispose();
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});

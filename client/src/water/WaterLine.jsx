@@ -6,7 +6,8 @@ import {
 } from "../lib/water.js";
 import {
   buildWaterLineAriaLabel,
-  computeFillRatio
+  computeFillRatio,
+  WATER_GLASS_COLORS
 } from "./waterGlassLogic.js";
 import "./water.css";
 
@@ -53,7 +54,8 @@ export function WaterLine({
   const countRafRef = useRef(0);
   const waveTimerRef = useRef(0);
   const clipId = useId();
-  const steelGradId = useId();
+  const glassGradId = useId();
+  const waterGradId = useId();
 
   // Smooth count-up / count-down number transition when ml changes
   useEffect(() => {
@@ -156,34 +158,39 @@ export function WaterLine({
             focusable="false"
           >
             <defs>
-              <linearGradient id={steelGradId} x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor="#B8C0C3" />
-                <stop offset="32%" stopColor="#E1E5E6" />
-                <stop offset="68%" stopColor="#C9CED1" />
-                <stop offset="100%" stopColor="#8E9893" />
+              <linearGradient id={glassGradId} x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor="#D7ECF8" stopOpacity="0.65" />
+                <stop offset="22%" stopColor="#FFFFFF" stopOpacity="0.9" />
+                <stop offset="72%" stopColor="#F0F8FD" stopOpacity="0.72" />
+                <stop offset="100%" stopColor="#CBE5F5" stopOpacity="0.68" />
+              </linearGradient>
+              <linearGradient id={waterGradId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={WATER_GLASS_COLORS.waterBrightCss} />
+                <stop offset="55%" stopColor={WATER_GLASS_COLORS.waterMidCss} />
+                <stop offset="100%" stopColor={WATER_GLASS_COLORS.waterBottomCss} />
               </linearGradient>
               <clipPath id={clipId}>
-                <path d="M5.2 4.5 L18.8 4.5 L17.0 24.0 L7.0 24.0 Z" />
+                <path d="M5.2 4.5 L18.8 4.5 L17.0 23.0 L7.0 23.0 Z" />
               </clipPath>
             </defs>
 
-            {/* Steel tumbler body */}
+            {/* Clear drinking glass body */}
             <path
-              d="M4.2 3.8 L19.8 3.8 L17.8 24.6 Q17.7 25.5 16.6 25.5 L7.4 25.5 Q6.3 25.5 6.2 24.6 Z"
-              fill={`url(#${steelGradId})`}
-              stroke="#5A655F"
+              d="M4.2 3.8 L19.8 3.8 L17.8 24.4 Q17.7 25.5 16.5 25.5 L7.5 25.5 Q6.3 25.5 6.2 24.4 Z"
+              fill={`url(#${glassGradId})`}
+              stroke={WATER_GLASS_COLORS.glassEdgeCss}
               strokeWidth="1.25"
               strokeLinejoin="round"
             />
 
-            {/* Interior steel recess */}
+            {/* Subtle thick clear base slab */}
             <path
-              d="M5.4 4.8 L18.6 4.8 L16.9 23.9 L7.1 23.9 Z"
-              fill="#FFFFFF"
-              fillOpacity="0.62"
+              d="M6.8 23.0 L17.2 23.0 L17.0 24.2 Q16.9 24.9 16.2 24.9 L7.8 24.9 Q7.1 24.9 7.0 24.2 Z"
+              fill="#BFE0F4"
+              fillOpacity="0.52"
             />
 
-            {/* Live water level inside the clipped tumbler interior */}
+            {/* Live bright blue-tinted water level inside the clear glass */}
             {fillRatio > 0 && (
               <g clipPath={`url(#${clipId})`}>
                 <g
@@ -192,34 +199,55 @@ export function WaterLine({
                 >
                   <g
                     key={waveTick}
-                    className={`pc-water-line-wave ${waveActive ? "pc-water-line-wave--active" : ""}`.trim()}
+                    className={`pc-water-line-wave ${waveActive ? "pc-water-line-wave--active" : "pc-water-line-wave--idle"}`.trim()}
                   >
                     <path
-                      d="M1 1.2 Q6 -0.8 12 1.2 T23 1.2 L23 24 L1 24 Z"
-                      fill="#8E9893"
-                      fillOpacity="0.62"
+                      d="M-3 1.2 Q3 -0.6 9 1.2 T21 1.2 T33 1.2 L33 25 L-3 25 Z"
+                      fill={`url(#${waterGradId})`}
+                      fillOpacity="0.9"
                     />
                     <path
-                      d="M1 1.2 Q6 -0.8 12 1.2 T23 1.2"
+                      d="M-3 1.2 Q3 -0.6 9 1.2 T21 1.2 T33 1.2"
                       fill="none"
-                      stroke="#17201C"
-                      strokeOpacity="0.55"
-                      strokeWidth="1.15"
+                      stroke={WATER_GLASS_COLORS.meniscusCss}
+                      strokeWidth="1.35"
+                    />
+                    <path
+                      d="M-3 2.0 Q3 0.2 9 2.0 T21 2.0 T33 2.0"
+                      fill="none"
+                      stroke={WATER_GLASS_COLORS.waterTopCss}
+                      strokeOpacity="0.72"
+                      strokeWidth="0.9"
                     />
                   </g>
                 </g>
               </g>
             )}
 
-            {/* Rolled steel lip highlight */}
-            <line
-              x1="3.6"
-              y1="3.8"
-              x2="20.4"
-              y2="3.8"
-              stroke="#17201C"
-              strokeWidth="1.4"
+            {/* Subtle glass sheen reflection strip */}
+            <path
+              d="M6.7 6.0 L8.2 22.0"
+              stroke="#FFFFFF"
+              strokeOpacity="0.82"
+              strokeWidth="1.5"
               strokeLinecap="round"
+            />
+
+            {/* Subtle quarter/half level tick marks */}
+            <line x1="15.4" y1="9.1" x2="17.6" y2="9.1" stroke={WATER_GLASS_COLORS.markCss} strokeOpacity="0.45" strokeWidth="0.9" strokeLinecap="round" />
+            <line x1="14.7" y1="13.8" x2="17.2" y2="13.8" stroke={WATER_GLASS_COLORS.markCss} strokeOpacity="0.58" strokeWidth="1" strokeLinecap="round" />
+            <line x1="15.0" y1="18.4" x2="16.8" y2="18.4" stroke={WATER_GLASS_COLORS.markCss} strokeOpacity="0.45" strokeWidth="0.9" strokeLinecap="round" />
+
+            {/* Crisp clear glass rim */}
+            <ellipse
+              cx="12"
+              cy="3.8"
+              rx="7.8"
+              ry="1.25"
+              fill="#FFFFFF"
+              fillOpacity="0.45"
+              stroke={WATER_GLASS_COLORS.glassEdgeCss}
+              strokeWidth="1.15"
             />
           </svg>
           <span className="pc-water-line-label">Water</span>

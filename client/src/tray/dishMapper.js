@@ -1073,10 +1073,10 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
     return a.originalIndex - b.originalIndex;
   });
 
-  // If well 4 is free and we have boiled eggs (no curd), prefer the large well 4 for clean 1-5 layout
+  // If well 4 is free and we have boiled eggs (no curd), prefer the large well 4 for real-sized 1-5 peeled eggs
   if (!usedWells.has(4) && curdCandidates.length === 0) {
     const eggIdx = wellCandidates.findIndex((c) => c.visual.kind === "boiled_egg");
-    if (eggIdx !== -1 && (wellCandidates[eggIdx].count >= 3 || (bigArea.length > 0 && wellCandidates.length <= 2))) {
+    if (eggIdx !== -1) {
       const [eggItem] = wellCandidates.splice(eggIdx, 1);
       wells.push({
         wellIndex: 4,

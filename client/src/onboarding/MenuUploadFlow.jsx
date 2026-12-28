@@ -1,6 +1,7 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { MenuAskScreen } from "./MenuAskScreen.jsx";
 import { MenuReadScreen } from "./MenuReadScreen.jsx";
+import { createStepHistoryController } from "./onboardingHelpers.js";
 
 export function MenuUploadFlow({
   deviceId,
@@ -17,6 +18,43 @@ export function MenuUploadFlow({
   const [step, setStep] = useState("ask");
   const [selectedFile, setSelectedFile] = useState(null);
   const [errorMessage, setErrorMessage] = useState(initialError);
+  const historyCtrlRef = useRef(null);
+
+  useEffect(() => {
+    const ctrl = createStepHistoryController({
+      flowId: "menu-upload",
+      initialStep: "ask",
+      onStepChange: (nextStep) => {
+        if (nextStep !== "read") {
+          setSelectedFile(null);
+        }
+        setStep(nextStep);
+      }
+    });
+    historyCtrlRef.current = ctrl;
+    return () => {
+      ctrl.dispose();
+      historyCtrlRef.current = null;
+    };
+  }, []);
+
+  const goToRead = useCallback((file) => {
+    setErrorMessage("");
+    setSelectedFile(file);
+    if (historyCtrlRef.current) {
+      historyCtrlRef.current.push("read");
+    } else {
+      setStep("read");
+    }
+  }, []);
+
+  const goBackToAsk = useCallback(() => {
+    setSelectedFile(null);
+    if (historyCtrlRef.current && historyCtrlRef.current.back()) {
+      return;
+    }
+    setStep("ask");
+  }, []);
 
   if (step === "read" && selectedFile) {
     return (
@@ -31,14 +69,10 @@ export function MenuUploadFlow({
         onSuccess={(menu) => {
           onMenuSaved?.(menu);
         }}
-        onCancel={() => {
-          setSelectedFile(null);
-          setStep("ask");
-        }}
+        onCancel={goBackToAsk}
         onRetry={() => {
-          setSelectedFile(null);
           setErrorMessage("");
-          setStep("ask");
+          goBackToAsk();
         }}
         onSkip={() => {
           setSelectedFile(null);
@@ -58,11 +92,7 @@ export function MenuUploadFlow({
       screenKey="menu-upload-ask"
       onBack={onCancel}
       onSkip={onCancel}
-      onSelectFile={(file) => {
-        setErrorMessage("");
-        setSelectedFile(file);
-        setStep("read");
-      }}
+      onSelectFile={goToRead}
     />
   );
 }

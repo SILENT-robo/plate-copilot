@@ -20,6 +20,7 @@ import "./pages.css";
 export function AllergiesDislikesScreen({
   allergies = [],
   dislikes = [],
+  isSignedIn = false,
   onBack,
   onChangePreferences,
   onUpdatePreferences
@@ -79,7 +80,9 @@ export function AllergiesDislikesScreen({
 
       <div className="pc-body" style={{ gap: "18px", paddingBottom: "8px" }}>
         <Sentence muted>
-          Your allergies and dislikes stay strictly on this phone and never go to Gemini.
+          {isSignedIn
+            ? "Your allergies and dislikes never go to Gemini. A copy is in your private backup."
+            : "Your allergies and dislikes stay on this phone and never go to Gemini."}
         </Sentence>
 
         <section aria-labelledby="allergens-list-heading">

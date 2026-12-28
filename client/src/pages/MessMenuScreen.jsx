@@ -29,6 +29,8 @@ export function MessMenuScreen({
   onUpdateMenu,
   onReplaceMenu,
   onOpenCanteen,
+  onPlanAgain,
+  menuPlanNeedsRefresh = false,
   now
 }) {
   const normalizedAllergies = useMemo(() => normalizeAllergies(allergies), [allergies]);
@@ -60,14 +62,27 @@ export function MessMenuScreen({
       editingDish.id,
       { dish: cleanName, type: editingDish.type }
     );
-    onUpdateMenu?.(nextMenu);
+    onUpdateMenu?.(nextMenu, {
+      action: "edit",
+      dayKey: menuDayKeyToEdit,
+      mealType: editingDish.mealType,
+      dishId: editingDish.id,
+      dish: cleanName,
+      prevMenu: menu
+    });
     setEditingDish(null);
   };
 
   const handleRemoveDish = (mealType, dishId) => {
     if (!menu) return;
     const nextMenu = removeMenuDish(menu, menuDayKeyToEdit, mealType, dishId);
-    onUpdateMenu?.(nextMenu);
+    onUpdateMenu?.(nextMenu, {
+      action: "remove",
+      dayKey: menuDayKeyToEdit,
+      mealType,
+      dishId,
+      prevMenu: menu
+    });
     setEditingDish(null);
   };
 
@@ -80,7 +95,13 @@ export function MessMenuScreen({
       dish: cleanName,
       type: addingToMeal.type
     });
-    onUpdateMenu?.(nextMenu);
+    onUpdateMenu?.(nextMenu, {
+      action: "add",
+      dayKey: menuDayKeyToEdit,
+      mealType: addingToMeal.mealType,
+      dish: cleanName,
+      prevMenu: menu
+    });
     setAddingToMeal(null);
   };
 
@@ -172,6 +193,7 @@ export function MessMenuScreen({
                             <button
                               type="button"
                               className="pc-menu-dish-btn"
+                              style={{ maxWidth: "100%", overflowWrap: "anywhere" }}
                               aria-expanded={isSelected}
                               onClick={() => {
                                 setAddingToMeal(null);
@@ -314,6 +336,20 @@ export function MessMenuScreen({
 
             <p className="pc-pages-meta">Tap a dish to rename or remove it.</p>
 
+            {menuPlanNeedsRefresh && onPlanAgain && (
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" }}>
+                <span className="pc-pages-meta">Your menu changed.</span>
+                <button
+                  type="button"
+                  className="pc-quiet-btn"
+                  style={{ flex: "none", whiteSpace: "nowrap" }}
+                  onClick={() => onPlanAgain()}
+                >
+                  Plan again
+                </button>
+              </div>
+            )}
+
             {onUpdateMenu && (
               !confirmClear ? (
                 <button
@@ -333,7 +369,7 @@ export function MessMenuScreen({
                       variant="danger"
                       onClick={() => {
                         setConfirmClear(false);
-                        onUpdateMenu(null);
+                        onUpdateMenu(null, { action: "clear", prevMenu: menu });
                       }}
                     >
                       Clear menu
@@ -355,7 +391,7 @@ export function MessMenuScreen({
             variant={editingDish || addingToMeal || confirmClear ? "secondary" : "primary"}
             onClick={() => onReplaceMenu?.()}
           >
-            Replace it
+            {hasMenu ? "Replace it" : "Add your menu"}
           </Button>
           <Button variant="secondary" onClick={() => onOpenCanteen?.()}>
             Canteen prices

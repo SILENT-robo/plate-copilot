@@ -160,3 +160,98 @@ export function formatMealTime(timestamp) {
   const d = toValidDate(timestamp);
   return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
+
+const MEAL_KEYWORD_RULES = [
+  // Explicit meal-slot words (Devanagari checked via substring, ASCII via word boundary)
+  {
+    mealType: "breakfast",
+    devanagari: ["नाश्ते", "नाश्ता", "नास्ता", "ब्रेकफास्ट", "सुबह"],
+    ascii: /\b(?:breakfast|nashta|nashte|nasta|subah|morning|bfast|brunch)\b/i
+  },
+  {
+    mealType: "lunch",
+    devanagari: ["दोपहर", "लंच"],
+    ascii: /\b(?:lunch|dopahar|dopeher|afternoon)\b/i
+  },
+  {
+    mealType: "dinner",
+    devanagari: ["रात", "डिनर"],
+    ascii: /\b(?:dinner|raat|tonight|night|supper)\b/i
+  },
+  {
+    mealType: "snacks",
+    devanagari: ["शाम", "स्नैक्स", "स्नैक"],
+    ascii: /\b(?:snacks?|evening|shaam|sham|tea\s*time|teatime|tiffin)\b/i
+  },
+  // Snack food cues when no explicit meal slot word was given
+  {
+    mealType: "snacks",
+    devanagari: ["समोसा", "चाय", "पकौड़ा", "पकोड़ा", "मैगी", "कचौड़ी", "कचौरी"],
+    ascii: /\b(?:samosas?|chai|tea|pakoras?|pakodas?|kachoris?|biscuits?|maggi|vada\s*pav|bhel|chaat|namkeen)\b/i
+  }
+];
+
+function getClockMealType(input = new Date()) {
+  const hour = toValidDate(input).getHours();
+  if (hour >= 5 && hour <= 10) return "breakfast";
+  if (hour >= 11 && hour <= 15) return "lunch";
+  if (hour >= 16 && hour <= 19) return "snacks";
+  return "dinner";
+}
+
+/**
+ * Infer meal type from explicit English/Hinglish/Hindi meal words first,
+ * otherwise from local clock hour (5-10 breakfast, 11-15 lunch, 16-19 snacks, 20-4 dinner).
+ * Never returns breakfast at 8 PM or after midnight.
+ * @param {string} [text]
+ * @param {Date | number | string} [now]
+ * @returns {"breakfast" | "lunch" | "snacks" | "dinner"}
+ */
+export function inferMealTypeFromClockAndText(text = "", now = new Date()) {
+  const raw = typeof text === "string" ? text.trim() : "";
+  if (raw) {
+    const lower = raw.toLowerCase();
+    for (const rule of MEAL_KEYWORD_RULES) {
+      if (rule.devanagari.some((word) => lower.includes(word))) {
+        return rule.mealType;
+      }
+      if (rule.ascii.test(lower)) {
+        return rule.mealType;
+      }
+    }
+  }
+  return getClockMealType(now);
+}
+
+/**
+ * Choose which meal tab should open when reopening the app.
+ * When all meals or dinner is logged (at dinner time), stays on "dinner"
+ * instead of jumping back to "breakfast".
+ * @param {Array<object>} [dayMeals]
+ * @param {Date | number | string} [now]
+ * @returns {"breakfast" | "lunch" | "snacks" | "dinner"}
+ */
+export function pickMealTypeOnReopen(dayMeals = [], now = new Date()) {
+  const clockSlot = getClockMealType(now);
+  const list = Array.isArray(dayMeals) ? dayMeals : [];
+  const loggedSet = new Set();
+  for (const meal of list) {
+    if (meal && MEAL_TYPES.includes(meal.mealType)) {
+      loggedSet.add(meal.mealType);
+    }
+  }
+
+  if (loggedSet.size === 0) return clockSlot;
+  if (MEAL_TYPES.every((type) => loggedSet.has(type))) return "dinner";
+  if (clockSlot === "dinner") return "dinner";
+  if (!loggedSet.has(clockSlot)) return clockSlot;
+
+  const startIdx = Math.max(0, MEAL_TYPES.indexOf(clockSlot));
+  for (let i = startIdx + 1; i < MEAL_TYPES.length; i += 1) {
+    if (!loggedSet.has(MEAL_TYPES[i])) {
+      return MEAL_TYPES[i];
+    }
+  }
+
+  return loggedSet.has("dinner") ? "dinner" : clockSlot;
+}

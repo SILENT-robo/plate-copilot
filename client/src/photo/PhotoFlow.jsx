@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { CameraScreen } from "./CameraScreen.jsx";
+import { NO_FOOD_MESSAGE } from "./checkLogLogic.js";
 import { CheckLogScreen } from "./CheckLogScreen.jsx";
 import { FixScreen } from "./FixScreen.jsx";
 import { ReadingScreen } from "./ReadingScreen.jsx";
@@ -10,19 +11,35 @@ export function PhotoFlow({
   checkMode,
   source = "photo",
   mealType,
+  targetDayKey = "",
+  todayKey = "",
   photoUrl,
   foundItems = [],
   items,
   menuDishes = [],
+  currentMealMenuDishes = [],
+  menuDay = null,
+  allergies = [],
+  dislikes = [],
+  diet = "nonveg",
+  favourites = [],
+  isFavouriteSaved = false,
+  noFoodFound = false,
+  isWrongFile = false,
   loggedMeal,
   dayTotals,
   targets,
   deviceId = "",
   isOffline = false,
   onSelectFile,
+  onChooseAnother,
+  onChangeMealType,
   onCancel,
   onBack,
   onUndo,
+  onUndoEdit,
+  onDeleteMeal,
+  onRemoveLastDish,
   onUpdateMeal,
   onRemoveItem,
   onSaveFavourite,
@@ -45,9 +62,40 @@ export function PhotoFlow({
   if (mode === "camera") {
     return (
       <CameraScreen
+        mealType={mealType || loggedMeal?.mealType || "dinner"}
+        targetDayKey={targetDayKey}
+        todayKey={todayKey}
+        onChangeMealType={onChangeMealType}
         onSelectFile={onSelectFile}
+        onChooseAnother={onChooseAnother}
+        isWrongFile={isWrongFile}
         onCancel={onCancel}
         errorMessage={errorMessage}
+      />
+    );
+  }
+
+  const resolvedItemsForGuard = Array.isArray(items)
+    ? items
+    : Array.isArray(loggedMeal?.items)
+      ? loggedMeal.items
+      : [];
+
+  // Item 14: photo with 0 food items shows exact message and never auto-opens an empty check screen
+  if (
+    noFoodFound ||
+    ((mode === "check" || mode === "draft") &&
+      source === "photo" &&
+      resolvedItemsForGuard.length === 0 &&
+      !errorMessage)
+  ) {
+    return (
+      <ReadingScreen
+        photoUrl={photoUrl}
+        foundItems={[]}
+        errorMessage={NO_FOOD_MESSAGE}
+        onCancel={onCancel}
+        onRetry={onRetry || onCancel}
       />
     );
   }
@@ -75,25 +123,36 @@ export function PhotoFlow({
       checkMode || (mode === "edit" || mode === "fix" ? "edit" : "draft");
     const resolvedSource =
       source || (resolvedCheckMode === "edit" ? "edit" : "photo");
-    const resolvedItems = Array.isArray(items)
-      ? items
-      : Array.isArray(loggedMeal?.items)
-        ? loggedMeal.items
-        : [];
 
     return (
       <CheckLogScreen
         mode={resolvedCheckMode}
         source={resolvedSource}
         mealType={mealType || loggedMeal?.mealType || "dinner"}
+        targetDayKey={targetDayKey}
+        todayKey={todayKey}
         photoUrl={photoUrl || ""}
-        items={resolvedItems}
+        items={resolvedItemsForGuard}
+        loggedMeal={loggedMeal}
         menuDishes={menuDishes}
+        currentMealMenuDishes={currentMealMenuDishes}
+        menuDay={menuDay}
+        allergies={allergies}
+        dislikes={dislikes}
+        diet={diet}
+        favourites={favourites}
+        isFavouriteSaved={isFavouriteSaved}
+        canSaveFavourite={canSaveFavourite}
         dayTotals={dayTotals || { kcal: 0, protein: 0 }}
         targets={targets || null}
         deviceId={deviceId}
         isOffline={isOffline}
         onChangeDraft={onChangeDraft}
+        onChangeMealType={onChangeMealType}
+        onSaveFavourite={onSaveFavourite}
+        onUndoEdit={onUndoEdit}
+        onDeleteMeal={onDeleteMeal}
+        onRemoveLastDish={onRemoveLastDish}
         onSubmit={onSubmit}
         onSecondary={onSecondary || onCancel}
         onBack={onBack || onCancel}
@@ -106,7 +165,15 @@ export function PhotoFlow({
     return (
       <FixScreen
         mealType={mealType || loggedMeal?.mealType}
+        targetDayKey={targetDayKey}
+        todayKey={todayKey}
         loggedMeal={loggedMeal}
+        menuDishes={currentMealMenuDishes.length > 0 ? currentMealMenuDishes : menuDishes}
+        allergies={allergies}
+        dislikes={dislikes}
+        diet={diet}
+        favourites={favourites}
+        isFavouriteSaved={isFavouriteSaved}
         initialSelectedIndex={
           isInlineFromResult ? inlineFixIndex : initialSelectedIndex
         }
@@ -114,7 +181,9 @@ export function PhotoFlow({
         onBack={
           isInlineFromResult ? () => setInlineFixIndex(null) : onBack
         }
-        onUndo={onUndo}
+        onUndoEdit={onUndoEdit}
+        onDeleteMeal={onDeleteMeal}
+        onRemoveLastDish={onRemoveLastDish}
         onUpdateMeal={onUpdateMeal}
         onRemoveItem={onRemoveItem}
         onSaveFavourite={onSaveFavourite}
@@ -127,10 +196,16 @@ export function PhotoFlow({
   return (
     <ResultScreen
       mealType={mealType || loggedMeal?.mealType}
+      targetDayKey={targetDayKey}
+      todayKey={todayKey}
       photoUrl={photoUrl}
       loggedMeal={loggedMeal}
       dayTotals={dayTotals}
       targets={targets}
+      favourites={favourites}
+      isFavouriteSaved={isFavouriteSaved}
+      canSaveFavourite={canSaveFavourite}
+      onSaveFavourite={onSaveFavourite}
       onUndo={onUndo}
       onSelectItem={(index) => setInlineFixIndex(index)}
     />

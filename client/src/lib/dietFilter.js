@@ -1,18 +1,27 @@
+import { findDishSpec } from "../../../data/dishesTable.js";
 import {
   cleanDishName,
-  DISH_ALLERGEN_MAP,
+  filterDishesForPreferences,
+  getAllergenWarningForManualAdd,
   getDishAllergenInfo,
+  isDishAllowedForPreferences,
+  isEggDishName,
+  isNonVegDishName,
   matchesUserDislike,
   normalizeAllergies,
+  normalizeDietPreference,
   normalizeDislikes
 } from "./allergens.js";
 import { getLogicalDayKey, getWeekdayName, MEAL_TYPES, shiftDayKey } from "./dayBoundary.js";
-import { round1 } from "./portions.js";
+import { computeNutritionFromGrams, round1 } from "./portions.js";
+
+export {
+  filterDishesForPreferences,
+  getAllergenWarningForManualAdd,
+  isDishAllowedForPreferences
+};
+
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-const MEAT_OR_FISH_RE =
-  /\b(chicken|murgh|mutton|lamb|goat|pork|beef|meat|keema|fish|machli|machhli|macchi|prawn|prawns|shrimp|shrimps|crab|crabs|lobster|jhinga|shellfish|seafood)\b/;
-const EGG_RE = /\b(egg|eggs|anda|ande|omelette|omlette)\b/;
-const EGGLESS_RE = /\beggless\b/;
 const SHORT_MONTHS = [
   "Jan",
   "Feb",
@@ -115,11 +124,15 @@ export function filterMenuForDiet(
       if (!dish) continue;
 
       const type = normalizeType(entry.type);
-      if (allowedTypes.has(type)) {
+      const nameViolatesDiet =
+        strictUnknownExclusion &&
+        (isNonVegDishName(dish) || (normalizedDiet === "veg" && isEggDishName(dish)));
+
+      if (allowedTypes.has(type) && !nameViolatesDiet) {
         if (!shouldExcludeName(dish)) {
           meals[mealKey].push(dish);
         }
-      } else if (strictUnknownExclusion && type === "unknown") {
+      } else if (strictUnknownExclusion && type === "unknown" && !nameViolatesDiet) {
         excludedUnknownCount += 1;
       }
     }
@@ -133,7 +146,11 @@ export function filterMenuForDiet(
     if (!name) continue;
 
     const type = normalizeType(item.type);
-    if (allowedTypes.has(type)) {
+    const nameViolatesDiet =
+      strictUnknownExclusion &&
+      (isNonVegDishName(name) || (normalizedDiet === "veg" && isEggDishName(name)));
+
+    if (allowedTypes.has(type) && !nameViolatesDiet) {
       if (!shouldExcludeName(name)) {
         const price =
           typeof item.priceRupees === "number" && Number.isFinite(item.priceRupees) && item.priceRupees >= 0
@@ -145,7 +162,7 @@ export function filterMenuForDiet(
           type
         });
       }
-    } else if (strictUnknownExclusion && type === "unknown") {
+    } else if (strictUnknownExclusion && type === "unknown" && !nameViolatesDiet) {
       excludedUnknownCount += 1;
     }
   }
@@ -240,31 +257,124 @@ function findDishTypeInSources(cleanedName, { menuDay, menu, canteen }) {
  * @returns {boolean}
  */
 export function isDishAllowedForDiet(dishName, diet = "nonveg", sources = {}) {
-  const normalizedDiet = ALLOWED_TYPES_BY_DIET[diet] ? diet : "nonveg";
+  const normalizedDiet = normalizeDietPreference(diet);
   if (normalizedDiet === "nonveg") return true;
 
   const cleaned = cleanDishName(dishName);
   if (!cleaned) return true;
+
+  // Name-based meat/fish/egg safety always applies even if menu entry was mislabeled
+  if (isNonVegDishName(cleaned)) {
+    return false;
+  }
+  if (normalizedDiet === "veg" && isEggDishName(cleaned)) {
+    return false;
+  }
 
   const menuType = findDishTypeInSources(cleaned, sources);
   if (menuType) {
     return ALLOWED_TYPES_BY_DIET[normalizedDiet].has(menuType);
   }
 
-  const tableAllergens = Object.prototype.hasOwnProperty.call(DISH_ALLERGEN_MAP, cleaned)
-    ? DISH_ALLERGEN_MAP[cleaned]
-    : [];
-
-  if (tableAllergens.includes("fish") || tableAllergens.includes("shellfish") || MEAT_OR_FISH_RE.test(cleaned)) {
-    return false;
-  }
-
-  if (normalizedDiet === "veg") {
-    if (tableAllergens.includes("egg")) return false;
-    if (EGG_RE.test(cleaned) && !EGGLESS_RE.test(cleaned)) return false;
-  }
-
   return true;
+}
+
+function getCanonicalDishKey(name) {
+  const spec = findDishSpec(name);
+  return spec ? cleanDishName(spec.dish) : cleanDishName(name);
+}
+
+function buildPlanItemFromMenuEntry(entry, referenceItem = null) {
+  const dishName = typeof entry?.dish === "string" ? entry.dish.trim() : "";
+  if (!dishName) return null;
+
+  const spec = findDishSpec(dishName);
+  if (spec) {
+    const unit = spec.unit || "katori";
+    const gramsPerUnit = Number(spec.gramsPerUnit) || 150;
+    const perUnitMacros = computeNutritionFromGrams(spec.per100g, gramsPerUnit);
+    const quantity = 1;
+    return {
+      dish: dishName,
+      quantity,
+      unit,
+      grams: round1(gramsPerUnit * quantity),
+      kcal: perUnitMacros.kcal,
+      protein: perUnitMacros.protein,
+      carbs: perUnitMacros.carbs,
+      fat: perUnitMacros.fat,
+      per100g: { ...spec.per100g },
+      nutritionSource: "typical-value"
+    };
+  }
+
+  if (entry?.per100g && typeof entry.per100g.kcal === "number") {
+    const unit = entry.defaultUnit || "katori";
+    const grams =
+      typeof entry.defaultGrams === "number" && entry.defaultGrams > 0
+        ? entry.defaultGrams
+        : 150;
+    const macros = computeNutritionFromGrams(entry.per100g, grams);
+    return {
+      dish: dishName,
+      quantity: 1,
+      unit,
+      grams,
+      kcal: macros.kcal,
+      protein: macros.protein,
+      carbs: macros.carbs,
+      fat: macros.fat,
+      per100g: { ...entry.per100g },
+      nutritionSource: entry.nutritionSource || "typical-value"
+    };
+  }
+
+  // Fallback for unknown dish with no table nutrition when replacing an edited menu entry
+  if (referenceItem) {
+    return {
+      dish: dishName,
+      quantity: Number(referenceItem.quantity) || 1,
+      unit: referenceItem.unit || "katori",
+      grams: Number(referenceItem.grams) || 150,
+      kcal: Number(referenceItem.kcal) || 0,
+      protein: Number(referenceItem.protein) || 0,
+      carbs: Number(referenceItem.carbs) || 0,
+      fat: Number(referenceItem.fat) || 0,
+      nutritionSource: "typical-value"
+    };
+  }
+
+  return null;
+}
+
+function findSafeReplacementFromMenu(menuEntries, usedKeys, prefs, removedItem) {
+  if (!Array.isArray(menuEntries) || menuEntries.length === 0) return null;
+  const targetKcal = Number(removedItem?.kcal) || 0;
+  const candidates = [];
+
+  for (const entry of menuEntries) {
+    const dishName = typeof entry?.dish === "string" ? entry.dish.trim() : "";
+    if (!dishName) continue;
+    const cleaned = cleanDishName(dishName);
+    const canonical = getCanonicalDishKey(dishName);
+    if (!cleaned || usedKeys.has(cleaned) || usedKeys.has(canonical)) continue;
+    if (!isDishAllowedForPreferences(entry, { ...prefs, dishType: entry?.type })) continue;
+
+    const built = buildPlanItemFromMenuEntry(entry, null);
+    if (!built) continue;
+    candidates.push({ entry, built, canonical, cleaned });
+  }
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    const diffA = Math.abs((Number(a.built.kcal) || 0) - targetKcal);
+    const diffB = Math.abs((Number(b.built.kcal) || 0) - targetKcal);
+    if (diffA !== diffB) return diffA - diffB;
+    return (Number(b.built.protein) || 0) - (Number(a.built.protein) || 0);
+  });
+
+  return candidates[0];
 }
 
 function computePlanSlotTotals(items) {
@@ -309,6 +419,7 @@ export function filterPlanForPreferences(
       plan: null,
       changed: false,
       removedCount: 0,
+      replacedDishes: [],
       removedForAllergy: false,
       removedForDislike: false,
       removedForDiet: false
@@ -317,6 +428,7 @@ export function filterPlanForPreferences(
 
   const normalizedAllergies = normalizeAllergies(allergies);
   const normalizedDislikes = normalizeDislikes(dislikes);
+  const normalizedDiet = normalizeDietPreference(diet);
   const menuDay = findMenuDayInMenu(menu, plan.dateKey);
   const sources = { menuDay, menu, canteen };
 
@@ -324,13 +436,18 @@ export function filterPlanForPreferences(
   let removedForAllergy = false;
   let removedForDislike = false;
   let removedForDiet = false;
+  const replacedDishes = [];
 
-  const isAllowed = (name) => {
+  const isAllowed = (name, dishType = null) => {
     const allergyInfo = getDishAllergenInfo(name, normalizedAllergies);
     const allergyBlocked =
       allergyInfo.matchedAllergens.length > 0 || allergyInfo.isUnknownIngredients;
     const dislikeBlocked = matchesUserDislike(name, normalizedDislikes);
-    const dietBlocked = !isDishAllowedForDiet(name, diet, sources);
+    const typeAllowed =
+      dishType && normalizedDiet !== "nonveg"
+        ? ALLOWED_TYPES_BY_DIET[normalizedDiet].has(normalizeType(dishType))
+        : true;
+    const dietBlocked = !typeAllowed || !isDishAllowedForDiet(name, normalizedDiet, sources);
 
     if (!allergyBlocked && !dislikeBlocked && !dietBlocked) {
       return true;
@@ -351,10 +468,56 @@ export function filterPlanForPreferences(
 
   for (const type of MEAL_TYPES) {
     const rawList = Array.isArray(plan.meals?.[type]) ? plan.meals[type] : [];
-    const kept = rawList.filter((entry) => {
+    const kept = [];
+    const removedItems = [];
+    const usedKeys = new Set();
+
+    for (const entry of rawList) {
       const name = typeof entry?.dish === "string" ? entry.dish : entry?.name || "";
-      return isAllowed(name);
-    });
+      const explicitType = entry?.type || entry?.dishType || null;
+      if (isAllowed(name, explicitType)) {
+        kept.push(entry);
+        const cleaned = cleanDishName(name);
+        if (cleaned) usedKeys.add(cleaned);
+        const canonical = getCanonicalDishKey(name);
+        if (canonical) usedKeys.add(canonical);
+      } else {
+        removedItems.push(entry);
+      }
+    }
+
+    // Attempt to replace each removed dish with a safe unused dish from the same meal's menu
+    const menuEntries = Array.isArray(menuDay?.meals?.[type]) ? menuDay.meals[type] : [];
+    if (removedItems.length > 0 && menuEntries.length > 0) {
+      const prefs = {
+        diet: normalizedDiet,
+        allergies: normalizedAllergies,
+        dislikes: normalizedDislikes
+      };
+      for (const removedEntry of removedItems) {
+        const removedName =
+          typeof removedEntry?.dish === "string"
+            ? removedEntry.dish
+            : removedEntry?.name || "";
+        const replacement = findSafeReplacementFromMenu(
+          menuEntries,
+          usedKeys,
+          prefs,
+          removedEntry
+        );
+        if (replacement) {
+          kept.push(replacement.built);
+          usedKeys.add(replacement.cleaned);
+          usedKeys.add(replacement.canonical);
+          replacedDishes.push({
+            mealType: type,
+            removedDish: removedName,
+            replacementDish: replacement.built.dish
+          });
+        }
+      }
+    }
+
     nextMeals[type] = kept;
     const slotTotals = computePlanSlotTotals(kept);
     nextMealTotals[type] = slotTotals;
@@ -367,7 +530,8 @@ export function filterPlanForPreferences(
   const rawAddOns = Array.isArray(plan.canteenAddOns) ? plan.canteenAddOns : [];
   const nextAddOns = rawAddOns.filter((addon) => {
     const name = typeof addon?.name === "string" ? addon.name : addon?.dish || "";
-    return isAllowed(name);
+    const explicitType = addon?.type || addon?.dishType || null;
+    return isAllowed(name, explicitType);
   });
 
   const clearPreviousAllergyFlag =
@@ -378,6 +542,7 @@ export function filterPlanForPreferences(
       plan,
       changed: false,
       removedCount: 0,
+      replacedDishes: [],
       removedForAllergy: false,
       removedForDislike: false,
       removedForDiet: false
@@ -412,6 +577,7 @@ export function filterPlanForPreferences(
     plan: nextPlan,
     changed: true,
     removedCount,
+    replacedDishes,
     removedForAllergy,
     removedForDislike,
     removedForDiet
@@ -507,5 +673,235 @@ export function reconcilePlansForPreferences(
     shouldRemakeTomorrow,
     removedTodayForAllergy,
     removedTomorrowForAllergy
+  };
+}
+
+function serializeMenuDayDishes(menuDay) {
+  if (!menuDay?.meals) return "";
+  return MEAL_TYPES.map((type) => {
+    const list = Array.isArray(menuDay.meals[type]) ? menuDay.meals[type] : [];
+    const items = list
+      .map((entry) => `${entry?.id || ""}:${cleanDishName(entry?.dish)}:${normalizeType(entry?.type)}`)
+      .join(",");
+    return `${type}=[${items}]`;
+  }).join("|");
+}
+
+/**
+ * Reconcile today's plan when the mess menu is edited, renamed, or replaced.
+ * - If a planned dish in today's plan was renamed/edited (same ID), updates it automatically.
+ * - If a planned dish was removed or its type became disallowed, replaces it with a safe
+ *   dish from the same meal's menu when available (or removes it if none).
+ * - If the menu changed without affecting any currently planned dish, leaves today's plan
+ *   untouched and returns `shouldOfferPlanAgain: true`.
+ * @param {{
+ *   todayPlan: object | null,
+ *   prevMenu?: object | null,
+ *   nextMenu?: object | null,
+ *   todayKey?: string,
+ *   prefs?: { diet?: string, allergies?: string[], dislikes?: string[] },
+ *   targets?: { kcal?: number } | null
+ * }} params
+ */
+export function reconcileTodayPlanWithMenuChange({
+  todayPlan = null,
+  prevMenu = null,
+  nextMenu = null,
+  todayKey = getLogicalDayKey(new Date()),
+  prefs = {},
+  targets = null
+} = {}) {
+  if (!todayPlan || typeof todayPlan !== "object" || !todayPlan.meals) {
+    return {
+      plan: todayPlan || null,
+      changed: false,
+      updatedDishes: [],
+      shouldOfferPlanAgain: false
+    };
+  }
+
+  const prevDay = findMenuDayInMenu(prevMenu, todayKey);
+  const nextDay = findMenuDayInMenu(nextMenu, todayKey);
+  const menuChanged = serializeMenuDayDishes(prevDay) !== serializeMenuDayDishes(nextDay);
+
+  if (!nextDay?.meals) {
+    return {
+      plan: todayPlan,
+      changed: false,
+      updatedDishes: [],
+      shouldOfferPlanAgain: menuChanged
+    };
+  }
+
+  const safePrefs = {
+    diet: normalizeDietPreference(prefs?.diet || "nonveg"),
+    allergies: normalizeAllergies(prefs?.allergies || []),
+    dislikes: normalizeDislikes(prefs?.dislikes || [])
+  };
+
+  const nextMeals = {};
+  const nextMealTotals = {};
+  const updatedDishes = [];
+  let changed = false;
+  let totalKcal = 0;
+  let totalProtein = 0;
+  let totalCarbs = 0;
+  let totalFat = 0;
+
+  for (const mealType of MEAL_TYPES) {
+    const plannedItems = Array.isArray(todayPlan.meals?.[mealType])
+      ? todayPlan.meals[mealType]
+      : [];
+    const prevEntries = Array.isArray(prevDay?.meals?.[mealType])
+      ? prevDay.meals[mealType]
+      : [];
+    const nextEntries = Array.isArray(nextDay?.meals?.[mealType])
+      ? nextDay.meals[mealType]
+      : [];
+
+    const prevByClean = new Map();
+    for (const entry of prevEntries) {
+      const c = cleanDishName(entry?.dish);
+      if (c && !prevByClean.has(c)) prevByClean.set(c, entry);
+    }
+    const nextById = new Map();
+    const nextByClean = new Map();
+    for (const entry of nextEntries) {
+      if (entry?.id) nextById.set(entry.id, entry);
+      const c = cleanDishName(entry?.dish);
+      if (c && !nextByClean.has(c)) nextByClean.set(c, entry);
+    }
+
+    const usedKeys = new Set();
+    const kept = [];
+    const pendingRemovals = [];
+
+    for (const item of plannedItems) {
+      const itemName =
+        typeof item?.dish === "string" ? item.dish : item?.name || "";
+      const itemClean = cleanDishName(itemName);
+      if (!itemClean) continue;
+
+      const stillPresent = nextByClean.get(itemClean);
+      if (stillPresent) {
+        const allowedNow = isDishAllowedForPreferences(stillPresent.dish || itemName, {
+          ...safePrefs,
+          dishType: stillPresent.type
+        });
+        if (allowedNow) {
+          kept.push(item);
+          usedKeys.add(itemClean);
+          usedKeys.add(getCanonicalDishKey(itemName));
+          continue;
+        }
+        // Dish type changed to disallowed
+        pendingRemovals.push({ item, itemName });
+        changed = true;
+        continue;
+      }
+
+      // Check whether the dish was renamed in place (same ID)
+      const prevMatch = prevByClean.get(itemClean);
+      const renamedEntry = prevMatch?.id ? nextById.get(prevMatch.id) : null;
+      if (renamedEntry && renamedEntry.dish) {
+        const allowedRenamed = isDishAllowedForPreferences(renamedEntry.dish, {
+          ...safePrefs,
+          dishType: renamedEntry.type
+        });
+        if (allowedRenamed) {
+          const rebuilt = buildPlanItemFromMenuEntry(renamedEntry, item);
+          if (rebuilt) {
+            kept.push(rebuilt);
+            usedKeys.add(cleanDishName(rebuilt.dish));
+            usedKeys.add(getCanonicalDishKey(rebuilt.dish));
+            updatedDishes.push({
+              mealType,
+              kind: "renamed",
+              from: itemName,
+              to: rebuilt.dish
+            });
+            changed = true;
+            continue;
+          }
+        }
+        pendingRemovals.push({ item, itemName });
+        changed = true;
+        continue;
+      }
+
+      // Dish was removed from this meal's menu
+      pendingRemovals.push({ item, itemName });
+      changed = true;
+    }
+
+    for (const removed of pendingRemovals) {
+      const replacement = findSafeReplacementFromMenu(
+        nextEntries,
+        usedKeys,
+        safePrefs,
+        removed.item
+      );
+      if (replacement) {
+        kept.push(replacement.built);
+        usedKeys.add(replacement.cleaned);
+        usedKeys.add(replacement.canonical);
+        updatedDishes.push({
+          mealType,
+          kind: "replaced",
+          from: removed.itemName,
+          to: replacement.built.dish
+        });
+      } else {
+        updatedDishes.push({
+          mealType,
+          kind: "removed",
+          from: removed.itemName,
+          to: null
+        });
+      }
+    }
+
+    nextMeals[mealType] = kept;
+    const slotTotals = computePlanSlotTotals(kept);
+    nextMealTotals[mealType] = slotTotals;
+    totalKcal += slotTotals.kcal;
+    totalProtein += slotTotals.protein;
+    totalCarbs += slotTotals.carbs;
+    totalFat += slotTotals.fat;
+  }
+
+  if (!changed) {
+    return {
+      plan: todayPlan,
+      changed: false,
+      updatedDishes: [],
+      shouldOfferPlanAgain: menuChanged
+    };
+  }
+
+  const targetKcal = Number(targets?.kcal || todayPlan.targets?.kcal) || 0;
+  const nextTotals = {
+    kcal: Math.round(totalKcal),
+    protein: round1(totalProtein),
+    carbs: round1(totalCarbs),
+    fat: round1(totalFat)
+  };
+  const offTarget =
+    targetKcal > 0 ? Math.abs(nextTotals.kcal - targetKcal) / targetKcal > 0.1 : false;
+
+  const nextPlan = {
+    ...todayPlan,
+    meals: nextMeals,
+    mealTotals: nextMealTotals,
+    totals: nextTotals,
+    offTarget,
+    updatedAt: Date.now()
+  };
+
+  return {
+    plan: nextPlan,
+    changed: true,
+    updatedDishes,
+    shouldOfferPlanAgain: false
   };
 }

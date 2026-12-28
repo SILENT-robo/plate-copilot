@@ -7,7 +7,7 @@ import "./pages.css";
  * SourcesScreen — explains where dish nutrition values, portion sizes,
  * per-meal limits, target formulas, and privacy boundaries come from.
  */
-export function SourcesScreen({ onBack }) {
+export function SourcesScreen({ onBack, isSignedIn = false }) {
   return (
     <ScreenFrame screenKey="sources">
       <TopBar
@@ -114,18 +114,24 @@ export function SourcesScreen({ onBack }) {
               Short meal context only: menu dish names, favourite names, today’s meal totals,
               daily calorie/protein target numbers, day, time and active meal slot.
             </li>
-            <li>Gym machine photos when you ask for machine help.</li>
           </ul>
 
           <p className="pc-pages-meta" style={{ color: "var(--ink)", fontWeight: 700, marginTop: "6px" }}>
-            Never sent to Gemini (stays on this phone):
+            {isSignedIn
+              ? "Never sent to Gemini (copy kept in your private backup):"
+              : "Never sent to Gemini (stay on this phone):"}
           </p>
           <ul className="pc-sources-list">
-            <li>Age, sex, weight, height, BMI and weight history.</li>
+            <li>Age, sex, weight, height and BMI.</li>
             <li>Allergies and dislikes.</li>
-            <li>Water log and personal notes.</li>
-            <li>Email address, password and Hevy API key.</li>
+            <li>Water log.</li>
+            <li>Email address and password.</li>
           </ul>
+          <p className="pc-pages-meta" style={{ marginTop: "6px" }}>
+            {isSignedIn
+              ? "Your private details never go to Gemini. A copy is in your private backup."
+              : "Without an account, these details stay on this phone and never go to Gemini."}
+          </p>
         </section>
 
         <p className="pc-pages-meta">

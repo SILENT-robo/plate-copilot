@@ -8,44 +8,16 @@ const DEFAULT_WATER_GOAL_ML = 2500;
 const MIN_WATER_GOAL_ML = 500;
 const MAX_WATER_GOAL_ML = 6000;
 const MAX_WATER_ML = 10000;
-const MAX_WEIGHT_LOG_ENTRIES = 365;
-const MIN_WEIGHT_KG = 20;
-const MAX_WEIGHT_KG = 300;
-const MAX_NOTE_LENGTH = 500;
 const MAX_PREF_ITEMS = 30;
 const MAX_PREF_ITEM_LENGTH = 50;
 const MAX_FAVOURITES = 20;
 const MAX_FAVOURITE_NAME_LENGTH = 80;
-const MAX_GYM_EQUIPMENT = 60;
-const MAX_EQUIPMENT_NAME_LENGTH = 80;
-const MAX_EQUIPMENT_NOTES_LENGTH = 120;
-const MAX_WORKOUT_ROUTINES = 30;
-const MAX_ROUTINE_NAME_LENGTH = 80;
-const MAX_ROUTINE_FOCUS_LENGTH = 80;
-const MIN_ROUTINE_MINUTES = 5;
-const MAX_ROUTINE_MINUTES = 240;
-const MAX_ROUTINE_EXERCISES = 20;
-const MAX_WORKOUT_LOGS = 365;
-const MAX_WORKOUT_NAME_LENGTH = 80;
-const MAX_WORKOUT_DURATION_SECONDS = 18000;
-const MAX_WORKOUT_KCAL_BURNED = 5000;
-const MAX_WORKOUT_EXERCISES = 25;
 
 const VALID_SEX = new Set(["female", "male", "prefer_not_to_say"]);
 const VALID_ACTIVITY = new Set(["sitting", "walking", "sport"]);
 const VALID_GOAL = new Set(["lose", "maintain", "gain"]);
 const VALID_DIET = new Set(["veg", "egg", "nonveg"]);
 const VALID_DISH_TYPES = new Set(["veg", "egg", "nonveg", "unknown"]);
-const VALID_EQUIPMENT_CATEGORIES = new Set([
-  "free_weights",
-  "machines",
-  "cables",
-  "cardio",
-  "bodyweight",
-  "benches_racks",
-  "accessories",
-  "other"
-]);
 const VALID_DAYS = new Set([
   "monday",
   "tuesday",
@@ -59,6 +31,7 @@ const VALID_DAYS = new Set([
 
 const VALID_DRAFT_SOURCES = new Set(["photo", "text", "voice", "edit"]);
 const MAX_DRAFT_ITEMS = 40;
+const VALID_SKIP_REASONS = new Set(["skipped", "mess_closed"]);
 
 const FORBIDDEN_PHOTO_KEYS = new Set([
   "photo",
@@ -221,45 +194,6 @@ function sanitizeWaterByDate(waterByDate) {
   return clean;
 }
 
-function sanitizeWeightLog(weightLog) {
-  if (!Array.isArray(weightLog)) return [];
-  const clean = [];
-  for (const entry of weightLog) {
-    if (!isPlainObject(entry)) continue;
-    if (typeof entry.weightKg !== "number" || !Number.isFinite(entry.weightKg)) continue;
-    if (entry.weightKg < MIN_WEIGHT_KG || entry.weightKg > MAX_WEIGHT_KG) continue;
-    const timestamp =
-      typeof entry.timestamp === "number" && Number.isFinite(entry.timestamp)
-        ? entry.timestamp
-        : Date.now();
-    const dateKey =
-      typeof entry.dateKey === "string" && entry.dateKey.trim()
-        ? entry.dateKey.trim()
-        : getLogicalDayKey(timestamp);
-    clean.push({
-      id: typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : generateUuidV4(),
-      dateKey,
-      weightKg: Math.round(entry.weightKg * 10) / 10,
-      timestamp
-    });
-    if (clean.length >= MAX_WEIGHT_LOG_ENTRIES) break;
-  }
-  return clean;
-}
-
-function sanitizeNotesByDate(notesByDate) {
-  if (!isPlainObject(notesByDate)) return {};
-  const clean = {};
-  for (const [dayKey, note] of Object.entries(notesByDate)) {
-    if (typeof dayKey !== "string" || !dayKey.trim() || typeof note !== "string") continue;
-    if (containsForbiddenUri(note)) continue;
-    const trimmed = note.trim().slice(0, MAX_NOTE_LENGTH);
-    if (!trimmed) continue;
-    clean[dayKey] = trimmed;
-  }
-  return clean;
-}
-
 function sanitizeStringList(list) {
   if (!Array.isArray(list)) return [];
   const seen = new Set();
@@ -314,112 +248,6 @@ function sanitizeFavourites(favourites) {
   return clean;
 }
 
-function sanitizeGymEquipment(list) {
-  if (!Array.isArray(list)) return [];
-  const clean = [];
-  for (const entry of list) {
-    if (!isPlainObject(entry)) continue;
-    const rawName = typeof entry.name === "string" ? entry.name.trim() : "";
-    if (!rawName || containsForbiddenUri(rawName)) continue;
-    const category = VALID_EQUIPMENT_CATEGORIES.has(entry.category) ? entry.category : "other";
-    const quantity =
-      typeof entry.quantity === "number" &&
-      Number.isFinite(entry.quantity) &&
-      entry.quantity >= 1
-        ? Math.round(entry.quantity)
-        : null;
-    const rawNotes = typeof entry.notes === "string" ? entry.notes.trim() : "";
-    const notes = rawNotes && !containsForbiddenUri(rawNotes) ? rawNotes.slice(0, MAX_EQUIPMENT_NOTES_LENGTH) : "";
-    clean.push({
-      id: typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : generateUuidV4(),
-      name: rawName.slice(0, MAX_EQUIPMENT_NAME_LENGTH),
-      category,
-      quantity,
-      notes
-    });
-    if (clean.length >= MAX_GYM_EQUIPMENT) break;
-  }
-  return clean;
-}
-
-function sanitizeWorkoutExercises(list, maxCount) {
-  if (!Array.isArray(list)) return [];
-  const clean = [];
-  for (const entry of list) {
-    if (!isPlainObject(entry)) continue;
-    const stripped = stripForbiddenFields(entry);
-    if (!isPlainObject(stripped) || Object.keys(stripped).length === 0) continue;
-    clean.push(stripped);
-    if (clean.length >= maxCount) break;
-  }
-  return clean;
-}
-
-function sanitizeWorkoutRoutines(list) {
-  if (!Array.isArray(list)) return [];
-  const clean = [];
-  for (const entry of list) {
-    if (!isPlainObject(entry)) continue;
-    const rawName = typeof entry.name === "string" ? entry.name.trim() : "";
-    if (!rawName || containsForbiddenUri(rawName)) continue;
-    const rawFocus = typeof entry.focus === "string" ? entry.focus.trim() : "";
-    const focus = rawFocus && !containsForbiddenUri(rawFocus) ? rawFocus.slice(0, MAX_ROUTINE_FOCUS_LENGTH) : "";
-    const rawMinutes =
-      typeof entry.estimatedMinutes === "number" && Number.isFinite(entry.estimatedMinutes)
-        ? Math.round(entry.estimatedMinutes)
-        : 45;
-    const estimatedMinutes = Math.min(MAX_ROUTINE_MINUTES, Math.max(MIN_ROUTINE_MINUTES, rawMinutes));
-    clean.push({
-      id: typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : generateUuidV4(),
-      name: rawName.slice(0, MAX_ROUTINE_NAME_LENGTH),
-      focus,
-      estimatedMinutes,
-      exercises: sanitizeWorkoutExercises(entry.exercises, MAX_ROUTINE_EXERCISES)
-    });
-    if (clean.length >= MAX_WORKOUT_ROUTINES) break;
-  }
-  return clean;
-}
-
-function sanitizeWorkoutLogs(list) {
-  if (!Array.isArray(list)) return [];
-  const clean = [];
-  for (const entry of list) {
-    if (!isPlainObject(entry)) continue;
-    const rawName = typeof entry.name === "string" ? entry.name.trim() : "";
-    if (!rawName || containsForbiddenUri(rawName)) continue;
-    const timestamp =
-      typeof entry.timestamp === "number" && Number.isFinite(entry.timestamp)
-        ? entry.timestamp
-        : Date.now();
-    const dateKey =
-      typeof entry.dateKey === "string" && entry.dateKey.trim() && !containsForbiddenUri(entry.dateKey)
-        ? entry.dateKey.trim()
-        : getLogicalDayKey(timestamp);
-    const rawDuration =
-      typeof entry.durationSeconds === "number" && Number.isFinite(entry.durationSeconds)
-        ? Math.round(entry.durationSeconds)
-        : 0;
-    const durationSeconds = Math.min(MAX_WORKOUT_DURATION_SECONDS, Math.max(0, rawDuration));
-    const rawBurn =
-      typeof entry.estimatedKcalBurned === "number" && Number.isFinite(entry.estimatedKcalBurned)
-        ? Math.round(entry.estimatedKcalBurned)
-        : 0;
-    const estimatedKcalBurned = Math.min(MAX_WORKOUT_KCAL_BURNED, Math.max(0, rawBurn));
-    clean.push({
-      id: typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : generateUuidV4(),
-      dateKey,
-      timestamp,
-      name: rawName.slice(0, MAX_WORKOUT_NAME_LENGTH),
-      durationSeconds,
-      estimatedKcalBurned,
-      exercises: sanitizeWorkoutExercises(entry.exercises, MAX_WORKOUT_EXERCISES)
-    });
-    if (clean.length >= MAX_WORKOUT_LOGS) break;
-  }
-  return clean;
-}
-
 function sanitizeMealDraft(draft) {
   if (!isPlainObject(draft)) return null;
   const rawItems = Array.isArray(draft.items) ? draft.items : [];
@@ -453,6 +281,29 @@ function sanitizeMealDraft(draft) {
   };
 }
 
+function sanitizeSkippedMealsByDate(skippedMealsByDate) {
+  if (!isPlainObject(skippedMealsByDate)) return {};
+  const clean = {};
+  for (const [dayKey, dayEntry] of Object.entries(skippedMealsByDate)) {
+    if (typeof dayKey !== "string" || !dayKey.trim() || !isPlainObject(dayEntry)) continue;
+    const cleanDay = {};
+    for (const mealType of MEAL_TYPES) {
+      const entry = dayEntry[mealType];
+      if (!isPlainObject(entry)) continue;
+      const reason = VALID_SKIP_REASONS.has(entry.reason) ? entry.reason : "skipped";
+      const timestamp =
+        typeof entry.timestamp === "number" && Number.isFinite(entry.timestamp)
+          ? entry.timestamp
+          : Date.now();
+      cleanDay[mealType] = { reason, timestamp };
+    }
+    if (Object.keys(cleanDay).length > 0) {
+      clean[dayKey.trim()] = cleanDay;
+    }
+  }
+  return clean;
+}
+
 export function createDefaultState(deviceId) {
   return {
     version: STORAGE_VERSION,
@@ -464,13 +315,9 @@ export function createDefaultState(deviceId) {
     canteen: null,
     plansByDate: {},
     waterByDate: {},
-    weightLog: [],
-    notesByDate: {},
+    skippedMealsByDate: {},
     preferences: { allergies: [], dislikes: [] },
     favourites: [],
-    gymEquipment: [],
-    workoutRoutines: [],
-    workoutLogs: [],
     mealDraft: null,
     meals: []
   };
@@ -489,13 +336,9 @@ export function sanitizeStateForStorage(state) {
     canteen: sanitizeCanteen(safe.canteen),
     plansByDate: sanitizePlansByDate(safe.plansByDate),
     waterByDate: sanitizeWaterByDate(safe.waterByDate),
-    weightLog: sanitizeWeightLog(safe.weightLog),
-    notesByDate: sanitizeNotesByDate(safe.notesByDate),
+    skippedMealsByDate: sanitizeSkippedMealsByDate(safe.skippedMealsByDate),
     preferences: sanitizePreferences(safe.preferences),
     favourites: sanitizeFavourites(safe.favourites),
-    gymEquipment: sanitizeGymEquipment(safe.gymEquipment),
-    workoutRoutines: sanitizeWorkoutRoutines(safe.workoutRoutines),
-    workoutLogs: sanitizeWorkoutLogs(safe.workoutLogs),
     mealDraft: sanitizeMealDraft(safe.mealDraft),
     meals
   };
@@ -517,19 +360,16 @@ export function migrateV1ToV2(v1State) {
     canteen: null,
     plansByDate: {},
     waterByDate: {},
-    weightLog: [],
-    notesByDate: {},
+    skippedMealsByDate: {},
     preferences: { allergies: [], dislikes: [] },
     favourites: [],
-    gymEquipment: [],
-    workoutRoutines: [],
-    workoutLogs: [],
     meals: Array.isArray(v1State?.meals) ? v1State.meals : []
   });
 }
 
 /**
- * Migrate a v2 state object cleanly into current v4 without losing any existing fields.
+ * Migrate a v2 state object cleanly into current v4 without losing any food/water fields.
+ * Removed legacy fields (weightLog, notesByDate, gymEquipment, workoutRoutines, workoutLogs) are silently dropped.
  * @param {object} v2State
  * @returns {object}
  */
@@ -544,19 +384,17 @@ export function migrateV2ToV3(v2State) {
     canteen: v2State?.canteen ?? null,
     plansByDate: isPlainObject(v2State?.plansByDate) ? v2State.plansByDate : {},
     waterByDate: isPlainObject(v2State?.waterByDate) ? v2State.waterByDate : {},
-    weightLog: Array.isArray(v2State?.weightLog) ? v2State.weightLog : [],
-    notesByDate: isPlainObject(v2State?.notesByDate) ? v2State.notesByDate : {},
+    skippedMealsByDate: isPlainObject(v2State?.skippedMealsByDate) ? v2State.skippedMealsByDate : {},
     preferences: isPlainObject(v2State?.preferences) ? v2State.preferences : { allergies: [], dislikes: [] },
     favourites: Array.isArray(v2State?.favourites) ? v2State.favourites : [],
-    gymEquipment: [],
-    workoutRoutines: [],
-    workoutLogs: [],
+    mealDraft: v2State?.mealDraft ?? null,
     meals: Array.isArray(v2State?.meals) ? v2State.meals : []
   });
 }
 
 /**
- * Migrate a v3 state object cleanly into v4 without losing any existing fields.
+ * Migrate a v3 state object cleanly into v4 without losing any food/water fields.
+ * Removed legacy fields (weightLog, notesByDate, gymEquipment, workoutRoutines, workoutLogs) are silently dropped.
  * @param {object} v3State
  * @returns {object}
  */
@@ -571,13 +409,10 @@ export function migrateV3ToV4(v3State) {
     canteen: v3State?.canteen ?? null,
     plansByDate: isPlainObject(v3State?.plansByDate) ? v3State.plansByDate : {},
     waterByDate: isPlainObject(v3State?.waterByDate) ? v3State.waterByDate : {},
-    weightLog: Array.isArray(v3State?.weightLog) ? v3State.weightLog : [],
-    notesByDate: isPlainObject(v3State?.notesByDate) ? v3State.notesByDate : {},
+    skippedMealsByDate: isPlainObject(v3State?.skippedMealsByDate) ? v3State.skippedMealsByDate : {},
     preferences: isPlainObject(v3State?.preferences) ? v3State.preferences : { allergies: [], dislikes: [] },
     favourites: Array.isArray(v3State?.favourites) ? v3State.favourites : [],
-    gymEquipment: Array.isArray(v3State?.gymEquipment) ? v3State.gymEquipment : [],
-    workoutRoutines: Array.isArray(v3State?.workoutRoutines) ? v3State.workoutRoutines : [],
-    workoutLogs: Array.isArray(v3State?.workoutLogs) ? v3State.workoutLogs : [],
+    mealDraft: v3State?.mealDraft ?? null,
     meals: Array.isArray(v3State?.meals) ? v3State.meals : []
   });
 }
@@ -733,16 +568,59 @@ export function createStorage(backend) {
 }
 
 /**
- * Filter meals belonging to a given logical day (5 AM - 5 AM), newest first.
+ * Filter meals belonging to a given logical day (preferring meal.dayKey, falling back to timestamp), newest first.
  * @param {Array<object>} meals
  * @param {string} dayKey
  * @returns {Array<object>}
  */
 export function getMealsForLogicalDay(meals, dayKey) {
   if (!Array.isArray(meals)) return [];
+  const target = typeof dayKey === "string" ? dayKey.trim() : "";
   return meals
-    .filter((meal) => meal && getLogicalDayKey(meal.timestamp) === dayKey)
-    .sort((a, b) => b.timestamp - a.timestamp);
+    .filter((meal) => {
+      if (!meal) return false;
+      const mealKey =
+        typeof meal.dayKey === "string" && meal.dayKey.trim()
+          ? meal.dayKey.trim()
+          : getLogicalDayKey(meal.timestamp);
+      return mealKey === target;
+    })
+    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+}
+
+/**
+ * Return the skipped meal entry ({ reason, timestamp }) for a day/mealType, or null.
+ * @param {object} state
+ * @param {string} dayKey
+ * @param {string} mealType
+ * @returns {{ reason: "skipped" | "mess_closed", timestamp: number } | null}
+ */
+export function getSkippedMealForDay(state, dayKey, mealType) {
+  if (!isPlainObject(state) || !isPlainObject(state.skippedMealsByDate)) return null;
+  if (typeof dayKey !== "string" || !dayKey.trim()) return null;
+  if (!MEAL_TYPES.includes(mealType)) return null;
+  const dayEntry = state.skippedMealsByDate[dayKey.trim()];
+  if (!isPlainObject(dayEntry)) return null;
+  const entry = dayEntry[mealType];
+  if (!isPlainObject(entry)) return null;
+  return {
+    reason: VALID_SKIP_REASONS.has(entry.reason) ? entry.reason : "skipped",
+    timestamp:
+      typeof entry.timestamp === "number" && Number.isFinite(entry.timestamp)
+        ? entry.timestamp
+        : 0
+  };
+}
+
+/**
+ * Return true if the given meal slot on dayKey is marked skipped or mess_closed.
+ * @param {object} state
+ * @param {string} dayKey
+ * @param {string} mealType
+ * @returns {boolean}
+ */
+export function isMealSkippedForDay(state, dayKey, mealType) {
+  return Boolean(getSkippedMealForDay(state, dayKey, mealType));
 }
 
 /**

@@ -1,5 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { getDishAllergenInfo, normalizeAllergies } from "../lib/allergens.js";
+import {
+  getDishAllergenInfo,
+  isDishAllowedForPreferences,
+  matchesUserDislike,
+  normalizeAllergies,
+  normalizeDietPreference,
+  normalizeDislikes
+} from "../lib/allergens.js";
 import { formatDishName } from "../lib/dishFormat.js";
 import { normalizeCanteenForStorage, uploadCanteenFile } from "../lib/menuClient.js";
 import { Button, ButtonRow, Disclaimer, PlusIcon, ScreenFrame, Sentence, TopBar } from "../ui/index.js";
@@ -21,6 +28,8 @@ export function CanteenScreen({
   deviceId,
   canteen = null,
   allergies = [],
+  dislikes = [],
+  diet = "nonveg",
   onBack,
   onUpdateCanteen
 }) {
@@ -35,6 +44,8 @@ export function CanteenScreen({
   const abortRef = useRef(null);
 
   const normalizedAllergies = useMemo(() => normalizeAllergies(allergies), [allergies]);
+  const normalizedDislikes = useMemo(() => normalizeDislikes(dislikes), [dislikes]);
+  const normalizedDiet = useMemo(() => normalizeDietPreference(diet), [diet]);
   const items = Array.isArray(canteen?.items) ? canteen.items : [];
 
   useEffect(() => {
@@ -258,6 +269,22 @@ export function CanteenScreen({
                 normalizedAllergies.length > 0
                   ? getDishAllergenInfo(item.name, normalizedAllergies)
                   : null;
+              const disliked =
+                normalizedDislikes.length > 0 &&
+                matchesUserDislike(item.name, normalizedDislikes);
+              const allowedForDiet = isDishAllowedForPreferences(item.name, {
+                diet: normalizedDiet,
+                dishType: item.type
+              });
+              const warningText =
+                allergyInfo?.badgeText ||
+                (!allowedForDiet
+                  ? normalizedDiet === "egg"
+                    ? "Not in your veg and egg diet"
+                    : "Not in your veg diet"
+                  : disliked
+                    ? "On your dislikes"
+                    : "");
 
               if (isEditing) {
                 return (
@@ -350,15 +377,23 @@ export function CanteenScreen({
                     });
                   }}
                 >
-                  <span style={{ minWidth: 0 }}>
-                    <span className="pc-list-row-title">{formatDishName(item.name)}</span>
-                    {allergyInfo?.badgeText && (
-                      <span className="pc-list-row-sub" style={{ color: "var(--danger)" }}>
-                        {allergyInfo.badgeText}
+                  <span style={{ minWidth: 0, flex: "1 1 auto", overflowWrap: "anywhere" }}>
+                    <span
+                      className="pc-list-row-title"
+                      style={{ display: "block", overflowWrap: "anywhere" }}
+                    >
+                      {formatDishName(item.name)}
+                    </span>
+                    {warningText && (
+                      <span
+                        className="pc-list-row-sub"
+                        style={{ display: "block", color: "var(--danger)", overflowWrap: "anywhere" }}
+                      >
+                        {warningText}
                       </span>
                     )}
                   </span>
-                  <span className="pc-canteen-right">
+                  <span className="pc-canteen-right" style={{ flex: "0 0 auto" }}>
                     {priceLabel && <span className="pc-canteen-price">{priceLabel}</span>}
                     <span>{DISH_TYPE_LABELS[item.type] || "Unclear"}</span>
                   </span>

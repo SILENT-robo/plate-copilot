@@ -1,5 +1,5 @@
 import { getAllergenLabel, normalizeAllergies, normalizeDislikes } from "../lib/allergens.js";
-import { getLogicalDayKey, getMealLabel, MEAL_TYPES, shiftDayKey } from "../lib/dayBoundary.js";
+import { getLogicalDayKey, getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
 import { formatMenuDate } from "../lib/dietFilter.js";
 import { formatAllergenModifier, formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import { calculateMealTotals, formatNumber } from "../lib/nutrition.js";
@@ -111,80 +111,6 @@ export function formatAllergiesRowValue(allergies = [], dislikes = []) {
 export function formatFavouritesRowValue(favourites = []) {
   const count = Array.isArray(favourites) ? favourites.length : 0;
   return String(count);
-}
-
-/**
- * Count workouts logged in the last 7 logical days (including today).
- */
-export function countWorkoutsThisWeek(workouts = [], now = new Date()) {
-  if (!Array.isArray(workouts) || workouts.length === 0) return 0;
-  const todayKey = getLogicalDayKey(now);
-  const weekStartKey = shiftDayKey(todayKey, -6);
-
-  let count = 0;
-  for (const w of workouts) {
-    if (!w || typeof w !== "object") continue;
-    let wKey = typeof w.dayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(w.dayKey)
-      ? w.dayKey
-      : "";
-    if (!wKey && (typeof w.timestamp === "number" || typeof w.createdAt === "number")) {
-      wKey = getLogicalDayKey(w.timestamp ?? w.createdAt);
-    } else if (!wKey && typeof w.date === "string") {
-      wKey = /^\d{4}-\d{2}-\d{2}$/.test(w.date) ? w.date : getLogicalDayKey(w.date);
-    }
-    if (!wKey) continue;
-    if (wKey >= weekStartKey && wKey <= todayKey) {
-      count += 1;
-    }
-  }
-  return count;
-}
-
-/**
- * Format "Gym" row value for MoreScreen (e.g. "2 this week").
- */
-export function formatGymRowValue(workouts = [], now = new Date()) {
-  const count = countWorkoutsThisWeek(workouts, now);
-  return `${count} this week`;
-}
-
-/**
- * Format "Weight" row value for MoreScreen (e.g. "68\u00A0kg" or "Not added").
- */
-export function formatWeightRowValue(weightLogs = [], profile = null) {
-  const logs = Array.isArray(weightLogs) ? weightLogs : [];
-  let latestWeight = null;
-  let latestTime = -Infinity;
-
-  for (const entry of logs) {
-    if (!entry || typeof entry !== "object") continue;
-    const rawW = Number(entry.weightKg ?? entry.kg ?? entry.weight);
-    if (!Number.isFinite(rawW) || rawW <= 0) continue;
-    const rawT =
-      typeof entry.timestamp === "number"
-        ? entry.timestamp
-        : typeof entry.date === "string"
-          ? Date.parse(entry.date)
-          : 0;
-    const t = Number.isFinite(rawT) ? rawT : 0;
-    if (t >= latestTime) {
-      latestTime = t;
-      latestWeight = rawW;
-    }
-  }
-
-  if (latestWeight === null) {
-    const profileWeight = Number(profile?.weightKg);
-    if (Number.isFinite(profileWeight) && profileWeight > 0) {
-      latestWeight = profileWeight;
-    }
-  }
-
-  if (latestWeight === null) return "Not added";
-  const displayNum = Number.isInteger(latestWeight)
-    ? String(latestWeight)
-    : latestWeight.toFixed(1).replace(/\.0$/, "");
-  return formatNumberUnit(displayNum, "kg");
 }
 
 /**
@@ -515,18 +441,15 @@ export function formatFavouriteSummary(fav) {
 
 /**
  * Compute real counts and storyboard sentence for WipeScreen.
- * Example: "That’s 46 meals, your menu, plans, weight, workouts and favourites. It can’t be undone."
+ * Example: "That’s 46 meals, your menu, plans and favourites. It can’t be undone."
  */
 export function computeWipeSummary({
   meals = [],
   menu = null,
   plansByDate = null,
   plans = null,
-  weightLogs = [],
-  workouts = [],
   favourites = [],
-  canteen = null,
-  notes = null
+  canteen = null
 } = {}) {
   const mealCount = Array.isArray(meals) ? meals.length : 0;
   const hasMenu = Array.isArray(menu?.days) && menu.days.length > 0;
@@ -537,16 +460,8 @@ export function computeWipeSummary({
         ? planObj.length
         : Object.keys(planObj).filter((k) => planObj[k]).length
       : 0;
-  const weightCount = Array.isArray(weightLogs) ? weightLogs.length : 0;
-  const workoutCount = Array.isArray(workouts) ? workouts.length : 0;
   const favouriteCount = Array.isArray(favourites) ? favourites.length : 0;
   const canteenCount = Array.isArray(canteen?.items) ? canteen.items.length : 0;
-  const noteCount =
-    notes && typeof notes === "object"
-      ? Array.isArray(notes)
-        ? notes.length
-        : Object.values(notes).filter((v) => typeof v === "string" && v.trim()).length
-      : 0;
 
   const parts = [];
   parts.push(
@@ -556,11 +471,8 @@ export function computeWipeSummary({
   );
   if (hasMenu) parts.push("your menu");
   if (planCount > 0) parts.push("plans");
-  if (weightCount > 0) parts.push("weight");
-  if (workoutCount > 0) parts.push("workouts");
   if (favouriteCount > 0) parts.push("favourites");
   if (canteenCount > 0) parts.push("canteen prices");
-  if (noteCount > 0) parts.push("notes");
 
   let joined;
   if (parts.length === 1) {
@@ -575,11 +487,8 @@ export function computeWipeSummary({
     mealCount,
     hasMenu,
     planCount,
-    weightCount,
-    workoutCount,
     favouriteCount,
     canteenCount,
-    noteCount,
     sentence
   };
 }
@@ -655,4 +564,63 @@ export function getFriendlyAccountError(err, mode = "login") {
   return mode === "signup"
     ? "Could not create your account. Try again."
     : "Could not sign in. Try again.";
+}
+
+/**
+ * Format a single clear target diff sentence for YouTargetsScreen.
+ * Example: "Target updated: 2,450 → 2,520 kcal, 82 → 84 g protein."
+ */
+export function formatTargetDiffMessage(oldKcal, newKcal, oldProtein, newProtein) {
+  const prevK = Math.round(Number(oldKcal));
+  const nextK = Math.round(Number(newKcal));
+  const prevP = Math.round(Number(oldProtein));
+  const nextP = Math.round(Number(newProtein));
+
+  const kcalChanged = Number.isFinite(prevK) && Number.isFinite(nextK) && prevK !== nextK;
+  const proteinChanged = Number.isFinite(prevP) && Number.isFinite(nextP) && prevP !== nextP;
+
+  if (!kcalChanged && !proteinChanged) return "";
+
+  const parts = [];
+  if (kcalChanged) {
+    parts.push(`${formatNumber(prevK)} → ${formatNumber(nextK)} kcal`);
+  }
+  if (proteinChanged) {
+    parts.push(`${formatNumber(prevP)} → ${formatNumber(nextP)} g protein`);
+  }
+  return `Target updated: ${parts.join(", ")}.`;
+}
+
+/**
+ * Compute calorie/protein target difference between previous and updated targets.
+ * Returns null if either side is invalid or neither value changed.
+ */
+export function computeTargetDiff(prevTargets, nextTargets) {
+  if (!prevTargets || !nextTargets) return null;
+  if (prevTargets.valid === false || nextTargets.valid === false) return null;
+
+  const oldKcal = Math.round(Number(prevTargets.kcal));
+  const newKcal = Math.round(Number(nextTargets.kcal));
+  const oldProtein = Math.round(Number(prevTargets.protein));
+  const newProtein = Math.round(Number(nextTargets.protein));
+
+  if (
+    !Number.isFinite(oldKcal) ||
+    !Number.isFinite(newKcal) ||
+    !Number.isFinite(oldProtein) ||
+    !Number.isFinite(newProtein)
+  ) {
+    return null;
+  }
+
+  const message = formatTargetDiffMessage(oldKcal, newKcal, oldProtein, newProtein);
+  if (!message) return null;
+
+  return {
+    oldKcal,
+    newKcal,
+    oldProtein,
+    newProtein,
+    message
+  };
 }

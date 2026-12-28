@@ -31,7 +31,6 @@ export const CANONICAL_PAGE_IDS = Object.freeze([
   "week",
   "day",
   "report",
-  "numbers",
   "more",
   "menu",
   "menu-upload",
@@ -39,14 +38,9 @@ export const CANONICAL_PAGE_IDS = Object.freeze([
   "allergies",
   "favourites",
   "canteen",
-  "weight",
   "sources",
   "account",
   "wipe",
-  "gym",
-  "machine",
-  "hevy",
-  "workouts",
   "camera",
   "ask"
 ]);
@@ -59,8 +53,8 @@ export const PAGE_ALIASES = Object.freeze({
   "this-week": "week",
   report_card: "report",
   "report-card": "report",
-  progress: "numbers",
-  stats: "numbers",
+  progress: "week",
+  stats: "week",
   settings: "more",
   mess_menu: "menu",
   "mess-menu": "menu",
@@ -75,7 +69,6 @@ export const PAGE_ALIASES = Object.freeze({
   saved: "favourites",
   canteen_prices: "canteen",
   "canteen-prices": "canteen",
-  body_weight: "weight",
   where_numbers_come_from: "sources",
   how_it_works: "sources",
   sign_in: "account",
@@ -83,12 +76,6 @@ export const PAGE_ALIASES = Object.freeze({
   sync: "account",
   delete_all: "wipe",
   reset: "wipe",
-  machines: "machine",
-  gym_machine: "machine",
-  hevy_import: "hevy",
-  "hevy-import": "hevy",
-  workout: "workouts",
-  past_workouts: "workouts",
   photo: "camera",
   command: "ask",
   bar: "ask"
@@ -96,7 +83,7 @@ export const PAGE_ALIASES = Object.freeze({
 
 /**
  * Resolve a raw page name or alias to a canonical Round 2 page ID.
- * Rejects sensitive-only tokens like delete_all_data, clear_menu, and hevy_key.
+ * Rejects sensitive-only tokens like delete_all_data and clear_menu.
  * @param {unknown} rawPage
  * @returns {string | null}
  */
@@ -360,27 +347,21 @@ export function normalizeUnquantifiedMealItems(items, transcript = "") {
 }
 
 const OPEN_PAGE_PATTERNS = [
-  { page: "week", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+|this\s+)?week\b|^my\s+week$|^this\s+week$|^week\s+view$/i },
+  { page: "week", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+|this\s+)?(?:week|progress|stats)\b|^my\s+week$|^this\s+week$|^week\s+view$|^your\s+progress$/i },
   { page: "report", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to|share)\s+(?:my\s+)?(?:mess\s+)?report(?:\s+card)?\b|^report\s+card$/i },
-  { page: "numbers", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?(?:numbers|progress|stats|charts)\b|^my\s+numbers$/i },
   { page: "menu-upload", re: /^(?:please\s+)?(?:upload|replace|scan|add|new)\s+(?:the\s+|my\s+)?(?:mess\s+)?menu\b|^menu\s+upload$/i },
   { page: "menu", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:the\s+|my\s+)?(?:mess\s+)?menu\b|^mess\s+menu$/i },
   { page: "allergies", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?(?:allergies|dislikes)(?:\s+and\s+dislikes)?\b/i },
   { page: "favourites", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?(?:favourites|favorites|saved\s+meals)\b/i },
   { page: "canteen", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:the\s+|my\s+)?canteen(?:\s+prices|\s+menu|\s+board)?\b/i },
-  { page: "weight", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?weight(?:\s+chart|\s+log)?\b/i },
   { page: "sources", re: /^(?:please\s+)?(?:show|open|view|see)\s+(?:the\s+)?(?:sources|data\s+sources)\b|where\s+do\s+(?:the\s+)?numbers\s+come\s+from/i },
   { page: "account", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?account\b/i },
   { page: "wipe", re: /^(?:please\s+)?(?:open|show|go\s+to)\s+(?:the\s+)?wipe(?:\s+data)?\s+page\b/i },
-  { page: "hevy", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?hevy(?:\s+import|\s+key)?\b/i },
-  { page: "machine", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:the\s+)?(?:gym\s+)?machine\b/i },
-  { page: "workouts", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?(?:past\s+)?workouts?\b/i },
-  { page: "gym", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:the\s+|my\s+)?gym\b/i },
   { page: "camera", re: /^(?:please\s+)?(?:open|launch|start)\s+(?:the\s+)?camera\b|^take\s+a\s+photo$|^scan\s+(?:my\s+)?plate$/i },
   { page: "tray", re: /^(?:please\s+)?(?:show|open|view)\s+(?:the\s+|my\s+)?(?:3d\s+)?tray\b/i },
   { page: "you", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:my\s+)?(?:profile|targets|you(?:\s+page)?)\b/i },
   { page: "more", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:the\s+)?(?:more|settings)(?:\s+page)?\b/i },
-  { page: "day", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:this\s+|the\s+)?day(?:\s+view)?\b/i },
+  { page: "day", re: /^(?:please\s+)?(?:show|open|view|see|go\s+to)\s+(?:this\s+|the\s+)?day(?:\s+view)?\b|^(?:breakfast|lunch|snacks?|dinner)\s+on\s+(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i },
   { page: "home", re: /^(?:please\s+)?(?:go\s+to|go|open|show|back\s+to)\s+(?:the\s+)?home(?:\s+page)?\b/i },
   { page: "ask", re: /^(?:please\s+)?(?:open|show)\s+(?:the\s+)?(?:ask|command(?:\s+bar)?)\b/i }
 ];
@@ -531,20 +512,119 @@ export function formatCleanPortion(item) {
   return rawFormatted.replace(/(\d(?:[.,½¼¾\d]*))\s+(katori|cups?|glass(?:es)?|tbsp|tablespoons?|slices?|g|grams?|ml)\b/gi, "$1\u00A0$2");
 }
 
-function detectMealType(text) {
-  const lower = text.toLowerCase();
-  if (/\b(breakfast|nashta|nashte|nasta|subah\s+ka)\b/.test(lower)) return "breakfast";
-  if (/\b(lunch|dopahar|dopahar\s+ka|afternoon\s+meal)\b/.test(lower)) return "lunch";
-  if (/\b(snacks?|shaam\s+ka|evening\s+snack|teatime|tea\s+time)\b/.test(lower)) return "snacks";
-  if (/\b(dinner|raat\s+ka|supper)\b/.test(lower)) return "dinner";
+export function detectMealType(text) {
+  const raw = String(text || "");
+  const lower = raw.toLowerCase();
+  if (/(?:\b(?:breakfast|nashta|nashte|nasta|subah\s+ka)\b|नाश्त[ाे]|सुबह|ब्रेकफास्ट)/.test(lower)) return "breakfast";
+  if (/(?:\b(?:lunch|dopahar|dopahar\s+ka|afternoon\s+meal)\b|दोपहर|लंच)/.test(lower)) return "lunch";
+  if (/(?:\b(?:snacks?|shaam\s+ka|evening\s+snack|evening|teatime|tea\s+time)\b|शाम|स्नैक|चाय)/.test(lower)) return "snacks";
+  if (/(?:\b(?:dinner|raat\s+ka|raat|supper|tonight)\b|रात|डिनर)/.test(lower)) return "dinner";
   return null;
+}
+
+const SNACK_FOOD_CUE_RE = /\b(samosa|kachori|pakor[ae]|pakoda|chai|tea|coffee|biscuit|puff|momo|momos|vada\s+pav|maggi|sandwich|bhel|chaat|banana|kela|chips|namkeen)\b|समोसा|चाय|बिस्किट/i;
+
+/**
+ * Infer meal slot from text first (English, Hinglish, Devanagari), then snack cues,
+ * then clock hour (5–10 breakfast, 11–15 lunch, 16–19 snacks, 20–4 dinner).
+ * NEVER files "samosa and chai" or an 8 PM meal under Breakfast (item 37).
+ * @param {string} text
+ * @param {Date | number | string} [now]
+ * @returns {"breakfast" | "lunch" | "snacks" | "dinner"}
+ */
+export function inferContextualMealType(text, now = new Date()) {
+  const explicit = detectMealType(text);
+  if (explicit) return explicit;
+
+  const d = now instanceof Date ? now : new Date(now ?? Date.now());
+  const hour = Number.isNaN(d.getTime()) ? 12 : d.getHours();
+
+  if (SNACK_FOOD_CUE_RE.test(String(text || "")) && hour >= 15 && hour <= 22) {
+    return "snacks";
+  }
+
+  if (hour >= 5 && hour < 11) return "breakfast";
+  if (hour >= 11 && hour < 16) return "lunch";
+  if (hour >= 16 && hour < 20) return "snacks";
+  return "dinner";
+}
+
+/**
+ * Parse exclusion phrases such as "without onion and garlic", "no paneer",
+ * "bina pyaz aur lahsun" into normalized lowercase tokens.
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function parseExclusionFilter(text) {
+  const raw = String(text || "").toLowerCase();
+  const out = [];
+  const seen = new Set();
+  const push = (token) => {
+    const clean = String(token || "").trim().toLowerCase();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+
+  if (/\b(?:without|no|bina|avoid|skip)\b[^.,;]*\b(?:onion|onions|pyaz|pyaaz)\b|बिना\s*प्याज/.test(raw)) {
+    push("onion");
+  }
+  if (/\b(?:without|no|bina|avoid|skip)\b[^.,;]*\b(?:garlic|lahsun|lehsun)\b|बिना\s*लहसुन/.test(raw)) {
+    push("garlic");
+  }
+
+  const re = /\b(?:without|no|bina|avoid)\s+([a-z]+)(?:\s+(?:and|aur)\s+([a-z]+))?/gi;
+  let m;
+  while ((m = re.exec(raw)) !== null) {
+    const candidates = [m[1], m[2]].filter(Boolean);
+    for (const c of candidates) {
+      if (["onion", "onions", "pyaz", "pyaaz"].includes(c)) push("onion");
+      else if (["garlic", "lahsun", "lehsun"].includes(c)) push("garlic");
+      else if (!["the", "a", "an", "any", "my", "this", "that", "more", "food", "meal"].includes(c)) {
+        push(c);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolve a weekday name ("wednesday") against todayKey (YYYY-MM-DD).
+ * Picks the most recent past occurrence (including today) when `preferPast` is true,
+ * otherwise the upcoming occurrence (including today).
+ * @param {string} weekdayName
+ * @param {string} todayKey
+ * @param {boolean} [preferPast=false]
+ * @returns {string | null}
+ */
+export function resolveWeekdayToDayKey(weekdayName, todayKey, preferPast = false) {
+  const idx = WEEKDAY_NAMES_LOWER.indexOf(String(weekdayName || "").trim().toLowerCase());
+  if (idx === -1 || !todayKey) return null;
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayKey);
+  if (!parts) return null;
+  const dt = new Date(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]), 12, 0, 0);
+  const todayIdx = dt.getDay();
+  let delta = idx - todayIdx;
+  if (preferPast) {
+    if (delta > 0) delta -= 7;
+  } else if (delta < 0) {
+    delta += 7;
+  }
+  return shiftDayKey(todayKey, delta);
+}
+
+export function detectDayToken(text) {
+  return detectDay(String(text || ""));
 }
 
 function detectDay(text) {
   const lower = text.toLowerCase();
-  if (/\b(yesterday|yesterday's|yesterdays)\b/.test(lower)) return "yesterday";
-  if (/\b(tomorrow|tomorrow's|tomorrows|kal|agle\s+din)\b/.test(lower)) return "tomorrow";
-  if (/\b(today|today's|todays|aaj|aj)\b/.test(lower)) return "today";
+  if (/(?:\b(?:yesterday|yesterday's|yesterdays|beeta\s+kal)\b|बीता\s+कल)/.test(lower)) return "yesterday";
+  if (/(?:\b(?:day\s+after\s+tomorrow|parso|parson)\b|परसों)/.test(lower)) return "parso";
+  if (/(?:\b(?:tomorrow|tomorrow's|tomorrows|kal|agle\s+din)\b|कल)/.test(lower)) return "tomorrow";
+  if (/(?:\b(?:today|today's|todays|aaj|aj)\b|आज)/.test(lower)) return "today";
+  const wd = /\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/.exec(lower);
+  if (wd) return wd[1];
   return null;
 }
 
@@ -632,7 +712,7 @@ export function parseLocalCommand(text) {
     }
   }
 
-  // Check open_page navigation commands (e.g. "Show my week", "open gym")
+  // Check open_page navigation commands (e.g. "Show my week")
   const openPage = detectOpenPageIntent(trimmedNoPunct);
   if (openPage) {
     return {
