@@ -1244,8 +1244,9 @@ test('Round 5: multi-step need_data -> round 1 toolResults -> done preserves tho
   const b2 = await r2.json();
   assert.equal(b2.status, 'done');
   assert.equal(b2.actions[0].type, 'general_food_answer');
-  assert.equal(b2.answer.kind, 'general_food');
-  assert.equal(b2.answer.isEstimate, true);
+  assert.equal(b2.answer.kind, 'user_data');
+  assert.equal(b2.answer.isEstimate, false);
+  assert.equal(b2.answer.text, '1.5 L so far today.');
 
   // Confirm thoughtSignature echoed back in model turn and PII stripped from functionResponse
   const secondReqContents = calls[1].contents;
@@ -1377,4 +1378,111 @@ test('Round 5: strong-model escalation triggers once on empty, invalid-twice, ca
   assert.equal(b429.status, 'done');
   assert.equal(b429.modelUsed, 'gemini-3.1-flash-lite');
   assert.ok(b429.cantDo);
+});
+
+test('Fault 2 & 10: read-backed answer classifies as user_data, rejects & retries hallucinated numbers, and keeps other_topic plain', async (t) => {
+  let mode = 'plain_style';
+  let round1Calls = 0;
+
+  const fakeAiClient = {
+    models: {
+      async generateContent(req) {
+        if (mode === 'other_topic') {
+          return {
+            functionCalls: [
+              { name: 'other_topic', args: { heading: 'Cricket Match Info', text: 'Cannot check cricket scores.' } },
+            ],
+          };
+        }
+
+        const hasFr = req.contents.some((c) => c.parts?.some((p) => p.functionResponse));
+        if (!hasFr) {
+          return {
+            candidates: [
+              { content: { parts: [{ functionCall: { id: 'fc-dm-1', name: 'get_day_meals', args: { day: 'yesterday' } } }] } },
+            ],
+          };
+        }
+
+        round1Calls += 1;
+        if (mode === 'plain_style') {
+          return { candidates: [{ content: { parts: [{ text: 'You consumed 30g of protein yesterday.' }] } }] };
+        }
+        if (mode === 'hallucinate_then_fix') {
+          if (round1Calls === 1) {
+            return { functionCalls: [{ name: 'data_answer', args: { text: '55 g of protein yesterday.' } }] };
+          }
+          return { functionCalls: [{ name: 'data_answer', args: { text: '30 g of protein yesterday.' } }] };
+        }
+        // double_hallucinate
+        return { functionCalls: [{ name: 'data_answer', args: { text: '99 g of protein yesterday.' } }] };
+      },
+    },
+  };
+
+  const baseUrl = await startTestServer(t, {
+    config: loadConfig({ GEMINI_API_KEY: 'test-key' }),
+    aiClient: fakeAiClient,
+  });
+
+  const runReadFlow = async (targetMode) => {
+    mode = targetMode;
+    round1Calls = 0;
+    const b1 = await (await fetch(`${baseUrl}/api/command`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'how much protein yesterday' }),
+    })).json();
+    assert.equal(b1.status, 'need_data');
+    const b2 = await (await fetch(`${baseUrl}/api/command`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        round: b1.round,
+        toolResults: [{ id: 'fc-dm-1', name: 'get_day_meals', result: { dayKey: '2026-12-27', mealCount: 1, totals: { kcal: 500, protein: 30 } } }],
+        conversationState: b1.conversationState,
+      }),
+    })).json();
+    return b2;
+  };
+
+  // Plain text reply after read tool -> user_data, not estimate, concise wording
+  const plainRes = await runReadFlow('plain_style');
+  assert.equal(plainRes.answer.kind, 'user_data');
+  assert.equal(plainRes.answer.isEstimate, false);
+  assert.equal(plainRes.answer.text, '30 g of protein yesterday.');
+
+  // Hallucinated number 55 -> rejected and retried -> returns grounded 30 g
+  const fixedRes = await runReadFlow('hallucinate_then_fix');
+  assert.equal(round1Calls, 2);
+  assert.equal(fixedRes.answer.kind, 'user_data');
+  assert.equal(fixedRes.answer.text, '30 g of protein yesterday.');
+
+  // Double hallucination 99 -> deterministic code fallback with 30 g
+  const fallbackRes = await runReadFlow('double_hallucinate');
+  assert.equal(fallbackRes.answer.kind, 'user_data');
+  assert.equal(fallbackRes.answer.text.includes('99'), false);
+  assert.match(fallbackRes.answer.text, /30 g/);
+
+  // other_topic drops model heading "Cricket Match Info"
+  mode = 'other_topic';
+  const otherRes = await (await fetch(`${baseUrl}/api/command`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'who won the cricket match?' }),
+  })).json();
+  assert.equal(otherRes.answer.kind, 'other');
+  assert.equal(otherRes.answer.heading.includes('Cricket Match Info'), false);
+  assert.equal(otherRes.answer.heading, 'I can help with your meals, water, mess menu, and daily targets.');
+
+  // Pseudo-call wrapper emitted as plain text ("data_answer{text: ...}") is unwrapped cleanly
+  const { formatUserDataAnswerText } = await import('../src/commandValidate.js');
+  assert.equal(
+    formatUserDataAnswerText('data_answer{text: 1.25 L of water today.}'),
+    '1.25 L of water today.'
+  );
+  assert.equal(
+    formatUserDataAnswerText('call:data_answer(text="30g of protein yesterday.")'),
+    '30 g of protein yesterday.'
+  );
 });

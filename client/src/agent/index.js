@@ -26,7 +26,8 @@ export {
   isRealLoggedMealOutcome,
   MAX_ACTIONS,
   needsPlanBeforeSwap,
-  resolveAgentOutcomeScreen
+  resolveAgentOutcomeScreen,
+  sanitizeUserFacingMessage
 } from "./actionExecutor.js";
 export {
   createConversationMemory,
@@ -44,10 +45,14 @@ export {
 } from "./readTools.js";
 export { buildTimeAwareSuggestions } from "./suggestions.js";
 export {
+  buildAdviceFromServerAnswer,
   buildCodeAnswer,
+  buildDidNotGetAdvice,
+  DID_NOT_GET_MESSAGE,
   FRIED_SNACK_RE,
   isFriedSnack,
-  parseWorkoutTimeMinutes
+  parseWorkoutTimeMinutes,
+  PLAIN_OTHER_TOPIC_LINE
 } from "./answerBuilder.js";
 export {
   CANT_DO_TEMPLATES,
@@ -63,6 +68,7 @@ export {
 export {
   ACTIVITY_LABELS,
   buildBatchChangePreview,
+  buildConfirmActionPreview,
   buildProfileChangePreview,
   buildSwapPreview,
   DIET_LABELS,

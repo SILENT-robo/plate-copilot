@@ -8,6 +8,7 @@ import {
   Button,
   ButtonRow,
   CloseIcon,
+  CommandBar,
   Disclaimer,
   ScreenFrame,
   Sentence
@@ -75,7 +76,10 @@ export function CheckLogScreen({
   onRemoveLastDish,
   onSubmit,
   onSecondary,
-  onBack
+  onBack,
+  onSubmitCommand,
+  isCommandBusy = false,
+  commandNotice = ""
 }) {
   const headingRef = useRef(null);
   const heroRef = useRef(null);
@@ -98,6 +102,7 @@ export function CheckLogScreen({
   const [confirmDeleteMeal, setConfirmDeleteMeal] = useState(false);
   const [pendingAllergenAdd, setPendingAllergenAdd] = useState(null);
   const [justSavedFav, setJustSavedFav] = useState(false);
+  const [barDraft, setBarDraft] = useState("");
 
   const [containerSize, setContainerSize] = useState(DEFAULT_HERO_SIZE);
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
@@ -840,6 +845,35 @@ export function CheckLogScreen({
       </div>
 
       <div className="pc-footer pc-check-footer">
+        {onSubmitCommand ? (
+          <>
+            {commandNotice ? (
+              <p className="pc-sentence pc-sentence--muted" role="status" aria-live="polite">
+                {commandNotice}
+              </p>
+            ) : null}
+            <CommandBar
+              mode="input"
+              value={barDraft}
+              placeholder="Say or type anything"
+              onChange={setBarDraft}
+              onSubmit={(submitted) => {
+                const clean = String(submitted !== undefined ? submitted : barDraft || "").trim();
+                if (!clean || isCommandBusy || isResolvingAdd) return;
+                setBarDraft("");
+                onSubmitCommand({
+                  text: clean,
+                  mealType: draftMealType,
+                  items: draftItems
+                });
+              }}
+              busy={isCommandBusy}
+              busyLabel="Working…"
+              disabled={isCommandBusy || isResolvingAdd}
+              disclaimer={false}
+            />
+          </>
+        ) : null}
         {canSaveFavourite && onSaveFavourite && draftItems.length > 0 ? (
           <Button
             variant="secondary"

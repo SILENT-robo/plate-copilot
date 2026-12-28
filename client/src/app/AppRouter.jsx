@@ -181,6 +181,7 @@ export function AppRouter({
   handleUpdatePlanMealItems,
   handleGenerateTodayPlan,
   handleGenerateTomorrowPlan,
+  handleGeneratePlanForDate,
   handleAddWaterGlass,
   handleRemoveWaterGlass,
   handleSetWaterMl,
@@ -540,7 +541,9 @@ export function AppRouter({
           onGeneratePlan={() =>
             selectedDayKey === tomorrowKey
               ? handleGenerateTomorrowPlan()
-              : handleGenerateTodayPlan()
+              : selectedDayKey === todayKey
+                ? handleGenerateTodayPlan()
+                : handleGeneratePlanForDate?.(selectedDayKey)
           }
           dayMeals={activeDayMeals}
           activePlan={activePlatePlan}

@@ -1,0 +1,929 @@
+import {
+  confirmPendingAction,
+  confirmPendingBatch,
+  executeAgentActions,
+  needsPlanBeforeSwap,
+  resolveAgentOutcomeScreen,
+  sanitizeUserFacingMessage
+} from "../agent/actionExecutor.js";
+import { runAgentLoop } from "../agent/agentLoop.js";
+import {
+  buildAdviceFromServerAnswer,
+  buildCodeAnswer,
+  buildDidNotGetAdvice
+} from "../agent/answerBuilder.js";
+import { interceptPrivateCommand } from "../agent/privacyGuard.js";
+import { detectMealType, dishMatchesNeedle, formatCleanPortion } from "../lib/commandRouter.js";
+import { getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
+import { formatDishName } from "../lib/dishFormat.js";
+import { calculateMealTotals, normalizeAnalyzedItem } from "../lib/nutrition.js";
+import { findMenuDayForDate } from "../lib/planClient.js";
+import { computeDishNutrition, getNextSteppedGrams, lookupDishPortion, round1 } from "../lib/portions.js";
+import { getMealsForLogicalDay } from "../lib/storage.js";
+import { generateUuidV4 } from "../lib/uuid.js";
+import { mergeMealItems } from "./agentHandlers.js";
+
+const ANSWER_ONLY_TYPES = new Set([
+  "data_answer",
+  "general_food_answer",
+  "medical_refusal",
+  "other_topic"
+]);
+
+function getLatestMealSnapshot(rawMeal, meals) {
+  if (!rawMeal || !rawMeal.id || !Array.isArray(meals)) return rawMeal;
+  return meals.find((m) => m && m.id === rawMeal.id) || rawMeal;
+}
+
+/**
+ * Refresh every logged-meal snapshot in `outcome.doneActions` from the live
+ * `meals` array AFTER all sequential actions have run (Fault 3).
+ */
+export function refreshOutcomeMeals(outcome, meals) {
+  if (!outcome || !Array.isArray(outcome.doneActions) || !Array.isArray(meals)) {
+    return outcome;
+  }
+  const nextDone = outcome.doneActions.map((entry) => {
+    const rawMeal = entry?.result?.meal;
+    if (!rawMeal?.id) return entry;
+    const fresh = getLatestMealSnapshot(rawMeal, meals);
+    if (!fresh) return entry;
+    return {
+      ...entry,
+      result: {
+        ...entry.result,
+        meal: fresh,
+        totals: Array.isArray(fresh.items) ? calculateMealTotals(fresh.items) : entry.result.totals
+      }
+    };
+  });
+  return { ...outcome, doneActions: nextDone };
+}
+
+/**
+ * Resolve a server/loop command response into the exact next AgentFlow view state.
+ * Shared by App.jsx, E2E tests, and server/scripts/try-commands.mjs.
+ */
+export async function processAgentCommandResponse({
+  response,
+  transcript = "",
+  stateRef,
+  todayKey,
+  tomorrowKey,
+  activeMealType,
+  handlers,
+  lock,
+  buildAnswerContext,
+  onGenerateTomorrowPlan,
+  onGenerateTodayPlan,
+  onStoreBatchUndo,
+  onSetBusy,
+  onSetAgentFlow,
+  onDismiss
+}) {
+  const res = response && typeof response === "object" ? response : {};
+  const cleanTranscript = String(res.transcript || transcript || "").trim();
+  const batchKey = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+  // Voice-transcript privacy guard (compound requests ask private first, then continue remainingText)
+  if (!res.fromFollowUp) {
+    const transcriptPrivacy = interceptPrivateCommand(cleanTranscript);
+    if (transcriptPrivacy?.matched) {
+      const flow = {
+        mode: "private",
+        initialText: cleanTranscript,
+        transcript: cleanTranscript,
+        batchKey,
+        resultData: {
+          transcript: cleanTranscript,
+          privateChange: {
+            ...transcriptPrivacy,
+            actions: [transcriptPrivacy.actions[0]]
+          },
+          remainingPrivateActions: transcriptPrivacy.actions.slice(1),
+          pendingRemainingText: transcriptPrivacy.isCompound ? transcriptPrivacy.remainingText : ""
+        }
+      };
+      onSetAgentFlow?.(flow);
+      return { action: "show", flow };
+    }
+  }
+
+  if (res.clarify) {
+    const flow = {
+      mode: "which",
+      initialText: cleanTranscript,
+      transcript: cleanTranscript,
+      batchKey,
+      resultData: { transcript: cleanTranscript, clarify: res.clarify }
+    };
+    onSetAgentFlow?.(flow);
+    return { action: "show", flow };
+  }
+
+  const actions =
+    Array.isArray(res.actions) && res.actions.length > 0
+      ? res.actions
+      : res.intent === "log_meal" && Array.isArray(res.items)
+        ? [{ id: "legacy-1", type: "log_meal", tier: "do", args: { day: res.day, mealType: res.mealType, items: res.items }, nutrition: { items: res.items, totals: res.totals } }]
+        : res.intent === "swap_plan"
+          ? [{ id: "legacy-1", type: "swap_dish", tier: "confirm", args: { day: res.day, mealType: res.mealType, fromDish: res.fromDish, toDish: res.toDish } }]
+          : res.intent === "delete_meal"
+            ? [{ id: "legacy-1", type: "delete_meal", tier: "delete", args: { day: res.day, mealType: res.mealType } }]
+            : [];
+
+  const hasAnswer = Boolean(res.answer && (res.answer.text || res.answer.heading));
+  const hasCantDo = Boolean(res.cantDo && (res.cantDo.category || res.cantDo.heading));
+
+  // Fault 1: Show `answer` in Advice layout even when `actions` is empty!
+  if (actions.length === 0 && hasAnswer) {
+    const flow = {
+      mode: "advice",
+      initialText: cleanTranscript,
+      transcript: cleanTranscript,
+      batchKey,
+      resultData: {
+        transcript: cleanTranscript,
+        answerData: buildAdviceFromServerAnswer(res.answer)
+      }
+    };
+    onSetAgentFlow?.(flow);
+    return { action: "show", flow };
+  }
+
+  // Only show Can't-do when `cantDo` is explicitly set
+  if (actions.length === 0 && hasCantDo) {
+    const flow = {
+      mode: "cantdo",
+      initialText: cleanTranscript,
+      transcript: cleanTranscript,
+      batchKey,
+      resultData: { transcript: cleanTranscript, cantDo: res.cantDo }
+    };
+    onSetAgentFlow?.(flow);
+    return { action: "show", flow };
+  }
+
+  // Reply with nothing at all -> "I didn't get that. Try saying it another way."
+  if (actions.length === 0) {
+    const flow = {
+      mode: "advice",
+      initialText: cleanTranscript,
+      transcript: cleanTranscript,
+      batchKey,
+      resultData: {
+        transcript: cleanTranscript,
+        answerData: buildDidNotGetAdvice()
+      }
+    };
+    onSetAgentFlow?.(flow);
+    return { action: "show", flow };
+  }
+
+  const rawOutcome = await executeAgentActions(actions, handlers, {
+    lock,
+    batchKey,
+    stateContext: { todayKey, activeMealType, transcript: cleanTranscript }
+  });
+  const outcome = refreshOutcomeMeals(rawOutcome, stateRef?.current?.meals || []);
+
+  if (outcome?.batchUndoToken) {
+    onStoreBatchUndo?.(outcome.batchUndoToken);
+  }
+
+  if (Array.isArray(outcome?.doneActions) && outcome.doneActions.some((d) => d?.result?.openedDraft)) {
+    onSetAgentFlow?.(null);
+    onDismiss?.();
+    return { action: "dismiss", outcome };
+  }
+
+  // Fault 1: When BOTH actions and answer are present, show the answer in Advice layout
+  // along with what was done (and any pending confirmation).
+  if (hasAnswer) {
+    const serverAdvice = buildAdviceFromServerAnswer(res.answer);
+    const nonAnswerDone = (outcome.doneActions || []).filter((d) => !ANSWER_ONLY_TYPES.has(d?.action?.type));
+    const onlyAnswerActions =
+      (outcome.answerActions || []).length > 0 &&
+      (outcome.answerActions || []).every((a) => ANSWER_ONLY_TYPES.has(a?.type));
+
+    if (onlyAnswerActions || nonAnswerDone.length > 0 || (outcome.doneActions || []).length === 0) {
+      const doneNotes = nonAnswerDone
+        .map((d) => sanitizeUserFacingMessage(d.result?.message || "", ""))
+        .filter(Boolean);
+      const copyParts = [];
+      if (serverAdvice.copy) copyParts.push(serverAdvice.copy);
+      if (doneNotes.length > 0) copyParts.push(doneNotes.join(" "));
+      const flow = {
+        mode: "advice",
+        initialText: cleanTranscript,
+        transcript: cleanTranscript,
+        batchKey,
+        resultData: {
+          transcript: cleanTranscript,
+          answerData: {
+            ...serverAdvice,
+            copy: copyParts.join(" ")
+          },
+          doneActions: outcome.doneActions || [],
+          pendingAction: outcome.pendingAction || null,
+          undoToken: outcome.batchUndoToken || null,
+          partialSummary: outcome.partialSummary || null
+        }
+      };
+      onSetAgentFlow?.(flow);
+      return { action: "show", flow, outcome };
+    }
+  }
+
+  if (Array.isArray(outcome?.pendingConfirmBatch) && outcome.pendingConfirmBatch.length > 1) {
+    const flow = {
+      mode: "change",
+      initialText: cleanTranscript,
+      transcript: cleanTranscript,
+      batchKey,
+      resultData: {
+        transcript: cleanTranscript,
+        batchActions: outcome.pendingConfirmBatch,
+        pendingAction: outcome.pendingConfirmBatch[0],
+        doneActions: outcome.doneActions || [],
+        rejectedActions: outcome.rejectedActions || [],
+        partialSummary: outcome.partialSummary || null
+      }
+    };
+    onSetAgentFlow?.(flow);
+    return { action: "show", flow, outcome };
+  }
+
+  const next = resolveAgentOutcomeScreen(outcome);
+  if (next.action === "dismiss") {
+    onSetAgentFlow?.(null);
+    onDismiss?.();
+    return { action: "dismiss", outcome };
+  }
+
+  if (next.action === "answer") {
+    const latest = stateRef?.current || {};
+    const ctx =
+      typeof buildAnswerContext === "function"
+        ? buildAnswerContext(latest, cleanTranscript)
+        : {
+            dayMeals: getMealsForLogicalDay(latest.meals, todayKey),
+            meals: latest.meals,
+            targets: latest.targets || null,
+            menu: latest.menu || null,
+            menuDay: findMenuDayForDate(latest.menu, todayKey),
+            activePlan: latest.plansByDate?.[todayKey] || null,
+            canteenItems: Array.isArray(latest.canteen?.items) ? latest.canteen.items : [],
+            diet: latest.profile?.diet || "nonveg",
+            allergies: latest.preferences?.allergies || [],
+            dislikes: latest.preferences?.dislikes || [],
+            waterByDate: latest.waterByDate || {},
+            todayKey,
+            now: new Date(),
+            transcript: cleanTranscript
+          };
+    const answerData = buildCodeAnswer(next.answerAction, ctx);
+    const flow = {
+      mode: "advice",
+      initialText: cleanTranscript,
+      transcript: cleanTranscript,
+      batchKey,
+      resultData: {
+        transcript: cleanTranscript,
+        answerData,
+        pendingAction: next.pendingAction || null,
+        partialSummary: next.partialSummary || null
+      }
+    };
+    onSetAgentFlow?.(flow);
+    return { action: "show", flow, outcome };
+  }
+
+  if (next.mode === "change" && next.pendingAction?.type === "swap_dish") {
+    const latest = stateRef?.current || {};
+    const planNeed = needsPlanBeforeSwap(next.pendingAction, latest.plansByDate, {
+      todayKey,
+      tomorrowKey
+    });
+    if (planNeed?.needed && (onGenerateTomorrowPlan || onGenerateTodayPlan)) {
+      onSetBusy?.(true);
+      try {
+        const generated =
+          planNeed.day === "tomorrow"
+            ? await onGenerateTomorrowPlan?.()
+            : await onGenerateTodayPlan?.();
+        if (!generated) {
+          const flow = {
+            mode: "advice",
+            initialText: cleanTranscript,
+            transcript: cleanTranscript,
+            batchKey,
+            resultData: {
+              transcript: cleanTranscript,
+              answerData: {
+                type: "swap_dish",
+                heading: `No ${planNeed.day} plan yet.`,
+                sections: [],
+                copy: `Could not make ${planNeed.day === "tomorrow" ? "tomorrow\u2019s" : "today\u2019s"} plan right now.`,
+                primaryButton: null,
+                secondaryButton: { label: "Back" }
+              }
+            }
+          };
+          onSetAgentFlow?.(flow);
+          return { action: "show", flow, outcome };
+        }
+      } finally {
+        onSetBusy?.(false);
+      }
+    }
+  }
+
+  if (next.mode === "logged" || next.mode === "delete" || next.mode === "change" || next.mode === "which" || next.mode === "advice" || next.mode === "cantdo") {
+    const flow = {
+      mode: next.mode,
+      initialText: cleanTranscript,
+      transcript: cleanTranscript,
+      batchKey,
+      resultData: {
+        transcript: cleanTranscript,
+        doneActions: next.doneActions || [],
+        pendingAction: next.pendingAction || null,
+        batchActions: next.batchActions || undefined,
+        rejectedActions: next.rejectedActions || [],
+        clarify: next.clarify || null,
+        answerData: next.answerData || null,
+        cantDo: next.cantDo || null,
+        undoToken: next.undoToken || null,
+        partialSummary: next.partialSummary || null
+      }
+    };
+    onSetAgentFlow?.(flow);
+    return { action: "show", flow, outcome };
+  }
+
+  // Never empty fallback
+  const fallbackFlow = {
+    mode: "advice",
+    initialText: cleanTranscript,
+    transcript: cleanTranscript,
+    batchKey,
+    resultData: {
+      transcript: cleanTranscript,
+      answerData: buildDidNotGetAdvice()
+    }
+  };
+  onSetAgentFlow?.(fallbackFlow);
+  return { action: "show", flow: fallbackFlow, outcome };
+}
+
+/**
+ * Full command submission path matching the real app (Fault 8 compound privacy):
+ * 1. Intercepts private clauses FIRST — asks about the allergy/weight on the phone
+ *    and sends NOTHING to the server until the user confirms.
+ * 2. Stores `remainingPrivateActions` and `pendingRemainingText` on the Private flow
+ *    so confirming runs the non-private part (e.g. "also had 2 bananas") right after.
+ * 3. Otherwise runs `runAgentLoop` and routes through `processAgentCommandResponse`.
+ */
+export async function submitAgentCommand({
+  text,
+  hints = [],
+  context = null,
+  appState = {},
+  targets = null,
+  memory = null,
+  deviceId = "",
+  signal = undefined,
+  sendCommand = null,
+  fetchImpl = globalThis.fetch,
+  onStep = null,
+  now = new Date(),
+  isOffline = false,
+  stateRef,
+  todayKey,
+  tomorrowKey,
+  activeMealType,
+  handlers,
+  lock,
+  buildAnswerContext,
+  onGenerateTomorrowPlan,
+  onGenerateTodayPlan,
+  onStoreBatchUndo,
+  onSetBusy,
+  onSetAgentFlow,
+  onDismiss
+}) {
+  const clean = String(text || "").trim();
+  if (!clean) return { action: "ignore" };
+
+  // Fault 8: Ask about private part FIRST on the phone; NEVER send it to the server
+  const privacy = interceptPrivateCommand(clean);
+  if (privacy?.matched) {
+    const flow = {
+      mode: "private",
+      initialText: clean,
+      transcript: clean,
+      resultData: {
+        transcript: clean,
+        privateChange: {
+          ...privacy,
+          actions: [privacy.actions[0]]
+        },
+        remainingPrivateActions: privacy.actions.slice(1),
+        pendingRemainingText: privacy.isCompound ? privacy.remainingText : ""
+      }
+    };
+    onSetAgentFlow?.(flow);
+    return { action: "show", flow, sentToServer: false };
+  }
+
+  if (isOffline) {
+    const flow = {
+      mode: "ask",
+      initialText: clean,
+      transcript: clean,
+      resultData: { error: "You\u2019re offline right now. Tapping still works." }
+    };
+    onSetAgentFlow?.(flow);
+    return { action: "show", flow, sentToServer: false };
+  }
+
+  const loopRes = await runAgentLoop({
+    text: clean,
+    hints,
+    context,
+    appState,
+    targets,
+    memory,
+    deviceId,
+    signal,
+    sendCommand,
+    fetchImpl,
+    onStep,
+    now
+  });
+
+  if (signal?.aborted) return { action: "aborted" };
+
+  if (loopRes?.status === "private") {
+    const priv = loopRes.privateChange;
+    const flow = {
+      mode: "private",
+      initialText: clean,
+      transcript: clean,
+      resultData: {
+        transcript: clean,
+        privateChange: { ...priv, actions: [priv.actions[0]] },
+        remainingPrivateActions: priv.actions.slice(1),
+        pendingRemainingText: priv.isCompound ? priv.remainingText : ""
+      }
+    };
+    onSetAgentFlow?.(flow);
+    return { action: "show", flow, sentToServer: loopRes.sentToServer };
+  }
+
+  return processAgentCommandResponse({
+    response: loopRes,
+    transcript: clean,
+    stateRef,
+    todayKey,
+    tomorrowKey,
+    activeMealType,
+    handlers,
+    lock,
+    buildAnswerContext,
+    onGenerateTomorrowPlan,
+    onGenerateTodayPlan,
+    onStoreBatchUndo,
+    onSetBusy,
+    onSetAgentFlow,
+    onDismiss
+  });
+}
+
+/**
+ * Confirm a pending Change / Delete / Private action (or batch of confirm actions).
+ * When a compound private request is confirmed, immediately continues with the
+ * remaining non-private text (Fault 8).
+ */
+export async function confirmAgentCommandAction({
+  action,
+  agentFlow,
+  handlers,
+  lock,
+  onSetAgentFlow,
+  onContinueText,
+  onActionResult
+}) {
+  if (!action) {
+    onSetAgentFlow?.(null);
+    return { ok: true, dismissed: true };
+  }
+
+  const batchKey = agentFlow?.batchKey || `confirm-${Date.now()}`;
+  if (action.type === "batch_confirm" && Array.isArray(action.actions)) {
+    const batchRes = await confirmPendingBatch(action.actions, handlers, {
+      lock,
+      batchKey
+    });
+    if (!batchRes.ok && batchRes.done.length === 0) {
+      const nextFlow = agentFlow
+        ? {
+            ...agentFlow,
+            resultData: {
+              ...(agentFlow.resultData || {}),
+              error: sanitizeUserFacingMessage(
+                batchRes.failed?.[0]?.reason,
+                "Could not apply those changes."
+              )
+            }
+          }
+        : null;
+      onSetAgentFlow?.(nextFlow);
+      return { ok: false, batchRes };
+    }
+    onSetAgentFlow?.(null);
+    onActionResult?.(batchRes);
+    return { ok: true, batchRes };
+  }
+
+  const confirmResult = await confirmPendingAction(action, handlers, {
+    lock,
+    batchKey
+  });
+
+  if (!confirmResult.ok && !confirmResult.skipped) {
+    const nextFlow = agentFlow
+      ? {
+          ...agentFlow,
+          resultData: {
+            ...(agentFlow.resultData || {}),
+            error: sanitizeUserFacingMessage(
+              confirmResult.reason,
+              "Could not apply that change."
+            )
+          }
+        }
+      : null;
+    onSetAgentFlow?.(nextFlow);
+    return { ok: false, confirmResult };
+  }
+
+  // Compound private request continuation (Fault 8)
+  if (action.source === "local_privacy") {
+    const remainingPrivate = Array.isArray(agentFlow?.resultData?.remainingPrivateActions)
+      ? agentFlow.resultData.remainingPrivateActions
+      : [];
+    const pendingRemainingText = String(agentFlow?.resultData?.pendingRemainingText || "").trim();
+
+    if (remainingPrivate.length > 0) {
+      const nextFlow = {
+        mode: "private",
+        initialText: agentFlow.initialText,
+        transcript: agentFlow.transcript,
+        resultData: {
+          transcript: agentFlow.transcript,
+          privateChange: {
+            ...(agentFlow.resultData?.privateChange || {}),
+            actions: [remainingPrivate[0]]
+          },
+          remainingPrivateActions: remainingPrivate.slice(1),
+          pendingRemainingText
+        }
+      };
+      onSetAgentFlow?.(nextFlow);
+      return { ok: true, nextPrivate: true, flow: nextFlow };
+    }
+
+    if (pendingRemainingText && typeof onContinueText === "function") {
+      onSetAgentFlow?.(null);
+      await onContinueText(pendingRemainingText);
+      return { ok: true, continued: true, remainingText: pendingRemainingText };
+    }
+  }
+
+  // For multi-day plan_day (or any confirm returning a clear summary message), surface it cleanly
+  if (action.type === "plan_day" && confirmResult.result?.message) {
+    const flow = {
+      mode: "advice",
+      initialText: agentFlow?.initialText || "",
+      transcript: agentFlow?.transcript || "",
+      batchKey,
+      resultData: {
+        transcript: agentFlow?.transcript || "",
+        answerData: {
+          type: "plan_day",
+          heading: confirmResult.result.message,
+          sections: [],
+          copy: "",
+          primaryButton: null,
+          secondaryButton: { label: "Back" }
+        }
+      }
+    };
+    onSetAgentFlow?.(flow);
+    onActionResult?.(confirmResult);
+    return { ok: true, confirmResult, flow };
+  }
+
+  onSetAgentFlow?.(null);
+  onActionResult?.(confirmResult);
+  return { ok: true, confirmResult };
+}
+
+/**
+ * Apply a typed command directly to the waiting meal draft on CheckLogScreen (Fault 9).
+ * Handles "no, dinner", "make it 3", "add curd", "remove curd", "that's not dal makhani, it's rajma",
+ * "finish", "discard", etc. without leaving the check screen.
+ */
+export async function applyDraftCommand({
+  text,
+  draftMealType = "dinner",
+  draftItems = [],
+  draftDayKey = "",
+  appState = {},
+  context = null,
+  memory = null,
+  deviceId = "",
+  signal = undefined,
+  sendCommand = null,
+  fetchImpl = globalThis.fetch,
+  now = new Date()
+}) {
+  const clean = String(text || "").trim();
+  if (!clean) {
+    return { ok: false, nextMealType: draftMealType, nextItems: draftItems, statusMessage: "" };
+  }
+
+  const lower = clean.toLowerCase();
+  if (/^(?:discard|cancel|delete)\s*(?:this\s*)?(?:draft|meal)?[.!?]*$/i.test(lower)) {
+    return {
+      ok: true,
+      discarded: true,
+      nextMealType: draftMealType,
+      nextItems: draftItems,
+      statusMessage: "Draft discarded."
+    };
+  }
+  if (/^(?:finish|log\s+it|log\s+this|save(?:\s+changes)?|done)[.!?]*$/i.test(lower)) {
+    return {
+      ok: true,
+      finished: true,
+      nextMealType: draftMealType,
+      nextItems: draftItems,
+      statusMessage: ""
+    };
+  }
+
+  const draftSnapshot = {
+    mealType: draftMealType,
+    dayKey: draftDayKey,
+    items: Array.isArray(draftItems) ? draftItems : []
+  };
+
+  // Direct fast-path for "no, dinner" / "lunch" / "make it 3" on the active draft
+  const slotOnlyMatch = /^(?:no|nahi|actually|sorry|instead|change\s+(?:it\s+)?to|move\s+(?:it\s+)?to)?[\s,]*(breakfast|lunch|snacks?|dinner)\b[.!?]*$/i.exec(clean);
+  if (slotOnlyMatch) {
+    const nextSlot = detectMealType(slotOnlyMatch[1]);
+    if (nextSlot) {
+      return {
+        ok: true,
+        nextMealType: nextSlot,
+        nextItems: draftItems,
+        statusMessage: `Moved to ${getMealLabel(nextSlot).toLowerCase()}.`
+      };
+    }
+  }
+  const makeQtyMatch = /^(?:make\s+it|change\s+(?:it\s+)?to|set\s+(?:it\s+)?to)\s+(\d+(?:\.\d+)?)\b/i.exec(clean);
+  if (makeQtyMatch && draftSnapshot.items.length > 0) {
+    const qty = Number(makeQtyMatch[1]);
+    const targetItem =
+      draftSnapshot.items.find((it) => {
+        const u = String(it?.unit || "").toLowerCase();
+        return u === "pieces" || u === "piece" || u === "slice" || u === "slices";
+      }) || draftSnapshot.items[draftSnapshot.items.length - 1];
+    if (Number.isFinite(qty) && qty > 0 && qty <= 50 && targetItem) {
+      const targetName = String(targetItem.item || targetItem.dish || targetItem.name || "").trim();
+      const unit = targetItem.unit || lookupDishPortion(targetName)?.unit || "pieces";
+      const c = computeDishNutrition(targetName, qty, unit, targetItem.per100g);
+      const countable = c.unit === "pieces" || c.unit === "slice";
+      const updatedItems = draftSnapshot.items.map((it) =>
+        it === targetItem
+          ? {
+              ...it,
+              quantity: c.quantity,
+              unit: c.unit,
+              count: countable ? Math.max(1, Math.round(c.quantity)) : it.count || 1,
+              grams: c.grams,
+              kcal: c.kcal,
+              protein: c.protein,
+              carbs: c.carbs,
+              fat: c.fat
+            }
+          : it
+      );
+      const updatedTarget = updatedItems.find((it) => it.item === targetItem.item || it === updatedItems[draftSnapshot.items.indexOf(targetItem)]);
+      return {
+        ok: true,
+        nextMealType: draftMealType,
+        nextItems: updatedItems,
+        statusMessage: `${formatDishName(targetName)}: ${formatCleanPortion(updatedTarget)}.`
+      };
+    }
+  }
+
+  const loopRes = await runAgentLoop({
+    text: clean,
+    context: {
+      ...(context || {}),
+      currentPage: "check",
+      hasDraft: true,
+      draftMealType,
+      selectedDayKey: draftDayKey || context?.selectedDayKey
+    },
+    appState: {
+      ...appState,
+      mealDraft: draftSnapshot
+    },
+    memory,
+    deviceId,
+    signal,
+    sendCommand,
+    fetchImpl,
+    now
+  });
+
+  const actions = Array.isArray(loopRes?.actions) ? loopRes.actions : [];
+  if (actions.length === 0) {
+    const msg =
+      loopRes?.answer?.text ||
+      loopRes?.answer?.heading ||
+      "I didn't get that. Try saying it another way.";
+    return {
+      ok: false,
+      nextMealType: draftMealType,
+      nextItems: draftItems,
+      statusMessage: msg
+    };
+  }
+
+  let nextMealType = draftMealType;
+  let nextItems = (Array.isArray(draftItems) ? draftItems : []).map((it) => ({ ...it }));
+  let finished = false;
+  let discarded = false;
+  const messages = [];
+
+  for (const act of actions) {
+    const type = act?.type || "";
+    const args = act?.args || {};
+
+    if (type === "finish_draft" || type === "save_meal_changes") {
+      if (args.mealType && MEAL_TYPES.includes(args.mealType)) nextMealType = args.mealType;
+      finished = true;
+      continue;
+    }
+    if (type === "discard_draft") {
+      discarded = true;
+      continue;
+    }
+    if (type === "move_meal") {
+      const targetSlot = args.toMealType || args.mealType;
+      if (targetSlot && MEAL_TYPES.includes(targetSlot)) {
+        nextMealType = targetSlot;
+        messages.push(`Moved to ${getMealLabel(targetSlot).toLowerCase()}.`);
+      }
+      continue;
+    }
+    if (type === "draft_step_item" || type === "edit_logged_item") {
+      const dishArg = String(args.item || args.dish || "").trim();
+      const op = args.op || args.direction || (args.quantity !== undefined || args.count !== undefined || args.grams !== undefined ? "set" : "up");
+      const qtyRaw = args.quantity ?? args.count;
+      let matched = false;
+      nextItems = nextItems
+        .map((it) => {
+          const itemName = String(it.item || it.dish || it.name || "").trim();
+          const isMatch = dishArg
+            ? dishMatchesNeedle(itemName, dishArg)
+            : nextItems.length === 1;
+          if (matched || !isMatch) return it;
+          matched = true;
+          const unit = args.unit || it.unit || lookupDishPortion(itemName)?.unit || "katori";
+          if (op === "set" && Number.isFinite(Number(qtyRaw)) && Number(qtyRaw) > 0) {
+            const qty = Number(qtyRaw);
+            const c = computeDishNutrition(itemName, qty, unit, it.per100g);
+            const countable = c.unit === "pieces" || c.unit === "slice";
+            const updated = {
+              ...it,
+              quantity: c.quantity,
+              unit: c.unit,
+              count: countable ? Math.max(1, Math.round(c.quantity)) : it.count || 1,
+              grams: c.grams,
+              kcal: c.kcal,
+              protein: c.protein,
+              carbs: c.carbs,
+              fat: c.fat
+            };
+            messages.push(`${formatDishName(itemName)}: ${formatCleanPortion(updated)}.`);
+            return updated;
+          }
+          const steppedGrams = getNextSteppedGrams(it, op === "down" ? -1 : 1);
+          if (steppedGrams <= 0) {
+            messages.push(`Removed ${formatDishName(itemName)}.`);
+            return null;
+          }
+          const factor = Number(it.grams) > 0 ? steppedGrams / Number(it.grams) : 1;
+          const updated = {
+            ...it,
+            grams: Math.round(steppedGrams),
+            kcal: Math.round((Number(it.kcal) || 0) * factor),
+            protein: round1((Number(it.protein) || 0) * factor),
+            carbs: round1((Number(it.carbs) || 0) * factor),
+            fat: round1((Number(it.fat) || 0) * factor)
+          };
+          messages.push(`Updated ${formatDishName(itemName)}.`);
+          return updated;
+        })
+        .filter(Boolean);
+      continue;
+    }
+    if (type === "draft_add_item" || type === "add_item_to_logged_meal") {
+      const dishName = String(args.item || args.dish || "").trim();
+      if (!dishName) continue;
+      const qty = Number(args.quantity ?? args.count) || 1;
+      const c = computeDishNutrition(dishName, qty, args.unit);
+      const norm = normalizeAnalyzedItem(
+        {
+          item: formatDishName(dishName),
+          quantity: c.quantity,
+          unit: c.unit,
+          count: c.unit === "pieces" || c.unit === "slice" ? Math.max(1, Math.round(c.quantity)) : 1,
+          grams: c.grams,
+          kcal: c.kcal,
+          protein: c.protein,
+          carbs: c.carbs,
+          fat: c.fat,
+          per100g: c.per100g
+        },
+        generateUuidV4()
+      );
+      nextItems = mergeMealItems(nextItems, [norm]);
+      messages.push(`Added ${formatDishName(dishName)}.`);
+      continue;
+    }
+    if (type === "draft_remove_item" || type === "remove_item_from_logged_meal") {
+      const dishArg = String(args.item || args.dish || "").trim();
+      let removed = false;
+      nextItems = nextItems.filter((it) => {
+        if (!removed && dishMatchesNeedle(it.item || it.dish || it.name, dishArg)) {
+          removed = true;
+          return false;
+        }
+        return true;
+      });
+      if (removed) messages.push(`Removed ${formatDishName(dishArg)}.`);
+      continue;
+    }
+    if (type === "draft_rename_item" || type === "rename_logged_item") {
+      const fromDish = String(args.oldItem || args.fromDish || args.oldDish || "").trim();
+      const toDish = String(args.newItem || args.toDish || args.newDish || "").trim();
+      if (!fromDish || !toDish) continue;
+      let renamed = false;
+      nextItems = nextItems.map((it) => {
+        if (renamed || !dishMatchesNeedle(it.item || it.dish || it.name, fromDish)) return it;
+        renamed = true;
+        const c = computeDishNutrition(toDish, it.quantity || it.count || 1, it.unit);
+        return normalizeAnalyzedItem(
+          {
+            ...it,
+            item: formatDishName(toDish),
+            quantity: c.quantity,
+            unit: c.unit,
+            count: c.unit === "pieces" || c.unit === "slice" ? Math.max(1, Math.round(c.quantity)) : 1,
+            grams: c.grams,
+            kcal: c.kcal,
+            protein: c.protein,
+            carbs: c.carbs,
+            fat: c.fat,
+            per100g: c.per100g
+          },
+          it.id || generateUuidV4()
+        );
+      });
+      if (renamed) messages.push(`Renamed ${formatDishName(fromDish)} to ${formatDishName(toDish)}.`);
+      continue;
+    }
+    if (type === "log_meal" && args.mealType && MEAL_TYPES.includes(args.mealType)) {
+      nextMealType = args.mealType;
+      messages.push(`Moved to ${getMealLabel(args.mealType).toLowerCase()}.`);
+    }
+  }
+
+  return {
+    ok: true,
+    nextMealType,
+    nextItems,
+    finished,
+    discarded,
+    statusMessage: messages.join(" ")
+  };
+}

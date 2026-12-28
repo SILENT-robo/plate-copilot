@@ -19,5 +19,13 @@ export {
 export {
   buildCommandContextForState,
   createAgentHandlers,
+  mergeMealItems,
 } from "./agentHandlers.js";
+export {
+  applyDraftCommand,
+  confirmAgentCommandAction,
+  processAgentCommandResponse,
+  refreshOutcomeMeals,
+  submitAgentCommand,
+} from "./agentController.js";
 export { createAudioRecorder } from "../lib/audioRecorder.js";

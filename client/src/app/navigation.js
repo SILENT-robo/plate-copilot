@@ -45,20 +45,22 @@ export function pushHistoryState(page) {
 
 /**
  * Map a canonical or legacy page ID to an explicit navigation descriptor.
+ * Future days open the plan/menu view on Home; past days open the day log.
  * @param {string} rawPage
- * @param {{ selectedDayKey?: string, todayKey?: string, tomorrowKey?: string, section?: string, dayKey?: string }} ctx
- * @returns {{ kind: "overlay" | "reset" | "push", page: string, dayKey?: string, params?: object }}
+ * @param {{ selectedDayKey?: string, todayKey?: string, tomorrowKey?: string, section?: string, dayKey?: string, mealType?: string }} ctx
+ * @returns {{ kind: "overlay" | "reset" | "push", page: string, dayKey?: string, mealType?: string, params?: object }}
  */
 export function resolveAgentNavigation(
   rawPage,
-  { selectedDayKey = "", todayKey = "", tomorrowKey = "", section = "", dayKey = "" } = {}
+  { selectedDayKey = "", todayKey = "", tomorrowKey = "", section = "", dayKey = "", mealType = "" } = {}
 ) {
   const page = String(rawPage || "").toLowerCase().trim();
+  const slot = mealType ? String(mealType).toLowerCase().trim() : "";
 
   if (page === "camera") return { kind: "overlay", page: "camera" };
   if (page === "ask") return { kind: "overlay", page: "ask" };
-  if (page === "home") return { kind: "reset", page: "home", dayKey: todayKey };
-  if (page === "tomorrow") return { kind: "reset", page: "home", dayKey: tomorrowKey };
+  if (page === "home") return { kind: "reset", page: "home", dayKey: todayKey, ...(slot ? { mealType: slot } : {}) };
+  if (page === "tomorrow") return { kind: "reset", page: "home", dayKey: tomorrowKey, ...(slot ? { mealType: slot } : {}) };
 
   if (page === "tray") return { kind: "push", page: "tray" };
   if (page === "week") {
@@ -69,10 +71,27 @@ export function resolveAgentNavigation(
     };
   }
   if (page === "day") {
+    const resolvedDayKey = dayKey || selectedDayKey || todayKey;
+    if (todayKey && resolvedDayKey && resolvedDayKey > todayKey) {
+      return {
+        kind: "reset",
+        page: "home",
+        dayKey: resolvedDayKey,
+        ...(slot ? { mealType: slot } : {})
+      };
+    }
+    if (todayKey && resolvedDayKey === todayKey && slot) {
+      return {
+        kind: "reset",
+        page: "home",
+        dayKey: todayKey,
+        mealType: slot
+      };
+    }
     return {
       kind: "push",
       page: "day",
-      params: { dayKey: dayKey || selectedDayKey || todayKey }
+      params: { dayKey: resolvedDayKey, ...(slot ? { mealType: slot } : {}) }
     };
   }
   if (page === "report" || page === "report-card" || page === "report_card") {

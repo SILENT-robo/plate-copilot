@@ -177,6 +177,7 @@ export function App() {
   const [commandBusyLabel] = useState("");
   const [workingSteps, setWorkingSteps] = useState([]);
   const [commandError, setCommandError] = useState("");
+  const [checkCommandNotice, setCheckCommandNotice] = useState("");
   const commandAbortRef = useRef(null);
   const agentLockRef = useRef(null);
   const conversationMemoryRef = useRef(null);
@@ -561,9 +562,10 @@ export function App() {
         });
         if (!controller.signal.aborted) {
           const cur = stateRef.current;
+          const effectivePrefs = preferencesOverride ?? cur.preferences ?? activePrefs;
           const filtered = filterPlanForPreferences(rawPlan, {
-            allergies: (cur.preferences || activePrefs).allergies || [],
-            dislikes: (cur.preferences || activePrefs).dislikes || [],
+            allergies: effectivePrefs.allergies || [],
+            dislikes: effectivePrefs.dislikes || [],
             diet: cur.profile?.diet || activeProfile?.diet || "nonveg",
             menu: cur.menu,
             canteen: cur.canteen
@@ -615,6 +617,20 @@ export function App() {
         setError: setTomorrowError,
         missingMenuMessage: "No mess menu found for tomorrow.",
         fallbackErrorMessage: "Could not build tomorrow's plan.",
+        ...overrides
+      }),
+    [generateAndSavePlanForDate]
+  );
+
+  const handleGeneratePlanForDate = useCallback(
+    (dateKey, overrides = {}) =>
+      generateAndSavePlanForDate({
+        dateKey,
+        abortRef: todayAbortRef,
+        setGenerating: setIsGeneratingToday,
+        setError: setTodayPlanError,
+        missingMenuMessage: "No mess menu found for that day.",
+        fallbackErrorMessage: "Could not build that plan.",
         ...overrides
       }),
     [generateAndSavePlanForDate]
@@ -1508,7 +1524,7 @@ export function App() {
 
   const handleAtePlannedHome = useCallback(
     (mealType, plannedItems) => {
-      if (selectedDayKey === tomorrowKey) return;
+      if (selectedDayKey > todayKey) return;
       tapLockRef.current.run(() => {
         const slot = mealType || activeMealType;
         const latest = stateRef.current;
@@ -1548,7 +1564,7 @@ export function App() {
         computePostLogNudges(newMeal);
       });
     },
-    [activeMealType, selectedDayKey, tomorrowKey, appendMealWithNotice, computePostLogNudges]
+    [activeMealType, selectedDayKey, todayKey, appendMealWithNotice, computePostLogNudges]
   );
 
   const handleAcceptHomeNextBite = useCallback(
@@ -1586,9 +1602,13 @@ export function App() {
         todayKey,
         tomorrowKey,
         section: extra?.section,
-        dayKey: extra?.dayKey
+        dayKey: extra?.dayKey,
+        mealType: extra?.mealType
       });
-      if (nav.kind === "overlay" && nav.page === "camera") { handleOpenCameraFlow(); return; }
+      if (nav.mealType) {
+        setActiveMealType(nav.mealType);
+      }
+      if (nav.kind === "overlay" && nav.page === "camera") { handleOpenCameraFlow(nav.mealType); return; }
       if (nav.kind === "overlay" && nav.page === "ask") {
         pushHistoryState("ask");
         setAgentFlow({ mode: "ask", initialText: "", transcript: "", batchKey: `ask-${Date.now()}`, resultData: null });
@@ -1625,16 +1645,7 @@ export function App() {
         handleSameAsLastTime, handleUpdateMeal, handleAddWater, handleUndoWater,
         handleSaveFavourite, navigateAgentPage, handleSavePlanForDate,
         handleGenerateTomorrowPlan, handleGenerateTodayPlan,
-        handleGeneratePlanForDate: (dateKey, overrides = {}) =>
-          generateAndSavePlanForDate({
-            dateKey,
-            abortRef: todayAbortRef,
-            setGenerating: setIsGeneratingToday,
-            setError: setTodayPlanError,
-            missingMenuMessage: `No mess menu found for ${dateKey}.`,
-            fallbackErrorMessage: "Could not build that plan.",
-            ...overrides
-          }),
+        handleGeneratePlanForDate,
         handleSaveProfileFromYou,
         handleUpdatePreferences, handleRemoveFavourite,
         handleUpdatePlanMealItems, handleUpdateMenu, handleDeleteMeals,
@@ -1665,7 +1676,7 @@ export function App() {
       handleAtePlannedHome, handleLogFavourite, handleSameAsLastTime, handleUpdateMeal,
       handleAddWater, handleUndoWater, handleSaveFavourite, navigateAgentPage,
       handleSavePlanForDate, handleGenerateTomorrowPlan, handleGenerateTodayPlan,
-      generateAndSavePlanForDate,
+      handleGeneratePlanForDate,
       handleSaveProfileFromYou, handleUpdatePreferences, handleRemoveFavourite,
       handleUpdatePlanMealItems, handleUpdateMenu, handleDeleteMeals,
       handleSetWaterMl, handleSkipMeal, handleSkipDay, handleUpdateCanteen,
@@ -1673,255 +1684,66 @@ export function App() {
     ]
   );
 
+  const storeBatchUndo = useCallback(
+    (token) => {
+      if (!token) return;
+      lastActionUndoRef.current = () => {
+        if (token.kind === "batch" && Array.isArray(token.entries)) {
+          for (const entry of token.entries) {
+            if (typeof entry?.undo === "function") entry.undo();
+            else if (typeof entry === "function") entry();
+            else persistState((prev) => applyUndoEntry(prev, entry));
+          }
+          return;
+        }
+        if (typeof token?.undo === "function") token.undo();
+        else if (typeof token === "function") token();
+      };
+    },
+    [persistState]
+  );
+
+  const buildAnswerContextForState = useCallback(
+    (latest, cleanText) => ({
+      dayMeals: getMealsForLogicalDay(latest.meals, todayKey),
+      meals: latest.meals,
+      targets: computeEffectiveTodayTargets(latest, todayKey),
+      menu: latest.menu,
+      menuDay: findMenuDayForDate(latest.menu, todayKey),
+      activePlan: latest.plansByDate?.[todayKey] || null,
+      canteenItems: Array.isArray(latest.canteen?.items) ? latest.canteen.items : [],
+      diet: latest.profile?.diet || "nonveg",
+      allergies: latest.preferences?.allergies || [],
+      dislikes: latest.preferences?.dislikes || [],
+      waterByDate: latest.waterByDate || {},
+      todayKey,
+      now: new Date(),
+      transcript: cleanText
+    }),
+    [todayKey]
+  );
+
   const processAgentResponse = useCallback(
     async (res, transcript, runtimeOverride = null) => {
       const rt = runtimeOverride || (await getAgentRuntime());
-      const {
-        buildCodeAnswer,
-        executeAgentActions,
-        interceptPrivateCommand,
-        needsPlanBeforeSwap,
-        resolveAgentOutcomeScreen
-      } = rt;
-      const cleanTranscript = String(res?.transcript || transcript || "").trim();
-      const batchKey = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const transcriptPrivacy = interceptPrivateCommand(cleanTranscript);
-      if (transcriptPrivacy?.matched) {
-        setAgentFlow({ mode: "private", initialText: cleanTranscript, transcript: cleanTranscript, batchKey, resultData: { transcript: cleanTranscript, privateChange: transcriptPrivacy } });
-        return;
-      }
-      if (res?.clarify) {
-        setAgentFlow({ mode: "which", initialText: cleanTranscript, transcript: cleanTranscript, batchKey, resultData: { transcript: cleanTranscript, clarify: res.clarify } });
-        return;
-      }
-      if (res?.cantDo) {
-        setAgentFlow({ mode: "cantdo", initialText: cleanTranscript, transcript: cleanTranscript, batchKey, resultData: { transcript: cleanTranscript, cantDo: res.cantDo } });
-        return;
-      }
-      const actions =
-        Array.isArray(res?.actions) && res.actions.length > 0 ? res.actions
-          : res?.intent === "log_meal" && Array.isArray(res?.items) ? [{ id: "legacy-1", type: "log_meal", tier: "do", args: { day: res.day, mealType: res.mealType, items: res.items }, nutrition: { items: res.items, totals: res.totals } }]
-          : res?.intent === "swap_plan" ? [{ id: "legacy-1", type: "swap_dish", tier: "confirm", args: { day: res.day, mealType: res.mealType, fromDish: res.fromDish, toDish: res.toDish } }]
-          : res?.intent === "delete_meal" ? [{ id: "legacy-1", type: "delete_meal", tier: "delete", args: { day: res.day, mealType: res.mealType } }]
-          : [];
-      if (actions.length === 0) {
-        setAgentFlow({ mode: "cantdo", initialText: cleanTranscript, transcript: cleanTranscript, batchKey, resultData: { transcript: cleanTranscript, cantDo: { category: "unknown" } } });
-        return;
-      }
-      const applyResolvedOutcome = async (outcome, cleanText, bKey) => {
-        const next = resolveAgentOutcomeScreen(outcome);
-        if (next.action === "dismiss") {
-          setAgentFlow(null);
-          return;
-        }
-        if (next.action === "answer") {
-          const latest = stateRef.current;
-          const answerData = buildCodeAnswer(next.answerAction, {
-            dayMeals: getMealsForLogicalDay(latest.meals, todayKey),
-            meals: latest.meals,
-            targets: computeEffectiveTodayTargets(latest, todayKey),
-            menu: latest.menu,
-            menuDay: findMenuDayForDate(latest.menu, todayKey),
-            activePlan: latest.plansByDate?.[todayKey] || null,
-            canteenItems: Array.isArray(latest.canteen?.items) ? latest.canteen.items : [],
-            diet: latest.profile?.diet || "nonveg",
-            allergies: latest.preferences?.allergies || [],
-            dislikes: latest.preferences?.dislikes || [],
-            waterByDate: latest.waterByDate || {},
-            todayKey,
-            now: new Date(),
-            transcript: cleanText
-          });
-          setAgentFlow({
-            mode: "advice",
-            initialText: cleanText,
-            transcript: cleanText,
-            batchKey: bKey,
-            resultData: {
-              transcript: cleanText,
-              answerData,
-              pendingAction: next.pendingAction || null
-            }
-          });
-          return;
-        }
-        if (next.mode === "change" && next.pendingAction?.type === "swap_dish") {
-          const latest = stateRef.current;
-          const planNeed = needsPlanBeforeSwap(next.pendingAction, latest.plansByDate, {
-            todayKey,
-            tomorrowKey
-          });
-          if (planNeed?.needed && findMenuDayForDate(latest.menu, planNeed.dayKey)) {
-            setIsCommandBusy(true);
-            try {
-              const generated =
-                planNeed.day === "tomorrow"
-                  ? await handleGenerateTomorrowPlan()
-                  : await handleGenerateTodayPlan();
-              if (!generated) {
-                setAgentFlow({
-                  mode: "advice",
-                  initialText: cleanText,
-                  transcript: cleanText,
-                  batchKey: bKey,
-                  resultData: {
-                    transcript: cleanText,
-                    answerData: {
-                      type: "swap_dish",
-                      heading: `No ${planNeed.day} plan yet.`,
-                      sections: [],
-                      copy: `Could not make ${planNeed.day === "tomorrow" ? "tomorrow’s" : "today’s"} plan right now. Open ${planNeed.day === "tomorrow" ? "Tomorrow" : "Today"} and try again.`,
-                      primaryButton: null,
-                      secondaryButton: { label: "Back" }
-                    }
-                  }
-                });
-                return;
-              }
-            } finally {
-              setIsCommandBusy(false);
-            }
-          }
-        }
-        if (next.mode === "logged") {
-          setAgentFlow({
-            mode: "logged",
-            initialText: cleanText,
-            transcript: cleanText,
-            batchKey: bKey,
-            resultData: {
-              transcript: cleanText,
-              doneActions: next.doneActions || [],
-              pendingAction: next.pendingAction || null,
-              rejectedActions: next.rejectedActions || []
-            }
-          });
-          return;
-        }
-        if (next.mode === "delete") {
-          setAgentFlow({
-            mode: "delete",
-            initialText: cleanText,
-            transcript: cleanText,
-            batchKey: bKey,
-            resultData: {
-              transcript: cleanText,
-              pendingAction: next.pendingAction,
-              doneActions: next.doneActions || [],
-              rejectedActions: next.rejectedActions || []
-            }
-          });
-          return;
-        }
-        if (next.mode === "change") {
-          setAgentFlow({
-            mode: "change",
-            initialText: cleanText,
-            transcript: cleanText,
-            batchKey: bKey,
-            resultData: {
-              transcript: cleanText,
-              pendingAction: next.pendingAction,
-              doneActions: next.doneActions || [],
-              rejectedActions: next.rejectedActions || []
-            }
-          });
-          return;
-        }
-        if (next.mode === "which") {
-          setAgentFlow({
-            mode: "which",
-            initialText: cleanText,
-            transcript: cleanText,
-            batchKey: bKey,
-            resultData: {
-              transcript: cleanText,
-              clarify: next.clarify,
-              rejectedActions: next.rejectedActions || []
-            }
-          });
-          return;
-        }
-        if (next.mode === "advice") {
-          setAgentFlow({
-            mode: "advice",
-            initialText: cleanText,
-            transcript: cleanText,
-            batchKey: bKey,
-            resultData: {
-              transcript: cleanText,
-              answerData: next.answerData,
-              doneActions: next.doneActions || [],
-              pendingAction: next.pendingAction || null,
-              rejectedActions: next.rejectedActions || []
-            }
-          });
-        }
-      };
-
-      const outcome = await executeAgentActions(actions, buildAgentHandlers(rt), {
+      return rt.processAgentCommandResponse({
+        response: res,
+        transcript,
+        stateRef,
+        todayKey,
+        tomorrowKey,
+        activeMealType,
+        handlers: buildAgentHandlers(rt),
         lock: agentLockRef.current,
-        batchKey,
-        stateContext: { todayKey, activeMealType, transcript: cleanTranscript }
+        buildAnswerContext: buildAnswerContextForState,
+        onGenerateTomorrowPlan: handleGenerateTomorrowPlan,
+        onGenerateTodayPlan: handleGenerateTodayPlan,
+        onStoreBatchUndo: storeBatchUndo,
+        onSetBusy: setIsCommandBusy,
+        onSetAgentFlow: setAgentFlow
       });
-      if (outcome?.batchUndoToken) {
-        const token = outcome.batchUndoToken;
-        lastActionUndoRef.current = () => {
-          if (token.kind === "batch" && Array.isArray(token.entries)) {
-            for (const entry of token.entries) {
-              if (typeof entry?.undo === "function") entry.undo();
-              else if (typeof entry === "function") entry();
-              else persistState((prev) => applyUndoEntry(prev, entry));
-            }
-            return;
-          }
-          if (typeof token?.undo === "function") token.undo();
-          else if (typeof token === "function") token();
-        };
-      }
-      if (Array.isArray(outcome?.doneActions) && outcome.doneActions.some((d) => d?.result?.openedDraft)) {
-        setAgentFlow(null);
-        return;
-      }
-      if (Array.isArray(outcome?.pendingConfirmBatch) && outcome.pendingConfirmBatch.length > 1) {
-        setAgentFlow({
-          mode: "change",
-          initialText: cleanTranscript,
-          transcript: cleanTranscript,
-          batchKey,
-          resultData: {
-            transcript: cleanTranscript,
-            batchActions: outcome.pendingConfirmBatch,
-            pendingAction: outcome.pendingConfirmBatch[0],
-            doneActions: outcome.doneActions || [],
-            rejectedActions: outcome.rejectedActions || [],
-            partialSummary: outcome.partialSummary || null
-          }
-        });
-        return;
-      }
-      if (res?.answer && (!outcome?.doneActions?.length && !outcome?.pendingAction)) {
-        setAgentFlow({
-          mode: "advice",
-          initialText: cleanTranscript,
-          transcript: cleanTranscript,
-          batchKey,
-          resultData: {
-            transcript: cleanTranscript,
-            answerData: {
-              heading: res.answer.heading || "Answer",
-              copy: res.answer.text || "",
-              isEstimate: Boolean(res.answer.isEstimate),
-              sections: []
-            },
-            partialSummary: outcome?.partialSummary || null
-          }
-        });
-        return;
-      }
-      await applyResolvedOutcome(outcome, cleanTranscript, batchKey);
     },
-    [getAgentRuntime, buildAgentHandlers, todayKey, tomorrowKey, activeMealType, handleGenerateTodayPlan, handleGenerateTomorrowPlan, persistState]
+    [getAgentRuntime, buildAgentHandlers, buildAnswerContextForState, todayKey, tomorrowKey, activeMealType, handleGenerateTodayPlan, handleGenerateTomorrowPlan, storeBatchUndo]
   );
 
   const handleOpenAsk = useCallback((initialText = "") => {
@@ -1939,28 +1761,6 @@ export function App() {
       const clean = String(text || "").trim();
       if (!clean) return;
       const rt = await getAgentRuntime();
-      const privacy = rt.interceptPrivateCommand(clean);
-      if (privacy?.matched && !privacy.isCompound) {
-        setAgentFlow({ mode: "private", initialText: clean, transcript: clean, resultData: { transcript: clean, privateChange: privacy } });
-        return;
-      }
-      if (privacy?.matched && privacy.isCompound && Array.isArray(privacy.actions)) {
-        const handlers = buildAgentHandlers(rt);
-        for (const privAct of privacy.actions) {
-          if (typeof handlers[privAct.type] === "function") {
-            await handlers[privAct.type](privAct);
-          }
-        }
-      }
-      const textToSend = privacy?.matched && privacy.isCompound ? privacy.remainingText : clean;
-      if (!textToSend) {
-        setAgentFlow({ mode: "private", initialText: clean, transcript: clean, resultData: { transcript: clean, privateChange: privacy } });
-        return;
-      }
-      if (isOffline) {
-        setAgentFlow({ mode: "ask", initialText: clean, transcript: clean, resultData: { error: "You’re offline right now. Tapping still works." } });
-        return;
-      }
       commandAbortRef.current?.abort();
       const controller = new AbortController();
       commandAbortRef.current = controller;
@@ -1977,8 +1777,8 @@ export function App() {
           draftMealType: getActiveMealDraft(latest, todayKey)?.mealType || ""
         });
         const hints = getMenuDishNames(latest.menu, todayKey, activeMealType);
-        const loopRes = await rt.runAgentLoop({
-          text: textToSend,
+        await rt.submitAgentCommand({
+          text: clean,
           hints,
           context,
           appState: {
@@ -1990,15 +1790,21 @@ export function App() {
           memory: conversationMemoryRef.current,
           deviceId: latest.deviceId,
           signal: controller.signal,
-          onStep: (label) => setWorkingSteps((prev) => (prev[prev.length - 1] === label ? prev : [...prev, label]))
+          isOffline,
+          onStep: (label) => setWorkingSteps((prev) => (prev[prev.length - 1] === label ? prev : [...prev, label])),
+          stateRef,
+          todayKey,
+          tomorrowKey,
+          activeMealType,
+          handlers: buildAgentHandlers(rt),
+          lock: agentLockRef.current,
+          buildAnswerContext: buildAnswerContextForState,
+          onGenerateTomorrowPlan: handleGenerateTomorrowPlan,
+          onGenerateTodayPlan: handleGenerateTodayPlan,
+          onStoreBatchUndo: storeBatchUndo,
+          onSetBusy: setIsCommandBusy,
+          onSetAgentFlow: setAgentFlow
         });
-        if (!controller.signal.aborted) {
-          if (loopRes?.status === "private") {
-            setAgentFlow({ mode: "private", initialText: clean, transcript: clean, resultData: { transcript: clean, privateChange: loopRes.privateChange } });
-          } else {
-            await processAgentResponse(loopRes, textToSend, rt);
-          }
-        }
       } catch (err) {
         if (err?.name !== "AbortError") {
           setAgentFlow({ mode: "ask", initialText: clean, transcript: clean, resultData: { error: err?.message || "Something went slow. Tapping still works." } });
@@ -2007,7 +1813,7 @@ export function App() {
         if (commandAbortRef.current === controller) { commandAbortRef.current = null; setIsCommandBusy(false); setWorkingSteps([]); }
       }
     },
-    [getAgentRuntime, isOffline, todayKey, activeMealType, currentPage, selectedDayKey, buildAgentHandlers, processAgentResponse]
+    [getAgentRuntime, isOffline, todayKey, tomorrowKey, activeMealType, currentPage, selectedDayKey, buildAgentHandlers, buildAnswerContextForState, handleGenerateTodayPlan, handleGenerateTomorrowPlan, storeBatchUndo]
   );
 
   const handleSubmitAgentAudio = useCallback(
@@ -2100,38 +1906,107 @@ export function App() {
     async (action) => {
       if (!action) { setAgentFlow(null); return; }
       const rt = await getAgentRuntime();
-      if (action.type === "batch_confirm" && Array.isArray(action.actions)) {
-        const batchRes = await rt.confirmPendingBatch(action.actions, buildAgentHandlers(rt), {
-          lock: agentLockRef.current,
-          batchKey: agentFlow?.batchKey || `batch-${Date.now()}`
+      await rt.confirmAgentCommandAction({
+        action,
+        agentFlow,
+        handlers: buildAgentHandlers(rt),
+        lock: agentLockRef.current,
+        onSetAgentFlow: setAgentFlow,
+        onContinueText: (remainingText) => handleSubmitAgentText(remainingText)
+      });
+    },
+    [getAgentRuntime, agentFlow, buildAgentHandlers, handleSubmitAgentText]
+  );
+
+  const handleSubmitCheckCommand = useCallback(
+    async ({ text, mealType: draftSlot, items: draftItemsNow }) => {
+      const clean = String(text || "").trim();
+      const pf = photoFlowRef.current;
+      if (!clean || !pf) return;
+      if (isOffline) {
+        setCheckCommandNotice("You’re offline right now. Tapping still works.");
+        return;
+      }
+      setIsCommandBusy(true);
+      setCheckCommandNotice("");
+      try {
+        const rt = await getAgentRuntime();
+        const latest = stateRef.current;
+        const draftDayKey = pf.targetDayKey || pf.dayKey || todayKey;
+        const context = rt.buildCommandContextForState({
+          latestState: latest,
+          todayKey,
+          activeMealType: draftSlot || pf.mealType || activeMealType,
+          currentPage: "check",
+          selectedDayKey: draftDayKey,
+          hasDraft: true,
+          draftMealType: draftSlot || pf.mealType || activeMealType
         });
-        if (!batchRes.ok && batchRes.done.length === 0) {
-          setAgentFlow((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  resultData: {
-                    ...(prev.resultData || {}),
-                    error: batchRes.failed?.[0]?.reason || "Could not apply those changes."
-                  }
-                }
-              : null
-          );
+        const res = await rt.applyDraftCommand({
+          text: clean,
+          draftMealType: draftSlot || pf.mealType || activeMealType,
+          draftItems: Array.isArray(draftItemsNow) ? draftItemsNow : pf.items || [],
+          draftDayKey,
+          appState: latest,
+          context,
+          memory: conversationMemoryRef.current,
+          deviceId: latest.deviceId
+        });
+        if (res.discarded) {
+          setCheckCommandNotice("");
+          handleDiscardMealDraft();
           return;
         }
-        setAgentFlow(null);
-        return;
+        const nextSlot = res.nextMealType || pf.mealType || activeMealType;
+        const nextItems = Array.isArray(res.nextItems) ? res.nextItems : pf.items || [];
+        const isDraftMode = pf.mode === "check" && pf.checkMode !== "edit" && !pf.isPlanEdit;
+        setPhotoFlow((prev) =>
+          prev
+            ? { ...prev, mealType: nextSlot, items: nextItems }
+            : null
+        );
+        if (isDraftMode) {
+          persistState((prev) => ({
+            ...prev,
+            mealDraft:
+              nextItems.length > 0
+                ? {
+                    id: pf.draftId || prev.mealDraft?.id || generateUuidV4(),
+                    mealType: nextSlot,
+                    dayKey: draftDayKey,
+                    source: pf.source || "photo",
+                    items: nextItems,
+                    createdAt: prev.mealDraft?.createdAt || Date.now()
+                  }
+                : null
+          }));
+        }
+        if (res.statusMessage) {
+          setCheckCommandNotice(res.statusMessage);
+        }
+        if (res.finished && nextItems.length > 0) {
+          const now = Date.now();
+          const newMeal = {
+            id: generateUuidV4(),
+            mealType: nextSlot,
+            timestamp: now,
+            dayKey: draftDayKey,
+            items: nextItems
+          };
+          appendMealWithNotice(newMeal, { offerUndo: false });
+          persistState((prev) => ({ ...prev, mealDraft: null }));
+          setActiveMealType(nextSlot);
+          showMealLoggedToast(newMeal.id, nextSlot);
+          closePhotoFlow();
+          resetToHome();
+        }
+      } catch (err) {
+        setCheckCommandNotice(err?.message || "Couldn't do that. Try saying it another way.");
+      } finally {
+        setIsCommandBusy(false);
       }
-      const confirmResult = await rt.confirmPendingAction(action, buildAgentHandlers(rt), {
-        lock: agentLockRef.current, batchKey: agentFlow?.batchKey || `confirm-${Date.now()}`
-      });
-      if (!confirmResult.ok && !confirmResult.skipped) {
-        setAgentFlow((prev) => (prev ? { ...prev, resultData: { ...(prev.resultData || {}), error: confirmResult.reason || "Could not apply that change." } } : null));
-        return;
-      }
-      setAgentFlow(null);
     },
-    [getAgentRuntime, agentFlow?.batchKey, buildAgentHandlers]
+    [getAgentRuntime, isOffline, todayKey, activeMealType, persistState, handleDiscardMealDraft, appendMealWithNotice, showMealLoggedToast, closePhotoFlow, resetToHome]
   );
 
   const handleUndoAgentAction = useCallback(() => {
@@ -2381,6 +2256,9 @@ export function App() {
         canSaveFavourite={safeFavourites.length < MAX_FAVOURITES}
         onDone={closePhotoFlow}
         onOpenAskForFix={(prefill) => { closePhotoFlow(); handleOpenAsk(prefill || ""); }}
+        onSubmitCommand={handleSubmitCheckCommand}
+        isCommandBusy={isCommandBusy}
+        commandNotice={checkCommandNotice}
         errorMessage={analyzeError}
         onRetry={() => lastPhotoFile && handleSelectPhotoFlowFile(lastPhotoFile)}
       />
@@ -2503,6 +2381,7 @@ export function App() {
         handleDismissHomeNextBite={handleDismissHomeNextBite} handleAcceptHomeAdjust={handleAcceptHomeAdjust}
         handleUndoHomeAdjust={handleUndoHomeAdjust} handleUpdatePlanMealItems={handleUpdatePlanMealItems}
         handleGenerateTodayPlan={handleGenerateTodayPlan} handleGenerateTomorrowPlan={handleGenerateTomorrowPlan}
+        handleGeneratePlanForDate={handleGeneratePlanForDate}
         handleAddWaterGlass={handleAddWaterGlass} handleRemoveWaterGlass={handleRemoveWaterGlass}
         handleSetWaterMl={handleSetWaterMl}
         handleUndoWater={handleUndoWater}

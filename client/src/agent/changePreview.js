@@ -1,9 +1,79 @@
-import { getMealLabel } from "../lib/dayBoundary.js";
+import { formatShortDate, getLogicalDayKey, getMealLabel, getWeekdayName, shiftDayKey } from "../lib/dayBoundary.js";
 import { resolvePlanSwap } from "../lib/commandRouter.js";
 import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import { formatNumber } from "../lib/nutrition.js";
 import { round1 } from "../lib/portions.js";
 import { computeTargets, MIN_DAILY_KCAL } from "../lib/targets.js";
+import { resolveDayToken } from "./actionValidator.js";
+
+const MEAL_PLURALS = Object.freeze({
+  breakfast: "breakfasts",
+  lunch: "lunches",
+  snacks: "snacks",
+  dinner: "dinners"
+});
+
+const DEVANAGARI_RE = /[\u0900-\u097F]/;
+
+function capitalizeWord(word) {
+  const s = String(word || "").trim();
+  if (!s) return "";
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function formatDishInline(rawDish) {
+  const clean = String(rawDish || "").trim();
+  if (!clean) return "that dish";
+  if (DEVANAGARI_RE.test(clean)) return clean;
+  return formatDishName(clean).toLowerCase();
+}
+
+function joinListWithAnd(list) {
+  if (list.length <= 1) return list[0] || "";
+  if (list.length === 2) return `${list[0]} and ${list[1]}`;
+  return `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
+}
+
+function resolvePreviewDayKey(args, appContext) {
+  const todayKey = appContext?.todayKey || getLogicalDayKey(new Date());
+  if (args?.resolvedDayKey && /^\d{4}-\d{2}-\d{2}$/.test(args.resolvedDayKey)) {
+    return args.resolvedDayKey;
+  }
+  if (args?.day) {
+    return resolveDayToken(args.day, todayKey) || todayKey;
+  }
+  return todayKey;
+}
+
+function formatWeekdayPossessive(dayKey) {
+  const wd = capitalizeWord(getWeekdayName(dayKey));
+  return `${wd}\u2019s`;
+}
+
+function formatDayPossessiveForPlan(dayToken, resolvedDayKey, todayKey) {
+  if (dayToken === "tomorrow" || (todayKey && resolvedDayKey === shiftDayKey(todayKey, 1))) {
+    return "tomorrow\u2019s";
+  }
+  if (!dayToken || dayToken === "today" || (todayKey && resolvedDayKey === todayKey)) {
+    return "today\u2019s";
+  }
+  return formatWeekdayPossessive(resolvedDayKey);
+}
+
+function formatDayRangeNames(startDayKey, count) {
+  const names = [];
+  for (let i = 0; i < count; i += 1) {
+    names.push(capitalizeWord(getWeekdayName(shiftDayKey(startDayKey, i))));
+  }
+  return joinListWithAnd(names);
+}
+
+function formatDateSpan(startDayKey, count) {
+  if (count <= 1) return formatShortDate(startDayKey);
+  const start = formatShortDate(startDayKey);
+  const end = formatShortDate(shiftDayKey(startDayKey, count - 1));
+  return `${start} to ${end}`;
+}
 
 export const GOAL_LABELS = Object.freeze({
   lose: "Lose",
@@ -535,13 +605,37 @@ export function buildProfileChangePreview({
 }
 
 /**
- * Summarize one confirm-tier action as a short row for batch confirmation on Change.
+ * Authoritative preview builder for EVERY single confirm-tier tool in Plate Copilot.
+ * Every confirm screen explicitly states what will change — never a generic "Apply this change?".
+ * @param {object | null} action
+ * @param {object | null} [appContext]
+ * @param {object | null} [swapOverrides]
  */
-function describeConfirmAction(action, appContext = {}) {
-  const args = action?.args || {};
-  const type = action?.type || "";
-  if (type === "swap_dish") {
-    const sp = buildSwapPreview({
+export function buildConfirmActionPreview(action, appContext = null, swapOverrides = null) {
+  if (!action) {
+    return {
+      title: "No change selected.",
+      oldLabel: "",
+      newLabel: "",
+      showArrow: false,
+      copy: "",
+      targetsText: "",
+      cta: "",
+      canConfirm: false,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: null
+    };
+  }
+
+  const args = action.args || {};
+  const meta = action.preview || {};
+  const todayKey = appContext?.todayKey || getLogicalDayKey(new Date());
+  const resolvedDayKey = resolvePreviewDayKey(args, appContext);
+
+  if (action.type === "swap_dish") {
+    const swapPreview = buildSwapPreview({
       action,
       plansByDate: appContext?.plansByDate || null,
       menu: appContext?.menu || null,
@@ -550,120 +644,335 @@ function describeConfirmAction(action, appContext = {}) {
       tomorrowKey: appContext?.tomorrowKey || "",
       diet: appContext?.profile?.diet || appContext?.diet || "nonveg",
       allergies: appContext?.preferences?.allergies || appContext?.allergies || [],
-      dislikes: appContext?.preferences?.dislikes || appContext?.dislikes || []
+      dislikes: appContext?.preferences?.dislikes || appContext?.dislikes || [],
+      overrideFromDish: swapOverrides?.fromDish || null,
+      overrideToDish: swapOverrides?.toDish || null,
+      overrideMealType: swapOverrides?.mealType || null
     });
+    const resolvedAction =
+      swapPreview.status === "ok"
+        ? {
+            ...action,
+            args: {
+              ...args,
+              fromDish: swapPreview.resolvedFromDish || args.fromDish,
+              toDish: swapPreview.resolvedToDish || args.toDish,
+              mealType: swapPreview.mealType || args.mealType,
+              day: swapPreview.day || args.day
+            }
+          }
+        : action;
     return {
-      id: action.id || type,
-      title: sp.title,
-      detail: sp.oldLabel && sp.newLabel ? `${sp.oldLabel} \u2192 ${sp.newLabel}` : sp.copy,
-      canConfirm: sp.canConfirm
+      title: swapPreview.title,
+      oldLabel: swapPreview.oldLabel,
+      newLabel: swapPreview.newLabel,
+      showArrow: false,
+      copy: swapPreview.copy,
+      proteinDeltaText: swapPreview.proteinDeltaText || "",
+      targetsText: "",
+      cta: swapPreview.cta,
+      canConfirm: swapPreview.canConfirm,
+      trayItems: swapPreview.trayItems || [],
+      suggestedDish: swapPreview.suggestedDish || "",
+      options: swapPreview.options || [],
+      resolvedAction
     };
   }
-  if (type === "add_canteen_item") {
-    return {
-      id: action.id || type,
-      title: `Add ${formatDishName(args.name)} to canteen`,
-      detail: `\u20B9${Math.round(Number(args.priceRupees) || 0)}`,
-      canConfirm: true
-    };
-  }
-  if (type === "add_menu_dish") {
-    const slot = args.mealType ? ` ${getMealLabel(args.mealType).toLowerCase()}` : "";
-    const day = args.day === "tomorrow" ? "tomorrow\u2019s" : args.day || "today\u2019s";
-    return {
-      id: action.id || type,
-      title: `Add ${formatDishName(args.dish)} to menu`,
-      detail: `${day}${slot} menu`,
-      canConfirm: true
-    };
-  }
-  if (type === "remove_menu_dish") {
-    return {
-      id: action.id || type,
-      title: `Remove ${formatDishName(args.dish)} from menu`,
-      detail: args.mealType ? getMealLabel(args.mealType) : "Saved mess menu",
-      canConfirm: true
-    };
-  }
-  if (type === "edit_menu_dish") {
-    return {
-      id: action.id || type,
-      title: "Update menu dish",
-      detail: `${formatDishName(args.oldDish || args.fromDish)} \u2192 ${formatDishName(args.newDish || args.toDish)}`,
-      canConfirm: true
-    };
-  }
-  if (type === "plan_day") {
-    const days = Number(args.days) > 1 ? `${args.days} days` : args.day === "tomorrow" ? "tomorrow" : "today";
-    const styleLabel = args.style === "high_protein" ? " (higher protein)" : args.style === "light" ? " (lighter)" : "";
-    const excl = Array.isArray(args.excludeDishes) && args.excludeDishes.length > 0
-      ? ` without ${args.excludeDishes.join(", ")}`
-      : "";
-    return {
-      id: action.id || type,
-      title: `Plan ${days}${styleLabel}`,
-      detail: `${args.mealType ? getMealLabel(args.mealType) : "Full day"}${excl}`,
-      canConfirm: true
-    };
-  }
-  if (type === "set_goal" || type === "set_diet" || type === "set_activity") {
-    const pp = buildProfileChangePreview({
+
+  if (action.type === "set_goal" || action.type === "set_diet" || action.type === "set_activity") {
+    const profilePreview = buildProfileChangePreview({
       action,
       profile: appContext?.profile || null,
       currentTargets: appContext?.targets || null
     });
+    if (profilePreview) {
+      return {
+        title: profilePreview.title,
+        oldLabel: profilePreview.oldLabel,
+        newLabel: profilePreview.newLabel,
+        showArrow: Boolean(profilePreview.oldLabel && profilePreview.newLabel),
+        copy: profilePreview.copy,
+        targetsText: profilePreview.targetsText || "",
+        cta: profilePreview.cta,
+        canConfirm: profilePreview.canConfirm,
+        trayItems: [],
+        suggestedDish: "",
+        options: [],
+        resolvedAction: action
+      };
+    }
+  }
+
+  if (action.type === "plan_day") {
+    const count = Math.max(1, Math.min(7, Math.round(Number(args.days ?? args.daysAhead) || 1)));
+    const excludeList = Array.isArray(args.excludeDishes) ? args.excludeDishes.filter(Boolean) : [];
+    const exclPart = excludeList.length > 0 ? ` without ${joinListWithAnd(excludeList.map(formatDishInline))}` : "";
+    const slotPlural = args.mealType ? MEAL_PLURALS[args.mealType] || args.mealType : "meals";
+    const slotLabel = args.mealType ? getMealLabel(args.mealType).toLowerCase() : "plan";
+    const styleWord = args.style === "light" ? "lighter " : args.style === "high_protein" ? "higher-protein " : "";
+
+    if (count > 1) {
+      const rangeNames = formatDayRangeNames(resolvedDayKey, count);
+      const dateSpan = formatDateSpan(resolvedDayKey, count);
+      return {
+        title: `Plan ${styleWord}${slotPlural}${exclPart} for ${count} days?`,
+        oldLabel: "",
+        newLabel: "",
+        showArrow: false,
+        copy: `${rangeNames} (${dateSpan}). Plate Copilot will update each day inside your limits.`,
+        targetsText: "",
+        cta: `Plan ${count} days`,
+        canConfirm: true,
+        trayItems: [],
+        suggestedDish: "",
+        options: [],
+        resolvedAction: action
+      };
+    }
+
+    const dayLabel = formatDayPossessiveForPlan(args.day, resolvedDayKey, todayKey);
     return {
-      id: action.id || type,
-      title: pp?.title || "Update profile",
-      detail: pp?.targetsText || pp?.transitionLabel || pp?.copy || "",
-      canConfirm: Boolean(pp?.canConfirm)
+      title: `Plan ${dayLabel} ${styleWord}${slotLabel}${exclPart}?`,
+      oldLabel: meta.oldLabel || "",
+      newLabel: meta.newLabel || "",
+      showArrow: false,
+      copy: meta.copy || `Plate Copilot will rebuild ${dayLabel} ${slotLabel} inside your limits.`,
+      targetsText: "",
+      cta: "Change it",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
     };
   }
-  if (type === "add_dish_to_plan") {
+
+  if (action.type === "add_menu_dish") {
+    const dishInline = formatDishInline(args.dish);
+    const dishTitle = formatDishName(args.dish);
+    const slotPart = args.mealType ? ` ${getMealLabel(args.mealType).toLowerCase()}` : "";
+    const dayPossessive = formatWeekdayPossessive(resolvedDayKey);
     return {
-      id: action.id || type,
-      title: `Add ${formatDishName(args.dish)} to plan`,
-      detail: args.mealType ? getMealLabel(args.mealType) : "Plan",
-      canConfirm: true
+      title: `Add ${dishInline} to ${dayPossessive}${slotPart} menu?`,
+      oldLabel: "",
+      newLabel: dishTitle,
+      showArrow: false,
+      copy: meta.copy || `It will be added to ${dayPossessive}${slotPart} mess menu.`,
+      targetsText: "",
+      cta: "Add to menu",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
     };
   }
-  if (type === "remove_dish_from_plan") {
+
+  if (action.type === "remove_menu_dish") {
+    const dishInline = formatDishInline(args.dish);
+    const dishTitle = formatDishName(args.dish);
+    const hasDay = Boolean(args.day && args.day !== "");
+    const slotPart = args.mealType ? ` ${getMealLabel(args.mealType).toLowerCase()}` : "";
+    const scopePart = hasDay
+      ? `${formatWeekdayPossessive(resolvedDayKey)}${slotPart}`
+      : slotPart
+        ? `the${slotPart}`
+        : "the mess";
     return {
-      id: action.id || type,
-      title: `Remove ${formatDishName(args.dish)} from plan`,
-      detail: args.mealType ? getMealLabel(args.mealType) : "Plan",
-      canConfirm: true
+      title: `Remove ${dishInline} from ${scopePart} menu?`,
+      oldLabel: dishTitle,
+      newLabel: "",
+      showArrow: false,
+      copy: meta.copy || "Your saved mess menu will update.",
+      targetsText: "",
+      cta: "Remove from menu",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
     };
   }
-  if (type === "add_dislike") {
+
+  if (action.type === "edit_menu_dish") {
+    const oldRaw = args.oldDish || args.fromDish || "";
+    const newRaw = args.newDish || args.toDish || "";
+    const oldInline = formatDishInline(oldRaw);
+    const newInline = formatDishInline(newRaw);
+    const hasDay = Boolean(args.day && args.day !== "");
+    const slotPart = args.mealType ? ` ${getMealLabel(args.mealType).toLowerCase()}` : "";
+    const scopePart = hasDay
+      ? `${formatWeekdayPossessive(resolvedDayKey)}${slotPart}`
+      : "the mess";
     return {
-      id: action.id || type,
-      title: `Avoid ${formatDishName(args.item || args.dish)}`,
-      detail: "Left out of future plans",
-      canConfirm: true
+      title: `Change ${oldInline} to ${newInline} on ${scopePart} menu?`,
+      oldLabel: formatDishName(oldRaw),
+      newLabel: formatDishName(newRaw),
+      showArrow: true,
+      copy: meta.copy || "Your saved mess menu will use the new name.",
+      targetsText: "",
+      cta: "Update menu",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
     };
   }
-  if (type === "remove_dislike") {
+
+  if (action.type === "add_canteen_item") {
+    const itemInline = formatDishInline(args.name);
+    const itemTitle = formatDishName(args.name);
+    const hasPrice = Number.isFinite(Number(args.priceRupees)) && args.priceRupees !== null;
+    const price = hasPrice ? Math.round(Number(args.priceRupees)) : null;
     return {
-      id: action.id || type,
-      title: `Allow ${formatDishName(args.item || args.dish)} again`,
-      detail: "Can appear in future plans",
-      canConfirm: true
+      title: hasPrice
+        ? `Add ${itemInline} to canteen at \u20B9${price}?`
+        : `Add ${itemInline} to canteen?`,
+      oldLabel: "",
+      newLabel: itemTitle,
+      showArrow: false,
+      copy: hasPrice
+        ? `Saved on your canteen list at \u20B9${price}.`
+        : "Saved on your canteen list.",
+      targetsText: "",
+      cta: "Add to canteen",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
     };
   }
-  if (type === "rename_favourite") {
+
+  if (action.type === "add_dish_to_plan") {
+    const dishInline = formatDishInline(args.dish);
+    const dishTitle = formatDishName(args.dish);
+    const qty = Number(args.quantity);
+    const qtyPrefix = Number.isFinite(qty) && qty !== 1 ? `${qty} ` : "";
+    const dayPossessive = formatDayPossessiveForPlan(args.day, resolvedDayKey, todayKey);
+    const slotLabel = args.mealType ? `${getMealLabel(args.mealType).toLowerCase()} ` : "";
     return {
-      id: action.id || type,
-      title: "Rename favourite",
-      detail: `${args.oldName || args.fromName} \u2192 ${args.newName || args.toName}`,
-      canConfirm: true
+      title: `Add ${qtyPrefix}${dishInline} to ${dayPossessive} ${slotLabel}plan?`,
+      oldLabel: "",
+      newLabel: dishTitle,
+      showArrow: false,
+      copy: meta.copy || "Your meal stays inside your daily limits.",
+      targetsText: "",
+      cta: "Add to plan",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
     };
   }
+
+  if (action.type === "remove_dish_from_plan") {
+    const dishInline = formatDishInline(args.dish);
+    const dishTitle = formatDishName(args.dish);
+    const dayPossessive = formatDayPossessiveForPlan(args.day, resolvedDayKey, todayKey);
+    const slotLabel = args.mealType ? `${getMealLabel(args.mealType).toLowerCase()} ` : "";
+    return {
+      title: `Remove ${dishInline} from ${dayPossessive} ${slotLabel}plan?`,
+      oldLabel: dishTitle,
+      newLabel: "",
+      showArrow: false,
+      copy: meta.copy || "Your meal totals will update.",
+      targetsText: "",
+      cta: "Remove from plan",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
+    };
+  }
+
+  if (action.type === "add_dislike") {
+    const target = formatDishInline(args.item || args.dish);
+    return {
+      title: `Avoid ${target}?`,
+      oldLabel: "",
+      newLabel: formatDishName(args.item || args.dish),
+      showArrow: false,
+      copy: "Dishes with this will be left out of your plans.",
+      targetsText: "",
+      cta: "Change it",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
+    };
+  }
+
+  if (action.type === "remove_dislike") {
+    const target = formatDishInline(args.item || args.dish);
+    return {
+      title: `Allow ${target} again?`,
+      oldLabel: formatDishName(args.item || args.dish),
+      newLabel: "",
+      showArrow: false,
+      copy: "This can show up in your plans again.",
+      targetsText: "",
+      cta: "Change it",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
+    };
+  }
+
+  if (action.type === "rename_favourite") {
+    const oldName = String(args.oldName || args.fromName || "").trim();
+    const newName = String(args.newName || args.toName || "").trim();
+    return {
+      title: `Rename \u201C${oldName}\u201D to \u201C${newName}\u201D?`,
+      oldLabel: oldName,
+      newLabel: newName,
+      showArrow: true,
+      copy: "Your saved favourite meals stay the same.",
+      targetsText: "",
+      cta: "Rename",
+      canConfirm: true,
+      trayItems: [],
+      suggestedDish: "",
+      options: [],
+      resolvedAction: action
+    };
+  }
+
   return {
-    id: action?.id || type,
-    title: action?.preview?.title || `Apply ${type.replace(/_/g, " ")}`,
-    detail: action?.preview?.copy || "",
-    canConfirm: true
+    title: meta.title || "Confirm this change?",
+    oldLabel: meta.oldLabel || "",
+    newLabel: meta.newLabel || "",
+    showArrow: false,
+    copy: meta.copy || "Tap to confirm.",
+    targetsText: "",
+    cta: meta.cta || "Change it",
+    canConfirm: true,
+    trayItems: [],
+    suggestedDish: "",
+    options: [],
+    resolvedAction: action
+  };
+}
+
+/**
+ * Summarize one confirm-tier action as a short row for batch confirmation on Change.
+ */
+function describeConfirmAction(action, appContext = {}) {
+  const preview = buildConfirmActionPreview(action, appContext);
+  const detail =
+    preview.targetsText ||
+    (preview.oldLabel && preview.newLabel ? `${preview.oldLabel} \u2192 ${preview.newLabel}` : preview.copy);
+  return {
+    id: action?.id || action?.type || "change",
+    title: preview.title,
+    detail,
+    canConfirm: preview.canConfirm
   };
 }
 

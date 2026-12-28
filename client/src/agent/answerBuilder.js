@@ -356,11 +356,24 @@ export function buildCodeAnswer(action, appContext = {}) {
     return {
       type,
       kind: "other",
-      heading: "I can only help with food and water.",
+      isEstimate: false,
+      heading: "I can help with your meals, water, mess menu, and daily targets.",
       sections: [],
-      copy:
-        args.text ||
-        "Ask to log meals, track water, change your mess menu, or check your week.",
+      copy: "",
+      primaryButton: null,
+      secondaryButton: { label: "Back" }
+    };
+  }
+
+  if (type === "data_answer") {
+    const text = String(args.text || args.heading || "").trim();
+    return {
+      type,
+      kind: "user_data",
+      isEstimate: false,
+      heading: text || "Here\u2019s what I found.",
+      sections: [],
+      copy: "",
       primaryButton: null,
       secondaryButton: { label: "Back" }
     };
@@ -792,6 +805,106 @@ export function buildCodeAnswer(action, appContext = {}) {
     sections: [],
     copy: "Once your mess menu is saved, I can suggest exact dishes and portions from it.",
     primaryButton: { label: "Open Menu", actionType: "open_menu" },
+    secondaryButton: { label: "Back" }
+  };
+}
+
+export const DID_NOT_GET_MESSAGE = "I didn't get that. Try saying it another way.";
+export const PLAIN_OTHER_TOPIC_LINE =
+  "I can help with your meals, water, mess menu, and daily targets.";
+
+const GENERIC_SERVER_HEADINGS = new Set([
+  "food note",
+  "general food note",
+  "answer",
+  "data note",
+  "nutrition note",
+  "summary",
+  "info",
+  "food estimate"
+]);
+
+/**
+ * Convert a server `answer` payload into the Advice screen's `answerData` shape.
+ * - `kind: "user_data"` -> never marked as an estimate note; short answer as heading.
+ * - `kind: "other"` -> always ONE plain line about what the app can do.
+ * - `kind: "medical"` -> exact required refusal sentence.
+ * - `kind: "general_food"` -> shows answer text as heading when heading is generic.
+ * @param {object} answer
+ */
+export function buildAdviceFromServerAnswer(answer = {}) {
+  const kind = String(answer?.kind || "").trim().toLowerCase();
+  const rawHeading = String(answer?.heading || "").trim();
+  const rawText = String(answer?.text || "").trim();
+
+  if (kind === "other") {
+    return {
+      type: "other_topic",
+      kind: "other",
+      isEstimate: false,
+      heading: PLAIN_OTHER_TOPIC_LINE,
+      sections: [],
+      copy: "",
+      primaryButton: null,
+      secondaryButton: { label: "Back" }
+    };
+  }
+
+  if (kind === "medical") {
+    return {
+      type: "medical_refusal",
+      kind: "medical",
+      isEstimate: false,
+      heading: "I can\u2019t give medical advice.",
+      sections: [],
+      copy: EXACT_MEDICAL_REFUSAL,
+      primaryButton: { label: "See where numbers come from", actionType: "open_sources" },
+      secondaryButton: { label: "Back" }
+    };
+  }
+
+  if (kind === "user_data") {
+    const isGeneric = !rawHeading || GENERIC_SERVER_HEADINGS.has(rawHeading.toLowerCase());
+    const useTextAsHeading = isGeneric || rawText.length <= 140;
+    return {
+      type: "data_answer",
+      kind: "user_data",
+      isEstimate: false,
+      heading: useTextAsHeading ? rawText || rawHeading : rawHeading,
+      sections: [],
+      copy: useTextAsHeading ? "" : rawText,
+      primaryButton: null,
+      secondaryButton: { label: "Back" }
+    };
+  }
+
+  const isGenericHeading = !rawHeading || GENERIC_SERVER_HEADINGS.has(rawHeading.toLowerCase());
+  const heading = isGenericHeading ? rawText || rawHeading || "Here\u2019s a quick note." : rawHeading;
+  const copy = isGenericHeading ? "" : rawText;
+  return {
+    type: kind || "answer",
+    kind: kind || "general_food",
+    isEstimate: Boolean(answer?.isEstimate),
+    heading,
+    sections: [],
+    copy,
+    primaryButton: null,
+    secondaryButton: { label: "Back" }
+  };
+}
+
+/**
+ * Fallback Advice payload when a server reply has no actions, no answer, no clarify, and no cantDo.
+ */
+export function buildDidNotGetAdvice() {
+  return {
+    type: "empty",
+    kind: "empty",
+    isEstimate: false,
+    heading: DID_NOT_GET_MESSAGE,
+    sections: [],
+    copy: "",
+    primaryButton: null,
     secondaryButton: { label: "Back" }
   };
 }

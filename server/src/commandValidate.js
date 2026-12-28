@@ -41,6 +41,308 @@ import {
 
 export const MAX_PROPOSED_ACTIONS = 8;
 export const MAX_READ_CALLS = 6;
+export const PLAIN_OTHER_TOPIC_LINE =
+  'I can help with your meals, water, mess menu, and daily targets.';
+
+const GENERIC_ANSWER_HEADINGS = new Set([
+  'food note',
+  'general food note',
+  'answer',
+  'data note',
+  'nutrition note',
+  'summary',
+  'info',
+]);
+
+/**
+ * Formats a user-data answer to be concise and readable:
+ * - Inserts a space between digits and unit ("30g" -> "30 g", "1.5L" -> "1.5 L").
+ * - Strips stiff prefixes like "You consumed " / "You ate " when followed by a number.
+ * - Capitalizes the first ASCII letter.
+ * @param {unknown} rawText
+ * @returns {string}
+ */
+export function formatUserDataAnswerText(rawText) {
+  let s = typeof rawText === 'string'
+    ? rawText.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim()
+    : '';
+  if (!s) return '';
+  // Strip accidental pseudo function-call wrappers emitted as plain text by flash-lite
+  const pseudoCall = /^(?:call:\s*)?(?:data_answer|general_food_answer)\s*[\({]\s*(?:(?:heading\s*[:=]\s*["']?[^"',)}]*["']?\s*,\s*)?text\s*[:=]\s*)?["']?([\s\S]*?)["']?\s*[\)}]\s*$/i.exec(s);
+  if (pseudoCall && pseudoCall[1]) {
+    s = pseudoCall[1].trim();
+  }
+  s = s.replace(
+    /^(?:you\s+(?:consumed|ate|had|drank|logged)\s+(?:a\s+total\s+of\s+)?|your\s+(?:total\s+)?(?:intake|consumption)\s+(?:was|is)\s+)(?=\d)/i,
+    ''
+  );
+  s = s.replace(/(\d)(g|kg|ml|kcal)\b/gi, '$1 $2');
+  s = s.replace(/(\d)(L)\b/g, '$1 L');
+  s = s.replace(/(\d)\s+l\b/g, '$1 L');
+  if (/^[a-z]/.test(s)) {
+    s = s.charAt(0).toUpperCase() + s.slice(1);
+  }
+  return s;
+}
+
+function addNumberVariants(allowed, num) {
+  if (typeof num !== 'number' || !Number.isFinite(num)) return;
+  allowed.add(num);
+  allowed.add(Math.abs(num));
+  allowed.add(Math.round(num));
+  allowed.add(Math.round(Math.abs(num)));
+  allowed.add(Math.round(num * 10) / 10);
+  allowed.add(Math.round(Math.abs(num) * 10) / 10);
+  allowed.add(Math.round(num * 100) / 100);
+  allowed.add(Math.round(Math.abs(num) * 100) / 100);
+}
+
+function collectNumbersFromValue(val, allowed, mlValues, keyName = '') {
+  if (val === null || val === undefined) return;
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    addNumberVariants(allowed, val);
+    const lowerKey = keyName.toLowerCase();
+    if (lowerKey === 'ml' || lowerKey === 'waterml' || lowerKey === 'goalml' || lowerKey === 'avgwaterml') {
+      mlValues.push(val);
+    }
+    return;
+  }
+  if (typeof val === 'string') {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
+      const dayNum = Number(val.trim().slice(8, 10));
+      if (Number.isFinite(dayNum)) addNumberVariants(allowed, dayNum);
+      return;
+    }
+    const fracMatches = val.matchAll(/\b(\d+)\s*\/\s*(\d+)\b/g);
+    for (const m of fracMatches) {
+      const denom = Number(m[2]);
+      if (denom > 0) addNumberVariants(allowed, Number(m[1]) / denom);
+    }
+    if (val.includes('½')) addNumberVariants(allowed, 0.5);
+    const numMatches = val.matchAll(/\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?/g);
+    for (const m of numMatches) {
+      const parsed = Number(m[0].replace(/,/g, ''));
+      if (Number.isFinite(parsed)) addNumberVariants(allowed, parsed);
+    }
+    return;
+  }
+  if (Array.isArray(val)) {
+    addNumberVariants(allowed, val.length);
+    for (const entry of val) {
+      collectNumbersFromValue(entry, allowed, mlValues, keyName);
+    }
+    return;
+  }
+  if (typeof val === 'object') {
+    for (const [k, v] of Object.entries(val)) {
+      collectNumbersFromValue(v, allowed, mlValues, k);
+    }
+  }
+}
+
+function addDerivedMacroSums(obj, allowed) {
+  if (!obj || typeof obj !== 'object') return;
+  const macroKeys = ['kcal', 'protein', 'carbs', 'fat', 'waterMl'];
+  for (const listKey of ['items', 'meals', 'days']) {
+    const list = obj[listKey];
+    if (!Array.isArray(list) || list.length === 0) continue;
+    for (const mk of macroKeys) {
+      let sum = 0;
+      let count = 0;
+      for (const entry of list) {
+        if (entry && typeof entry[mk] === 'number' && Number.isFinite(entry[mk])) {
+          sum += entry[mk];
+          count += 1;
+        }
+      }
+      if (count > 0) {
+        addNumberVariants(allowed, sum);
+        addNumberVariants(allowed, sum / count);
+      }
+    }
+    if (listKey === 'days') {
+      const logged = list.filter((d) => d && (d.hasLogs || (d.mealCount || 0) > 0 || (d.kcal || 0) > 0));
+      addNumberVariants(allowed, logged.length);
+      if (logged.length > 0) {
+        for (const mk of macroKeys) {
+          let sum = 0;
+          let count = 0;
+          for (const d of logged) {
+            if (typeof d[mk] === 'number' && Number.isFinite(d[mk])) {
+              sum += d[mk];
+              count += 1;
+            }
+          }
+          if (count > 0) {
+            addNumberVariants(allowed, sum);
+            addNumberVariants(allowed, sum / count);
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Verifies every numeric value in an answer grounded on read tools actually appears
+ * in the tool results or is a straightforward derivation (rounding, L/glasses conversion,
+ * sum, difference, average, percentage).
+ * @param {string} answerText
+ * @param {Array<{ name: string, result: object }>} toolResults
+ * @returns {{ ok: boolean, badNumbers: number[], foundNumbers: number[] }}
+ */
+export function verifyAnswerNumbersAgainstToolResults(answerText, toolResults = []) {
+  const text = typeof answerText === 'string' ? answerText : '';
+  // Strip ISO dates YYYY-MM-DD so date digits aren't flagged as nutrition claims
+  const stripped = text.replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ');
+  const foundMatches = [...stripped.matchAll(/\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?/g)];
+  const foundNumbers = foundMatches
+    .map((m) => Number(m[0].replace(/,/g, '')))
+    .filter((n) => Number.isFinite(n));
+
+  if (foundNumbers.length === 0) {
+    return { ok: true, badNumbers: [], foundNumbers: [] };
+  }
+
+  const allowed = new Set();
+  const mlValues = [];
+  const list = Array.isArray(toolResults) ? toolResults : [];
+
+  for (const tr of list) {
+    const res = tr?.result;
+    if (!res || typeof res !== 'object') continue;
+    collectNumbersFromValue(res, allowed, mlValues, '');
+    addDerivedMacroSums(res, allowed);
+    if (Array.isArray(res.meals)) {
+      for (const meal of res.meals) addDerivedMacroSums(meal, allowed);
+    }
+    if (res.previousWeek && typeof res.previousWeek === 'object') {
+      addDerivedMacroSums(res.previousWeek, allowed);
+      for (const k of ['avgKcal', 'avgProtein', 'avgWaterMl', 'totalKcal', 'totalProtein', 'loggedDaysCount']) {
+        const a = res[k];
+        const b = res.previousWeek[k];
+        if (typeof a === 'number' && typeof b === 'number' && Number.isFinite(a) && Number.isFinite(b)) {
+          addNumberVariants(allowed, a - b);
+          if (b > 0) addNumberVariants(allowed, (a / b) * 100);
+        }
+      }
+    }
+    if (typeof res.targetKcal === 'number' && typeof res.eatenKcal === 'number') {
+      addNumberVariants(allowed, res.targetKcal - res.eatenKcal);
+      if (res.targetKcal > 0) addNumberVariants(allowed, (res.eatenKcal / res.targetKcal) * 100);
+    }
+    if (typeof res.targetProtein === 'number' && typeof res.eatenProtein === 'number') {
+      addNumberVariants(allowed, res.targetProtein - res.eatenProtein);
+      if (res.targetProtein > 0) addNumberVariants(allowed, (res.eatenProtein / res.targetProtein) * 100);
+    }
+    if (typeof res.ml === 'number' && typeof res.goalMl === 'number') {
+      addNumberVariants(allowed, res.goalMl - res.ml);
+      if (res.goalMl > 0) addNumberVariants(allowed, (res.ml / res.goalMl) * 100);
+    }
+  }
+
+  for (const ml of mlValues) {
+    addNumberVariants(allowed, ml / 1000);
+    addNumberVariants(allowed, ml / 250);
+  }
+
+  const allowedArr = [...allowed];
+  const badNumbers = [];
+  for (const x of foundNumbers) {
+    const matched = allowedArr.some((a) => Math.abs(x - a) <= 0.01);
+    if (!matched) {
+      badNumbers.push(x);
+    }
+  }
+
+  return { ok: badNumbers.length === 0, badNumbers, foundNumbers };
+}
+
+/**
+ * Deterministic plain-code fallback answer when the model fails number grounding twice.
+ * @param {Array<{ name: string, result: object }>} toolResults
+ * @returns {{ kind: 'user_data', heading: string, text: string, isEstimate: boolean }}
+ */
+export function buildDeterministicDataFallback(toolResults = []) {
+  const list = Array.isArray(toolResults) ? toolResults : [];
+  const hasPersonal = list.some((tr) => tr?.name && tr.name !== 'get_dish_nutrition');
+
+  const dayMeals = list.find((tr) => tr?.name === 'get_day_meals')?.result;
+  if (dayMeals && typeof dayMeals === 'object') {
+    if ((dayMeals.mealCount || 0) === 0) {
+      return { kind: 'user_data', heading: '', text: 'Nothing logged for that day.', isEstimate: false };
+    }
+    const kcal = Math.round(Number(dayMeals.totals?.kcal) || 0);
+    const protein = Math.round((Number(dayMeals.totals?.protein) || 0) * 10) / 10;
+    return {
+      kind: 'user_data',
+      heading: '',
+      text: `${kcal} kcal and ${protein} g of protein logged.`,
+      isEstimate: false,
+    };
+  }
+
+  const water = list.find((tr) => tr?.name === 'get_water')?.result;
+  if (water && typeof water === 'object') {
+    const ml = Math.round(Number(water.ml ?? water.waterMl) || 0);
+    const label = typeof water.formatted === 'string' && water.formatted.trim()
+      ? water.formatted.trim()
+      : `${ml} ml`;
+    return { kind: 'user_data', heading: '', text: `${label} of water logged.`, isEstimate: false };
+  }
+
+  const left = list.find((tr) => tr?.name === 'get_targets_left')?.result;
+  if (left && typeof left === 'object') {
+    if (!left.hasTargets) {
+      const kcal = Math.round(Number(left.eatenKcal) || 0);
+      const protein = Math.round((Number(left.eatenProtein) || 0) * 10) / 10;
+      return { kind: 'user_data', heading: '', text: `${kcal} kcal and ${protein} g of protein logged.`, isEstimate: false };
+    }
+    return {
+      kind: 'user_data',
+      heading: '',
+      text: `${Math.round(Number(left.leftKcal) || 0)} kcal and ${Math.round(Number(left.leftProtein) || 0)} g of protein left.`,
+      isEstimate: false,
+    };
+  }
+
+  const week = list.find((tr) => tr?.name === 'get_week_totals')?.result;
+  if (week && typeof week === 'object') {
+    const avgKcal = Math.round(Number(week.avgKcal) || 0);
+    const avgProtein = Math.round((Number(week.avgProtein) || 0) * 10) / 10;
+    return {
+      kind: 'user_data',
+      heading: '',
+      text: `${avgKcal} kcal and ${avgProtein} g of protein a day on average.`,
+      isEstimate: false,
+    };
+  }
+
+  const dish = list.find((tr) => tr?.name === 'get_dish_nutrition')?.result;
+  if (dish && typeof dish === 'object') {
+    if (!dish.found) {
+      return {
+        kind: 'user_data',
+        heading: '',
+        text: `No nutrition entry found for ${dish.dish || 'that dish'}.`,
+        isEstimate: true,
+      };
+    }
+    return {
+      kind: 'user_data',
+      heading: '',
+      text: `About ${Math.round(Number(dish.kcal) || 0)} kcal and ${Math.round((Number(dish.protein) || 0) * 10) / 10} g of protein in ${dish.dish}.`,
+      isEstimate: true,
+    };
+  }
+
+  return {
+    kind: 'user_data',
+    heading: '',
+    text: hasPersonal ? 'Checked your saved data.' : 'Estimate not available.',
+    isEstimate: !hasPersonal,
+  };
+}
 
 const MEAL_TYPE_SET = new Set(MEAL_TYPE_ENUM);
 const DIET_SET = new Set(DIET_ENUM);
@@ -939,6 +1241,24 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       return { type: name, tier: 'answer', args };
     }
 
+    case 'data_answer': {
+      const formatted = formatUserDataAnswerText(cleanStr(argsIn.text, 500));
+      if (!formatted) return null;
+      const rawHeading = cleanStr(argsIn.heading, 60) || '';
+      const heading = GENERIC_ANSWER_HEADINGS.has(rawHeading.toLowerCase()) ? '' : rawHeading;
+      return {
+        type: name,
+        tier: 'answer',
+        args: { heading, text: formatted },
+        answer: {
+          kind: 'user_data',
+          heading,
+          text: formatted,
+          isEstimate: false,
+        },
+      };
+    }
+
     case 'general_food_answer': {
       const text = cleanStr(argsIn.text, 500);
       if (!text) return null;
@@ -971,18 +1291,14 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     }
 
     case 'other_topic': {
-      const heading = cleanStr(argsIn.heading, 60) || 'What I can help with';
-      const text =
-        cleanStr(argsIn.text, 240) ||
-        'I track your meals, water, mess menu, and targets. Try logging what you ate or asking what is left today.';
       return {
         type: name,
         tier: 'answer',
-        args: { heading, text },
+        args: { heading: PLAIN_OTHER_TOPIC_LINE, text: '' },
         answer: {
           kind: 'other',
-          heading,
-          text,
+          heading: PLAIN_OTHER_TOPIC_LINE,
+          text: '',
           isEstimate: false,
         },
       };

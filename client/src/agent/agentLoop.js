@@ -40,7 +40,7 @@ export function describeReadStep(toolName, args = {}) {
     case "get_day_meals":
       return `Checking ${dayLabel} meals\u2026`;
     case "get_week_totals":
-      return args?.compareWithPrevious
+      return args?.includePreviousWeek || args?.compareWithPrevious
         ? "Comparing with last week\u2026"
         : "Checking this week\u2019s totals\u2026";
     case "get_day_plan":
@@ -135,7 +135,70 @@ export function createConversationMemory({ maxTurns = MAX_HISTORY_TURNS } = {}) 
      */
     resolveFollowUp(text, appState = {}) {
       const trimmed = String(text || "").trim();
-      if (!trimmed || turns.length === 0) return null;
+      const draft = appState?.mealDraft;
+      const hasDraft = Boolean(draft && Array.isArray(draft.items) && draft.items.length > 0);
+      if (!trimmed || (turns.length === 0 && !hasDraft)) return null;
+
+      // Draft check-screen follow-ups ("no, dinner", "make it 3") even on first turn
+      if (hasDraft) {
+        const draftMoveMatch = MOVE_SLOT_FOLLOWUP_RE.exec(trimmed);
+        if (draftMoveMatch) {
+          const toMealType = detectMealType(draftMoveMatch[1]);
+          if (toMealType) {
+            return {
+              status: "done",
+              transcript: trimmed,
+              modelUsed: "local-followup",
+              actions: [
+                {
+                  id: `followup-draft-move-${Date.now()}`,
+                  type: "move_meal",
+                  tier: "do",
+                  args: {
+                    fromMealType: draft.mealType || null,
+                    toMealType,
+                    day: draft.dayKey || "today"
+                  }
+                }
+              ],
+              fromFollowUp: "move_meal"
+            };
+          }
+        }
+        const draftQtyMatch = MAKE_IT_QTY_RE.exec(trimmed);
+        if (draftQtyMatch) {
+          const qty = Number(draftQtyMatch[1]);
+          const targetItem =
+            draft.items.find((it) => {
+              const u = String(it?.unit || "").toLowerCase();
+              return u === "pieces" || u === "piece" || u === "slice" || u === "slices";
+            }) || draft.items[draft.items.length - 1];
+          const dishName = targetItem?.item || targetItem?.dish || targetItem?.name || "";
+          if (Number.isFinite(qty) && qty > 0 && qty <= 20 && dishName) {
+            return {
+              status: "done",
+              transcript: trimmed,
+              modelUsed: "local-followup",
+              actions: [
+                {
+                  id: `followup-draft-qty-${Date.now()}`,
+                  type: "draft_step_item",
+                  tier: "do",
+                  args: {
+                    item: dishName,
+                    op: "set",
+                    direction: "set",
+                    quantity: qty
+                  }
+                }
+              ],
+              fromFollowUp: "draft_step_item"
+            };
+          }
+        }
+      }
+
+      if (turns.length === 0) return null;
 
       // 1. "undo that"
       if (UNDO_FOLLOWUP_RE.test(trimmed)) {
@@ -512,9 +575,11 @@ export async function runAgentLoop({
   finalRes.rounds = round + 1;
   finalRes.sentToServer = true;
 
-  // Never empty guarantee (item 8)
+  // Never empty guarantee (item 8) — leave cantDo null so the client shows
+  // "I didn't get that. Try saying it another way." rather than "I can't do that."
   if (isEmptyDoneResponse(finalRes)) {
-    finalRes.cantDo = resolveCantDoTemplate("unsupported", finalRes.transcript);
+    finalRes.didNotGet = true;
+    finalRes.cantDo = null;
   }
 
   // Record in 4-turn in-memory history

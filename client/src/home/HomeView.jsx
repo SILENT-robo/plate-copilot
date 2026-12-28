@@ -8,6 +8,7 @@ import {
 import {
   formatDayKey,
   getMealLabel,
+  getWeekdayName,
   MEAL_TYPES
 } from "../lib/dayBoundary.js";
 import { formatMenuDate, isMenuStale } from "../lib/dietFilter.js";
@@ -146,7 +147,15 @@ export function HomeView({
   const autoPlannedDaysRef = useRef(new Set());
 
   const isTomorrow = Boolean(tomorrowKey && selectedDayKey === tomorrowKey);
+  const isFutureDay = Boolean(todayKey && selectedDayKey && selectedDayKey > todayKey);
   const isPastDay = Boolean(todayKey && selectedDayKey && selectedDayKey < todayKey);
+  const futureWeekday = isFutureDay && selectedDayKey ? getWeekdayName(selectedDayKey) : "";
+  const futureDayLabel = isTomorrow
+    ? "Tomorrow"
+    : futureWeekday
+      ? futureWeekday.charAt(0).toUpperCase() + futureWeekday.slice(1)
+      : "That day";
+  const futureDayPossessive = isTomorrow ? "tomorrow\u2019s" : `${futureDayLabel}\u2019s`;
   const normalizedAllergies = useMemo(() => normalizeAllergies(allergies), [allergies]);
   const hasAllergies = normalizedAllergies.length > 0;
   const dailyTargetKcal = Number(targets?.kcal) || 0;
@@ -190,7 +199,7 @@ export function HomeView({
     return set;
   }, [dayMeals]);
 
-  const allFourLogged = !isTomorrow && MEAL_TYPES.every((t) => loggedSlotSet.has(t));
+  const allFourLogged = !isFutureDay && MEAL_TYPES.every((t) => loggedSlotSet.has(t));
 
   const activeMealLogs = useMemo(
     () => (dayMeals || []).filter((meal) => meal?.mealType === activeMealType),
@@ -198,8 +207,8 @@ export function HomeView({
   );
 
   const latestActiveMeal = activeMealLogs.length > 0 ? activeMealLogs[activeMealLogs.length - 1] : null;
-  const isMealLogged = !isTomorrow && activeMealLogs.length > 0;
-  const skipEntry = !isTomorrow && skippedMeals ? skippedMeals[activeMealType] : null;
+  const isMealLogged = !isFutureDay && activeMealLogs.length > 0;
+  const skipEntry = !isFutureDay && skippedMeals ? skippedMeals[activeMealType] : null;
   const isMealSkipped = Boolean(skipEntry && !isMealLogged);
 
   const activeLoggedItems = useMemo(() => {
@@ -250,18 +259,18 @@ export function HomeView({
     [menuDishes, safePlannedItems, normalizedAllergies]
   );
 
-  const showAdd = Boolean(activeAddBite && !isTomorrow);
+  const showAdd = Boolean(activeAddBite && !isFutureDay);
   const addLoggedItems = useMemo(
     () => (Array.isArray(activeAddBite?.loggedItems) ? activeAddBite.loggedItems : activeLoggedItems),
     [activeAddBite, activeLoggedItems]
   );
   const leadWithSuggestion = showAdd && shouldLeadWithAddSuggestion(addLoggedItems);
-  const showAdjust = Boolean(activeAdjust && !showAdd && !isTomorrow);
+  const showAdjust = Boolean(activeAdjust && !showAdd && !isFutureDay);
   const showSwap = Boolean(swapState && swapState.mealType === activeMealType && !showAdd && !showAdjust);
   const showDone = Boolean(allFourLogged && !showAdd && !showAdjust && !showSwap && !manualSlotView);
   const showOldMenu = Boolean(
     hasMenu &&
-    !isTomorrow &&
+    !isFutureDay &&
     !isMealLogged &&
     !showAdd &&
     !showAdjust &&
@@ -321,11 +330,11 @@ export function HomeView({
   );
   // Item 38: when a draft waits, its Finish/Discard row replaces "I ate this"
   const hasWaitingDraft = Boolean(
-    mealDraft && !isTomorrow && !isPastDay && !showAdd && !waterToast && !mealLoggedToast
+    mealDraft && !isFutureDay && !isPastDay && !showAdd && !waterToast && !mealLoggedToast
   );
 
   const tomorrowTotals = useMemo(() => {
-    if (!isTomorrow || !effectivePlan) return null;
+    if (!isFutureDay || !effectivePlan) return null;
     if (effectivePlan.totals && (effectivePlan.totals.kcal > 0 || effectivePlan.totals.protein > 0)) {
       return effectivePlan.totals;
     }
@@ -409,7 +418,7 @@ export function HomeView({
       // Swipe left -> next meal; past Dinner -> Tomorrow
       if (currentIdx < MEAL_TYPES.length - 1) {
         handleSelectTab(MEAL_TYPES[currentIdx + 1]);
-      } else if (!isTomorrow && tomorrowKey && typeof onSelectDayKey === "function") {
+      } else if (!isFutureDay && tomorrowKey && typeof onSelectDayKey === "function") {
         setSwapState(null);
         setManualSlotView(false);
         setTrayAnim("load");
@@ -420,7 +429,7 @@ export function HomeView({
       // Swipe right -> previous meal; before Breakfast on Tomorrow -> Today Dinner
       if (currentIdx > 0) {
         handleSelectTab(MEAL_TYPES[currentIdx - 1]);
-      } else if (isTomorrow && todayKey && typeof onSelectDayKey === "function") {
+      } else if (isFutureDay && todayKey && typeof onSelectDayKey === "function") {
         setSwapState(null);
         setManualSlotView(true);
         setTrayAnim("load");
@@ -524,7 +533,7 @@ export function HomeView({
                 ? "pc-home--offline"
                 : waterToast
                   ? "pc-home--water"
-                  : isTomorrow
+                  : isFutureDay
                     ? "pc-home--tomorrow"
                     : "";
 
@@ -543,6 +552,8 @@ export function HomeView({
           targets,
           activeAdjust: showAdjust ? activeAdjust : null,
           isTomorrow,
+          isFutureDay,
+          futureDayLabel,
           hasMenu,
           tomorrowTotals
         });
@@ -608,8 +619,8 @@ export function HomeView({
             {MEAL_TYPES.map((type) => {
               const isActive = type === activeMealType && !showDone;
               const isTabActive = type === activeMealType;
-              const isChecked = !isTomorrow && loggedSlotSet.has(type);
-              const isSkippedTab = !isTomorrow && !isChecked && Boolean(skippedMeals?.[type]);
+              const isChecked = !isFutureDay && loggedSlotSet.has(type);
+              const isSkippedTab = !isFutureDay && !isChecked && Boolean(skippedMeals?.[type]);
               return (
                 <button
                   key={type}
@@ -835,7 +846,7 @@ export function HomeView({
           ) : showWorkingOutPlan ? (
             <div className="pc-home-empty">
               <p className="pc-home-sentence pc-home-sentence--lg" role="status">
-                {isTomorrow ? "Working out tomorrow’s plan" : "Working out today’s plan"}
+                {isFutureDay ? `Working out ${futureDayPossessive} plan` : "Working out today’s plan"}
               </p>
             </div>
           ) : safePlannedItems.length === 0 ? (
@@ -899,7 +910,7 @@ export function HomeView({
                       {formatDishName(extra.name)}
                       {typeof extra.priceRupees === "number" ? ` · ₹${extra.priceRupees}` : ""}
                     </span>
-                    {!isTomorrow && !isPastDay && onAddCanteenExtra ? (
+                    {!isFutureDay && !isPastDay && onAddCanteenExtra ? (
                       <button
                         type="button"
                         className="pc-home-extra-add-btn"
@@ -931,7 +942,7 @@ export function HomeView({
                   </div>
                 ) : null}
 
-                {hasAllergies && !isTomorrow ? (
+                {hasAllergies && !isFutureDay ? (
                   <>
                     {allergyGroups.containsRows.map((row) => (
                       <div
@@ -967,17 +978,17 @@ export function HomeView({
                     </Button>
                   </ButtonRow>
                 </div>
-              ) : hasAllergies && !isTomorrow ? (
+              ) : hasAllergies && !isFutureDay ? (
                 <p className="pc-home-sentence pc-home-sentence--sm pc-home-sentence--muted">
                   {ALLERGY_BANNER_TEXT}
                 </p>
               ) : (
-                <p className={`pc-home-sentence ${isTomorrow ? "pc-home-sentence--sm" : ""}`.trim()}>
+                <p className={`pc-home-sentence ${isFutureDay ? "pc-home-sentence--sm" : ""}`.trim()}>
                   {displaySentence}
                 </p>
               )}
 
-              {menuPlanNeedsRefresh && !isTomorrow && !isPastDay && typeof onGeneratePlan === "function" ? (
+              {menuPlanNeedsRefresh && !isFutureDay && !isPastDay && typeof onGeneratePlan === "function" ? (
                 <button
                   type="button"
                   className="pc-home-quiet-link"
@@ -991,7 +1002,7 @@ export function HomeView({
         </div>
 
         {/* Fixed single-line Water tracker — long dish lists scroll above it */}
-        {!isTomorrow && !isPastDay && !showAdd && !showOldMenu && !showWorkingOutPlan ? (
+        {!isFutureDay && !isPastDay && !showAdd && !showOldMenu && !showWorkingOutPlan ? (
           <div className="pc-home-water-slot">
             <WaterLine
               ml={waterMl}
@@ -1117,7 +1128,7 @@ export function HomeView({
               Back to today
             </Button>
           </ButtonRow>
-        ) : isTomorrow ? (
+        ) : isFutureDay ? (
           showWorkingOutPlan ? null : showRetryPlanButton ? (
             <ButtonRow className="pc-home-actions">
               <Button

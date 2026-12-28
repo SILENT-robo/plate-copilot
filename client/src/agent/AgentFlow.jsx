@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { getMealLabel } from "../lib/dayBoundary.js";
 import { formatCleanPortion } from "../lib/commandRouter.js";
 import { formatAllergenDishesLabel, formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
-import { formatNumber } from "../lib/nutrition.js";
+import { calculateMealTotals, formatNumber } from "../lib/nutrition.js";
 import { TrayView } from "../tray/TrayView.jsx";
 import { buildTimeAwareSuggestions } from "./suggestions.js";
 import {
@@ -16,7 +16,7 @@ import {
   TopBar
 } from "../ui/index.js";
 import { resolveCantDoTemplate } from "./cantDoTemplates.js";
-import { buildBatchChangePreview, buildProfileChangePreview, buildSwapPreview } from "./changePreview.js";
+import { buildBatchChangePreview, buildConfirmActionPreview } from "./changePreview.js";
 import { buildDeletePreview } from "./deletePreview.js";
 import { formatPrivateInterceptNote, VOICE_PRIVACY_NOTICE } from "./privacyGuard.js";
 import "./agent.css";
@@ -73,234 +73,7 @@ function OfflineOrErrorBanner({ isOffline, error, onRetry }) {
 }
 
 function buildChangeCopy(action, appContext = null, swapOverrides = null) {
-  if (!action) {
-    return {
-      title: "Apply this change?",
-      oldLabel: "",
-      newLabel: "",
-      showArrow: false,
-      copy: "",
-      targetsText: "",
-      cta: "Change it",
-      canConfirm: false,
-      trayItems: [],
-      suggestedDish: "",
-      options: [],
-      resolvedAction: null
-    };
-  }
-  const args = action.args || {};
-  const meta = action.preview || {};
-
-  if (action.type === "swap_dish") {
-    const swapPreview = buildSwapPreview({
-      action,
-      plansByDate: appContext?.plansByDate || null,
-      menu: appContext?.menu || null,
-      canteen: appContext?.canteen || null,
-      todayKey: appContext?.todayKey || "",
-      tomorrowKey: appContext?.tomorrowKey || "",
-      diet: appContext?.profile?.diet || appContext?.diet || "nonveg",
-      allergies: appContext?.preferences?.allergies || appContext?.allergies || [],
-      dislikes: appContext?.preferences?.dislikes || appContext?.dislikes || [],
-      overrideFromDish: swapOverrides?.fromDish || null,
-      overrideToDish: swapOverrides?.toDish || null,
-      overrideMealType: swapOverrides?.mealType || null
-    });
-    const resolvedAction =
-      swapPreview.status === "ok"
-        ? {
-            ...action,
-            args: {
-              ...args,
-              fromDish: swapPreview.resolvedFromDish || args.fromDish,
-              toDish: swapPreview.resolvedToDish || args.toDish,
-              mealType: swapPreview.mealType || args.mealType,
-              day: swapPreview.day || args.day
-            }
-          }
-        : action;
-    return {
-      title: swapPreview.title,
-      oldLabel: swapPreview.oldLabel,
-      newLabel: swapPreview.newLabel,
-      showArrow: false,
-      copy: swapPreview.copy,
-      proteinDeltaText: swapPreview.proteinDeltaText || "",
-      targetsText: "",
-      cta: swapPreview.cta,
-      canConfirm: swapPreview.canConfirm,
-      trayItems: swapPreview.trayItems || [],
-      suggestedDish: swapPreview.suggestedDish || "",
-      options: swapPreview.options || [],
-      resolvedAction
-    };
-  }
-
-  if (action.type === "set_goal" || action.type === "set_diet" || action.type === "set_activity") {
-    const profilePreview = buildProfileChangePreview({
-      action,
-      profile: appContext?.profile || null,
-      currentTargets: appContext?.targets || null
-    });
-    if (profilePreview) {
-      return {
-        title: profilePreview.title,
-        oldLabel: profilePreview.oldLabel,
-        newLabel: profilePreview.newLabel,
-        showArrow: Boolean(profilePreview.oldLabel && profilePreview.newLabel),
-        copy: profilePreview.copy,
-        targetsText: profilePreview.targetsText || "",
-        cta: profilePreview.cta,
-        canConfirm: profilePreview.canConfirm,
-        trayItems: [],
-        suggestedDish: "",
-        options: [],
-        resolvedAction: action
-      };
-    }
-  }
-
-  if (action.type === "plan_day") {
-    const dayLabel = args.day === "tomorrow" ? "tomorrow\u2019s" : "today\u2019s";
-    const slotLabel = args.mealType ? getMealLabel(args.mealType).toLowerCase() : "plan";
-    const styleWord = args.style === "light" ? "lighter " : args.style === "high_protein" ? "higher-protein " : "";
-    return {
-      title: `Make ${dayLabel} ${slotLabel} ${styleWord ? styleWord.trim() : "updated"}?`,
-      oldLabel: meta.oldLabel || "",
-      newLabel: meta.newLabel || "",
-      showArrow: false,
-      copy: meta.copy || `Plate Copilot will rebuild ${dayLabel} ${slotLabel} inside your limits.`,
-      targetsText: "",
-      cta: "Change it",
-      canConfirm: true,
-      trayItems: [],
-      suggestedDish: "",
-      options: [],
-      resolvedAction: action
-    };
-  }
-
-  if (action.type === "add_dish_to_plan") {
-    const dishName = formatDishName(args.dish);
-    return {
-      title: `Add ${dishName} to your plan?`,
-      oldLabel: "",
-      newLabel: dishName,
-      showArrow: false,
-      copy: meta.copy || "Your meal stays inside your daily limits.",
-      targetsText: "",
-      cta: "Change it",
-      canConfirm: true,
-      trayItems: [],
-      suggestedDish: "",
-      options: [],
-      resolvedAction: action
-    };
-  }
-
-  if (action.type === "remove_dish_from_plan") {
-    const dishName = formatDishName(args.dish);
-    return {
-      title: `Remove ${dishName} from your plan?`,
-      oldLabel: dishName,
-      newLabel: "",
-      showArrow: false,
-      copy: meta.copy || "Your meal totals will update.",
-      targetsText: "",
-      cta: "Change it",
-      canConfirm: true,
-      trayItems: [],
-      suggestedDish: "",
-      options: [],
-      resolvedAction: action
-    };
-  }
-
-  if (action.type === "add_dislike") {
-    const target = formatDishName(args.item || args.dish);
-    return {
-      title: `Avoid ${target}?`,
-      oldLabel: "",
-      newLabel: target,
-      showArrow: false,
-      copy: "Dishes with this will be left out of your plans.",
-      targetsText: "",
-      cta: "Change it",
-      canConfirm: true,
-      trayItems: [],
-      suggestedDish: "",
-      options: [],
-      resolvedAction: action
-    };
-  }
-
-  if (action.type === "remove_dislike") {
-    const target = formatDishName(args.item || args.dish);
-    return {
-      title: `Allow ${target} again?`,
-      oldLabel: target,
-      newLabel: "",
-      showArrow: false,
-      copy: "This can show up in your plans again.",
-      targetsText: "",
-      cta: "Change it",
-      canConfirm: true,
-      trayItems: [],
-      suggestedDish: "",
-      options: [],
-      resolvedAction: action
-    };
-  }
-
-  if (action.type === "edit_menu_dish") {
-    return {
-      title: "Update this menu dish?",
-      oldLabel: formatDishName(args.oldDish || args.fromDish),
-      newLabel: formatDishName(args.newDish || args.toDish),
-      showArrow: false,
-      copy: meta.copy || "Your saved mess menu will use the new name.",
-      targetsText: "",
-      cta: "Change it",
-      canConfirm: true,
-      trayItems: [],
-      suggestedDish: "",
-      options: [],
-      resolvedAction: action
-    };
-  }
-
-  if (action.type === "rename_favourite") {
-    return {
-      title: "Rename this favourite?",
-      oldLabel: args.oldName || args.fromName,
-      newLabel: args.newName || args.toName,
-      showArrow: false,
-      copy: "Your saved favourite meals stay the same.",
-      targetsText: "",
-      cta: "Change it",
-      canConfirm: true,
-      trayItems: [],
-      suggestedDish: "",
-      options: [],
-      resolvedAction: action
-    };
-  }
-
-  return {
-    title: meta.title || "Apply this change?",
-    oldLabel: meta.oldLabel || "",
-    newLabel: meta.newLabel || "",
-    showArrow: false,
-    copy: meta.copy || "Tap to confirm.",
-    targetsText: "",
-    cta: meta.cta || "Change it",
-    canConfirm: true,
-    trayItems: [],
-    suggestedDish: "",
-    options: [],
-    resolvedAction: action
-  };
+  return buildConfirmActionPreview(action, appContext, swapOverrides);
 }
 
 function buildDeleteCopy(action, appContext = null, selectedDeleteMealIds = null) {
@@ -669,13 +442,23 @@ export function AgentFlow({
   /* ── 3. LOGGED (ONLY when a meal was genuinely saved or edited) ──────── */
   if (mode === "logged") {
     const doneActions = Array.isArray(resultData?.doneActions) ? resultData.doneActions : [];
-    const primaryDone =
-      doneActions.find((d) => d?.result?.showLogged === true && Array.isArray(d?.result?.meal?.items) && d.result.meal.items.length > 0) ||
-      null;
-    const meal = primaryDone?.result?.meal || null;
+    const loggedDoneList = doneActions.filter(
+      (d) => d?.result?.showLogged === true && Array.isArray(d?.result?.meal?.items) && d.result.meal.items.length > 0
+    );
+    const primaryDone = loggedDoneList.length > 0 ? loggedDoneList[loggedDoneList.length - 1] : null;
+    const rawMeal = primaryDone?.result?.meal || null;
+    // Always read the live meal AFTER all actions in the batch ran (Fault 3)
+    const freshMeal =
+      rawMeal?.id && Array.isArray(appContext?.meals)
+        ? appContext.meals.find((m) => m && m.id === rawMeal.id) || rawMeal
+        : rawMeal;
+    const meal = freshMeal;
     const items = Array.isArray(meal?.items) ? meal.items : [];
     const mealType = meal?.mealType || null;
-    const totals = primaryDone?.result?.totals || null;
+    const totals =
+      items.length > 0
+        ? calculateMealTotals(items)
+        : primaryDone?.result?.totals || null;
     const changes = Array.isArray(primaryDone?.result?.changes) ? primaryDone.result.changes : [];
     const pendingAction = resultData?.pendingAction || null;
     const undoToken = primaryDone?.undoToken || resultData?.undoToken || null;
@@ -782,8 +565,9 @@ export function AgentFlow({
           {doneActions.length > 1 ? (
             <p className="pc-agent-muted">
               {doneActions
-                .slice(1)
-                .map((d) => d.result?.message || `Done: ${d.action.type.replace(/_/g, " ")}`)
+                .filter((d) => d !== primaryDone)
+                .map((d) => d.result?.message || "")
+                .filter(Boolean)
                 .join(" ")}
             </p>
           ) : null}

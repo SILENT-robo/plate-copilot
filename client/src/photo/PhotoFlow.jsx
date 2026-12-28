@@ -51,7 +51,10 @@ export function PhotoFlow({
   onSecondary,
   errorMessage,
   onRetry,
-  initialSelectedIndex
+  initialSelectedIndex,
+  onSubmitCommand,
+  isCommandBusy = false,
+  commandNotice = ""
 }) {
   const [inlineFixIndex, setInlineFixIndex] = useState(null);
 
@@ -156,6 +159,9 @@ export function PhotoFlow({
         onSubmit={onSubmit}
         onSecondary={onSecondary || onCancel}
         onBack={onBack || onCancel}
+        onSubmitCommand={onSubmitCommand}
+        isCommandBusy={isCommandBusy}
+        commandNotice={commandNotice}
       />
     );
   }

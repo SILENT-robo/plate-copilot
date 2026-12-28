@@ -41,9 +41,12 @@ import {
 } from './commandTools.js';
 import {
   buildCommandResponse,
+  buildDeterministicDataFallback,
+  formatUserDataAnswerText,
   looksLikeSupportedRequest,
   needsMultiStepPlanning,
   partitionToolCalls,
+  verifyAnswerNumbersAgainstToolResults,
 } from './commandValidate.js';
 import { DEFAULT_TEXT_MODEL } from './config.js';
 import { getDefaultDishCatalog } from './dishes.js';
@@ -500,7 +503,59 @@ function buildReadKey(call) {
   return `${call.name}:${JSON.stringify(call.args || {})}`;
 }
 
-function deriveFallbackFromPlainText(text, transcript) {
+function collectAllToolResults(input) {
+  const out = [];
+  if (Array.isArray(input?.conversationState?.turns)) {
+    for (const turn of input.conversationState.turns) {
+      if (!turn || !Array.isArray(turn.parts)) continue;
+      for (const part of turn.parts) {
+        const fr = part?.functionResponse;
+        if (fr && typeof fr === 'object' && isReadTool(fr.name)) {
+          const result =
+            fr.response && typeof fr.response === 'object' && 'output' in fr.response
+              ? fr.response.output
+              : fr.response || {};
+          out.push({ id: fr.id || '', name: fr.name, result });
+        }
+      }
+    }
+  }
+  if (Array.isArray(input?.toolResults)) {
+    for (const tr of input.toolResults) {
+      if (tr && typeof tr === 'object' && isReadTool(tr.name)) {
+        out.push({ id: tr.id || '', name: tr.name, result: tr.result || {} });
+      }
+    }
+  }
+  return out;
+}
+
+const GENERIC_HEADINGS_SET = new Set([
+  'food note',
+  'general food note',
+  'answer',
+  'data note',
+  'nutrition note',
+  'summary',
+  'info',
+]);
+
+function normalizeReadBackedAnswer(answer, { hasAnyReads, hasPersonalDataReads }) {
+  if (!hasAnyReads || !answer || typeof answer !== 'object') return answer;
+  if (answer.kind === 'medical' || answer.kind === 'other') return answer;
+  const formattedText = formatUserDataAnswerText(answer.text || '');
+  const rawHeading = typeof answer.heading === 'string' ? answer.heading.trim() : '';
+  const heading = GENERIC_HEADINGS_SET.has(rawHeading.toLowerCase()) ? '' : rawHeading;
+  return {
+    ...answer,
+    kind: 'user_data',
+    heading,
+    text: formattedText || answer.text || '',
+    isEstimate: !hasPersonalDataReads,
+  };
+}
+
+function deriveFallbackFromPlainText(text, transcript, { hasAnyReads = false, hasPersonalDataReads = false } = {}) {
   const trimmed = typeof text === 'string' ? text.trim() : '';
   if (trimmed && trimmed.length >= 4 && !trimmed.startsWith('{') && !trimmed.startsWith('[')) {
     if (MEDICAL_TEXT_RE.test(trimmed) || MEDICAL_TEXT_RE.test(transcript || '')) {
@@ -509,6 +564,14 @@ function deriveFallbackFromPlainText(text, transcript) {
         heading: 'Medical advice',
         text: MEDICAL_REFUSAL_TEXT,
         isEstimate: false,
+      };
+    }
+    if (hasAnyReads) {
+      return {
+        kind: 'user_data',
+        heading: '',
+        text: formatUserDataAnswerText(trimmed.slice(0, 400)),
+        isEstimate: !hasPersonalDataReads,
       };
     }
     return {
@@ -539,7 +602,7 @@ function isOnlyUnsupportedCantDo(evalResult) {
   );
 }
 
-function evaluateModelOutput(response, { input, dishCatalog }) {
+function evaluateModelOutput(response, { input, dishCatalog, hasAnyReads = false, hasPersonalDataReads = false }) {
   const { functionCalls, text: modelText, modelParts } = extractFunctionCallsTextAndModelParts(response);
   const transcript = input.isAudio
     ? modelText || input.conversationState?.transcript || ''
@@ -553,7 +616,7 @@ function evaluateModelOutput(response, { input, dishCatalog }) {
 
   const fallbackAnswer =
     readCalls.length === 0 && actionCalls.length === 0 && !input.isAudio
-      ? deriveFallbackFromPlainText(modelText, transcript)
+      ? deriveFallbackFromPlainText(modelText, transcript, { hasAnyReads, hasPersonalDataReads })
       : null;
 
   return {
@@ -748,6 +811,10 @@ export function createCommandHandler({
         strongModel !== primaryModel &&
         !input.conversationState.escalated;
 
+      const allToolResults = collectAllToolResults(input);
+      const hasAnyReads = allToolResults.length > 0;
+      const hasPersonalDataReads = allToolResults.some((tr) => tr.name !== 'get_dish_nutrition');
+
       let activeModel = input.conversationState.escalated ? strongModel : primaryModel;
       let escalated = input.conversationState.escalated;
       let totalInvalidCount = input.conversationState.invalidCount;
@@ -758,7 +825,12 @@ export function createCommandHandler({
         return;
       }
 
-      let result = evaluateModelOutput(primaryResponse, { input, dishCatalog });
+      let result = evaluateModelOutput(primaryResponse, {
+        input,
+        dishCatalog,
+        hasAnyReads,
+        hasPersonalDataReads,
+      });
       totalInvalidCount += result.invalidCount;
 
       // Determine whether to retry primary once (for first invalid-arg mistake) and/or escalate ONCE to strongModel
@@ -779,7 +851,12 @@ export function createCommandHandler({
           if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
             return;
           }
-          const retryEval = evaluateModelOutput(retryRes, { input, dishCatalog });
+          const retryEval = evaluateModelOutput(retryRes, {
+            input,
+            dishCatalog,
+            hasAnyReads,
+            hasPersonalDataReads,
+          });
           totalInvalidCount += retryEval.invalidCount;
           if (retryEval.readCalls.length > 0 || retryEval.actionCalls.length > 0) {
             result = retryEval;
@@ -849,7 +926,12 @@ export function createCommandHandler({
           if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
             return;
           }
-          const strongEval = evaluateModelOutput(strongResponse, { input, dishCatalog });
+          const strongEval = evaluateModelOutput(strongResponse, {
+            input,
+            dishCatalog,
+            hasAnyReads,
+            hasPersonalDataReads,
+          });
           if (
             strongEval.readCalls.length > 0 ||
             strongEval.actionCalls.length > 0 ||
@@ -928,7 +1010,7 @@ export function createCommandHandler({
       }
 
       // Final response: build validated actions + meta + answer + legacy fields
-      const payload = buildCommandResponse({
+      let payload = buildCommandResponse({
         functionCalls: result.functionCalls,
         transcript: result.transcript,
         dishCatalog,
@@ -936,6 +1018,62 @@ export function createCommandHandler({
         modelUsed: activeModel,
         fallbackAnswer: result.fallbackAnswer,
       });
+
+      // Reclassify read-backed answers as user_data and verify every number against tool results
+      if (hasAnyReads && payload.answer && payload.answer.kind !== 'medical' && payload.answer.kind !== 'other') {
+        payload.answer = normalizeReadBackedAnswer(payload.answer, { hasAnyReads, hasPersonalDataReads });
+        let numCheck = verifyAnswerNumbersAgainstToolResults(payload.answer.text, allToolResults);
+        if (!numCheck.ok) {
+          const retryModel = canEscalate && !escalated ? strongModel : activeModel;
+          const correctiveNote = `Your previous answer had number(s) (${numCheck.badNumbers.join(', ')}) not found in the tool results. Retry with data_answer using ONLY numbers from the tool results, in concise style like "30 g of protein yesterday."`;
+          try {
+            const groundedRes = await invokeModel(retryModel, {
+              correctiveNote,
+              forceFinal: true,
+              maxAttempts: 1,
+            });
+            if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
+              return;
+            }
+            const groundedEval = evaluateModelOutput(groundedRes, {
+              input,
+              dishCatalog,
+              hasAnyReads,
+              hasPersonalDataReads,
+            });
+            const groundedPayload = buildCommandResponse({
+              functionCalls: groundedEval.functionCalls,
+              transcript: groundedEval.transcript,
+              dishCatalog,
+              activeMealType: input.context?.activeMealType || null,
+              modelUsed: retryModel,
+              fallbackAnswer: groundedEval.fallbackAnswer,
+            });
+            if (groundedPayload.answer && groundedPayload.answer.kind !== 'medical' && groundedPayload.answer.kind !== 'other') {
+              groundedPayload.answer = normalizeReadBackedAnswer(groundedPayload.answer, {
+                hasAnyReads,
+                hasPersonalDataReads,
+              });
+              numCheck = verifyAnswerNumbersAgainstToolResults(groundedPayload.answer.text, allToolResults);
+              if (numCheck.ok) {
+                payload = groundedPayload;
+                activeModel = retryModel;
+              }
+            }
+          } catch (err) {
+            if (abortController.signal.aborted && isAbortError(err)) {
+              return;
+            }
+          }
+
+          if (!numCheck.ok) {
+            payload.answer = buildDeterministicDataFallback(allToolResults);
+            payload.actions = payload.actions.filter(
+              (a) => a.type !== 'general_food_answer' && a.type !== 'data_answer'
+            );
+          }
+        }
+      }
 
       // Guarantee we NEVER return an empty response
       if (

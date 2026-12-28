@@ -331,7 +331,7 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
     const waterByDate = appState?.waterByDate || {};
     const current = summarizeWeekWindow(appState?.meals || [], waterByDate, endKey);
 
-    if (args.compareWithPrevious || args.compare) {
+    if (args.includePreviousWeek || args.compareWithPrevious || args.compare) {
       const prevEndKey = shiftDayKey(endKey, -7);
       const previous = summarizeWeekWindow(appState?.meals || [], waterByDate, prevEndKey);
       return {

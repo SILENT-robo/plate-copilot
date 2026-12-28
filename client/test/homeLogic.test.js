@@ -499,7 +499,7 @@ test("Round 5: HomeView wiring, diet/allergy/dislike filtering, canteen extras, 
   assert.match(homeViewSrc, /sameAsLastCandidate/);
   assert.match(homeViewSrc, /onRepeatLastMeal/);
   assert.match(homeViewSrc, /hasWaitingDraft/);
-  assert.match(homeViewSrc, /!isTomorrow\s*&&\s*!isPastDay\s*&&\s*onAddCanteenExtra/);
+  assert.match(homeViewSrc, /!(?:isFutureDay|isTomorrow)\s*&&\s*!isPastDay\s*&&\s*onAddCanteenExtra/);
 
   // Item 25: wrapping for long dish names at 320px
   assert.match(homeCssSrc, /overflow-wrap:\s*anywhere/);

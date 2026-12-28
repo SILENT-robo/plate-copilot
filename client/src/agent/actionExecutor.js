@@ -1,7 +1,37 @@
-import { getBarActionIds } from "../../../data/actionRegistry.js";
+import { APP_ACTIONS, getBarActionIds, READ_TOOL_NAMES } from "../../../data/actionRegistry.js";
 import { validateProposedAction } from "./actionValidator.js";
 
 export const MAX_ACTIONS = 8;
+
+const TOOL_ID_SET = new Set([
+  ...Object.keys(APP_ACTIONS),
+  ...READ_TOOL_NAMES
+]);
+
+const DEVELOPER_WORD_RE =
+  /\b(fromDish|toDish|oldItem|newItem|oldDish|newDish|fromItem|toItem|mealType|fromMealType|toMealType|dayKey|resolvedDayKey|sourceDay|targetDay|targetMealType|amountMl|priceRupees|excludeDishes|targetLastMeal|includePreviousWeek|replaceMeal|daysAhead|No handler|requires\s+|Invalid action|Unknown action)\b/i;
+
+const SNAKE_IDENTIFIER_RE = /\b[a-z]{2,}_[a-z0-9_]{2,}\b/;
+
+/**
+ * Ensure no internal tool names, snake_case identifiers, or developer field names
+ * ever reach the user screen.
+ * @param {unknown} text
+ * @param {string} [fallback]
+ * @returns {string}
+ */
+export function sanitizeUserFacingMessage(text, fallback = "Couldn't do that. Try saying it another way.") {
+  const s = typeof text === "string" ? text.trim() : "";
+  if (!s) return fallback;
+  if (DEVELOPER_WORD_RE.test(s)) return fallback;
+  const snakeMatch = SNAKE_IDENTIFIER_RE.exec(s);
+  if (snakeMatch) {
+    if (TOOL_ID_SET.has(snakeMatch[0]) || /_/.test(snakeMatch[0])) {
+      return fallback;
+    }
+  }
+  return s;
+}
 
 /**
  * Create an idempotency lock so double-taps or slow duplicate replies
@@ -108,7 +138,7 @@ function summarizeActionLabel(action) {
     case "plan_day":
       return `Planned ${args.days > 1 ? `${args.days} days` : args.day || "today"}`;
     default:
-      return type ? type.replace(/_/g, " ") : "action";
+      return "change";
   }
 }
 
@@ -181,6 +211,7 @@ export const BAR_ACTION_EXECUTORS = Object.freeze({
   week_summary: { mode: "answer", handlerKey: "week_summary" },
   compare_weeks: { mode: "answer", handlerKey: "compare_weeks" },
   dish_nutrition: { mode: "answer", handlerKey: "dish_nutrition" },
+  data_answer: { mode: "answer", handlerKey: "data_answer" },
   general_food_answer: { mode: "answer", handlerKey: "general_food_answer" },
   medical_refusal: { mode: "answer", handlerKey: "medical_refusal" },
   other_topic: { mode: "answer", handlerKey: "other_topic" },
@@ -308,7 +339,7 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
     const handler = handlers[action.type];
     if (typeof handler !== "function") {
       lock.release(key);
-      rejectedActions.push({ action, reason: `No handler registered for "${action.type}".` });
+      rejectedActions.push({ action, reason: "I couldn't do that right now. Try saying it another way." });
       continue;
     }
 
@@ -321,7 +352,7 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
       if (result && result.ok === false) {
         rejectedActions.push({
           action,
-          reason: result.reason || "Could not complete action.",
+          reason: sanitizeUserFacingMessage(result.reason, "Couldn't do that."),
           result
         });
       } else {
@@ -333,7 +364,10 @@ export async function executeAgentActions(rawActions = [], handlers = {}, option
       }
     } catch (err) {
       lock.release(key);
-      rejectedActions.push({ action, reason: err?.message || "Action failed." });
+      rejectedActions.push({
+        action,
+        reason: sanitizeUserFacingMessage(err?.message, "Couldn't do that right now.")
+      });
     }
   }
 
@@ -379,7 +413,7 @@ export async function confirmPendingAction(action, handlers = {}, options = {}) 
   const handler = handlers[action.type];
   if (typeof handler !== "function") {
     lock.release(key);
-    return { ok: false, skipped: false, reason: `No handler for "${action.type}".` };
+    return { ok: false, skipped: false, reason: "I couldn't do that right now." };
   }
 
   try {
@@ -389,7 +423,7 @@ export async function confirmPendingAction(action, handlers = {}, options = {}) 
       ok: result?.ok !== false,
       skipped: false,
       result: result || { ok: true },
-      reason: result?.ok === false ? result.reason || "Could not complete action." : undefined,
+      reason: result?.ok === false ? sanitizeUserFacingMessage(result.reason, "Couldn't do that.") : undefined,
       undoToken: result?.undoToken || null
     };
   } catch (err) {
@@ -397,7 +431,7 @@ export async function confirmPendingAction(action, handlers = {}, options = {}) 
     return {
       ok: false,
       skipped: false,
-      reason: err?.message || "Action failed."
+      reason: sanitizeUserFacingMessage(err?.message, "Couldn't do that right now.")
     };
   }
 }
@@ -609,9 +643,12 @@ export function resolveAgentOutcomeScreen(outcome) {
   if (meaningfulDone) {
     const res = meaningfulDone.result || {};
     const extraCount = doneActions.length - 1;
+    const safeDone = partialSummary.done.map((m) => sanitizeUserFacingMessage(m, "Done"));
+    const safeNotDone = partialSummary.notDone.map((m) => sanitizeUserFacingMessage(m, "Couldn't finish one part"));
     const summaryText = partialSummary?.hasPartialFailure
-      ? `Done: ${partialSummary.done.join(", ")}. Not done: ${partialSummary.notDone.join(", ")}.`
-      : res.message || (extraCount > 0 ? doneActions.map((d) => d.result?.message || summarizeActionLabel(d.action)).join(" ") : "");
+      ? `Done: ${safeDone.join(", ")}. Not done: ${safeNotDone.join(", ")}.`
+      : sanitizeUserFacingMessage(res.message || "", "") ||
+        (extraCount > 0 ? doneActions.map((d) => sanitizeUserFacingMessage(d.result?.message || "", "")).filter(Boolean).join(" ") : "");
     return {
       action: "show",
       mode: "advice",
@@ -619,7 +656,7 @@ export function resolveAgentOutcomeScreen(outcome) {
         type: meaningfulDone.action?.type || "done",
         heading: partialSummary?.hasPartialFailure
           ? "Partly done."
-          : res.heading || "Done.",
+          : sanitizeUserFacingMessage(res.heading, "Done."),
         sections: [],
         copy: summaryText,
         primaryButton: null,
@@ -652,9 +689,9 @@ export function resolveAgentOutcomeScreen(outcome) {
       mode: "advice",
       answerData: {
         type: first?.action?.type || "not_done",
-        heading: res.heading || "Nothing changed.",
+        heading: sanitizeUserFacingMessage(res.heading, "Nothing changed."),
         sections: [],
-        copy: res.reason || first?.reason || "Nothing was changed.",
+        copy: sanitizeUserFacingMessage(res.reason || first?.reason, "Nothing was changed."),
         primaryButton: res.primaryButton || null,
         secondaryButton: { label: "Back" }
       },

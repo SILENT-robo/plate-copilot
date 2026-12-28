@@ -500,6 +500,8 @@ export function buildMealSentence({
   targets = null,
   activeAdjust = null,
   isTomorrow = false,
+  isFutureDay = false,
+  futureDayLabel = "Tomorrow",
   hasMenu = true,
   tomorrowTotals = null
 } = {}) {
@@ -510,13 +512,14 @@ export function buildMealSentence({
 
   const mealTotals = sumMealTotals(mealItems);
 
-  if (isTomorrow) {
+  if (isTomorrow || isFutureDay) {
+    const dayName = isTomorrow ? "Tomorrow" : futureDayLabel || "That day";
     const tKcal = Math.round(Number(tomorrowTotals?.kcal ?? mealTotals.kcal) || 0);
     const tProtein = Math.round(Number(tomorrowTotals?.protein ?? mealTotals.protein) || 0);
     if (tKcal > 0 || tProtein > 0) {
-      return `Tomorrow comes to ${formatNumberUnit(formatNumber(tKcal), "kcal")} and ${formatNumberUnit(formatNumber(tProtein), "g")} protein.`;
+      return `${dayName} comes to ${formatNumberUnit(formatNumber(tKcal), "kcal")} and ${formatNumberUnit(formatNumber(tProtein), "g")} protein.`;
     }
-    return "Plan tomorrow when you are ready.";
+    return `Plan ${isTomorrow ? "tomorrow" : dayName} when you are ready.`;
   }
 
   if (!hasMenu) {

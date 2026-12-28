@@ -1,5 +1,6 @@
+import { resolveDayToken } from "../agent/actionValidator.js";
 import { buildCommandContext } from "../agent/privacyGuard.js";
-import { normalizeAllergies, normalizeDislikes } from "../lib/allergens.js";
+import { cleanDishName, normalizeAllergies, normalizeDislikes } from "../lib/allergens.js";
 import {
   dishMatchesNeedle,
   findMealsToDelete,
@@ -11,6 +12,7 @@ import {
   resolvePlanSwap
 } from "../lib/commandRouter.js";
 import {
+  formatShortDate,
   getDefaultMealType,
   getMealLabel,
   getWeekdayName,
@@ -41,6 +43,7 @@ import { applyMealItemsUpdate } from "../lib/undo.js";
 import { generateUuidV4 } from "../lib/uuid.js";
 import { formatWaterTotal, getWaterForDay, WATER_GLASS_ML } from "../lib/water.js";
 import { computeTargetDiff } from "../pages/pagesHelpers.js";
+import { findDishSpec } from "../../../data/dishesTable.js";
 
 const MEAL_PLURALS = Object.freeze({
   breakfast: "breakfasts",
@@ -69,18 +72,108 @@ const ACTIVITY_CANONICAL = Object.freeze({
   very_active: "sport"
 });
 
+function capitalizeWord(word) {
+  const s = String(word || "").trim();
+  if (!s) return "";
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
 function resolveTargetDayKey(rawDay, todayKey, tomorrowKey) {
   if (rawDay === "tomorrow") return tomorrowKey;
   if (rawDay === "yesterday") return shiftDayKey(todayKey, -1);
   if (typeof rawDay === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rawDay)) return rawDay;
-  return todayKey;
+  return resolveDayToken(rawDay, todayKey) || todayKey;
 }
 
 function getDayWord(dayKey, todayKey, tomorrowKey) {
   if (dayKey === todayKey) return "today";
   if (dayKey === tomorrowKey) return "tomorrow";
   if (dayKey === shiftDayKey(todayKey, -1)) return "yesterday";
-  return dayKey;
+  return capitalizeWord(getWeekdayName(dayKey));
+}
+
+export function formatNamedDayLabel(dayKey, todayKey, tomorrowKey) {
+  const wd = capitalizeWord(getWeekdayName(dayKey));
+  if (dayKey === todayKey) return `Today (${wd})`;
+  if (dayKey === tomorrowKey) return `Tomorrow (${wd})`;
+  if (dayKey === shiftDayKey(todayKey, -1)) return `Yesterday (${wd})`;
+  return `${wd}, ${formatShortDate(dayKey)}`;
+}
+
+function joinListWithAnd(list) {
+  if (list.length <= 1) return list[0] || "";
+  if (list.length === 2) return `${list[0]} and ${list[1]}`;
+  return `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
+}
+
+function canonicalDishKey(itemOrName) {
+  const raw = typeof itemOrName === "string"
+    ? itemOrName
+    : itemOrName?.item || itemOrName?.dish || itemOrName?.name || "";
+  const spec = findDishSpec(raw);
+  if (spec?.dish) return cleanDishName(spec.dish);
+  return cleanDishName(raw);
+}
+
+function isCountableUnit(unit) {
+  const u = String(unit || "").trim().toLowerCase();
+  return u === "pieces" || u === "piece" || u === "slice" || u === "slices";
+}
+
+/**
+ * Merge newly added meal items into existing meal items so the same dish
+ * (e.g. "Chapati" 3 + "roti" 2) becomes ONE line with summed amount & nutrition.
+ * @param {Array<object>} existingItems
+ * @param {Array<object>} addedItems
+ * @returns {Array<object>}
+ */
+export function mergeMealItems(existingItems = [], addedItems = []) {
+  const result = (Array.isArray(existingItems) ? existingItems : []).map((it) => ({ ...it }));
+  for (const incoming of Array.isArray(addedItems) ? addedItems : []) {
+    if (!incoming || typeof incoming !== "object") continue;
+    const inKey = canonicalDishKey(incoming);
+    if (!inKey) continue;
+    const matchIdx = result.findIndex((ex) => canonicalDishKey(ex) === inKey);
+    if (matchIdx === -1) {
+      result.push({ ...incoming });
+      continue;
+    }
+    const existing = result[matchIdx];
+    const exUnit = String(existing.unit || "").trim().toLowerCase() || (isCountableUnit(incoming.unit) ? incoming.unit : "");
+    const inUnit = String(incoming.unit || "").trim().toLowerCase() || exUnit;
+    const exQty = Number.isFinite(Number(existing.quantity))
+      ? Number(existing.quantity)
+      : Number.isFinite(Number(existing.count))
+        ? Number(existing.count)
+        : 1;
+    const inQty = Number.isFinite(Number(incoming.quantity))
+      ? Number(incoming.quantity)
+      : Number.isFinite(Number(incoming.count))
+        ? Number(incoming.count)
+        : 1;
+    const summedGrams = Math.round((Number(existing.grams) || 0) + (Number(incoming.grams) || 0));
+    const unitsCompatible =
+      exUnit === inUnit || (isCountableUnit(exUnit) && isCountableUnit(inUnit));
+    const nextQty = unitsCompatible
+      ? round1(exQty + inQty)
+      : summedGrams > 0 && Number(existing.grams) > 0
+        ? round1((exQty * summedGrams) / Number(existing.grams))
+        : round1(exQty + inQty);
+    const mergedUnit = exUnit || inUnit || "katori";
+    const countable = isCountableUnit(mergedUnit);
+    result[matchIdx] = {
+      ...existing,
+      unit: mergedUnit,
+      quantity: nextQty,
+      count: countable ? Math.max(1, Math.round(nextQty)) : existing.count || 1,
+      grams: summedGrams > 0 ? summedGrams : existing.grams,
+      kcal: Math.round((Number(existing.kcal) || 0) + (Number(incoming.kcal) || 0)),
+      protein: round1((Number(existing.protein) || 0) + (Number(incoming.protein) || 0)),
+      carbs: round1((Number(existing.carbs) || 0) + (Number(incoming.carbs) || 0)),
+      fat: round1((Number(existing.fat) || 0) + (Number(incoming.fat) || 0))
+    };
+  }
+  return result;
 }
 
 /**
@@ -483,20 +576,44 @@ export function createAgentHandlers({
           reason: "Could not repeat that meal right now."
         };
       }
-      setActiveMealType(added.mealType);
+      let finalMeal = added;
+      if (typeof action.args?.extraItem === "string" && action.args.extraItem.trim()) {
+        const extraName = action.args.extraItem.trim();
+        const extraQty = Number(action.args.extraCount) || 1;
+        const computed = computeDishNutrition(extraName, extraQty);
+        const extraNorm = normalizeAnalyzedItem(
+          {
+            item: formatDishName(extraName),
+            quantity: computed.quantity,
+            unit: computed.unit,
+            count: isCountableUnit(computed.unit) ? Math.max(1, Math.round(computed.quantity)) : 1,
+            grams: computed.grams,
+            kcal: computed.kcal,
+            protein: computed.protein,
+            carbs: computed.carbs,
+            fat: computed.fat,
+            per100g: computed.per100g
+          },
+          generateUuidV4()
+        );
+        const merged = mergeMealItems(added.items, [extraNorm]);
+        finalMeal = { ...added, items: merged };
+        handleUpdateMeal(finalMeal);
+      }
+      setActiveMealType(finalMeal.mealType);
       lastActionUndoRef.current = () => {
         persistState((prev) => ({
           ...prev,
-          meals: prev.meals.filter((m) => m.id !== added.id)
+          meals: prev.meals.filter((m) => m.id !== finalMeal.id)
         }));
       };
       return {
         ok: true,
         showLogged: true,
-        title: `${getMealLabel(added.mealType)} logged`,
-        meal: added,
-        totals: calculateMealTotals(added.items),
-        undoToken: { kind: "delete_meal", id: added.id }
+        title: `${getMealLabel(finalMeal.mealType)} logged`,
+        meal: finalMeal,
+        totals: calculateMealTotals(finalMeal.items),
+        undoToken: { kind: "delete_meal", id: finalMeal.id }
       };
     },
 
@@ -535,6 +652,56 @@ export function createAgentHandlers({
         };
       }
 
+      const replaceMeal = action.args?.replaceMeal === true;
+      const qtyRaw = action.args?.quantity ?? action.args?.count;
+      const qty = qtyRaw !== undefined ? Number(qtyRaw) : NaN;
+      const gramsArg = action.args?.grams !== undefined ? Number(action.args.grams) : NaN;
+      const unitArg = typeof action.args?.unit === "string" ? action.args.unit : undefined;
+
+      if (!(Number.isFinite(gramsArg) && gramsArg > 0) && !(Number.isFinite(qty) && qty > 0)) {
+        return {
+          ok: false,
+          showLogged: false,
+          heading: "Nothing changed.",
+          reason: "Say the new amount you want."
+        };
+      }
+
+      if (replaceMeal && pool[0] && dishArg) {
+        const targetMeal = pool[0];
+        const prevMeal = targetMeal;
+        const computed = computeDishNutrition(dishArg, Number.isFinite(qty) && qty > 0 ? qty : 1, unitArg);
+        const newItem = normalizeAnalyzedItem(
+          {
+            item: formatDishName(dishArg),
+            quantity: computed.quantity,
+            unit: computed.unit,
+            count: isCountableUnit(computed.unit) ? Math.max(1, Math.round(computed.quantity)) : 1,
+            grams: Number.isFinite(gramsArg) && gramsArg > 0 ? Math.round(gramsArg) : computed.grams,
+            kcal: computed.kcal,
+            protein: computed.protein,
+            carbs: computed.carbs,
+            fat: computed.fat,
+            per100g: computed.per100g
+          },
+          generateUuidV4()
+        );
+        const nextMeal = { ...targetMeal, items: [newItem] };
+        handleUpdateMeal(nextMeal);
+        setActiveMealType(targetMeal.mealType);
+        lastActionUndoRef.current = () => handleUpdateMeal(prevMeal);
+        return {
+          ok: true,
+          showLogged: true,
+          edited: true,
+          title: `${getMealLabel(targetMeal.mealType)} changed`,
+          message: `Changed ${getMealLabel(targetMeal.mealType).toLowerCase()} to ${formatCleanPortion(newItem)} ${formatDishName(dishArg)}.`,
+          meal: nextMeal,
+          totals: calculateMealTotals(nextMeal.items),
+          undoToken: { kind: "restore_meal", meal: prevMeal, undo: () => handleUpdateMeal(prevMeal) }
+        };
+      }
+
       const meal = dishArg
         ? pool.find((m) => (m.items || []).some((it) => dishMatchesNeedle(it?.item || it?.dish || it?.name, dishArg)))
         : pool[0];
@@ -548,20 +715,6 @@ export function createAgentHandlers({
           showLogged: false,
           heading: `${formatDishName(dishArg || "That dish")} isn\u2019t in ${scopeLabel}.`,
           reason: "Nothing was changed."
-        };
-      }
-
-      const qtyRaw = action.args?.quantity ?? action.args?.count;
-      const qty = qtyRaw !== undefined ? Number(qtyRaw) : NaN;
-      const gramsArg = action.args?.grams !== undefined ? Number(action.args.grams) : NaN;
-      const unitArg = typeof action.args?.unit === "string" ? action.args.unit : undefined;
-
-      if (!(Number.isFinite(gramsArg) && gramsArg > 0) && !(Number.isFinite(qty) && qty > 0)) {
-        return {
-          ok: false,
-          showLogged: false,
-          heading: "Nothing changed.",
-          reason: "Say the new amount you want."
         };
       }
 
@@ -798,6 +951,10 @@ export function createAgentHandlers({
       if (action.args?.dayKey || action.args?.day) {
         extra.dayKey = resolveTargetDayKey(action.args?.dayKey || action.args?.day, todayKey, tomorrowKey);
       }
+      if (action.args?.mealType && MEAL_TYPES.includes(action.args.mealType)) {
+        extra.mealType = action.args.mealType;
+        setActiveMealType(action.args.mealType);
+      }
       navigateAgentPage(page, extra);
       return {
         ok: true,
@@ -859,10 +1016,10 @@ export function createAgentHandlers({
         return normalizeAnalyzedItem(
           {
             ...raw,
-            item: name,
+            item: formatDishName(name),
             quantity: computed.quantity,
             unit: computed.unit,
-            count: computed.unit === "pieces" || computed.unit === "slice" ? Math.max(1, Math.round(computed.quantity)) : 1,
+            count: isCountableUnit(computed.unit) ? Math.max(1, Math.round(computed.quantity)) : 1,
             grams: computed.grams,
             kcal: computed.kcal,
             protein: computed.protein,
@@ -874,7 +1031,8 @@ export function createAgentHandlers({
         );
       });
       const prevMeal = target;
-      const nextMeal = { ...target, items: [...(target.items || []), ...normalized] };
+      const mergedItems = mergeMealItems(target.items || [], normalized);
+      const nextMeal = { ...target, items: mergedItems };
       handleUpdateMeal(nextMeal);
       const addedLabel = normalized.map((it) => formatDishName(it.item)).join(", ");
       const undo = () => handleUpdateMeal(prevMeal);
@@ -937,6 +1095,7 @@ export function createAgentHandlers({
         message: applied.deleted
           ? `Removed ${formatDishName(rawDish)}. That was the last dish, so the meal was removed.`
           : `Removed ${formatDishName(rawDish)} from ${getMealLabel(target.mealType).toLowerCase()}.`,
+        meal: applied.deleted ? null : { ...target, items: nextItems },
         totals: calculateMealTotals(nextItems),
         undoToken: { kind: "restore_meal", meal: prevMeal, undo }
       };
@@ -944,8 +1103,8 @@ export function createAgentHandlers({
 
     async rename_logged_item(action) {
       const latest = getLatest();
-      const fromDish = String(action.args?.fromDish || action.args?.oldDish || "").trim();
-      const toDish = String(action.args?.toDish || action.args?.newDish || "").trim();
+      const fromDish = String(action.args?.oldItem || action.args?.fromDish || action.args?.oldDish || "").trim();
+      const toDish = String(action.args?.newItem || action.args?.toDish || action.args?.newDish || "").trim();
       if (!fromDish || !toDish) {
         return { ok: false, showLogged: false, heading: "Nothing renamed.", reason: "Say the old and new dish names." };
       }
@@ -1006,18 +1165,43 @@ export function createAgentHandlers({
         return { ok: false, showLogged: false, heading: "No waiting meal.", reason: "Take a photo or log a meal first." };
       }
       const dishArg = String(action.args?.dish || action.args?.item || "").trim();
-      const direction = action.args?.direction || "up";
+      const direction = action.args?.op || action.args?.direction || "up";
+      const targetQty = action.args?.quantity ?? action.args?.count;
+      const targetGrams = action.args?.grams;
       const prevDraft = draft;
       let changed = false;
       const nextItems = draft.items
         .map((it) => {
           if (changed || !dishMatchesNeedle(it?.item || it?.dish || it?.name, dishArg)) return it;
           changed = true;
-          const unit = it.unit || lookupDishPortion(it.item)?.unit || "katori";
-          if (direction === "set" && Number.isFinite(Number(action.args?.quantity))) {
-            const qty = Number(action.args.quantity);
+          const unit = action.args?.unit || it.unit || lookupDishPortion(it.item)?.unit || "katori";
+          if (direction === "set" && Number.isFinite(Number(targetQty)) && Number(targetQty) > 0) {
+            const qty = Number(targetQty);
             const c = computeDishNutrition(it.item, qty, unit, it.per100g);
-            return { ...it, quantity: c.quantity, unit: c.unit, grams: c.grams, kcal: c.kcal, protein: c.protein, carbs: c.carbs, fat: c.fat };
+            return {
+              ...it,
+              quantity: c.quantity,
+              unit: c.unit,
+              count: isCountableUnit(c.unit) ? Math.max(1, Math.round(c.quantity)) : it.count || 1,
+              grams: c.grams,
+              kcal: c.kcal,
+              protein: c.protein,
+              carbs: c.carbs,
+              fat: c.fat
+            };
+          }
+          if (direction === "set" && Number.isFinite(Number(targetGrams)) && Number(targetGrams) > 0) {
+            const g = Math.round(Number(targetGrams));
+            const per100g = it.per100g || lookupDishPortion(it.item)?.per100g;
+            const factor = per100g ? g / 100 : g / (Number(it.grams) || g);
+            return {
+              ...it,
+              grams: g,
+              kcal: per100g ? Math.round(factor * per100g.kcal) : Math.round((Number(it.kcal) || 0) * factor),
+              protein: per100g ? round1(factor * (per100g.protein || 0)) : round1((Number(it.protein) || 0) * factor),
+              carbs: per100g ? round1(factor * (per100g.carbs || 0)) : round1((Number(it.carbs) || 0) * factor),
+              fat: per100g ? round1(factor * (per100g.fat || 0)) : round1((Number(it.fat) || 0) * factor)
+            };
           }
           const nextGrams = getNextSteppedGrams(it, direction === "down" ? -1 : 1);
           if (nextGrams <= 0) return null;
@@ -1067,7 +1251,7 @@ export function createAgentHandlers({
       );
       const prevDraft = latest.mealDraft || null;
       const nextDraft = prevDraft
-        ? { ...prevDraft, items: [...(prevDraft.items || []), item] }
+        ? { ...prevDraft, items: mergeMealItems(prevDraft.items || [], [item]) }
         : { id: generateUuidV4(), mealType: activeMealType, dayKey: todayKey, source: "text", items: [item], createdAt: Date.now() };
       persistState((prev) => ({ ...prev, mealDraft: nextDraft }));
       const undo = () => persistState((prev) => ({ ...prev, mealDraft: prevDraft }));
@@ -1103,8 +1287,8 @@ export function createAgentHandlers({
     async draft_rename_item(action) {
       const latest = getLatest();
       const draft = latest.mealDraft;
-      const fromDish = String(action.args?.fromDish || action.args?.oldDish || "").trim();
-      const toDish = String(action.args?.toDish || action.args?.newDish || "").trim();
+      const fromDish = String(action.args?.oldItem || action.args?.fromDish || action.args?.oldDish || "").trim();
+      const toDish = String(action.args?.newItem || action.args?.toDish || action.args?.newDish || "").trim();
       if (!draft || !Array.isArray(draft.items) || !fromDish || !toDish) {
         return { ok: false, showLogged: false, heading: "Nothing renamed.", reason: "No waiting meal to edit." };
       }
@@ -1180,8 +1364,8 @@ export function createAgentHandlers({
       return {
         ok: true,
         showLogged: false,
-        heading: reason === "mess_closed" ? "Marked mess closed" : `${getMealLabel(mealType)} skipped`,
-        message: `${getMealLabel(mealType)} marked as ${reason === "mess_closed" ? "mess closed" : "skipped"}. Nothing was deleted.`,
+        heading: reason === "mess_closed" ? `${getMealLabel(mealType)} marked mess closed.` : `${getMealLabel(mealType)} skipped.`,
+        message: `${formatNamedDayLabel(dayKey, todayKey, tomorrowKey)}: ${getMealLabel(mealType).toLowerCase()} marked as ${reason === "mess_closed" ? "mess closed" : "skipped"}. Nothing was deleted.`,
         undoToken: { kind: "undo_skip", dayKey, mealType, undo }
       };
     },
@@ -1207,11 +1391,12 @@ export function createAgentHandlers({
           skippedMealsByDate: { ...(prev.skippedMealsByDate || {}), [dayKey]: prevDayMap }
         }));
       lastActionUndoRef.current = undo;
+      const dayLabel = formatNamedDayLabel(dayKey, todayKey, tomorrowKey);
       return {
         ok: true,
         showLogged: false,
-        heading: "Day marked mess closed",
-        message: `${getDayWord(dayKey, todayKey, tomorrowKey)} marked as mess closed. Nothing was deleted.`,
+        heading: `${dayLabel} marked as mess closed.`,
+        message: "Nothing was deleted.",
         undoToken: { kind: "undo_skip_day", dayKey, undo }
       };
     },
@@ -1527,6 +1712,7 @@ export function createAgentHandlers({
       const startDayKey = resolveTargetDayKey(action.args?.day, todayKey, tomorrowKey);
       const count = Math.max(1, Math.min(7, Math.round(Number(action.args?.days ?? action.args?.daysAhead) || 1)));
       const style = String(action.args?.style || "").trim();
+      const slotOnly = action.args?.mealType && MEAL_TYPES.includes(action.args.mealType) ? action.args.mealType : null;
       const excludeDishes = Array.isArray(action.args?.excludeDishes) ? action.args.excludeDishes : [];
       const mergedDislikes = normalizeDislikes([...(latest.preferences?.dislikes || []), ...excludeDishes]);
       const prefsOverride = {
@@ -1554,6 +1740,7 @@ export function createAgentHandlers({
       };
 
       const plannedDays = [];
+      const skippedDayNames = [];
       let menuMissing = 0;
       let proteinImproved = false;
       let proteinNote = "";
@@ -1563,6 +1750,7 @@ export function createAgentHandlers({
         const menuDay = latest.menu ? findMenuDayForDate(latest.menu, dk) : null;
         if (!menuDay) {
           menuMissing += 1;
+          skippedDayNames.push(capitalizeWord(getWeekdayName(dk)));
           continue;
         }
         const prevPlan = latest.plansByDate?.[dk] || null;
@@ -1593,6 +1781,31 @@ export function createAgentHandlers({
           }
         }
         if (saved !== null && saved !== false) {
+          // If targeting a single meal slot (e.g. "dinners without paneer"), keep existing other slots
+          if (slotOnly && prevPlan?.meals && saved && typeof saved === "object" && saved.meals?.[slotOnly]) {
+            const mergedMeals = { ...prevPlan.meals, [slotOnly]: saved.meals[slotOnly] };
+            const totals = { kcal: 0, protein: 0, carbs: 0, fat: 0 };
+            for (const s of MEAL_TYPES) {
+              for (const it of mergedMeals[s] || []) {
+                totals.kcal += Number(it?.kcal) || 0;
+                totals.protein += Number(it?.protein) || 0;
+                totals.carbs += Number(it?.carbs) || 0;
+                totals.fat += Number(it?.fat) || 0;
+              }
+            }
+            const mergedPlan = {
+              ...prevPlan,
+              meals: mergedMeals,
+              totals: {
+                kcal: Math.round(totals.kcal),
+                protein: round1(totals.protein),
+                carbs: round1(totals.carbs),
+                fat: round1(totals.fat)
+              }
+            };
+            handleSavePlanForDate(dk, mergedPlan);
+            saved = mergedPlan;
+          }
           plannedDays.push(dk);
           if (style === "high_protein" && saved && typeof saved === "object") {
             const newProtein = sumPlanProtein(saved);
@@ -1616,13 +1829,16 @@ export function createAgentHandlers({
         };
       }
       setSelectedDayKey(plannedDays[0]);
-      const dayLabel = getDayWord(plannedDays[0], todayKey, tomorrowKey);
+      if (slotOnly) setActiveMealType(slotOnly);
+      const dayNames = plannedDays.map((dk) => capitalizeWord(getWeekdayName(dk)));
+      const dayNamesJoined = joinListWithAnd(dayNames);
+      const slotWord = slotOnly ? `${MEAL_PLURALS[slotOnly] || slotOnly}` : "plan";
+      const exclPart = excludeDishes.length > 0 ? ` without ${joinListWithAnd(excludeDishes)}` : "";
+      const skippedPart = skippedDayNames.length > 0 ? ` No menu saved for ${joinListWithAnd(skippedDayNames)}.` : "";
       const message =
         style === "high_protein"
-          ? proteinNote || (proteinImproved ? `Updated ${dayLabel} with more protein.` : `Updated plan for ${dayLabel} using the highest-protein options on the menu.`)
-          : plannedDays.length > 1
-            ? `Updated plans for ${plannedDays.length} days.`
-            : `Updated plan for ${dayLabel}.`;
+          ? proteinNote || (proteinImproved ? `Updated ${dayNamesJoined} with more protein.` : `Updated ${slotWord} for ${dayNamesJoined} using the highest-protein options on the menu.`)
+          : `Planned ${slotWord}${exclPart} for ${dayNamesJoined}.${skippedPart}`;
       return {
         ok: true,
         showLogged: false,

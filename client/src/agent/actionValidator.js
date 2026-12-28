@@ -204,7 +204,7 @@ export function validateProposedAction(action, stateContext = {}) {
   // Local-only privacy actions are NEVER allowed from server responses
   if (LOCAL_PRIVACY_ACTION_TYPES.has(type)) {
     if (source !== "local_privacy") {
-      return { ok: false, reason: `Private action "${type}" cannot come from the server.` };
+      return { ok: false, reason: "Private details stay on your phone and can only be changed there." };
     }
     return {
       ok: true,
@@ -220,14 +220,14 @@ export function validateProposedAction(action, stateContext = {}) {
 
   const expectedTier = ACTION_TIERS[type];
   if (!expectedTier) {
-    return { ok: false, reason: `Unknown action "${type}".` };
+    return { ok: false, reason: "I couldn't do that. Try saying it another way." };
   }
 
   // Prevent server from ever downgrading tier
   if (action.tier && action.tier !== expectedTier) {
     return {
       ok: false,
-      reason: `Action "${type}" requires tier "${expectedTier}", got "${action.tier}".`
+      reason: "That needs your confirmation first."
     };
   }
 
@@ -251,61 +251,82 @@ export function validateProposedAction(action, stateContext = {}) {
     // ── Draft actions ────────────────────────────────────────────────
     case "draft_step_item": {
       const dish = cleanText(args.dish || args.item || "", 80);
-      if (!dish) return { ok: false, reason: "Missing dish for draft_step_item." };
-      const rawDir = args.direction ? cleanText(String(args.direction), 12).toLowerCase() : null;
-      const direction = rawDir && VALID_STEP_DIRECTIONS.has(rawDir) ? rawDir : args.quantity !== undefined ? "set" : "up";
+      if (!dish) return { ok: false, reason: "Say which dish you want to change." };
+      const rawDir = args.op || args.direction ? cleanText(String(args.op || args.direction), 12).toLowerCase() : null;
+      const qtyRaw = args.quantity ?? args.count;
+      const direction =
+        rawDir && VALID_STEP_DIRECTIONS.has(rawDir)
+          ? rawDir
+          : qtyRaw !== undefined || args.grams !== undefined
+            ? "set"
+            : "up";
       normalizedArgs.dish = dish;
       normalizedArgs.item = dish;
       normalizedArgs.direction = direction;
-      if (args.quantity !== undefined) {
-        const qty = Number(args.quantity);
-        if (!isFiniteInRange(qty, 0, 20)) return { ok: false, reason: "Quantity out of range for draft_step_item." };
+      normalizedArgs.op = direction;
+      if (qtyRaw !== undefined) {
+        const qty = Number(qtyRaw);
+        if (!isFiniteInRange(qty, 0, 50)) return { ok: false, reason: "Choose an amount between 1 and 50." };
         normalizedArgs.quantity = qty;
+        if (args.count !== undefined) normalizedArgs.count = Math.round(Number(args.count));
+      }
+      if (args.unit && VALID_UNITS.has(String(args.unit).trim().toLowerCase())) {
+        normalizedArgs.unit = String(args.unit).trim().toLowerCase();
       }
       if (args.grams !== undefined) {
         const g = Number(args.grams);
-        if (!isFiniteInRange(g, 0, 2000)) return { ok: false, reason: "Grams out of range for draft_step_item." };
-        normalizedArgs.grams = g;
+        if (!isFiniteInRange(g, 0, 2000)) return { ok: false, reason: "Choose an amount between 1 and 2,000 g." };
+        normalizedArgs.grams = Math.round(g);
       }
-      if (args.delta !== undefined) {
-        const d = Number(args.delta);
-        if (!isFiniteInRange(d, -10, 10)) return { ok: false, reason: "Delta out of range for draft_step_item." };
+      const stepRaw = args.step ?? args.delta;
+      if (stepRaw !== undefined) {
+        const d = Number(stepRaw);
+        if (!isFiniteInRange(d, -10, 10)) return { ok: false, reason: "Choose a smaller change." };
         normalizedArgs.delta = d;
+        normalizedArgs.step = Math.abs(d);
       }
       break;
     }
 
     case "draft_add_item": {
       const dish = cleanText(args.dish || args.item || "", 80);
-      if (!dish) return { ok: false, reason: "Missing dish for draft_add_item." };
+      if (!dish) return { ok: false, reason: "Say which dish to add." };
       const spec = lookupDishPortion(dish);
       normalizedArgs.dish = dish;
       normalizedArgs.item = dish;
       const qty = args.quantity ?? args.count;
       normalizedArgs.quantity = qty !== undefined && isFiniteInRange(Number(qty), 0.25, 20) ? Number(qty) : 1;
+      if (args.count !== undefined && isFiniteInRange(Number(args.count), 1, 50)) {
+        normalizedArgs.count = Math.round(Number(args.count));
+      }
       const unit = args.unit ? cleanText(String(args.unit), 20).toLowerCase() : spec?.unit || "katori";
       normalizedArgs.unit = VALID_UNITS.has(unit) ? unit : "katori";
+      if (args.grams !== undefined && isFiniteInRange(Number(args.grams), 1, 2000)) {
+        normalizedArgs.grams = Math.round(Number(args.grams));
+      }
       break;
     }
 
     case "draft_remove_item": {
       const dish = cleanText(args.dish || args.item || "", 80);
-      if (!dish) return { ok: false, reason: "Missing dish for draft_remove_item." };
+      if (!dish) return { ok: false, reason: "Say which dish to remove." };
       normalizedArgs.dish = dish;
       normalizedArgs.item = dish;
       break;
     }
 
     case "draft_rename_item": {
-      const fromDish = cleanText(args.fromDish || args.oldDish || args.dish || "", 80);
-      const toDish = cleanText(args.toDish || args.newDish || "", 80);
+      const fromDish = cleanText(args.oldItem || args.fromItem || args.fromDish || args.oldDish || args.dish || "", 80);
+      const toDish = cleanText(args.newItem || args.toItem || args.toDish || args.newDish || "", 80);
       if (!fromDish || !toDish) {
-        return { ok: false, reason: "draft_rename_item requires fromDish and toDish." };
+        return { ok: false, reason: "Say both the old dish name and the new dish name." };
       }
       normalizedArgs.fromDish = fromDish;
       normalizedArgs.toDish = toDish;
       normalizedArgs.oldDish = fromDish;
       normalizedArgs.newDish = toDish;
+      normalizedArgs.oldItem = fromDish;
+      normalizedArgs.newItem = toDish;
       break;
     }
 
@@ -316,6 +337,13 @@ export function validateProposedAction(action, stateContext = {}) {
       if (args.mealType && VALID_MEAL_TYPES.has(String(args.mealType).trim().toLowerCase())) {
         normalizedArgs.mealType = String(args.mealType).trim().toLowerCase();
       }
+      if (args.day) {
+        const dk = resolveDayToken(args.day, todayKey);
+        if (dk) {
+          normalizedArgs.day = cleanText(String(args.day), 32);
+          normalizedArgs.resolvedDayKey = dk;
+        }
+      }
       break;
     }
 
@@ -323,12 +351,12 @@ export function validateProposedAction(action, stateContext = {}) {
     case "log_meal": {
       const slotRes = resolveMealSlot(args.mealType);
       if (slotRes.invalid) {
-        return { ok: false, reason: "Invalid mealType for log_meal." };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       const resolvedDayKey = resolveDayToken(args.day, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "Invalid day for log_meal." };
+      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       const rawValidatedItems = validateLogItems(args.items || action.nutrition?.items || action.items);
-      if (!rawValidatedItems) return { ok: false, reason: "Invalid or empty items for log_meal." };
+      if (!rawValidatedItems) return { ok: false, reason: "No food items were found to log." };
       const items = normalizeUnquantifiedMealItems(rawValidatedItems, transcript);
       let resolvedSlot = slotRes.value;
       if (!resolvedSlot && transcript) {
@@ -345,14 +373,14 @@ export function validateProposedAction(action, stateContext = {}) {
     case "repeat_meal": {
       const slotRes = resolveMealSlot(args.mealType);
       if (slotRes.invalid) {
-        return { ok: false, reason: `Invalid mealType for ${type}.` };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       const dayToken =
         type === "repeat_meal"
           ? args.sourceDay || args.day || "yesterday"
           : args.day || "today";
       const resolvedDayKey = resolveDayToken(dayToken, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: `Invalid day for ${type}.` };
+      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       normalizedArgs.mealType = slotRes.value;
       normalizedArgs.day = cleanText(String(dayToken), 32);
       normalizedArgs.resolvedDayKey = resolvedDayKey;
@@ -369,6 +397,12 @@ export function validateProposedAction(action, stateContext = {}) {
         if (typeof args.sourceMealId === "string" && args.sourceMealId.trim()) {
           normalizedArgs.sourceMealId = cleanText(args.sourceMealId, 80);
         }
+        if (typeof args.extraItem === "string" && args.extraItem.trim()) {
+          normalizedArgs.extraItem = cleanText(args.extraItem, 80);
+        }
+        if (args.extraCount !== undefined && isFiniteInRange(Number(args.extraCount), 1, 20)) {
+          normalizedArgs.extraCount = Math.round(Number(args.extraCount));
+        }
       }
       break;
     }
@@ -377,7 +411,7 @@ export function validateProposedAction(action, stateContext = {}) {
       const name = cleanText(args.name || args.favouriteName || "", 80) || "usual";
       const slotRes = resolveMealSlot(args.mealType);
       if (slotRes.invalid) {
-        return { ok: false, reason: "Invalid mealType for log_favourite." };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       normalizedArgs.name = name;
       normalizedArgs.mealType = slotRes.value;
@@ -393,10 +427,10 @@ export function validateProposedAction(action, stateContext = {}) {
 
     case "edit_logged_item": {
       const dish = cleanText(args.dish || args.item || "", 80);
-      if (!dish) return { ok: false, reason: "Missing dish for edit_logged_item." };
+      if (!dish) return { ok: false, reason: "Say which dish you want to change." };
       const rawMealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
       if (rawMealType && !VALID_MEAL_TYPES.has(rawMealType)) {
-        return { ok: false, reason: "Invalid mealType for edit_logged_item." };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       const mealType = transcript && !mealExplicitInText ? null : rawMealType;
       const rawQty = args.quantity ?? args.count;
@@ -407,13 +441,13 @@ export function validateProposedAction(action, stateContext = {}) {
         grams = undefined;
       }
       if (qty !== undefined && !isFiniteInRange(qty, 0, 50)) {
-        return { ok: false, reason: "Quantity out of range for edit_logged_item." };
+        return { ok: false, reason: "Choose an amount between 1 and 50." };
       }
       if (grams !== undefined && !isFiniteInRange(grams, 0, 2000)) {
-        return { ok: false, reason: "Grams out of range for edit_logged_item." };
+        return { ok: false, reason: "Choose an amount between 1 and 2,000 g." };
       }
       if (qty === undefined && grams === undefined) {
-        return { ok: false, reason: "Missing quantity or grams for edit_logged_item." };
+        return { ok: false, reason: "Say the new amount you want." };
       }
       normalizedArgs.dish = dish;
       normalizedArgs.item = dish;
@@ -421,6 +455,7 @@ export function validateProposedAction(action, stateContext = {}) {
       if (qty !== undefined) normalizedArgs.quantity = qty;
       if (grams !== undefined) normalizedArgs.grams = grams;
       if (args.unit) normalizedArgs.unit = cleanText(String(args.unit), 20).toLowerCase();
+      if (args.replaceMeal === true) normalizedArgs.replaceMeal = true;
       normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "today";
       normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
       break;
@@ -428,10 +463,10 @@ export function validateProposedAction(action, stateContext = {}) {
 
     case "add_item_to_logged_meal": {
       const dish = cleanText(args.dish || args.item || "", 80);
-      if (!dish) return { ok: false, reason: "Missing dish for add_item_to_logged_meal." };
+      if (!dish) return { ok: false, reason: "Say which dish to add." };
       const rawMealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
       if (rawMealType && !VALID_MEAL_TYPES.has(rawMealType)) {
-        return { ok: false, reason: "Invalid mealType for add_item_to_logged_meal." };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       const spec = lookupDishPortion(dish);
       normalizedArgs.dish = dish;
@@ -442,6 +477,12 @@ export function validateProposedAction(action, stateContext = {}) {
       normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
       const qty = args.quantity ?? args.count;
       normalizedArgs.quantity = qty !== undefined && isFiniteInRange(Number(qty), 0.25, 20) ? Number(qty) : 1;
+      if (args.count !== undefined && isFiniteInRange(Number(args.count), 1, 50)) {
+        normalizedArgs.count = Math.round(Number(args.count));
+      }
+      if (args.grams !== undefined && isFiniteInRange(Number(args.grams), 1, 2000)) {
+        normalizedArgs.grams = Math.round(Number(args.grams));
+      }
       const unit = args.unit ? cleanText(String(args.unit), 20).toLowerCase() : spec?.unit || "katori";
       normalizedArgs.unit = VALID_UNITS.has(unit) ? unit : "katori";
       break;
@@ -449,10 +490,10 @@ export function validateProposedAction(action, stateContext = {}) {
 
     case "remove_item_from_logged_meal": {
       const dish = cleanText(args.dish || args.item || "", 80);
-      if (!dish) return { ok: false, reason: "Missing dish for remove_item_from_logged_meal." };
+      if (!dish) return { ok: false, reason: "Say which dish to remove." };
       const rawMealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
       if (rawMealType && !VALID_MEAL_TYPES.has(rawMealType)) {
-        return { ok: false, reason: "Invalid mealType for remove_item_from_logged_meal." };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       normalizedArgs.dish = dish;
       normalizedArgs.item = dish;
@@ -463,19 +504,21 @@ export function validateProposedAction(action, stateContext = {}) {
     }
 
     case "rename_logged_item": {
-      const fromDish = cleanText(args.fromDish || args.oldDish || args.dish || "", 80);
-      const toDish = cleanText(args.toDish || args.newDish || "", 80);
+      const fromDish = cleanText(args.oldItem || args.fromItem || args.fromDish || args.oldDish || args.dish || "", 80);
+      const toDish = cleanText(args.newItem || args.toItem || args.toDish || args.newDish || "", 80);
       if (!fromDish || !toDish) {
-        return { ok: false, reason: "rename_logged_item requires fromDish and toDish." };
+        return { ok: false, reason: "Say both the old dish name and the new dish name." };
       }
       const rawMealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
       if (rawMealType && !VALID_MEAL_TYPES.has(rawMealType)) {
-        return { ok: false, reason: "Invalid mealType for rename_logged_item." };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       normalizedArgs.fromDish = fromDish;
       normalizedArgs.toDish = toDish;
       normalizedArgs.oldDish = fromDish;
       normalizedArgs.newDish = toDish;
+      normalizedArgs.oldItem = fromDish;
+      normalizedArgs.newItem = toDish;
       normalizedArgs.mealType = rawMealType || null;
       normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "today";
       normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
@@ -486,10 +529,10 @@ export function validateProposedAction(action, stateContext = {}) {
       const fromMealType = cleanText(String(args.fromMealType || ""), 20).toLowerCase();
       const toMealType = cleanText(String(args.toMealType || args.mealType || ""), 20).toLowerCase();
       if (!VALID_MEAL_TYPES.has(toMealType)) {
-        return { ok: false, reason: "Invalid target mealType for move_meal." };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       if (fromMealType && !VALID_MEAL_TYPES.has(fromMealType)) {
-        return { ok: false, reason: "Invalid source mealType for move_meal." };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       normalizedArgs.fromMealType = fromMealType || null;
       normalizedArgs.toMealType = toMealType;
@@ -502,20 +545,20 @@ export function validateProposedAction(action, stateContext = {}) {
     case "skip_meal": {
       const slotRes = resolveMealSlot(args.mealType);
       if (slotRes.invalid || !slotRes.value) {
-        return { ok: false, reason: "Invalid or missing mealType for skip_meal." };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       const resolvedDayKey = resolveDayToken(args.day, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "Invalid day for skip_meal." };
+      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       normalizedArgs.mealType = slotRes.value;
       normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "today";
       normalizedArgs.resolvedDayKey = resolvedDayKey;
-      normalizedArgs.reason = args.reason === "mess_closed" ? "mess_closed" : "skipped";
+      normalizedArgs.reason = /mess[\s_-]*closed/i.test(String(args.reason || "")) ? "mess_closed" : "skipped";
       break;
     }
 
     case "skip_day": {
       const resolvedDayKey = resolveDayToken(args.day, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "Invalid day for skip_day." };
+      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "today";
       normalizedArgs.resolvedDayKey = resolvedDayKey;
       normalizedArgs.reason = args.reason === "skipped" ? "skipped" : "mess_closed";
@@ -527,7 +570,7 @@ export function validateProposedAction(action, stateContext = {}) {
       const rawMl = args.amountMl ?? args.ml;
       const amountMl = rawMl !== undefined ? Number(rawMl) : 250;
       if (!isFiniteInRange(amountMl, 50, 5000)) {
-        return { ok: false, reason: "Water amount must be between 50 and 5000 ml." };
+        return { ok: false, reason: "Enter a water amount between 50 and 5,000 ml." };
       }
       normalizedArgs.amountMl = Math.round(amountMl);
       normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
@@ -538,7 +581,7 @@ export function validateProposedAction(action, stateContext = {}) {
       const rawMl = args.amountMl ?? args.ml;
       const amountMl = rawMl !== undefined ? Number(rawMl) : 250;
       if (!isFiniteInRange(amountMl, 50, 5000)) {
-        return { ok: false, reason: "Water amount must be between 50 and 5000 ml." };
+        return { ok: false, reason: "Enter a water amount between 50 and 5,000 ml." };
       }
       normalizedArgs.amountMl = Math.round(amountMl);
       normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
@@ -549,7 +592,7 @@ export function validateProposedAction(action, stateContext = {}) {
       const rawMl = args.amountMl ?? args.ml;
       const amountMl = rawMl !== undefined ? Number(rawMl) : NaN;
       if (!isFiniteInRange(amountMl, 0, 10000)) {
-        return { ok: false, reason: "Water total must be between 0 and 10000 ml." };
+        return { ok: false, reason: "Enter a water amount between 0 and 10 L." };
       }
       normalizedArgs.amountMl = Math.round(amountMl);
       normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
@@ -560,12 +603,16 @@ export function validateProposedAction(action, stateContext = {}) {
     case "save_favourite": {
       const name = cleanText(args.name || "", 80);
       const mealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
-      if (!name) return { ok: false, reason: "Missing name for save_favourite." };
+      if (!name) return { ok: false, reason: "Say a name for this favourite." };
       if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
-        return { ok: false, reason: "Invalid mealType for save_favourite." };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       normalizedArgs.name = name;
       normalizedArgs.mealType = mealType;
+      if (args.day) {
+        normalizedArgs.day = cleanText(String(args.day), 32);
+        normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      }
       break;
     }
 
@@ -581,11 +628,14 @@ export function validateProposedAction(action, stateContext = {}) {
         normalizedArgs.page = "home";
         normalizedArgs.dayKey = shiftDayKey(todayKey, 1);
         normalizedArgs.day = "tomorrow";
+        if (args.mealType && VALID_MEAL_TYPES.has(String(args.mealType).toLowerCase())) {
+          normalizedArgs.mealType = String(args.mealType).toLowerCase();
+        }
         break;
       }
       const page = resolveCanonicalPage(rawPage);
       if (!page) {
-        return { ok: false, reason: `Unknown page "${rawPage}".` };
+        return { ok: false, reason: "I couldn't find that page." };
       }
       normalizedArgs.page = page;
       if (args.section && VALID_PROGRESS_SECTIONS.has(String(args.section).toLowerCase())) {
@@ -594,6 +644,7 @@ export function validateProposedAction(action, stateContext = {}) {
       if (args.dayKey || args.day) {
         const dk = resolveDayToken(args.dayKey || args.day, todayKey);
         if (dk) normalizedArgs.dayKey = dk;
+        if (args.day) normalizedArgs.day = cleanText(String(args.day), 32);
       }
       if (args.mealType && VALID_MEAL_TYPES.has(String(args.mealType).toLowerCase())) {
         normalizedArgs.mealType = String(args.mealType).toLowerCase();
@@ -606,16 +657,16 @@ export function validateProposedAction(action, stateContext = {}) {
       const fromDish = cleanText(args.fromDish || "", 80);
       const toDish = cleanText(args.toDish || "", 80);
       if (!fromDish || !toDish) {
-        return { ok: false, reason: "swap_dish requires both fromDish and toDish." };
+        return { ok: false, reason: "Say which dish to swap out and which to swap in." };
       }
       const rawMealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
       if (rawMealType && !VALID_MEAL_TYPES.has(rawMealType)) {
-        return { ok: false, reason: "Invalid mealType for swap_dish." };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       const mealType = transcript && !mealExplicitInText ? null : rawMealType;
       const dayToken = args.day || "today";
       const resolvedDayKey = resolveDayToken(dayToken, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "Invalid day for swap_dish." };
+      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       normalizedArgs.fromDish = fromDish;
       normalizedArgs.toDish = toDish;
       normalizedArgs.mealType = mealType;
@@ -627,14 +678,14 @@ export function validateProposedAction(action, stateContext = {}) {
     case "add_dish_to_plan":
     case "remove_dish_from_plan": {
       const dish = cleanText(args.dish || "", 80);
-      if (!dish) return { ok: false, reason: `Missing dish for ${type}.` };
+      if (!dish) return { ok: false, reason: "Say which dish to update." };
       const slotRes = resolveMealSlot(args.mealType);
       if (slotRes.invalid) {
-        return { ok: false, reason: `Invalid mealType for ${type}.` };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       const dayToken = args.day || "today";
       const resolvedDayKey = resolveDayToken(dayToken, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: `Invalid day for ${type}.` };
+      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       normalizedArgs.dish = dish;
       normalizedArgs.mealType = slotRes.value;
       normalizedArgs.day = cleanText(String(dayToken), 32);
@@ -644,7 +695,7 @@ export function validateProposedAction(action, stateContext = {}) {
         if (args.quantity !== undefined) {
           const q = Number(args.quantity);
           if (!isFiniteInRange(q, 0.5, 4)) {
-            return { ok: false, reason: "Quantity out of range for add_dish_to_plan." };
+            return { ok: false, reason: "Choose an amount between ½ and 4." };
           }
           normalizedArgs.quantity = q;
         } else {
@@ -658,10 +709,10 @@ export function validateProposedAction(action, stateContext = {}) {
     case "plan_day": {
       const dayToken = args.day || "today";
       const resolvedDayKey = resolveDayToken(dayToken, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "Invalid day for plan_day." };
+      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       const mealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
       if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
-        return { ok: false, reason: "Invalid mealType for plan_day." };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       const styleRaw = args.style ? cleanText(String(args.style), 30).toLowerCase() : "balanced";
       const style = PLAN_STYLES.has(styleRaw) ? styleRaw : "balanced";
@@ -673,18 +724,24 @@ export function validateProposedAction(action, stateContext = {}) {
       normalizedArgs.style = style;
       normalizedArgs.days = days;
       normalizedArgs.excludeDishes = cleanExcludeList(args.excludeDishes || args.excludes);
+      if (typeof args.note === "string" && args.note.trim()) {
+        normalizedArgs.note = cleanText(args.note, 160);
+      }
       break;
     }
 
     case "add_canteen_item": {
       const name = cleanText(args.name || args.dish || args.item || "", 80);
-      const price = Number(args.priceRupees ?? args.price);
-      if (!name) return { ok: false, reason: "Missing name for add_canteen_item." };
-      if (!isFiniteInRange(price, 1, 5000)) {
-        return { ok: false, reason: "Price must be between ₹1 and ₹5000." };
+      const rawPrice = args.priceRupees ?? args.price;
+      if (!name) return { ok: false, reason: "Say the canteen item name." };
+      if (rawPrice !== undefined && rawPrice !== null) {
+        const price = Number(rawPrice);
+        if (!isFiniteInRange(price, 0, 5000)) {
+          return { ok: false, reason: "Price must be between ₹0 and ₹5,000." };
+        }
+        normalizedArgs.priceRupees = Math.round(price);
       }
       normalizedArgs.name = name;
-      normalizedArgs.priceRupees = Math.round(price);
       if (["veg", "egg", "nonveg", "unknown"].includes(String(args.type || "").toLowerCase())) {
         normalizedArgs.type = String(args.type).toLowerCase();
       }
@@ -695,33 +752,34 @@ export function validateProposedAction(action, stateContext = {}) {
       const fromDish = cleanText(args.oldDish || args.fromDish || args.dish || "", 80);
       const toDish = cleanText(args.newDish || args.toDish || "", 80);
       if (!fromDish || !toDish) {
-        return { ok: false, reason: "edit_menu_dish requires oldDish and newDish." };
+        return { ok: false, reason: "Say both the old menu dish and the new dish name." };
       }
       const mealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
       if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
-        return { ok: false, reason: "Invalid mealType for edit_menu_dish." };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       normalizedArgs.fromDish = fromDish;
       normalizedArgs.toDish = toDish;
       normalizedArgs.oldDish = fromDish;
       normalizedArgs.newDish = toDish;
       normalizedArgs.mealType = mealType;
-      normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "";
+      normalizedArgs.resolvedDayKey = args.day ? resolveDayToken(args.day, todayKey) || todayKey : todayKey;
       break;
     }
 
     case "add_menu_dish":
     case "remove_menu_dish": {
       const dish = cleanText(args.dish || args.name || "", 80);
-      if (!dish) return { ok: false, reason: `Missing dish for ${type}.` };
+      if (!dish) return { ok: false, reason: "Say which menu dish to update." };
       const mealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
       if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
-        return { ok: false, reason: `Invalid mealType for ${type}.` };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       normalizedArgs.dish = dish;
       normalizedArgs.mealType = mealType;
-      normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "today";
-      normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      normalizedArgs.day = args.day ? cleanText(String(args.day), 32) : "";
+      normalizedArgs.resolvedDayKey = args.day ? resolveDayToken(args.day, todayKey) || todayKey : todayKey;
       if (type === "add_menu_dish" && ["veg", "egg", "nonveg", "unknown"].includes(String(args.type || "").toLowerCase())) {
         normalizedArgs.type = String(args.type).toLowerCase();
       }
@@ -731,7 +789,7 @@ export function validateProposedAction(action, stateContext = {}) {
     case "set_goal": {
       const rawGoal = cleanText(String(args.goal || args.goalType || ""), 20).toLowerCase();
       if (rawGoal && !VALID_GOALS.has(rawGoal)) {
-        return { ok: false, reason: "Invalid goal value." };
+        return { ok: false, reason: "Pick lose, maintain, or gain." };
       }
       if (rawGoal) {
         normalizedArgs.goal =
@@ -740,7 +798,7 @@ export function validateProposedAction(action, stateContext = {}) {
       }
       if (args.kcal !== undefined) {
         if (!isFiniteInRange(Number(args.kcal), 1500, 6000)) {
-          return { ok: false, reason: "Calorie goal must be between 1500 and 6000 kcal." };
+          return { ok: false, reason: "Calorie goal must be between 1,500 and 6,000 kcal." };
         }
         normalizedArgs.kcal = Math.round(Number(args.kcal));
       }
@@ -751,21 +809,21 @@ export function validateProposedAction(action, stateContext = {}) {
         normalizedArgs.protein = Math.round(Number(args.protein));
       }
       if (!normalizedArgs.goal && normalizedArgs.kcal === undefined && normalizedArgs.protein === undefined) {
-        return { ok: false, reason: "Missing goal update values." };
+        return { ok: false, reason: "Say what goal you want to set." };
       }
       break;
     }
 
     case "set_diet": {
       const diet = cleanText(String(args.diet || ""), 20).toLowerCase();
-      if (!VALID_DIETS.has(diet)) return { ok: false, reason: "Invalid diet value." };
+      if (!VALID_DIETS.has(diet)) return { ok: false, reason: "Pick vegetarian, eggetarian, or non-vegetarian." };
       normalizedArgs.diet = diet;
       break;
     }
 
     case "set_activity": {
       const rawAct = cleanText(String(args.activity || ""), 20).toLowerCase();
-      if (!VALID_ACTIVITIES.has(rawAct)) return { ok: false, reason: "Invalid activity value." };
+      if (!VALID_ACTIVITIES.has(rawAct)) return { ok: false, reason: "Pick sitting, walking, or regular sport." };
       const activityMap = {
         sedentary: "sitting",
         light: "walking",
@@ -781,7 +839,7 @@ export function validateProposedAction(action, stateContext = {}) {
     case "add_dislike":
     case "remove_dislike": {
       const item = cleanText(args.item || args.dish || "", 50);
-      if (!item) return { ok: false, reason: `Missing item for ${type}.` };
+      if (!item) return { ok: false, reason: "Say which food to update." };
       normalizedArgs.item = item;
       normalizedArgs.dish = item;
       break;
@@ -791,7 +849,7 @@ export function validateProposedAction(action, stateContext = {}) {
       const fromName = cleanText(args.oldName || args.fromName || "", 80);
       const toName = cleanText(args.newName || args.toName || "", 80);
       if (!fromName || !toName) {
-        return { ok: false, reason: "rename_favourite requires oldName and newName." };
+        return { ok: false, reason: "Say both the old and new favourite names." };
       }
       normalizedArgs.fromName = fromName;
       normalizedArgs.toName = toName;
@@ -804,11 +862,11 @@ export function validateProposedAction(action, stateContext = {}) {
     case "delete_meal": {
       const slotRes = resolveMealSlot(args.mealType);
       if (slotRes.invalid) {
-        return { ok: false, reason: "Invalid mealType for delete_meal." };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       const dayToken = args.day || "today";
       const resolvedDayKey = resolveDayToken(dayToken, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "Invalid day for delete_meal." };
+      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       normalizedArgs.mealType = slotRes.value;
       normalizedArgs.day = cleanText(String(dayToken), 32);
       normalizedArgs.resolvedDayKey = resolvedDayKey;
@@ -840,7 +898,7 @@ export function validateProposedAction(action, stateContext = {}) {
     case "clear_day": {
       const dayToken = args.day || "today";
       const resolvedDayKey = resolveDayToken(dayToken, todayKey);
-      if (!resolvedDayKey) return { ok: false, reason: "Invalid day for clear_day." };
+      if (!resolvedDayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       normalizedArgs.day = cleanText(String(dayToken), 32);
       normalizedArgs.resolvedDayKey = resolvedDayKey;
       break;
@@ -850,13 +908,14 @@ export function validateProposedAction(action, stateContext = {}) {
     case "suggest_meal": {
       const mealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
       if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
-        return { ok: false, reason: "Invalid mealType for suggest_meal." };
+        return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
       normalizedArgs.mealType = mealType;
       normalizedArgs.contextHint = cleanText(
         String(args.constraint || args.contextHint || args.query || args.reason || ""),
         120
       );
+      normalizedArgs.constraint = normalizedArgs.contextHint;
       normalizedArgs.eventHour =
         args.eventHour !== undefined && isFiniteInRange(Number(args.eventHour), 0, 23)
           ? Math.round(Number(args.eventHour))
@@ -885,6 +944,13 @@ export function validateProposedAction(action, stateContext = {}) {
     case "explain_number": {
       normalizedArgs.metric = cleanText(String(args.topic || args.metric || "target"), 40).toLowerCase();
       normalizedArgs.topic = normalizedArgs.metric;
+      if (args.day) {
+        normalizedArgs.day = cleanText(String(args.day), 32);
+        normalizedArgs.resolvedDayKey = resolveDayToken(args.day, todayKey) || todayKey;
+      }
+      if (args.mealType && VALID_MEAL_TYPES.has(String(args.mealType).toLowerCase())) {
+        normalizedArgs.mealType = String(args.mealType).toLowerCase();
+      }
       break;
     }
 
@@ -892,16 +958,22 @@ export function validateProposedAction(action, stateContext = {}) {
       const rawBudget = args.budgetRupees ?? args.budget;
       const budget = rawBudget !== undefined ? Number(rawBudget) : 60;
       if (!isFiniteInRange(budget, 0, 5000)) {
-        return { ok: false, reason: "Budget must be between ₹0 and ₹5000." };
+        return { ok: false, reason: "Budget must be between ₹0 and ₹5,000." };
       }
       normalizedArgs.budgetRupees = Math.round(budget);
+      if (args.mealType && VALID_MEAL_TYPES.has(String(args.mealType).toLowerCase())) {
+        normalizedArgs.mealType = String(args.mealType).toLowerCase();
+      }
+      if (typeof args.goal === "string" && args.goal.trim()) {
+        normalizedArgs.goal = cleanText(args.goal, 80);
+      }
       normalizedArgs.excludeDishes = cleanExcludeList(args.excludeDishes || args.excludes);
       break;
     }
 
     case "dish_nutrition": {
       const dish = cleanText(args.dish || args.name || args.query || "", 80);
-      if (!dish) return { ok: false, reason: "Missing dish for dish_nutrition." };
+      if (!dish) return { ok: false, reason: "Say which dish to check." };
       normalizedArgs.dish = dish;
       normalizedArgs.quantity =
         args.quantity !== undefined && isFiniteInRange(Number(args.quantity), 0.25, 20)
@@ -910,6 +982,13 @@ export function validateProposedAction(action, stateContext = {}) {
       if (args.unit && VALID_UNITS.has(String(args.unit).toLowerCase())) {
         normalizedArgs.unit = String(args.unit).toLowerCase();
       }
+      break;
+    }
+
+    case "data_answer": {
+      normalizedArgs.heading = cleanText(String(args.heading || ""), 80);
+      normalizedArgs.text = cleanText(String(args.text || args.answer || ""), 500);
+      normalizedArgs.isEstimate = false;
       break;
     }
 
@@ -926,10 +1005,8 @@ export function validateProposedAction(action, stateContext = {}) {
     }
 
     case "other_topic": {
-      normalizedArgs.text = cleanText(
-        String(args.text || "I can help with meals, water, your mess menu, and weekly progress."),
-        200
-      );
+      normalizedArgs.heading = "";
+      normalizedArgs.text = "I can help with your meals, water, mess menu, and daily targets.";
       break;
     }
 
@@ -957,14 +1034,14 @@ export function validateProposedAction(action, stateContext = {}) {
     case "open_sensitive_page": {
       const page = cleanText(String(args.page || ""), 40).toLowerCase();
       if (!VALID_SENSITIVE_PAGES.has(page)) {
-        return { ok: false, reason: `Invalid sensitive page "${page}".` };
+        return { ok: false, reason: "I couldn't find that page." };
       }
       normalizedArgs.page = page;
       break;
     }
 
     default:
-      return { ok: false, reason: `Unsupported action "${type}".` };
+      return { ok: false, reason: "I couldn't do that. Try saying it another way." };
   }
 
   return {

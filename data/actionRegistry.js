@@ -523,6 +523,15 @@ export const APP_ACTIONS = Object.freeze({
     executorKind: "answer",
     summary: "Short general food answer marked as an estimate."
   }),
+  data_answer: Object.freeze({
+    id: "data_answer",
+    tier: "answer",
+    label: "Answer from your data",
+    screens: Object.freeze(["ask"]),
+    barExposed: true,
+    executorKind: "answer",
+    summary: "Short direct answer built strictly from phone-local read tool results."
+  }),
   medical_refusal: Object.freeze({
     id: "medical_refusal",
     tier: "answer",
