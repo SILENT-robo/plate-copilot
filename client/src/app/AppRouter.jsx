@@ -13,8 +13,56 @@ import {
   YouTargetsScreen
 } from "../pages/index.js";
 import { TrayScreen } from "../tray/index.js";
-import { CloseIcon } from "../ui/index.js";
+import { CloseIcon, CommandBar } from "../ui/index.js";
 import { DayScreen, ReportScreen, WeekScreen } from "../week/index.js";
+
+function PageWithCommandBar({ children, commandBar }) {
+  if (!commandBar) return children;
+  return (
+    <div
+      className="pc-page-with-bar"
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "100dvh",
+        maxHeight: "100dvh",
+        width: "100%",
+        maxWidth: "var(--pc-max-w, 430px)",
+        margin: "0 auto",
+        overflow: "hidden",
+        background: "var(--page)"
+      }}
+    >
+      <style>{`
+        .pc-page-with-bar-main > .pc-screen {
+          height: 100%;
+          max-height: 100%;
+          min-height: 0;
+          padding-bottom: 10px;
+        }
+        .pc-page-with-bar-main > .pc-screen > .pc-disclaimer {
+          display: none;
+        }
+      `}</style>
+      <div
+        className="pc-page-with-bar-main"
+        style={{ flex: "1 1 0", minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}
+      >
+        {children}
+      </div>
+      <div
+        style={{
+          flex: "0 0 auto",
+          background: "var(--page)",
+          padding: "8px var(--pc-pad-x, 24px) max(12px, env(safe-area-inset-bottom))",
+          borderTop: "1px solid var(--line)"
+        }}
+      >
+        {commandBar}
+      </div>
+    </div>
+  );
+}
 
 /**
  * Pure route-switch view for all Round 2 storyboard screens.
@@ -40,6 +88,19 @@ export function AppRouter({
   accountUser,
   syncStatus,
   lastSyncedAt,
+  syncConflict,
+  onResolveSyncConflict,
+  externalTargetChange,
+  menuPlanNeedsRefresh,
+  canteenExtras,
+  onAddCanteenExtra,
+  skippedMealsForSelectedDay,
+  onSkipMeal,
+  onUndoSkipMeal,
+  sameAsLastCandidate,
+  onRepeatLastMeal,
+  onBackToToday,
+  onChangeTomorrowPlan,
   isOffline,
   isGeneratingToday,
   isGeneratingTomorrow,
@@ -103,20 +164,32 @@ export function AppRouter({
   handleDeleteAllData
 }) {
   const currentPage = currentRoute?.page || "home";
+  const isSignedIn = Boolean(accountUser);
+  const globalCommandBar = (
+    <CommandBar
+      onOpenAsk={() => handleOpenAsk("")}
+      onMic={handleStartListening}
+      onCamera={() => handleOpenCameraFlow(activeMealType)}
+      busy={isCommandBusy || isAnalyzing}
+      busyLabel={isAnalyzing ? stageMessage || "Analyzing photo..." : commandBusyLabel}
+    />
+  );
 
   switch (currentPage) {
     case "tray":
       return (
-        <TrayScreen
-          mealLabel={
-            activeMealType
-              ? activeMealType.charAt(0).toUpperCase() + activeMealType.slice(1)
-              : "Dinner"
-          }
-          items={currentTrayItems}
-          suggestedDish={activeAddBite?.dish || ""}
-          onBack={popOne}
-        />
+        <PageWithCommandBar commandBar={globalCommandBar}>
+          <TrayScreen
+            mealLabel={
+              activeMealType
+                ? activeMealType.charAt(0).toUpperCase() + activeMealType.slice(1)
+                : "Dinner"
+            }
+            items={currentTrayItems}
+            suggestedDish={activeAddBite?.dish || ""}
+            onBack={popOne}
+          />
+        </PageWithCommandBar>
       );
 
     case "week":
@@ -129,14 +202,17 @@ export function AppRouter({
           profile={appState.profile}
           preferences={safePreferences}
           waterByDate={safeWaterByDate}
+          skippedMealsByDate={appState.skippedMealsByDate || {}}
           todayKey={todayKey}
           initialSection={currentRoute.params?.section || "today"}
           onBack={popOne}
           onSelectDay={(dayKey) => pushPage("day", { dayKey })}
           onEditMeal={(meal) => handleEditLoggedMeal?.(meal)}
           onSetWaterMl={(nextMl) => handleSetWaterMl?.(todayKey, nextMl)}
+          onUndoSkipMeal={(mealType, dk) => onUndoSkipMeal?.(mealType, dk || todayKey)}
           onLogFirstMeal={() => handleOpenCameraFlow(activeMealType)}
           onOpenReport={() => pushPage("report")}
+          commandBar={globalCommandBar}
         />
       );
 
@@ -146,15 +222,20 @@ export function AppRouter({
         <DayScreen
           dayKey={dayKey}
           meals={appState.meals}
+          skippedMeals={appState.skippedMealsByDate?.[dayKey] || {}}
           onBack={popOne}
+          onBackToToday={onBackToToday}
+          onUndoSkip={(mealType) => onUndoSkipMeal?.(mealType, dayKey)}
           onOpenMeal={(meal) => {
             if (!meal) return;
             handleOpenFixDish(meal.items?.[0], meal, 0);
           }}
-          onAddMeal={() => {
-            setSelectedDayKey(dayKey);
-            handleOpenAsk("");
+          onAddMeal={(targetKey) => {
+            const resolvedDay = targetKey || dayKey;
+            setSelectedDayKey(resolvedDay);
+            handleOpenCameraFlow(activeMealType, resolvedDay, { returnToDayKey: resolvedDay });
           }}
+          commandBar={globalCommandBar}
         />
       );
     }
@@ -170,6 +251,7 @@ export function AppRouter({
           preferences={safePreferences}
           todayKey={todayKey}
           onClose={popOne}
+          commandBar={globalCommandBar}
         />
       );
 
@@ -202,14 +284,18 @@ export function AppRouter({
 
     case "menu":
       return (
-        <MessMenuScreen
-          menu={appState.menu}
-          allergies={safePreferences.allergies}
-          onBack={popOne}
-          onUpdateMenu={handleUpdateMenu}
-          onReplaceMenu={() => pushPage("menu-upload")}
-          onOpenCanteen={() => pushPage("canteen")}
-        />
+        <PageWithCommandBar commandBar={globalCommandBar}>
+          <MessMenuScreen
+            menu={appState.menu}
+            allergies={safePreferences.allergies}
+            menuPlanNeedsRefresh={menuPlanNeedsRefresh}
+            onPlanAgain={handleGenerateTodayPlan}
+            onBack={popOne}
+            onUpdateMenu={handleUpdateMenu}
+            onReplaceMenu={() => pushPage("menu-upload")}
+            onOpenCanteen={() => pushPage("canteen")}
+          />
+        </PageWithCommandBar>
       );
 
     case "menu-upload":
@@ -227,81 +313,109 @@ export function AppRouter({
 
     case "you":
       return (
-        <YouTargetsScreen
-          profile={appState.profile}
-          preferences={safePreferences}
-          onBack={popOne}
-          onSaveProfile={(nextProfile) => {
-            handleSaveProfileFromYou(nextProfile);
-          }}
-          onUpdatePreferences={handleUpdatePreferences}
-        />
+        <PageWithCommandBar commandBar={globalCommandBar}>
+          <YouTargetsScreen
+            profile={appState.profile}
+            preferences={safePreferences}
+            isSignedIn={isSignedIn}
+            externalTargetChange={externalTargetChange}
+            onBack={popOne}
+            onSaveProfile={(nextProfile, _prefs, meta) => {
+              handleSaveProfileFromYou(nextProfile, meta);
+            }}
+            onUpdatePreferences={handleUpdatePreferences}
+          />
+        </PageWithCommandBar>
       );
 
     case "allergies":
       return (
-        <AllergiesDislikesScreen
-          allergies={safePreferences.allergies}
-          dislikes={safePreferences.dislikes}
-          onBack={popOne}
-          onChangePreferences={handleUpdatePreferences}
-        />
+        <PageWithCommandBar commandBar={globalCommandBar}>
+          <AllergiesDislikesScreen
+            allergies={safePreferences.allergies}
+            dislikes={safePreferences.dislikes}
+            isSignedIn={isSignedIn}
+            onBack={popOne}
+            onChangePreferences={handleUpdatePreferences}
+          />
+        </PageWithCommandBar>
       );
 
     case "favourites":
       return (
-        <FavouritesScreen
-          favourites={safeFavourites}
-          allergies={safePreferences.allergies}
-          onBack={popOne}
-          onLogFavourite={(fav) => {
-            handleLogFavourite(fav, activeMealType);
-            resetToHome();
-          }}
-          onRenameFavourite={handleRenameFavourite}
-          onRemoveFavourite={handleRemoveFavourite}
-        />
+        <PageWithCommandBar commandBar={globalCommandBar}>
+          <FavouritesScreen
+            favourites={safeFavourites}
+            allergies={safePreferences.allergies}
+            dislikes={safePreferences.dislikes}
+            diet={appState.profile?.diet || "nonveg"}
+            defaultMealType={activeMealType}
+            onBack={popOne}
+            onLogFavourite={(fav, chosenMealType) => {
+              handleLogFavourite(fav, chosenMealType || activeMealType);
+              resetToHome();
+            }}
+            onRenameFavourite={handleRenameFavourite}
+            onRemoveFavourite={handleRemoveFavourite}
+          />
+        </PageWithCommandBar>
       );
 
     case "canteen":
       return (
-        <CanteenScreen
-          deviceId={appState.deviceId}
-          canteen={appState.canteen}
-          allergies={safePreferences.allergies}
-          onBack={popOne}
-          onUpdateCanteen={handleUpdateCanteen}
-        />
+        <PageWithCommandBar commandBar={globalCommandBar}>
+          <CanteenScreen
+            deviceId={appState.deviceId}
+            canteen={appState.canteen}
+            allergies={safePreferences.allergies}
+            dislikes={safePreferences.dislikes}
+            diet={appState.profile?.diet || "nonveg"}
+            onBack={popOne}
+            onUpdateCanteen={handleUpdateCanteen}
+          />
+        </PageWithCommandBar>
       );
 
     case "sources":
-      return <SourcesScreen onBack={popOne} />;
+      return (
+        <PageWithCommandBar commandBar={globalCommandBar}>
+          <SourcesScreen isSignedIn={isSignedIn} onBack={popOne} />
+        </PageWithCommandBar>
+      );
 
     case "account":
       return (
-        <AccountScreen
-          user={accountUser}
-          syncStatus={syncStatus}
-          lastSyncedAt={lastSyncedAt}
-          onBack={popOne}
-          onAuthSuccess={handleAuthSuccess}
-          onSyncNow={handleSyncNow}
-          onLogout={handleLogout}
-        />
+        <PageWithCommandBar commandBar={globalCommandBar}>
+          <AccountScreen
+            user={accountUser}
+            isSignedIn={isSignedIn}
+            syncStatus={syncStatus}
+            lastSyncedAt={lastSyncedAt}
+            syncConflict={syncConflict}
+            onResolveSyncConflict={onResolveSyncConflict}
+            onBack={popOne}
+            onAuthSuccess={handleAuthSuccess}
+            onSyncNow={handleSyncNow}
+            onLogout={handleLogout}
+          />
+        </PageWithCommandBar>
       );
 
     case "wipe":
       return (
-        <WipeScreen
-          onBack={popOne}
-          onKeepData={popOne}
-          onDeleteAllData={handleDeleteAllData}
-          meals={appState.meals}
-          menu={appState.menu}
-          plansByDate={appState.plansByDate}
-          favourites={safeFavourites}
-          canteen={appState.canteen}
-        />
+        <PageWithCommandBar commandBar={globalCommandBar}>
+          <WipeScreen
+            isSignedIn={isSignedIn}
+            onBack={popOne}
+            onKeepData={popOne}
+            onDeleteAllData={handleDeleteAllData}
+            meals={appState.meals}
+            menu={appState.menu}
+            plansByDate={appState.plansByDate}
+            favourites={safeFavourites}
+            canteen={appState.canteen}
+          />
+        </PageWithCommandBar>
       );
 
     case "home":
@@ -322,6 +436,7 @@ export function AppRouter({
           }}
           onOpenWeek={() => pushPage("week", { section: "week" })}
           onOpenProgress={() => pushPage("week", { section: "today" })}
+          onOpenYou={() => pushPage("you")}
           onOpenMore={() => pushPage("more")}
           onOpenTray={() => pushPage("tray")}
           onOpenAsk={() => handleOpenAsk("")}
@@ -330,6 +445,16 @@ export function AppRouter({
           onOpenFixDish={handleOpenFixDish}
           onEditLoggedMeal={handleEditLoggedMeal}
           onAtePlannedMeal={handleAtePlannedHome}
+          onChangeTomorrowPlan={onChangeTomorrowPlan}
+          onBackToToday={onBackToToday}
+          menuPlanNeedsRefresh={menuPlanNeedsRefresh}
+          canteenExtras={canteenExtras}
+          onAddCanteenExtra={onAddCanteenExtra}
+          skippedMeals={skippedMealsForSelectedDay}
+          onSkipMeal={(mealType) => onSkipMeal?.(mealType, selectedDayKey, "skipped")}
+          onUndoSkipMeal={(mealType) => onUndoSkipMeal?.(mealType, selectedDayKey)}
+          sameAsLastCandidate={sameAsLastCandidate}
+          onRepeatLastMeal={(mealType, sourceMeal) => onRepeatLastMeal?.(mealType, sourceMeal)}
           mealDraft={activeMealDraft}
           onFinishDraft={handleFinishMealDraft}
           onDiscardDraft={handleDiscardMealDraft}

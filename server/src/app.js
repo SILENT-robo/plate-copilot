@@ -718,6 +718,7 @@ export function createApp(options = {}) {
     useLegacyAnalyzer: Boolean(options.analyzer && !options.aiClient),
     geminiConfigured,
     textLogModel: config.textLogModel,
+    commandStrongModel: config.commandStrongModel,
     dishCatalog,
     baseTimeoutMs: options.baseTimeoutMs,
     bindAbortController,
@@ -868,6 +869,16 @@ export function createApp(options = {}) {
     try {
       const result = await accountStore.saveUserState(req.session.userId, req.body?.state);
       res.status(200).json({ ok: true, updatedAt: result.updatedAt });
+    } catch (err) {
+      const appErr = err instanceof AppError ? err : mapToAppError(err);
+      res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+    }
+  });
+
+  app.delete('/api/account/state', requireSession, async (req, res) => {
+    try {
+      await accountStore.deleteUserState(req.session.userId);
+      res.status(200).json({ ok: true });
     } catch (err) {
       const appErr = err instanceof AppError ? err : mapToAppError(err);
       res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));

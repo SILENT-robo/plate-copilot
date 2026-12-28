@@ -393,6 +393,19 @@ describe('accountStore (in-memory)', () => {
       meals: [{ id: 'm1', name: 'Oats' }],
       streak: 3,
     });
+
+    const deleted = await store.deleteUserState(created.id);
+    assert.deepEqual(deleted, { deleted: true });
+    assert.deepEqual(await store.getUserState(created.id), { state: null, updatedAt: null });
+    await assert.rejects(
+      () => store.deleteUserState('../etc/passwd'),
+      (err) => {
+        assert.ok(err instanceof AppError);
+        assert.equal(err.code, 'INVALID_USER_ID');
+        assert.equal(err.status, 400);
+        return true;
+      }
+    );
   });
 
   it('rejects duplicate email with 409 EMAIL_TAKEN', async () => {

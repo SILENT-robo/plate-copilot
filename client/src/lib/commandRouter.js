@@ -49,6 +49,7 @@ const CANONICAL_PAGE_SET = new Set(CANONICAL_PAGE_IDS);
 
 export const PAGE_ALIASES = Object.freeze({
   today: "home",
+  tomorrow: "tomorrow",
   this_week: "week",
   "this-week": "week",
   report_card: "report",

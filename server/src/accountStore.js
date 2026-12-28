@@ -314,11 +314,25 @@ export function createAccountStore({ bucketName = '', storageClient = null } = {
     return { updatedAt };
   }
 
+  /**
+   * Deletes a user's synced state object (if present).
+   * @param {string} userId
+   * @returns {Promise<{ deleted: boolean }>}
+   */
+  async function deleteUserState(userId) {
+    if (typeof userId !== 'string' || !SAFE_USER_ID_PATTERN.test(userId)) {
+      throw new AppError('INVALID_USER_ID', 400, 'Invalid user identifier.');
+    }
+    await deleteObject(statePath(userId));
+    return { deleted: true };
+  }
+
   return {
     createUser,
     findUserByEmail,
     findUserById,
     getUserState,
     saveUserState,
+    deleteUserState,
   };
 }

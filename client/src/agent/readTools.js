@@ -1,10 +1,10 @@
 import {
   cleanDishName,
   getDishAllergenInfo,
+  isDishAllowedForPreferences,
   matchesUserDislike
 } from "../lib/allergens.js";
 import { getLogicalDayKey, getWeekdayName, MEAL_TYPES, parseDayKey, shiftDayKey } from "../lib/dayBoundary.js";
-import { isDishAllowedForDiet } from "../lib/dietFilter.js";
 import { formatDishName } from "../lib/dishFormat.js";
 import { calculateMealTotals } from "../lib/nutrition.js";
 import { computeDishNutrition, formatPortionAmount, lookupDishPortion, round1 } from "../lib/portions.js";
@@ -147,28 +147,32 @@ export function filterFoodItemsForUser(items = [], appState = {}, extraExcludes 
     const dishType = typeof entry === "object" && entry ? entry.type : undefined;
     if (!rawName) continue;
 
-    // Hard diet safety: veg/egg never allow nonveg type or meat/fish keywords
-    if (diet === "veg" && (dishType === "egg" || dishType === "nonveg")) {
+    // Unified diet + dislike check (also handles mislabeled types and egg vs chicken/nonveg)
+    if (!isDishAllowedForPreferences(rawName, { diet, allergies: [], dislikes, dishType })) {
       filteredOutCount += 1;
       continue;
     }
-    if (diet === "egg" && (dishType === "nonveg" || NONVEG_RE.test(rawName))) {
-      filteredOutCount += 1;
-      continue;
-    }
-    if (!isDishAllowedForDiet(rawName, diet, { menu, canteen })) {
-      filteredOutCount += 1;
-      continue;
-    }
-    if (matchesUserDislike(rawName, dislikes)) {
+    if (diet === "egg" && NONVEG_RE.test(rawName)) {
       filteredOutCount += 1;
       continue;
     }
     if (Array.isArray(allergies) && allergies.length > 0) {
       const info = getDishAllergenInfo(rawName, allergies);
-      if (info.matchedAllergens.length > 0 || info.isUnknownIngredients) {
+      if (info.matchedAllergens.length > 0) {
         filteredOutCount += 1;
         continue;
+      }
+      if (info.isUnknownIngredients) {
+        const spec = findDishSpec(rawName);
+        if (!spec) {
+          filteredOutCount += 1;
+          continue;
+        }
+        const specAllergens = Array.isArray(spec.allergens) ? spec.allergens : [];
+        if (allergies.some((a) => specAllergens.includes(String(a || "").toLowerCase()))) {
+          filteredOutCount += 1;
+          continue;
+        }
       }
     }
     if (matchesExtraExclude(rawName, extraExcludes)) {
@@ -193,15 +197,26 @@ function summarizeMealsForDay(allMeals, dayKey) {
   const dayMeals = (Array.isArray(allMeals) ? allMeals : []).filter(
     (m) => m && typeof m === "object" && getMealDayKey(m) === dayKey
   );
-  const items = dayMeals.flatMap((m) => (Array.isArray(m.items) ? m.items : []));
-  const totals = calculateMealTotals(items);
+  let kcal = 0;
+  let protein = 0;
+  let carbs = 0;
+  let fat = 0;
+  for (const meal of dayMeals) {
+    for (const it of Array.isArray(meal.items) ? meal.items : []) {
+      if (!it || typeof it !== "object") continue;
+      kcal += Number(it.kcal) || 0;
+      protein += Number(it.protein) || 0;
+      carbs += Number(it.carbs) || 0;
+      fat += Number(it.fat) || 0;
+    }
+  }
   return {
     dayMeals,
     totals: {
-      kcal: Math.round(totals.kcal || 0),
-      protein: round1(totals.protein || 0),
-      carbs: round1(totals.carbs || 0),
-      fat: round1(totals.fat || 0)
+      kcal: Math.round(kcal),
+      protein: round1(protein),
+      carbs: round1(carbs),
+      fat: round1(fat)
     }
   };
 }
@@ -568,9 +583,10 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
 
     const computed = computeDishNutrition(portionSpec.dish || rawName, qty, unit, portionSpec.per100g || null);
     const { allergies, dislikes, diet } = getPrefsFromState(appState);
-    const allowedForDiet = isDishAllowedForDiet(portionSpec.dish || rawName, diet, {
-      menu: appState?.menu || null,
-      canteen: appState?.canteen || null
+    const allowedForDiet = isDishAllowedForPreferences(portionSpec.dish || rawName, {
+      diet,
+      allergies: [],
+      dislikes: []
     });
     const allergenInfo = getDishAllergenInfo(portionSpec.dish || rawName, allergies);
     const disliked = matchesUserDislike(portionSpec.dish || rawName, dislikes);

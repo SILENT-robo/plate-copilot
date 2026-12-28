@@ -899,13 +899,15 @@ export function HomeView({
                       {formatDishName(extra.name)}
                       {typeof extra.priceRupees === "number" ? ` · ₹${extra.priceRupees}` : ""}
                     </span>
-                    <button
-                      type="button"
-                      className="pc-home-extra-add-btn"
-                      onClick={() => onAddCanteenExtra?.(extra, activeMealType)}
-                    >
-                      add
-                    </button>
+                    {!isTomorrow && !isPastDay && onAddCanteenExtra ? (
+                      <button
+                        type="button"
+                        className="pc-home-extra-add-btn"
+                        onClick={() => onAddCanteenExtra(extra, activeMealType)}
+                      >
+                        add
+                      </button>
+                    ) : null}
                   </div>
                 ))}
 

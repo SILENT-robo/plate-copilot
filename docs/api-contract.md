@@ -353,12 +353,10 @@ Used by `App.jsx` navigation stack and Agent `open_page` tool:
   - `WeekScreen`, `DayScreen`, `ReportScreen`, `NumbersScreen`.
 - **`client/src/pages/index.js`**:
   - `MoreScreen`, `MessMenuScreen`, `YouTargetsScreen`, `AllergiesDislikesScreen`, `FavouritesScreen`, `CanteenScreen`, `SourcesScreen`, `AccountScreen`, `WipeScreen`.
-- **`client/src/gym/index.js`**:
-  - `GymScreen`, `MachineScreen`, `HevyImportScreen`, `PastWorkoutsScreen`.
 
 ---
 
-## Shipped Round 2 Additions, Models & Privacy Boundary
+## Shipped Behavioral Guarantees, Models & Privacy Boundary
 
 ### Behavioral Guarantees
 - **Unquantified food (`POST /api/command`, `commandRouter.js`):** food without an explicit amount defaults to `1` normal serving in its table unit (e.g. `"2 roti and dal"` -> 2 chapati + 1 katori dal).
@@ -367,28 +365,61 @@ Used by `App.jsx` navigation stack and Agent `open_page` tool:
 - **Hardcoded `cant_do`:** rendered from hardcoded plain-English templates (`client/src/agent/cantDoTemplates.js` and `server/src/commandTools.js`), never Gemini free text and never `"sorry"`.
 - **Single-shutter camera fallback:** when live `getUserMedia` preview is unavailable, `CameraScreen` renders only one round shutter button wired to `<input type="file" accept="image/*" capture="environment" />`.
 - **Plan clamping on load:** saved plans for today and later pass through `enforcePlanLimits(plan, dailyTargetKcal)`.
-- **Data storage:** `localStorage` key `plate_copilot_state`, `STORAGE_VERSION = 4` (v1, v2, and v3 migrate cleanly without deleting user data).
-- **Retained unused server routes (untouched):** `POST /api/gym/scan`, `POST /api/workout/plan`, `POST /api/workout/coach-cue`, `POST /api/workout/form-review`, `POST /api/workout/recommend`.
+- **Data storage:** `localStorage` key `plate_copilot_state`, `STORAGE_VERSION = 4` (v1, v2, v3, and older v4 states migrate cleanly and drop removed gym/notes/weightLog fields without deleting food/water data).
 
 ### Current Model Defaults (`server/src/config.js`)
-- `GEMINI_FIND_MODEL`, `GEMINI_PORTION_MODEL`, `GEMINI_MENU_MODEL`, `GEMINI_PLAN_MODEL`, `GEMINI_TEXT_MODEL`, `GEMINI_WORKOUT_MODEL`: `gemini-3.1-flash-lite`
-- `GEMINI_TTS_MODEL`: `gemini-3.8-flash-lite-tts`
-- `GEMINI_VIDEO_MODEL`: `veo-3.1-fast-generate-001` (`GEMINI_VIDEO_LOCATION` default `us-central1`)
-- `GEMINI_FALLBACK_VIDEO_MODEL`: `veo-3.0-fast-generate-001`
+- `GEMINI_FIND_MODEL`, `GEMINI_PORTION_MODEL`, `GEMINI_MENU_MODEL`, `GEMINI_PLAN_MODEL`, `GEMINI_TEXT_MODEL`: `gemini-3.1-flash-lite` (`ThinkingLevel.MINIMAL`)
+- `GEMINI_COMMAND_STRONG_MODEL`: `gemini-4-hydrogen` (`ThinkingLevel.LOW`, single escalation on empty/invalid-twice/`cant_do`-mismatch/complex multi-step requests)
 
-### Privacy Table (What Goes to Gemini vs. Never Leaves the Phone)
+### Privacy Table (What Goes to Gemini vs. Signed-Out Phone vs. Signed-In Backup)
 
 | Data | Leaves Phone? | Sent to Gemini? | Stored on Server / Logged? |
 |---|---|---|---|
-| Weight, height, age, sex, BMI, weight log | Never | Never | Never |
-| Allergies and dislikes (`preferences`) | Never | Never | Never |
-| Logged meals, favourites, water, notes, plans, menus | Opt-in Account sync only (`/api/account/state`) | Never | Account store only when signed in; never logged |
-| Email & password | Only to `/api/auth/*` | Never | Password hashed; session cookie |
-| Hevy Pro API key | Only to `/api/hevy/sync` | Never | Never stored or logged |
+| Weight, height, age, sex, BMI | Signed out: **Never**. Signed in: opt-in backup copy to `/api/account/state` | **Never** | Account store only when signed in; never logged |
+| Allergies and dislikes (`preferences`) | Signed out: **Never**. Signed in: opt-in backup copy to `/api/account/state` | **Never** | Account store only when signed in; never logged |
+| Logged meals, favourites, water, plans, skipped meals, menus | Only on opt-in Account backup (`/api/account/state`) | **Never** | Account store only when signed in; never logged |
+| Email & password | Only to `/api/auth/*` | **Never** | Password hashed (`scrypt`); session cookie |
 | Tray photo (`/api/analyze`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
 | Menu / canteen files (`/api/menu`, `/api/canteen`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
 | Day plan targets & filtered dish lists (`/api/plan`) | Yes (in memory) | Yes (in memory) | Client-filtered first; never stored or logged |
 | Text / 16 kHz mono WAV (`/api/command`, `/api/describe`, `/api/log-text`) | Yes (in memory) | Yes (in memory) | Max 500 chars or 30 s / 2 MB WAV; never stored or logged |
-| Command `context` (`/api/command`) | Yes (in memory) | Yes (in memory) | Allowlist only: `menuDishes`, `favourites`, `todayMeals` (mealType/kcal/protein), `targets` (kcal/protein), `day`, `time`, `activeMealType` |
+| Command `context` & `history` (`/api/command`) | Yes (in memory) | Yes (in memory) | Allowlist only: `menuDishes`, `favourites`, `todayMeals` (mealType/kcal/protein), `targets` (kcal/protein), `day`, `time`, `activeMealType`, `currentPage`, `selectedDayKey`, `hasDraft`, `draftMealType` |
 | Dish lookup (`/api/foods`, `/api/foods/resolve`) | Server only | **Never** | Deterministic `data/dishes.csv` lookup (172 dishes) |
-| Gym machine photo (`/api/machine/identify`, `/api/machine/demo-video`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
+
+---
+
+## Round 5 Contract Additions & Removals (`docs/briefs/ui-5-anything.md`)
+
+### Removed Routes, Config, Fields & Pages (Section E, items 26–30)
+- **Removed server routes:** `/api/gym/scan`, `/api/workout/plan`, `/api/workout/coach-cue`, `/api/workout/form-review`, `/api/workout/recommend`, `/api/machine/identify`, `/api/machine/demo-video`, `/api/hevy/sync`.
+- **Removed env vars:** `GEMINI_WORKOUT_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_VIDEO_MODEL`, `GEMINI_FALLBACK_VIDEO_MODEL`, `GEMINI_VIDEO_LOCATION`.
+- **Removed client pages / canonical IDs:** `gym`, `machine`, `hevy`, `workouts`, `numbers`, `weight` (17 canonical pages remain: `home`, `tray`, `week`, `day`, `report`, `more`, `menu`, `menu-upload`, `you`, `allergies`, `favourites`, `canteen`, `sources`, `account`, `wipe`, `camera`, `ask`; alias `tomorrow` resolves cleanly to `home` on tomorrow's `dayKey`, `progress` opens `week` at `today`/`week`).
+- **Removed tools:** `log_workout`, `delete_workout`, `add_note`, `delete_note`, `hevy_key`.
+- **Removed state fields (dropped silently on load/save, never failing old v1–v4 data):** `workoutLogs`, `workoutRoutines`, `gymEquipment`, `notesByDate`, `weightLog`. (`profile.weightKg` stays in `YouTargetsScreen` for target math & BMI < 18.5 guardrail.)
+- **New persisted state field:** `skippedMealsByDate: { [dayKey]: { [mealType]: { reason: "skipped" | "mess_closed", timestamp: number } } }`.
+
+### Single Action Registry (`data/actionRegistry.js`)
+Plain ES module (zero Node builtins), imported by both server and client:
+- **59 `APP_ACTIONS`** (54 bar-exposed + 5 `localOnly` private actions: `set_weight_local`, `add_allergy_local`, `remove_allergy_local`, `set_height_local`, `set_age_local`).
+- **5 `EXCLUDED_FROM_BAR_ACTIONS`:** `delete_all_data`, `clear_menu`, `sign_in_or_out`, `change_allergies_server`, `change_body_details_server` (redirect to page instead).
+- **9 phone-local `READ_TOOLS`:** `get_day_meals`, `get_week_totals`, `get_day_plan`, `get_day_menu`, `get_favourites`, `get_water`, `get_canteen_items`, `get_targets_left`, `get_dish_nutrition` (strictly refuse weight, height, age, sex, name, email, and allergies).
+
+### Multi-Step `POST /api/command` Protocol
+- Accepts JSON `{ text, hints?, context?, history?, round?, toolResults?, conversationState? }` (or multipart WAV + optional JSON fields).
+- `context` allowlist adds `currentPage`, `selectedDayKey`, `hasDraft`, `draftMealType` (still zero PII).
+- `history` carries up to 4 sanitized turns (`{ role: "user" | "assistant", summary }`).
+- Primary model: `GEMINI_TEXT_MODEL` (`gemini-3.1-flash-lite`, `ThinkingLevel.MINIMAL`). Escalates ONCE to `GEMINI_COMMAND_STRONG_MODEL` (`gemini-4-hydrogen`, `ThinkingLevel.LOW`) when empty, invalid args twice, `cant_do` mismatch, or `readCalls` + >2 actions / complex multi-step planning, falling back gracefully on error/quota.
+- Returns either:
+  - `{ status: "need_data", round, readCalls: [{ id, name, args }], transcript, modelUsed, conversationState }` (up to 5 rounds / 20 s total), OR
+  - `{ status: "done", transcript, modelUsed, actions: [... (up to 8)], answer?: { kind: "data"|"general_food"|"medical"|"other", heading, text, isEstimate? }, clarify?, cantDo?, ...legacyFields }`.
+- Medical refusal returns exact text: `"I can't give medical advice. Please ask a doctor."`.
+
+### Account Backup Deletion (`DELETE /api/account/state`)
+- Requires authenticated session cookie (`requireSession`).
+- Calls `accountStore.deleteUserState(userId)` and returns `{ ok: true }`.
+- Used only when the user explicitly opts into deleting their private backup on `WipeScreen` (unchecked by default).
+
+### Truthful Privacy Table (Signed Out vs. Signed In)
+- Signed out: weight, height, age, sex and allergies **stay on this phone and never go to Gemini**.
+- Signed in (opt-in Account backup): weight, height, age, sex and allergies **never go to Gemini. A copy is in your private backup.**
+- Signing in on a device that already has data NEVER overwrites the backup silently; `SyncConflictPrompt` offers **"Use my backup"**, **"Use this phone"**, or **"Keep both"**.

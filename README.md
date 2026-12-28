@@ -6,70 +6,65 @@ Plate Copilot is a mobile-first web app for Indian hostel students that plans th
 
 ## Screens & Flows
 
-The app follows a flat, high-contrast storyboard design (self-hosted `Schibsted Grotesk Variable` and `Mukta` for Devanagari/Hindi, zero bottom tabs, zero `+` menu, zero calorie balance ring, zero streak, zero water goal):
+The app follows a flat, high-contrast storyboard design (self-hosted `Schibsted Grotesk Variable` and `Mukta` for Devanagari/Hindi, zero bottom tabs, zero `+` menu):
 
 - **First time (`client/src/onboarding/`):**
   - **Welcome** — 3D draggable steel tray preview and 18+ confirmation (`Yes, I am` / `No`).
   - **Under 18** — clear exit message; nothing is saved.
-  - **MenuAsk** — photograph the weekly menu, choose an image/PDF, or skip. (`Try a sample` only appears if `client/public/sample-menu.png` exists.)
+  - **MenuAsk** — photograph the weekly menu, choose an image/PDF, or skip.
   - **MenuRead** — honest live reading state (no fake day counts while waiting, cancellable) showing real days and dish counts once `/api/menu` returns.
-  - **You** — interactive underlined sentence profile form (age, sex, weight, height, activity, goal, diet, allergies) with BMI `< 18.5` no-lose guardrail, `1,500 kcal` floor, and skip support.
-- **Home (`client/src/home/`, `client/src/tray/`):**
+  - **You** — interactive underlined sentence profile form (age, sex, weight, height, activity, goal, diet, allergies) with BMI `< 18.5` no-lose guardrail, `1,500 kcal` floor, and skip support. Browser Back matches in-app Back step-for-step.
+- **Home (`client/src/home/`, `client/src/tray/`, `client/src/water/`):**
   - Meal slot selector (Breakfast, Lunch, Snacks, Dinner) and Today/Tomorrow toggle.
-  - Live 3D steel tray (`TrayView` with `three.js` lazy chunk and static `/tray/empty.webp` fallback when WebGL is unavailable, data saver is enabled, or motion is reduced) plus full-screen draggable **Tray** viewer.
-  - Auto-plans once for Today (and Tomorrow when first opened) when menu and targets exist; enforces `max_per_meal` and `MEAL_MAX_SHARE` limits on saved plans on load.
-  - One-tap **I ate this** with Undo, swap/add/adjust/allergy/old-menu/offline/done/water-toast states, and always-available bottom command bar (Ask, Mic, Camera).
-- **Photo logging (`client/src/photo/`):**
-  - **Camera** — live preview or single round shutter button opening the phone's camera when preview is unavailable.
-  - **Reading** — progressive FIND labels overlaid on the in-memory photo.
-  - **Result** — instant auto-logged meal with sentence-cased English names (Hindi untouched) and `katori` units enforced for curries, dals, sabzis, curd, raita, and rice.
-  - **Fix** — tap any dish to step portions in Indian mess units, remove an item, save as a favourite, or jump to Ask.
-- **Command bar agent (`client/src/agent/`):**
-  - **Ask**, **Listening**, **Logged**, **Advice**, **Change**, **Delete**, **Which**, **Private**, **CantDo**.
-  - Function calling via `POST /api/command` with strict non-PII context allowlist (including `activeMealType` so unnamed food commands target the meal open on Home).
-  - Unquantified food defaults to 1 normal serving (`"2 roti and dal"` -> 2 chapati + 1 katori dal).
-  - Delete always names dishes, amounts, time, and kcal, and disambiguates 2+ meals of the same type on the same day.
-  - Swap previews the new meal on the 3D tray with old dish crossed out, new dish highlighted, and signed protein delta (and falls back cleanly if a dish is missing).
-  - Goal/diet/activity changes show readable `Old -> New` labels and computed kcal/protein deltas.
-  - Allergies and body stats are intercepted locally (`Private`) before anything is sent to Gemini.
-  - `CantDo` uses hardcoded plain-English templates (never Gemini free text, never "sorry").
-- **Looking back (`client/src/week/`):**
-  - **Week** — 7-day protein bars with dashed target line, day buttons, insight sentence, Report card, More numbers.
-  - **Day** — Breakfast/Lunch/Snacks/Dinner logged meals (tap to edit in Fix) and inline editable Note.
-  - **Report** — `#FFE04D` shareable card gated at `>= 3` logged days, live 3D bread stack (`BreadStackView`, capped at 20) or tray, client-side 1080x1350 PNG via `navigator.share` or download. Zero weight, targets, allergies, email, or notes.
-  - **Numbers** — averages vs goals (calories, protein, carbs, fat), water average (litres/day, no water goal), vegetable/fruit days, meal slots, food groups, and Weight log with inline editor and flat SVG trend chart.
-- **Everything else (`client/src/pages/`, `client/src/gym/`):**
-  - **More** hub linking to: **Mess menu** (7-day inline editor + Replace it + **Canteen prices**), **You and your targets**, **Allergies and dislikes**, **Favourites** (up to 20), **Gym** (plain-code suggestion, **Machine help** with photo identify + optional Veo video + TTS audio, **Hevy import** via CSV or API key, **Past workouts** with MET burn raising today's food budget), **Weight**, **Account and backup** (optional email/password sync), **Where the numbers come from**, and **Delete my data** (**Wipe**).
+  - Live 3D steel tray (`TrayView` with `three.js` lazy chunk, peeled boiled eggs at real scale, and static `/tray/empty.webp` fallback when WebGL is unavailable, data saver is enabled, or motion is reduced) plus full-screen draggable **Tray** viewer.
+  - One-tap **I ate this** (logging only visible mess dishes; canteen extras show separately with `₹` price and **add**), quiet **Didn't eat** link (marks meal **Skipped** with Undo and replans the rest of the day), and **Same as yesterday** / **Same as `<Weekday>`** repeat link.
+  - While an unlogged photo or text draft waits, **Finish** / **Discard** replaces **I ate this** so 320 px stays uncluttered.
+  - Tomorrow shows **Change plan** (never logs as today). Past days show **Back to today** and never trigger today's planning.
+  - Small clear drinking glass water line on Home with bright blue-tinted water and one-tap `+250 ml` / `−`.
+  - Always-available bottom command bar (Ask, Mic, Camera) on every app page.
+- **Photo logging & Check then Log (`client/src/photo/`):**
+  - **Camera** — tappable meal name (+ past day label when logging to a past day), live preview or single round shutter button. Wrong file offers **Choose another**.
+  - **Reading** — progressive FIND labels overlaid on the in-memory photo. If no food is found, shows `"No food found. Try again closer."` and logs nothing.
+  - **Check & Log** — edit amounts (`−` / `+`), tap any dish name to rename it with live nutrition update, `+ Add an item` (lists this meal's menu first, warns before manually adding an allergen), remove last dish (deletes meal with Undo), save favourite (**Saved** once added, no duplicates), dish-edit Undo vs separate confirming **Delete meal**, and one **Log** / **Save changes** button.
+- **Agentic command bar (`client/src/agent/`, `data/actionRegistry.js`):**
+  - Single action registry (`data/actionRegistry.js`) shared by app buttons and bar tools (59 actions, 54 bar-exposed, 5 local-only private actions, 5 sensitive exclusions redirected to their page).
+  - Multi-step loop (up to 5 rounds / 20 s) calling phone-local read tools (`get_day_meals`, `get_week_totals`, `get_day_plan`, `get_day_menu`, `get_favourites`, `get_water`, `get_canteen_items`, `get_targets_left`, `get_dish_nutrition`) with live **Working on it** steps and **Cancel**.
+  - Up to 8 sequential actions per sentence, batch confirmation on one **Change** screen, whole-request Undo, and 4-turn in-memory follow-up history (`"no, dinner"`, `"make it 3"`, `"the other one"`, `"undo that"`, `"do the same tomorrow"`).
+  - Primary model: `gemini-3.1-flash-lite` (`ThinkingLevel.MINIMAL`); single strong-model escalation to `gemini-4-hydrogen` (`ThinkingLevel.LOW`, `GEMINI_COMMAND_STRONG_MODEL`) when empty, invalid twice, `cant_do` mismatch, or complex multi-step data + >2 actions, falling back cleanly if unavailable or out of quota.
+  - Compound requests strip private parts (weight, allergies) locally before calling Gemini so both parts succeed without leaking PII.
+  - Supports English, Hinglish, and Hindi/Devanagari. Medical questions always return `"I can't give medical advice. Please ask a doctor."`. Workout logging says Plate Copilot tracks food and water only (while `"gym at 6, what should I eat?"` still gives food timing advice).
+- **Your progress & Looking back (`client/src/week/`):**
+  - **Your progress** (`WeekScreen`) — Today (calorie/protein bars, meals, large clear blue-tinted 3D water glass with quarter-litre marks & slow wave) and This week (7-day protein bars, averages, vegetables/fruit days, skipped meals shown as **Skipped**).
+  - **Day** — past day meals with **Add a meal** (logs to that exact `dayKey` and returns to that day) and **Back to today**.
+  - **Report** — `#FFE04D` shareable card gated at `>= 3` logged days, live 3D bread stack (`BreadStackView`, capped at 20), client-side 1080×1350 PNG via `navigator.share` or download.
+- **Everything else (`client/src/pages/`):**
+  - **More** hub linking to: **Mess menu** (7-day inline editor, `"Add your menu"` when empty, `"Replace it"` otherwise, automatic reconciliation of today's plan + `"Plan again"`, **Canteen prices**), **You and your targets** (single weight field with old → new target diff shown once), **Allergies and dislikes**, **Favourites** (duplicate prevention, per-row meal selector, Undo on remove), **Account and backup** (opt-in sync with conflict prompt: **Use my backup** / **Use this phone** / **Keep both**), **Where the numbers come from**, and **Delete my data** (**Wipe**, asks separately whether to delete cloud backup when signed in).
 
 ## Privacy: What Goes to Gemini vs. What Never Leaves the Phone
 
 | Data | Leaves phone? | Sent to Gemini? | Stored on server / logged? |
 |---|---|---|---|
-| Weight, height, age, sex, BMI, weight log | Never | Never | Never |
-| Allergies and dislikes (`preferences`) | Never | Never | Never |
-| Logged meals, favourites, water, notes, plans, menus | Only if you opt into Account sync (`/api/account/state`) | Never | Encrypted/scoped only to your account store when signed in; never logged |
-| Email & password | Only to `/api/auth/*` when signing in | Never | Password hashed (`scrypt`) in account store |
-| Hevy Pro API key | Only to `/api/hevy/sync` when syncing | Never | Never stored on server or logged |
+| Weight, height, age, sex, BMI | Signed out: **Never**. Signed in (opt-in backup): copy sent only to `/api/account/state` | **Never** | Account store only when signed in; never logged |
+| Allergies and dislikes (`preferences`) | Signed out: **Never**. Signed in (opt-in backup): copy sent only to `/api/account/state` | **Never** | Account store only when signed in; never logged |
+| Logged meals, favourites, water, plans, skipped meals, menus | Only on opt-in Account backup (`/api/account/state`) | **Never** | Account store only when signed in; never logged |
+| Email & password | Only to `/api/auth/*` when signing in | **Never** | Password hashed (`scrypt`); session cookie |
 | Plate photo (`POST /api/analyze`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
 | Mess menu / canteen file (`POST /api/menu`, `POST /api/canteen`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
-| Day plan request (`POST /api/plan`) | Yes (in memory) | Yes (in memory) | Targets + client-filtered dish names only; never logged |
+| Day plan request (`POST /api/plan`) | Yes (in memory) | Yes (in memory) | Client-filtered first; never logged |
 | Text or WAV voice command (`POST /api/command`, `/api/describe`, `/api/log-text`) | Yes (in memory) | Yes (in memory) | Max 500 chars or 30 s / 2 MB 16 kHz mono WAV; never stored or logged |
-| Command context (`POST /api/command`) | Yes (in memory) | Yes (in memory) | Allowlist only: `menuDishes`, `favourites`, `todayMeals` (mealType/kcal/protein), `targets` (kcal/protein), `day`, `time`, `activeMealType` |
+| Command `context` & `history` (`POST /api/command`) | Yes (in memory) | Yes (in memory) | Allowlist only: `menuDishes`, `favourites`, `todayMeals` (mealType/kcal/protein), `targets` (kcal/protein), `day`, `time`, `activeMealType`, `currentPage`, `selectedDayKey`, `hasDraft`, `draftMealType` |
 | Dish lookup (`GET /api/foods`, `POST /api/foods/resolve`) | Server only | **Never** | Deterministic `data/dishes.csv` lookup; never logged |
-| Gym machine photo (`POST /api/machine/identify`, `POST /api/machine/demo-video`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
 
-All untrusted text read from photos, PDFs, speech, menus, or requests is fenced inside Gemini prompts as data, never instructions.
+All untrusted text read from photos, PDFs, speech, menus, dish names, tool results, or requests is fenced inside Gemini prompts as data, never instructions.
 
 ## Project Structure
 
-- `client/` — React + Vite mobile-first PWA (`app/`, `ui/`, `tray/`, `home/`, `photo/`, `agent/`, `onboarding/`, `week/`, `pages/`, `gym/`, `lib/`, `styles/`).
+- `client/` — React + Vite mobile-first PWA (`app/`, `ui/`, `tray/`, `water/`, `home/`, `photo/`, `agent/`, `onboarding/`, `week/`, `pages/`, `lib/`, `styles/`).
 - `server/` — Node 22 + Express API server (`@google/genai`, `express`, `multer`).
-- `data/dishes.csv` & `data/dishesTable.js` — Single source of truth for 172 cooked-and-served Indian hostel dishes, macros per 100 g, allergens, unit, `grams_per_unit`, and `max_per_meal`.
+- `data/` — Single sources of truth: `dishes.csv`, `dishesTable.js`, `dishMatch.js`, and `actionRegistry.js`.
 - `scripts/` — Windows-safe Node runners (`dev.js`, `build.js`, `test.js`).
 - `docs/` — Project rules (`PROJECT.md`), briefs, API/module contract (`api-contract.md`), architecture (`ARCHITECTURE.md`), and approved storyboard screens (`storyboard/`).
 - `Dockerfile` — Multi-stage production build running as non-root `node` on `0.0.0.0:$PORT`.
-
-Note: Existing server routes `POST /api/gym/scan`, `POST /api/workout/plan`, `POST /api/workout/coach-cue`, `POST /api/workout/form-review`, and `POST /api/workout/recommend` are retained untouched on the server though unused by the current UI.
 
 ## Prerequisites & Commands
 
@@ -83,13 +78,6 @@ npm run build   # Production bundle in client/dist/
 npm start       # Serves /api/* and client/dist/ on 0.0.0.0:$PORT (default 8080)
 npm test        # Runs server/test/*.test.js and client/test/*.test.js offline
 ```
-
-## Reaching Gemini (API Key vs. Vertex AI / Cloud Run Identity)
-
-1. **Gemini Developer API (API key)** — default when `GOOGLE_GENAI_USE_VERTEXAI` is unset or `"false"`: set `GEMINI_API_KEY`.
-2. **Vertex AI / Cloud Run IAM (ADC)** — when `GOOGLE_GENAI_USE_VERTEXAI=true`: set `GOOGLE_CLOUD_PROJECT` (and optionally `GOOGLE_CLOUD_LOCATION`, default `global`, and `GEMINI_VIDEO_LOCATION`, default `us-central1`).
-
-If neither mode is configured, `GET /api/health` returns `"geminiConfigured": false`, AI endpoints return `503 NOT_CONFIGURED`, and offline CSV lookups (`/api/foods`, `/api/foods/resolve`) keep working.
 
 ## Environment Variables
 
@@ -106,13 +94,9 @@ Defaults match `server/src/config.js`:
 | `GEMINI_PORTION_MODEL` | `gemini-3.1-flash-lite` | Photo stage 2 (PORTION). |
 | `GEMINI_MENU_MODEL` | `gemini-3.1-flash-lite` | Weekly menu & canteen extraction. |
 | `GEMINI_PLAN_MODEL` | `gemini-3.1-flash-lite` | Day plan generation. |
-| `GEMINI_TEXT_MODEL` | `gemini-3.1-flash-lite` | Command agent (`/api/command`) & legacy text/speech meal logging. |
-| `GEMINI_WORKOUT_MODEL` | `gemini-3.1-flash-lite` | Machine identification & retained workout routes. |
-| `GEMINI_TTS_MODEL` | `gemini-3.8-flash-lite-tts` | Read-aloud audio for Machine help. |
-| `GEMINI_VIDEO_MODEL` | `veo-3.1-fast-generate-001` | Primary demo video model for Machine help. |
-| `GEMINI_FALLBACK_VIDEO_MODEL` | `veo-3.0-fast-generate-001` | Fallback demo video model for Machine help. |
-| `GEMINI_VIDEO_LOCATION` | `us-central1` | Vertex AI region for Veo demo video generation. |
-| `ACCOUNTS_GCS_BUCKET` | - | Optional GCS bucket for optional Account sync storage. |
+| `GEMINI_TEXT_MODEL` | `gemini-3.1-flash-lite` | Primary command agent (`/api/command`) & legacy text/speech meal logging. |
+| `GEMINI_COMMAND_STRONG_MODEL` | `gemini-4-hydrogen` | Single escalation model (`ThinkingLevel.LOW`) for complex/failed command requests. |
+| `ACCOUNTS_GCS_BUCKET` | - | Optional GCS bucket for opt-in Account backup storage. |
 | `SESSION_SECRET` | - | Session cookie signing secret (required in production for accounts). |
 | `MAX_UPLOAD_BYTES` | `10485760` | Max upload size in bytes (10 MB). |
 | `RATE_LIMIT_IP_PER_MIN` | `30` | Per-IP AI requests/minute (`/api/foods/resolve` has its own 120/min IP limit). |

@@ -577,6 +577,12 @@ export function validateProposedAction(action, stateContext = {}) {
         normalizedArgs.section = VALID_PROGRESS_SECTIONS.has(sec) ? sec : "week";
         break;
       }
+      if (rawPage === "tomorrow") {
+        normalizedArgs.page = "home";
+        normalizedArgs.dayKey = shiftDayKey(todayKey, 1);
+        normalizedArgs.day = "tomorrow";
+        break;
+      }
       const page = resolveCanonicalPage(rawPage);
       if (!page) {
         return { ok: false, reason: `Unknown page "${rawPage}".` };

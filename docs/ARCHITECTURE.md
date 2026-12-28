@@ -1,6 +1,6 @@
 # Plate Copilot Architecture
 
-Plate Copilot is a single-container web application built for Google Cloud Run. A React + Vite client implements the flat Round 2 storyboard interface backed by `localStorage` (`STORAGE_VERSION = 4`, migrating v1–v3 seamlessly), and calls a Node 22 / Express backend for Gemini-assisted photo/menu/command/machine parsing and deterministic `data/dishes.csv` nutrition lookup.
+Plate Copilot is a single-container web application built for Google Cloud Run. A React + Vite client implements the flat Round 5 storyboard interface backed by `localStorage` (`STORAGE_VERSION = 4`, migrating v1–v3 seamlessly and silently dropping removed gym/notes/weightLog fields on load/save), and calls a Node 22 / Express backend for Gemini-assisted photo/menu/command parsing and deterministic `data/dishes.csv` nutrition lookup.
 
 ## System Data Flow
 
@@ -9,32 +9,38 @@ Plate Copilot is a single-container web application built for Google Cloud Run. 
 | Browser (React + Vite PWA, localStorage v4, self-hosted Schibsted Grotesk + Mukta) |
 |                                                                                    |
 |  app/         navigation.js, agentHandlers.js, AppRouter.jsx (lean App.jsx shell)     |
-|  onboarding/  Welcome -> Under18 OR MenuAsk -> MenuRead -> You (sentence form)     |
-|  home/        Meal tabs, Today/Tomorrow, auto-plan once, I ate this, Undo          |
-|  tray/        Lazy three.js TrayView, TrayScreen, BreadStackView (<= 20 breads)    |
-|  photo/       Camera (single round fallback shutter) -> Reading -> Result -> Fix   |
-|  agent/       Ask -> Listening / Logged / Advice / Change / Delete / Which /       |
-|               Private (local-only interceptor) / CantDo (hardcoded templates)      |
-|  week/        Week (protein bars), Day (+ inline note), Report (PNG), Numbers      |
-|  pages/       More, MessMenu, YouTargets, Allergies, Favourites, Canteen,          |
-|               Sources, Account, Wipe                                               |
-|  gym/         Gym (plain-code suggestion), Machine (photo + Veo + TTS),            |
-|               HevyImport (CSV + Pro API), PastWorkouts (MET burn raises budget)    |
+|  onboarding/  Welcome -> Under18 OR MenuAsk -> MenuRead -> You (history-synced)    |
+|  home/        Meal tabs, Today/Tomorrow/Past, Didn't eat, Same as yesterday,       |
+|               canteen extras (₹ + add), draft replacement row, CommandBar          |
+|  tray/        Lazy three.js TrayView (peeled boiled eggs), TrayScreen, BreadStack  |
+|  water/       WaterLine (small clear blue glass) & WaterGlass3D (3D clear glass,   |
+|               blue water, slow wave, 0.25 L marks, drag/slider in 250 ml steps)    |
+|  photo/       Camera (tappable meal/day) -> Reading -> CheckLog / Result / Fix     |
+|               (dish rename, meal-first add, allergen warn, edit Undo vs Delete)    |
+|  agent/       Single actionRegistry.js, phone-local readTools.js, multi-step       |
+|               agentLoop.js (<=5 rounds / 20s), 4-turn memory, compound privacy     |
+|               stripper, batch Change confirm, whole-request Undo, CantDo templates |
+|  week/        WeekScreen ("Your progress": Today + This week + WaterGlass3D),      |
+|               DayScreen (Add a meal to dayKey, Back to today), Report (PNG)        |
+|  pages/       More, MessMenu (auto-reconcile + Plan again), YouTargets (single     |
+|               weight + target diff), Allergies, Favourites, Canteen, Sources,      |
+|               Account (+ SyncConflictPrompt), Wipe (+ optional backup delete)      |
 |  ui/          Flat .pc-* primitives, icons, CommandBar, Disclaimer, ScreenFrame    |
 |                                                                                    |
-|  Deterministic Core (client/src/lib/ + data/dishesTable.js):                       |
-|  - Target math (Mifflin-St Jeor, BMI 18.5-25 ref weight, >= 1,500 kcal floor)      |
-|  - Allergy & diet filtering before /api/plan                                       |
-|  - Plan limit clamping (`enforcePlanLimits`: max_per_meal & MEAL_MAX_SHARE)        |
-|  - Portion stepper & deviation adjust (>= 150 kcal), dishFormat.js casing/NBSP     |
-|  - Client-side 1080x1350 report card PNG via canvas + navigator.share / download   |
-|  - Browser image resize (<= 1600 px JPEG) & 16 kHz mono PCM WAV recorder           |
-+----+-------------+--------------+-------------+---------------+-------------+------+
-     |             |              |             |               |             |
-     | /api/analyze| /api/menu    | /api/plan   | /api/command  | /api/foods* | /api/machine/*
-     | (photo)     | /api/canteen | (targets +  | (text or WAV  | (CSV only,  | /api/hevy/sync
-     |             | (photo/PDF)  |  filtered)  |  + non-PII    |  no Gemini) | /api/auth/*
-     v             v              v             |  context)     v             | /api/account/state
+|  Shared Deterministic Core (data/ + client/src/lib/):                              |
+|  - data/dishes.csv, dishesTable.js, dishMatch.js (fuzzy match + plan repair)       |
+|  - data/actionRegistry.js (59 actions, 9 read tools, 5 sensitive exclusions)       |
+|  - targets.js (Mifflin-St Jeor, BMI 18.5-25 ref weight, >= 1,500 kcal floor)       |
+|  - allergens.js & dietFilter.js (strict diet/allergy/dislike + menu reconcile)     |
+|  - syncConflict.js (detectSyncConflict + mergeLocalAndCloudState by id/newest)     |
+|  - undo.js (createUndoEntry, createUndoBatch, applyUndoEntry, applyMealItemsUpdate)|
+|  - dayBoundary.js (dayKey-first, inferMealTypeFromClockAndText, pickMealTypeOnReopen)|
++----+-------------+--------------+-------------+---------------+--------------------+
+     |             |              |             |               |
+     | /api/analyze| /api/menu    | /api/plan   | /api/command  | /api/foods*
+     | (photo)     | /api/canteen | (targets +  | (multi-step   | /api/auth/*
+     |             | (photo/PDF)  |  filtered)  |  <=5 rounds)  | /api/account/state (GET/PUT/DELETE)
+     v             v              v             v               v
 +-----------------------------------------------------------------------------+------+
 | Cloud Run Container (Node 22 + Express, 0.0.0.0:$PORT, non-root `node`)            |
 |                                                                                    |
@@ -45,15 +51,7 @@ Plate Copilot is a single-container web application built for Google Cloud Run. 
 |    - Images/PDFs: magic bytes (JPEG/PNG/WebP/PDF, <= 10 MB)                        |
 |    - Audio: RIFF/WAVE/fmt/data check (PCM 1, mono, 16 kHz, <= 30 s, <= 2 MB)       |
 |  Rate Limiters: IP + X-Device-Id for AI routes; 120/min IP for /api/foods/resolve  |
-|                                                                                    |
-|  Shared Single Portion Table:                                                      |
-|    - `data/dishes.csv` & `data/dishesTable.js` (172 dishes, macros/100 g,          |
-|      allergens, unit, grams_per_unit, max_per_meal)                                |
-|    - `calculate.js`: deterministic kcal/macros, meal shares, 40 g spread cap,      |
-|      mess-only totals & 10% offTarget check                                        |
-|  Retained Unused Server Routes (left untouched):                                   |
-|    - /api/gym/scan, /api/workout/plan, /api/workout/coach-cue,                     |
-|      /api/workout/form-review, /api/workout/recommend                              |
+|  Account Store: GET / PUT / DELETE /api/account/state (GCS or in-memory fallback)  |
 +-------------------------------------+----------------------------------------------+
                                       |
               @google/genai SDK (timeouts + retry, untrusted-data fencing)
@@ -67,45 +65,41 @@ Plate Copilot is a single-container web application built for Google Cloud Run. 
 
 | Data | Leaves Phone? | Sent to Gemini? | Stored on Server / Logged? |
 |---|---|---|---|
-| Weight, height, age, sex, BMI, weight log | Never | Never | Never |
-| Allergies and dislikes (`preferences`) | Never | Never | Never |
-| Logged meals, favourites, water, notes, plans, menus | Only on opt-in Account sync (`/api/account/state`) | Never | Account store only when signed in; never logged |
-| Email & password | Only to `/api/auth/*` | Never | Password hashed; session cookie |
-| Hevy Pro API key | Only to `/api/hevy/sync` | Never | Never stored or logged |
+| Weight, height, age, sex, BMI | Signed out: **Never**. Signed in: opt-in backup copy to `/api/account/state` | **Never** | Account store only when signed in; never logged |
+| Allergies and dislikes (`preferences`) | Signed out: **Never**. Signed in: opt-in backup copy to `/api/account/state` | **Never** | Account store only when signed in; never logged |
+| Logged meals, favourites, water, plans, skipped meals, menus | Only on opt-in Account backup (`/api/account/state`) | **Never** | Account store only when signed in; never logged |
+| Email & password | Only to `/api/auth/*` | **Never** | Password hashed (`scrypt`); session cookie |
 | Tray photo (`/api/analyze`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
 | Weekly menu / canteen files (`/api/menu`, `/api/canteen`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
 | Day plan targets & filtered dish lists (`/api/plan`) | Yes (in memory) | Yes (in memory) | Filtered client-side first; never stored or logged |
 | Text or 16 kHz mono WAV command (`/api/command`, `/api/describe`, `/api/log-text`) | Yes (in memory) | Yes (in memory) | Max 500 chars or 30 s / 2 MB WAV; never stored or logged |
-| Command context (`/api/command`) | Yes (in memory) | Yes (in memory) | Allowlist only: `menuDishes`, `favourites`, `todayMeals` (mealType/kcal/protein), `targets` (kcal/protein), `day`, `time`, `activeMealType` |
+| Command context & 4-turn history (`/api/command`) | Yes (in memory) | Yes (in memory) | Allowlist only: `menuDishes`, `favourites`, `todayMeals` (mealType/kcal/protein), `targets` (kcal/protein), `day`, `time`, `activeMealType`, `currentPage`, `selectedDayKey`, `hasDraft`, `draftMealType` |
 | Dish lookup (`/api/foods`, `/api/foods/resolve`) | Server only | **Never** | Deterministic `data/dishes.csv` lookup |
-| Gym machine photo (`/api/machine/identify`, `/api/machine/demo-video`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
 
 ## Current Models (`server/src/config.js`)
 
-- `GEMINI_FIND_MODEL`, `GEMINI_PORTION_MODEL`, `GEMINI_MENU_MODEL`, `GEMINI_PLAN_MODEL`, `GEMINI_TEXT_MODEL`, `GEMINI_WORKOUT_MODEL`: `gemini-3.1-flash-lite`
-- `GEMINI_TTS_MODEL`: `gemini-3.8-flash-lite-tts`
-- `GEMINI_VIDEO_MODEL`: `veo-3.1-fast-generate-001` (region `GEMINI_VIDEO_LOCATION`, default `us-central1`)
-- `GEMINI_FALLBACK_VIDEO_MODEL`: `veo-3.0-fast-generate-001`
+- `GEMINI_FIND_MODEL`, `GEMINI_PORTION_MODEL`, `GEMINI_MENU_MODEL`, `GEMINI_PLAN_MODEL`, `GEMINI_TEXT_MODEL`: `gemini-3.1-flash-lite` (`ThinkingLevel.MINIMAL`)
+- `GEMINI_COMMAND_STRONG_MODEL`: `gemini-4-hydrogen` (`ThinkingLevel.LOW`, single escalation on empty, invalid twice, `cant_do` mismatch, or complex multi-step data + >2 actions, with graceful fallback to primary)
+
+Removed in Round 5: `GEMINI_WORKOUT_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_VIDEO_MODEL`, `GEMINI_FALLBACK_VIDEO_MODEL`, `GEMINI_VIDEO_LOCATION`, plus all `/api/machine/*`, `/api/gym/*`, `/api/workout/*`, and `/api/hevy/sync` routes, Gym/Machine/Hevy screens, day notes, More numbers, and weight log.
 
 ## Client Module Layout (`client/src/`)
 
-- **`App.jsx` & `app/` (`navigation.js`, `agentHandlers.js`, `AppRouter.jsx`):** Lean root shell delegating history-aware navigation stack (`pushPage`/`popOne`), agent action handlers, and page routing. Handles onboarding gate, `localStorage` v4 persistence, plan clamping on load, photo/agent orchestration, inline flat storage notice & Undo toast. Zero legacy tab/component imports.
-- **`ui/`:** Storyboard `.pc-*` primitives (`ScreenFrame`, `TopBar`, `DishRow`, `Marker`, `Button`, `ButtonRow`, `Sentence`, `CommandBar`, `Disclaimer`) and self-contained icons.
-- **`tray/`:** Dynamically imported `three.js` steel tray (`TrayView`, `TrayScreen`, procedural `CanvasTexture` contact/drop shadows updated every drag frame) and bread stack (`BreadStackView`, `renderBreadStackDataUrl`), keeping `three` in its own lazy chunk with `/tray/empty.webp` and 2D canvas fallbacks.
-- **`home/`:** `HomeView` + `homeLogic` (`enforcePlanLimits`, `buildMealSentence`, `rebalanceMealWithAddedDish`, `pickInitialMealType`), auto-plan once per day key, exact storyboard tray sizing.
-- **`photo/`:** `PhotoFlow`, `CameraScreen`, `ReadingScreen`, `ResultScreen`, `FixScreen` with `katori` enforcement for spoonable dishes and single round shutter fallback when live camera preview is unavailable.
-- **`agent/`:** `AgentFlow`, `privacyGuard.js` (local private-command interceptor + strict non-PII `buildCommandContext`), `actionValidator.js`, `actionExecutor.js`, `answerBuilder.js`, `changePreview.js`, `deletePreview.js`, `cantDoTemplates.js`, `suggestions.js`.
-- **`onboarding/`:** `FirstTimeFlow`, `MenuUploadFlow`, `WelcomeScreen`, `Under18Screen`, `MenuAskScreen`, `MenuReadScreen`, `SentenceProfileForm`, `YouOnboardingScreen`.
-- **`week/`:** `WeekScreen`, `DayScreen`, `ReportScreen` (`reportCanvas.js` PNG generator), `NumbersScreen` (including weight chart + inline weight editor).
-- **`pages/`:** `MoreScreen`, `MessMenuScreen`, `YouTargetsScreen`, `AllergiesDislikesScreen`, `FavouritesScreen`, `CanteenScreen`, `SourcesScreen`, `AccountScreen`, `WipeScreen`.
-- **`gym/`:** `GymScreen`, `MachineScreen`, `HevyImportScreen`, `PastWorkoutsScreen`, `gymLogic.js` (MET burn feeds `calorieBalance.js` to raise daily food budget).
-- **`lib/`:** Storage v4 (preserving v1–v3 migrations), `dishFormat.js`, `portions.js`, `planAdjust.js`, `nextBestBite.js`, `allergens.js`, `dietFilter.js`, `targets.js`, `calorieBalance.js`, `messReportCard.js`, `weekStats.js`, `weeklySummary.js`, `commandClient.js`, `commandRouter.js`, `analyzeClient.js`, `menuClient.js`, `machineClient.js`, `hevyImport.js`, `accountClient.js`, `audioRecorder.js`, `imageResize.js`.
+- **`App.jsx` & `app/` (`navigation.js`, `agentHandlers.js`, `AppRouter.jsx`):** Root shell orchestrating history-synced navigation, multi-step `runAgentLoop` with 4-turn memory, global `CommandBar` on every inner page, `SyncConflictPrompt` on conflicting sign-in backup, unified Undo toast, `skippedMealsByDate`, menu-change reconciliation, and single weight target diff.
+- **`agent/`:** `actionValidator.js`, `actionExecutor.js`, `readTools.js`, `agentLoop.js`, `AgentFlow.jsx`, `privacyGuard.js`, `answerBuilder.js`, `changePreview.js`, `deletePreview.js`, `cantDoTemplates.js`, `suggestions.js`.
+- **`home/`:** `HomeView.jsx`, `homeLogic.js` (canteen extras separated, `"Didn't eat"`, `"Same as yesterday"`, `"Change plan"` on tomorrow, `"Back to today"` on past day, `"Set your daily target"`, `"Plan again"`, draft row replaces `"I ate this"`).
+- **`water/`:** `WaterLine.jsx` and `WaterGlass3D.jsx` (clear drinking glass, bright blue-tinted water, slow wave, quarter-litre marks, light studio lighting, drag/slider in 250 ml steps).
+- **`tray/`:** Lazy `three.js` `TrayView`, `TrayScreen`, `BreadStackView`, peeled halved/whole boiled eggs (`foodModelsDry.js`).
+- **`photo/`:** `PhotoFlow`, `CameraScreen` (tappable meal/day, `"Choose another"`), `ReadingScreen` (`"No food found. Try again closer."`), `CheckLogScreen` (this meal's menu first, inline rename, allergen add warning, dish-edit Undo vs Delete meal), `ResultScreen`, `FixScreen`.
+- **`week/`:** `WeekScreen` (`Your progress`), `DayScreen` (Add a meal to `dayKey`, Back to today), `ReportScreen`.
+- **`onboarding/`:** `FirstTimeFlow`, `MenuUploadFlow` (history-synced browser Back via `createStepHistoryController`), `WelcomeScreen`, `Under18Screen`, `MenuAskScreen`, `MenuReadScreen`, `SentenceProfileForm`, `YouOnboardingScreen`.
+- **`pages/`:** `MoreScreen`, `MessMenuScreen`, `YouTargetsScreen`, `AllergiesDislikesScreen`, `FavouritesScreen`, `CanteenScreen`, `SourcesScreen`, `AccountScreen` (+ `SyncConflictPrompt`), `WipeScreen` (+ optional backup delete).
+- **`lib/`:** `storage.js` (`dayKey`-first + `skippedMealsByDate` + drops removed v4 fields safely), `undo.js` (batches + `applyMealItemsUpdate`), `dayBoundary.js`, `quickLog.js`, `syncConflict.js`, `accountClient.js`, `allergens.js`, `dietFilter.js`, `planClient.js`, `planAdjust.js`, `nextBestBite.js`, `portions.js`, `targets.js`, `water.js`, `commandClient.js`, `commandRouter.js`.
 
 ## Server Module Layout (`server/src/`)
 
-- **`app.js`, `config.js`, `index.js`:** Security headers, rate limiters, static SPA serving, route wiring.
-- **`analyze.js`, `gemini.js`, `validate.js`:** Two-stage photo pipeline (NDJSON stage events with `foundItems`), menu/canteen extraction, day plan generation, `katori` normalization for spoonable dishes while keeping Gemini's estimated grams.
-- **`commandTools.js`, `commandValidate.js`, `commandRoute.js`:** `@google/genai` function-calling agent with `ThinkingLevel.MINIMAL`, strict context allowlist (incl. `activeMealType`), 1-serving default for unquantified food, hardcoded `cant_do` templates, and 23 canonical `open_page` IDs.
+- **`app.js`, `config.js`, `index.js`:** Security headers, rate limiters, static SPA serving, route wiring (incl. `GET`/`PUT`/`DELETE /api/account/state`).
+- **`analyze.js`, `gemini.js`, `validate.js`:** Two-stage photo pipeline with single high-amount sanity re-ask, menu/canteen extraction, day plan generation.
+- **`commandTools.js`, `commandValidate.js`, `commandRoute.js`:** Multi-step `@google/genai` function-calling agent synced 1:1 with `data/actionRegistry.js`, strict non-PII allowlist, untrusted-data fencing, primary `gemini-3.1-flash-lite` + single `gemini-4-hydrogen` (`ThinkingLevel.LOW`) escalation, and `server/scripts/try-commands.mjs` (40 real commands).
 - **`dishes.js`, `calculate.js`:** Loads `data/dishes.csv` (matching `data/dishesTable.js`), computes all nutrition deterministically.
-- **`machineVideo.js`, `hevyProxy.js`, `accountStore.js`, `auth.js`:** Machine identification + Veo demo video + TTS audio, Hevy API proxy (key never stored or sent to Gemini), optional account auth/sync.
-- **`workoutGemini.js`, `workoutValidate.js`:** Retained for the unused `/api/gym/scan` and `/api/workout/*` routes.
+- **`accountStore.js`, `auth.js`:** Optional account auth (`scrypt` + signed session cookie) and `getUserState` / `saveUserState` / `deleteUserState`.

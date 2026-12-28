@@ -9,6 +9,7 @@ export const DEFAULT_PORTION_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_MENU_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_PLAN_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_TEXT_MODEL = 'gemini-3.1-flash-lite';
+export const DEFAULT_COMMAND_STRONG_MODEL = 'gemini-4-hydrogen';
 export const DEFAULT_VERTEX_LOCATION = 'global';
 
 function parsePositiveInt(value, fallback) {
@@ -47,6 +48,7 @@ export function loadConfig(env = process.env) {
     menuModel: trimOrEmpty(env.GEMINI_MENU_MODEL) || DEFAULT_MENU_MODEL,
     planModel: trimOrEmpty(env.GEMINI_PLAN_MODEL) || DEFAULT_PLAN_MODEL,
     textLogModel: trimOrEmpty(env.GEMINI_TEXT_MODEL) || DEFAULT_TEXT_MODEL,
+    commandStrongModel: trimOrEmpty(env.GEMINI_COMMAND_STRONG_MODEL) || DEFAULT_COMMAND_STRONG_MODEL,
     accountsGcsBucket: trimOrEmpty(env.ACCOUNTS_GCS_BUCKET),
     sessionSecret: trimOrEmpty(env.SESSION_SECRET),
     isProduction: trimOrEmpty(env.NODE_ENV).toLowerCase() === 'production',

@@ -46,10 +46,13 @@ export function pushHistoryState(page) {
 /**
  * Map a canonical or legacy page ID to an explicit navigation descriptor.
  * @param {string} rawPage
- * @param {{ selectedDayKey?: string, todayKey?: string, tomorrowKey?: string }} ctx
+ * @param {{ selectedDayKey?: string, todayKey?: string, tomorrowKey?: string, section?: string, dayKey?: string }} ctx
  * @returns {{ kind: "overlay" | "reset" | "push", page: string, dayKey?: string, params?: object }}
  */
-export function resolveAgentNavigation(rawPage, { selectedDayKey = "", todayKey = "", tomorrowKey = "" } = {}) {
+export function resolveAgentNavigation(
+  rawPage,
+  { selectedDayKey = "", todayKey = "", tomorrowKey = "", section = "", dayKey = "" } = {}
+) {
   const page = String(rawPage || "").toLowerCase().trim();
 
   if (page === "camera") return { kind: "overlay", page: "camera" };
@@ -58,16 +61,34 @@ export function resolveAgentNavigation(rawPage, { selectedDayKey = "", todayKey 
   if (page === "tomorrow") return { kind: "reset", page: "home", dayKey: tomorrowKey };
 
   if (page === "tray") return { kind: "push", page: "tray" };
-  if (page === "week") return { kind: "push", page: "week", params: { section: "week" } };
-  if (page === "day") return { kind: "push", page: "day", params: { dayKey: selectedDayKey || todayKey } };
+  if (page === "week") {
+    return {
+      kind: "push",
+      page: "week",
+      params: { section: section === "today" ? "today" : "week" }
+    };
+  }
+  if (page === "day") {
+    return {
+      kind: "push",
+      page: "day",
+      params: { dayKey: dayKey || selectedDayKey || todayKey }
+    };
+  }
   if (page === "report" || page === "report-card" || page === "report_card") {
     return { kind: "push", page: "report" };
   }
-  if (page === "progress") return { kind: "push", page: "week", params: { section: "today" } };
+  if (page === "progress") {
+    return {
+      kind: "push",
+      page: "week",
+      params: { section: section === "week" ? "week" : "today" }
+    };
+  }
   if (page === "more" || page === "settings") return { kind: "push", page: "more" };
   if (page === "menu" || page === "mess_menu" || page === "clear_menu") return { kind: "push", page: "menu" };
   if (page === "menu-upload" || page === "menu_upload") return { kind: "push", page: "menu-upload" };
-  if (page === "you" || page === "profile") return { kind: "push", page: "you" };
+  if (page === "you" || page === "profile" || page === "body_details") return { kind: "push", page: "you" };
   if (page === "allergies" || page === "dislikes") return { kind: "push", page: "allergies" };
   if (page === "favourites" || page === "favorites") return { kind: "push", page: "favourites" };
   if (page === "canteen") return { kind: "push", page: "canteen" };
