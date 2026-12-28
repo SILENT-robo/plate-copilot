@@ -1,0 +1,192 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Plate Copilot documentation</title>
+<style>
+@font-face{font-family:SG;src:url(../../node_modules/@fontsource-variable/schibsted-grotesk/files/schibsted-grotesk-latin-wght-normal.woff2);font-weight:400 900}
+@page{size:A4;margin:17mm 16mm}
+:root{--ink:#17201C;--soft:#5A655F;--line:#DCE1DE;--field:#F0F3F1;--y:#FFE04D}
+*{box-sizing:border-box}body{font:10.5pt/1.5 SG,"Segoe UI",sans-serif;color:var(--ink);margin:0 auto;max-width:178mm}
+h1{font-size:34pt;line-height:1.05;letter-spacing:-.02em;margin:0 0 4mm}h2{font-size:18pt;letter-spacing:-.01em;margin:11mm 0 3mm;break-after:avoid}h3{font-size:12pt;margin:6mm 0 1.5mm;break-after:avoid}
+p{margin:0 0 2.6mm}ul,ol{margin:0 0 3mm;padding-left:5mm}li{margin:.8mm 0}
+table{width:100%;border-collapse:collapse;margin:2mm 0 4mm;font-size:9pt;line-height:1.4}th{text-align:left;font-weight:700;border-bottom:1.5px solid var(--ink);padding:1.6mm 2.5mm 1.6mm 0}td{border-bottom:1px solid var(--line);padding:1.6mm 2.5mm 1.6mm 0;vertical-align:top}tr{break-inside:avoid}
+code{font:8.7pt Consolas,monospace;background:var(--field);padding:0 1mm;border-radius:2px}mark{background:var(--y);padding:0 1.2mm;border-radius:2px;color:inherit}
+.phones{display:grid;grid-template-columns:repeat(4,1fr);gap:5mm;margin:3mm 0 5mm;break-inside:avoid}figure{margin:0}.phones img{width:100%;border:1px solid var(--line);border-radius:3mm;display:block}figcaption{font-size:8.5pt;color:var(--soft);margin-top:1.5mm;line-height:1.35}
+.eq{background:var(--field);border-radius:2mm;padding:3mm 4mm;margin:2mm 0 4mm;font-size:9.5pt;break-inside:avoid}.meta td:first-child{width:42mm;color:var(--soft)}
+svg{width:100%;height:auto;break-inside:avoid;margin:2mm 0 4mm}svg text{font:12px SG,"Segoe UI",sans-serif;fill:var(--ink)}svg .b{font-weight:700}svg .s{fill:var(--soft);font-size:10.5px}
+</style></head><body>
+
+<h1>Plate Copilot</h1>
+<p style="font-size:13pt;max-width:140mm">A phone web app for Indian hostel students. It plans the day from the mess menu, logs a meal from one photo or one sentence, and does the rest from a single bar.</p>
+<table class="meta">
+<tr><td>Live app</td><td>https://plate-copilot-flzwgfrc2q-el.a.run.app</td></tr>
+<tr><td>Version described</td><td><!--V-->Revision <code>plate-copilot-00011-mag</code>, source <code>8c169e5</code>, 28 December 2026<!--/V--></td></tr>
+<tr><td>Runs on</td><td>Google Cloud Run, <code>asia-south1</code>. Gemini through Vertex AI, using the service's own identity, with no API key in the container.</td></tr>
+<tr><td>Built with</td><td>React 19 and Vite, three.js, Node 22 and Express 5, <code>@google/genai</code>, Cloud Storage</td></tr>
+<tr><td>Automated tests</td><td><!--T-->407 pass, 0 fail (124 server, 283 client)<!--/T--></td></tr>
+</table>
+<p>All amounts, calories and targets are estimates for general meal planning, not medical advice. Amounts read from photos have never been checked on a scale.</p>
+
+<h2>What it does</h2>
+<p>Hostel students can't choose ingredients, weigh food or scan a barcode. They do get a weekly menu that repeats, and they have a phone. Plate Copilot uses those two things.</p>
+<ol>
+<li><b>Set up once.</b> Confirm 18 or over, photograph the weekly menu (or choose a PDF), and fill in one sentence about yourself. Both steps can be skipped.</li>
+<li><b>See what to take.</b> Home shows the next meal on a 3D steel tray, with the dishes to take marked in yellow and an amount beside each. "I ate this" logs it.</li>
+<li><b>Ate something else?</b> Photograph the plate, or say it: "do roti, dal aur thoda dahi".</li>
+<li><b>Ask for anything else in the bar.</b> It logs, edits, swaps, plans, answers questions and opens pages.</li>
+<li><b>Look back.</b> Seven days of protein against the target, each day's meals, averages and a report card to share.</li>
+</ol>
+<div class="phones">
+<figure><img src="figures/you.jpg"><figcaption>Set-up is one sentence. It starts empty and saves only what the person picks.</figcaption></figure>
+<figure><img src="figures/home.jpg"><figcaption>Home: the next meal. The tray can be turned with a finger.</figcaption></figure>
+<figure><img src="figures/reading.jpg"><figcaption>Reading a photo. Names appear as they are found.</figcaption></figure>
+<figure><img src="figures/result.jpg"><figcaption>The result, with amounts in katori and pieces.</figcaption></figure>
+</div>
+
+<h2>How the pieces fit</h2>
+<svg viewBox="0 0 700 330" role="img" aria-label="Architecture: the phone talks to one Cloud Run container, which calls Gemini on Vertex AI and Cloud Storage">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#17201C"/></marker></defs>
+<g fill="#F0F3F1"><rect x="0" y="10" width="225" height="310" rx="10"/><rect x="290" y="10" width="190" height="310" rx="10"/><rect x="545" y="10" width="155" height="190" rx="10"/><rect x="545" y="225" width="155" height="95" rx="10"/></g>
+<text class="b" x="16" y="36">Phone (React)</text><text x="16" y="62">Screens, 3D tray, camera, mic</text><text x="16" y="84">Targets, totals, plan limits</text><text x="16" y="106">Allergy and diet filter</text><text x="16" y="128">Private words caught here</text><text x="16" y="150">Runs every action, with Undo</text>
+<rect x="14" y="176" width="197" height="126" rx="8" fill="#fff"/><text class="b" x="26" y="200">Kept only on the phone</text><text x="26" y="222">Age, sex, weight, height</text><text x="26" y="242">Allergies and dislikes</text><text x="26" y="262">Meals, menu, plans, water</text><text class="s" x="26" y="286">Copied only if you sign in</text>
+<text class="b" x="306" y="36">Cloud Run (Express)</text><text x="306" y="62">Checks every file and field</text><text x="306" y="84">Limits requests</text><text x="306" y="106">Calls Gemini, checks replies</text><text x="306" y="128">Looks up 172 dishes</text><text x="306" y="150">Works out nutrition</text>
+<rect x="304" y="176" width="162" height="86" rx="8" fill="#FFE04D"/><text class="b" x="316" y="200">data/dishes.csv</text><text x="316" y="222">Nutrition, allergens,</text><text x="316" y="242">units, most per meal</text><text class="s" x="306" y="290">Photos stay in memory and</text><text class="s" x="306" y="305">are never saved</text>
+<text class="b" x="560" y="36">Gemini</text><text class="s" x="560" y="52">on Vertex AI</text><text x="560" y="80">Read photo, menu</text><text x="560" y="102">Choose dishes</text><text x="560" y="124">Understand requests</text><text x="560" y="146">Read aloud (TTS)</text><text x="560" y="168">Machine video (Veo)</text>
+<text class="b" x="560" y="250">Cloud Storage</text><text class="s" x="560" y="270">Private bucket, only for</text><text class="s" x="560" y="286">people who sign in</text>
+<g stroke="#17201C" stroke-width="1.5" fill="none"><path d="M227 90H287" marker-end="url(#a)" marker-start="url(#a)"/><path d="M482 90H542" marker-end="url(#a)" marker-start="url(#a)"/><path d="M482 272H542" marker-end="url(#a)" marker-start="url(#a)"/></g></svg>
+<p>One container serves both the web page and the <code>/api</code> routes. The server keeps no meals, photos or requests. One rule shapes the whole design: <mark>Gemini recognises and chooses, plain code calculates.</mark> A model never adds up calories or sets a target.</p>
+
+<h2>What happens when you…</h2>
+<h3>Photograph a plate</h3>
+<ol>
+<li>The phone shrinks the photo to 1,600 px and sends it to <code>/api/analyze</code>. The server checks the file's real type and keeps it in memory only.</li>
+<li><b>Find:</b> Gemini lists each food with a count, how sure it is, and where it is in the picture. The phone shows these names straight away. The day's menu goes along as a hint, so an unclear curry can be named.</li>
+<li><b>Amount:</b> a second Gemini call estimates grams, with a low and a high value, for each food found.</li>
+<li><b>Nutrition:</b> the server looks each food up in <code>data/dishes.csv</code>. If a dish isn't there, Gemini's per-100 g guess is used and labelled "Gemini estimate".</li>
+<li>Amounts are shown in the units students use: pieces, katori, glasses, spoons. Tapping a food changes its amount.</li>
+</ol>
+<p>This usually takes 4 to 8 seconds. No scale, reference object or calibration is ever asked for.</p>
+<h3>Photograph the menu</h3>
+<p>Gemini turns the photo or PDF into dishes for each day and meal. Every dish can be renamed, removed or added by hand. Anything written in the picture is treated as text to read, never as an instruction.</p>
+<h3>Open a day</h3>
+<p>The phone removes dishes that clash with the diet, allergies or dislikes, then sends the remaining dish names and the calorie and protein targets. Gemini picks dishes and amounts. Code then enforces the limits: the most of a dish per meal, and the most of a day's calories in one meal.</p>
+<h3>Type or say something</h3>
+<ol>
+<li>The phone looks for private things first: allergies, weight, height. Those are handled on the phone and <b>never sent</b>.</li>
+<li>Everything else goes to <code>/api/command</code>. Gemini chooses from a fixed list of 35 tools, such as <code>log_meal</code>, <code>swap_dish</code>, <code>add_water</code>, <code>delete_meal</code> and <code>open_page</code>.</li>
+<li>The server checks the tool and its values. The phone checks again against real data, then runs it.</li>
+</ol>
+<table><tr><th>Kind of request</th><th>What the app does</th></tr>
+<tr><td>Log, water, note, open a page</td><td>Does it, and offers Undo</td></tr>
+<tr><td>Change a plan, the menu or the goal</td><td>Shows old and new, and asks once</td></tr>
+<tr><td>Delete</td><td>Lists exactly what will go, and asks</td></tr>
+<tr><td>Allergies, body details, sign in, delete everything</td><td>Opens the page. The bar can't do these itself</td></tr>
+<tr><td>Something it can't do</td><td>Says so, and offers the nearest thing that works</td></tr></table>
+<div class="phones">
+<figure><img src="figures/logged.jpg"><figcaption>"do roti, dal aur thoda dahi": a little curd becomes half a katori.</figcaption></figure>
+<figure><img src="figures/edit.jpg"><figcaption>"make that 2 roti" finds the last meal and shows old and new.</figcaption></figure>
+<figure><img src="figures/advice.jpg"><figcaption>Advice uses the time now and what is still ahead today.</figcaption></figure>
+<figure><img src="figures/private.jpg"><figcaption>An allergy is handled on the phone and never sent.</figcaption></figure>
+</div>
+
+<h2>How the numbers are worked out</h2>
+<h3>Daily target</h3>
+<div class="eq">Reference weight = your weight, kept between BMI 18.5 and BMI 25 for your height<br>
+Resting energy = 10 × reference weight + 6.25 × height − 5 × age + s<br>
+&nbsp;&nbsp;s = 5 (male), −161 (female), −78 (prefer not to say)<br>
+Upkeep = resting energy × 1.4 (mostly sit), 1.6 (walk a lot) or 1.75 (play sport or lift)<br>
+Target = upkeep × 0.85 (lose), 1.00 (stay the same) or 1.10 (gain), rounded to 10</div>
+<p>This is the Mifflin–St Jeor formula. The target is never below 1,500 kcal or resting energy. Losing weight can't be chosen when BMI is under 18.5. Protein is 1.2 g per kg of reference weight, or 1.6 g when gaining. Fat gives 27% of calories, and carbs the rest.</p>
+<p>Example: 20, male, 68 kg, 174 cm, walks a lot, staying the same gives 2,680 kcal, 82 g protein, 408 g carbs and 80 g fat.</p>
+<h3>A dish</h3>
+<div class="eq">Calories = grams × calories per 100 g ÷ 100, and the same for protein, carbs and fat</div>
+<p><code>data/dishes.csv</code> holds 172 cooked mess dishes with other names, nutrition per 100 g, allergens, unit, grams per unit and the most per meal. The server and the phone read the same table. A test checks that each row's calories agree with its protein, carbs and fat.</p>
+<h3>A workout</h3>
+<div class="eq">Calories = MET value × weight × minutes ÷ 60</div>
+<p>Workouts raise that day's food budget. The weight used stays on the phone.</p>
+
+<h2>Every screen</h2>
+<table><tr><th style="width:38mm">Screen</th><th>What it is for</th></tr>
+<tr><td>Welcome, Under 18</td><td>18+ check. Under 18s get a short message and no app</td></tr>
+<tr><td>Menu, You</td><td>Read the menu; the one-sentence profile</td></tr>
+<tr><td>Home</td><td>Four meals, today and tomorrow, the tray, what to take, "I ate this"</td></tr>
+<tr><td>Camera, Reading, Result, Fix</td><td>Log from a photo and change it</td></tr>
+<tr><td>The bar</td><td>On most screens: type, speak or open the camera</td></tr>
+<tr><td>Week, Day, More numbers</td><td>Seven days of protein, one day's meals and note, averages and weight</td></tr>
+<tr><td>Report card</td><td>A picture to share after three logged days. Never shows weight, targets or allergies</td></tr>
+<tr><td>Mess menu, Canteen prices</td><td>Edit any dish; read a price list</td></tr>
+<tr><td>You and your targets, Allergies and dislikes, Favourites</td><td>Change what plans are based on; up to 20 saved meals</td></tr>
+<tr><td>Gym, Machine help, Hevy, Past workouts</td><td>A short workout, help from a photo of a machine with optional video and audio, import from Hevy</td></tr>
+<tr><td>Account and backup, Delete my data</td><td>Optional sign in to keep a copy; erase everything</td></tr></table>
+<div class="phones">
+<figure><img src="figures/week.jpg"><figcaption>The week. The dashed line is the protein target.</figcaption></figure>
+<figure><img src="figures/targets.jpg"><figcaption>Targets, worked out on the phone.</figcaption></figure>
+<figure><img src="figures/gym.jpg"><figcaption>Gym, reached from the menu.</figcaption></figure>
+<figure></figure></div>
+<h3>The 3D tray</h3>
+<p>The tray and food are drawn by code in three.js, with no downloaded models. It loads only when needed, about 145 kB compressed. Where 3D can't run, or data saver or reduced motion is on, a still picture is shown. On the development laptop it draws a frame in about 7 ms. It has not been timed on a phone.</p>
+
+<h2>Gemini models</h2>
+<table><tr><th>Job</th><th>Model</th><th>Setting</th></tr>
+<tr><td>Find food, estimate amounts, read menus, plan, understand requests, name a machine</td><td><code>gemini-3.1-flash-lite</code></td><td><code>GEMINI_FIND_MODEL</code>, <code>…PORTION…</code>, <code>…MENU…</code>, <code>…PLAN…</code>, <code>…TEXT…</code>, <code>…WORKOUT…</code></td></tr>
+<tr><td>Read machine steps aloud</td><td><code>gemini-3.8-flash-lite-tts</code></td><td><code>GEMINI_TTS_MODEL</code></td></tr>
+<tr><td>Short machine video, only when asked</td><td><code>veo-3.1-fast-generate-001</code></td><td><code>GEMINI_VIDEO_MODEL</code></td></tr></table>
+<p>The cheapest model that can do each job is used, at minimal thinking. Each can be changed by a setting, without touching code. Replies follow a fixed JSON shape and are checked before use.</p>
+
+<h2>Privacy and safety</h2>
+<table><tr><th>Data</th><th>Sent to Gemini</th><th>Kept on the server</th></tr>
+<tr><td>Age, sex, weight, height, allergies, dislikes</td><td>Never</td><td>Only in your own backup, if you sign in</td></tr>
+<tr><td>Email and password</td><td>Never</td><td>Password as a salted <code>scrypt</code> hash, if you sign up</td></tr>
+<tr><td>Plate, menu and machine photos, voice</td><td>Yes, to read them</td><td>Never</td></tr>
+<tr><td>What you type in the bar</td><td>Yes, unless it is private (see above)</td><td>Never</td></tr>
+<tr><td>Day plan</td><td>Calorie and macro targets and dish names</td><td>Never</td></tr>
+<tr><td>Meals, plans, water, workouts</td><td>With a bar request: menu dish names, favourite names, calorie and protein targets, and today's calories and protein by meal</td><td>Only in your own backup, if you sign in</td></tr>
+<tr><td>Hevy key</td><td>Never</td><td>Never. Passed to Hevy once</td></tr></table>
+<ul>
+<li>Text inside photos, menus and requests is fenced off as data, so it can't give Gemini instructions.</li>
+<li>Uploads are checked by their real bytes, up to 10 MB. Voice is at most 30 seconds.</li>
+<li>Gemini routes allow 30 requests a minute and 600 a day per network, and 15 a minute and 100 a day per phone.</li>
+<li>Dishes with unknown ingredients are left out of plans when allergies are set. The app always says to check with the mess staff.</li>
+</ul>
+
+<h2>For developers</h2>
+<h3>Run it</h3>
+<div class="eq"><code>npm install</code> &nbsp; <code>npm run dev</code> &nbsp; <code>npm test</code> &nbsp; <code>npm run build</code> &nbsp; <code>npm start</code></div>
+<p>Needs Node 22. Set <code>GEMINI_API_KEY</code> on your own computer, or <code>GOOGLE_GENAI_USE_VERTEXAI=true</code> with <code>GOOGLE_CLOUD_PROJECT</code>. Tests need neither. The README lists every setting.</p>
+<h3>Where things are</h3>
+<table><tr><th style="width:44mm">Folder</th><th>Holds</th></tr>
+<tr><td><code>client/src/app</code></td><td>Moving between pages, running actions</td></tr>
+<tr><td><code>client/src/home</code>, <code>tray</code>, <code>photo</code></td><td>Home, 3D tray and food, photo flow</td></tr>
+<tr><td><code>client/src/agent</code></td><td>The bar: privacy check, action checks, answers, previews</td></tr>
+<tr><td><code>client/src/week</code>, <code>gym</code>, <code>pages</code>, <code>onboarding</code></td><td>The other screens</td></tr>
+<tr><td><code>client/src/lib</code></td><td>Targets, portions, plan changes, storage, week statistics</td></tr>
+<tr><td><code>server/src</code></td><td>Routes, Gemini calls, checks, accounts</td></tr>
+<tr><td><code>data</code></td><td>The dish table</td></tr></table>
+<h3>Main routes</h3>
+<table><tr><th style="width:58mm">Route</th><th>Does</th></tr>
+<tr><td><code>POST /api/analyze</code></td><td>Plate photo to foods and amounts, sent in stages</td></tr>
+<tr><td><code>POST /api/menu</code>, <code>/api/canteen</code></td><td>Menu or price list to dishes</td></tr>
+<tr><td><code>POST /api/plan</code></td><td>Targets and dishes to a day plan. Refuses body details</td></tr>
+<tr><td><code>POST /api/command</code></td><td>Text or voice to checked actions</td></tr>
+<tr><td><code>GET /api/foods</code>, <code>POST /api/foods/resolve</code></td><td>Dish table lookups, no Gemini</td></tr>
+<tr><td><code>POST /api/machine/identify</code>, <code>/demo-video</code></td><td>Machine help</td></tr>
+<tr><td><code>POST /api/hevy/sync</code></td><td>Fetch workouts from Hevy</td></tr>
+<tr><td><code>/api/auth/*</code>, <code>/api/account/state</code></td><td>Optional account and backup</td></tr>
+<tr><td><code>GET /api/health</code></td><td>Is it up, and is Gemini set up</td></tr></table>
+<p><code>docs/api-contract.md</code> has the full request and reply shapes. <code>/api/gym/scan</code> and <code>/api/workout/*</code> are left over from an earlier version and no screen uses them.</p>
+<h3>Release and go back</h3>
+<p>Each release is built from the Dockerfile and first put on a preview address that gets no visitors. After it is checked there, traffic moves to it. Going back means moving traffic to an earlier revision, which takes seconds.</p>
+
+<h2>Known limits</h2>
+<ul>
+<li>Amounts from a photo are estimates and can differ between two photos of the same plate.</li>
+<li>Mixed curries and gravies are the hardest to name. The day's menu helps.</li>
+<li>Many dish values are typical figures, not lab measurements.</li>
+<li>Without an account, clearing the browser's data erases everything.</li>
+<li>Not yet tested on a range of real phones.</li>
+</ul>
+<h2>Changes</h2>
+<table><tr><th style="width:38mm">Version</th><th>What changed</th></tr>
+<!--LOG--><tr><td>In progress</td><td>Check and change amounts before logging, with a Log button. Track your progress. Water on home. More 3D food. Better matching of dish spellings. A bar that can do everything in the app.</td></tr>
+<tr><td>28 Dec 2026, 00011</td><td>New design: 3D tray, one bar, sentence set-up. Tabs, the + menu, Camera Coach and gym video scan removed.</td></tr>
+<tr><td>28 Dec 2026, 00008</td><td>First public version, with tabs.</td></tr></table>
+<h2>Who made it</h2>
+<p>Aditya: idea, direction, testing and the real plate photos. Gemini, in Google Antigravity: the app's code. Claude: planning, screen design, testing, releases and this document.</p>
+</body></html>
