@@ -1,0 +1,63 @@
+/**
+ * Two-stage photo analysis pipeline: FIND -> PORTION -> CALCULATE.
+ */
+
+import { calculateMealNutrition } from './calculate.js';
+import { parseModelJson, validateFindOutput, validatePortionOutput } from './validate.js';
+
+/**
+ * Runs the full meal analysis pipeline on an in-memory image buffer.
+ * @param {object} params
+ * @param {Buffer} params.imageBuffer
+ * @param {'image/jpeg' | 'image/png' | 'image/webp'} params.mimeType
+ * @param {{ findFood: Function, estimatePortions: Function }} params.analyzer
+ * @param {AbortSignal} [params.signal]
+ * @param {(event: object) => void} [params.onStage]
+ */
+export async function analyzeTrayPhoto({
+  imageBuffer,
+  mimeType,
+  analyzer,
+  signal,
+  onStage,
+}) {
+  const imageBase64 = imageBuffer.toString('base64');
+
+  onStage?.({
+    type: 'stage',
+    stage: 'finding',
+    message: 'Finding the food',
+  });
+
+  const findRawText = await analyzer.findFood({
+    imageBase64,
+    mimeType,
+    signal,
+  });
+  const findParsed = parseModelJson(findRawText);
+  const findItems = validateFindOutput(findParsed);
+
+  if (findItems.length === 0) {
+    return {
+      items: [],
+      totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+    };
+  }
+
+  onStage?.({
+    type: 'stage',
+    stage: 'estimating',
+    message: 'Estimating amounts',
+  });
+
+  const portionRawText = await analyzer.estimatePortions({
+    imageBase64,
+    mimeType,
+    findItems,
+    signal,
+  });
+  const portionParsed = parseModelJson(portionRawText);
+  const portionItems = validatePortionOutput(portionParsed);
+
+  return calculateMealNutrition(portionItems, findItems);
+}

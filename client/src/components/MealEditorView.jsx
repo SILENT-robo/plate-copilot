@@ -1,0 +1,136 @@
+import React, { useState } from "react";
+import { formatMealTime, getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
+import {
+  calculateMealTotals,
+  createManualItem,
+  formatUncountedNotice,
+  stepItemPortion
+} from "../lib/nutrition.js";
+import { generateUuidV4 } from "../lib/uuid.js";
+import { AddItemForm } from "./AddItemForm.jsx";
+import { FoodItemRow } from "./FoodItemRow.jsx";
+import { BackIcon, PlusIcon } from "./Icons.jsx";
+
+export function MealEditorView({ meal, onBack, onUpdateMeal }) {
+  const [expandedItemId, setExpandedItemId] = useState(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+
+  const totals = calculateMealTotals(meal.items);
+  const uncountedNotice = formatUncountedNotice(totals.uncountedCount);
+  const mealLabel = getMealLabel(meal.mealType);
+
+  const handleChangeMealType = (nextType) => {
+    if (nextType === meal.mealType) return;
+    onUpdateMeal({ ...meal, mealType: nextType });
+  };
+
+  const handleStepItem = (itemId, direction) => {
+    const nextItems = meal.items.map((item) =>
+      item.id === itemId ? stepItemPortion(item, direction) : item
+    );
+    onUpdateMeal({ ...meal, items: nextItems });
+  };
+
+  const handleRemoveItem = (itemId) => {
+    const nextItems = meal.items.filter((item) => item.id !== itemId);
+    if (expandedItemId === itemId) setExpandedItemId(null);
+    onUpdateMeal({ ...meal, items: nextItems });
+  };
+
+  const handleAddItem = (entry) => {
+    const newItem = createManualItem({
+      id: generateUuidV4(),
+      ...entry
+    });
+    onUpdateMeal({ ...meal, items: [...meal.items, newItem] });
+    setShowAddForm(false);
+  };
+
+  return (
+    <section aria-labelledby="meal-logged-heading">
+      <div className="meal-editor-header">
+        <div className="meal-heading-group">
+          <h1 id="meal-logged-heading" className="meal-heading">
+            {mealLabel} logged
+          </h1>
+          <span className="meal-time">{formatMealTime(meal.timestamp)}</span>
+        </div>
+        <button type="button" className="btn btn-secondary" onClick={onBack}>
+          <BackIcon size={18} />
+          <span>Done</span>
+        </button>
+      </div>
+
+      <div className="meal-type-pills" role="group" aria-label="Change meal time">
+        {MEAL_TYPES.map((type) => (
+          <button
+            key={type}
+            type="button"
+            className="meal-pill"
+            aria-pressed={meal.mealType === type}
+            onClick={() => handleChangeMealType(type)}
+          >
+            {getMealLabel(type)}
+          </button>
+        ))}
+      </div>
+
+      <div className="totals-card" aria-label="Meal totals">
+        <div className="totals-primary">
+          <div className="totals-stat">
+            <span className="totals-value num">{totals.kcal}</span>
+            <span className="totals-unit">kcal</span>
+          </div>
+          <div className="totals-stat">
+            <span className="totals-value num">{totals.protein} g</span>
+            <span className="totals-unit">protein</span>
+          </div>
+        </div>
+        <div className="totals-secondary num">
+          <span>Carbs: {totals.carbs} g</span>
+          <span>Fat: {totals.fat} g</span>
+        </div>
+        {uncountedNotice && (
+          <div className="totals-uncounted" role="status">
+            {uncountedNotice}
+          </div>
+        )}
+      </div>
+
+      {meal.items.length === 0 ? (
+        <div className="empty-state" style={{ marginBottom: "12px" }}>
+          No foods detected on this tray. Add an item below if needed.
+        </div>
+      ) : (
+        <ul className="food-list">
+          {meal.items.map((item) => (
+            <FoodItemRow
+              key={item.id}
+              item={item}
+              isExpanded={expandedItemId === item.id}
+              onToggle={() =>
+                setExpandedItemId((prev) => (prev === item.id ? null : item.id))
+              }
+              onStep={(dir) => handleStepItem(item.id, dir)}
+              onRemove={() => handleRemoveItem(item.id)}
+            />
+          ))}
+        </ul>
+      )}
+
+      {showAddForm ? (
+        <AddItemForm onAdd={handleAddItem} onCancel={() => setShowAddForm(false)} />
+      ) : (
+        <button
+          type="button"
+          className="btn btn-secondary"
+          style={{ width: "100%" }}
+          onClick={() => setShowAddForm(true)}
+        >
+          <PlusIcon size={18} />
+          <span>Add an item</span>
+        </button>
+      )}
+    </section>
+  );
+}
