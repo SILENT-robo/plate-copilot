@@ -7,6 +7,11 @@
  */
 
 import { findDishSpec } from '../../data/dishesTable.js';
+import {
+  applyParsedAmountToItem,
+  parseAmountForFood,
+  parseAmountsFromText,
+} from '../../data/amountParser.js';
 import { findHandmadeShapeRecipe } from '../../data/foodShapeRecipes.js';
 import { calculateMealNutrition } from './calculate.js';
 import { getDefaultDishCatalog } from './dishes.js';
@@ -782,7 +787,31 @@ function hasHalfAmountForItem(itemName, transcript, dishCatalog) {
   return Boolean(getClauseAmountMatch(itemName, transcript, dishCatalog)?.isHalf);
 }
 
-function normalizeDefaultSingleServing(entry, { transcript, dishCatalog }) {
+const LATE_NIGHT_DINNER_FOOD_RE =
+  /(?:\b(?:rotis?|chapatis?|chappatis?|chappathis?|phulkas?|fulkas?|parathas?|paranthas?|paratas?|naans?|kulchas?|puris?|pooris?|bhaturas?|bhature|bhakri|thepla|bread|rice|chawal|pulao|pulav|biryani|khichdi|dals?|daals?|dhals?|rajma|chole|chhole|sambar|sambhar|rasam|kadhi|sabzis?|sabjis?|subzis?|subjis?|bhaji|bhindi|gobi|gobhi|baingan|palak|paneer|matar|aloo|lauki|karela|curry|gravy|masala|korma|makhani)\b|रोटी|रोटियां|रोटियाँ|चपाती|फुलका|पराठा|पराठे|नान|कुलचा|पूरी|पूड़ी|ब्रेड|चावल|पुलाव|बिरयानी|खिचड़ी|दाल|राजमा|छोले|सांभर|कढ़ी|सब्जी|सब्ज़ी|भिंडी|गोभी|पनीर|करी|ग्रेवी)/i;
+
+const LATE_NIGHT_SNACK_FOOD_RE =
+  /(?:\b(?:biscuits?|cookies?|biskut|biskit|parle|oreo|marie|good\s*day|bourbon|tea|chai|coffee|maggi|maggie|yippee|noodles?|ramen|chips?|crisps?|lay'?s|kurkure|bingo|balaji|namkeen|bhujia|wafers?|fruits?|bananas?|kela|apples?|seb|mangoe?s?|aam|oranges?|santra|papaya|guava|grapes?|watermelon|pomegranate|anar|kiwi|dragon\s*fruit|pear|chikoo|samosas?|pakoras?|pakodas?|kachoris?|vada\s*pav|bhel|chaat|chocolate)\b|बिस्कुट|बिस्किट|चाय|कॉफी|मैगी|नूडल्स|चिप्स|कुरकुरे|फल|केला|केले|सेब|आम|संतरा|समोसा|पकौड़ा|कचौड़ी)/i;
+
+function parseHourFromLocalTime(localTime) {
+  if (typeof localTime !== 'string') return null;
+  const m = /^(\d{1,2}):\d{2}/.exec(localTime.trim());
+  if (!m) return null;
+  const hour = Number(m[1]);
+  return Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : null;
+}
+
+function inferLateNightMealTypeServer(transcript, localTime) {
+  const hour = parseHourFromLocalTime(localTime);
+  if (hour === null || !(hour >= 21 || hour < 5)) return null;
+  const s = String(transcript || '').trim();
+  if (!s) return null;
+  if (LATE_NIGHT_DINNER_FOOD_RE.test(s)) return 'dinner';
+  if (LATE_NIGHT_SNACK_FOOD_RE.test(s)) return 'snacks';
+  return null;
+}
+
+function normalizeDefaultSingleServing(entry, { transcript, dishCatalog, parsedAmount = null }) {
   const normalizedUnit = normalizeNaturalUnit(entry.unit);
   if (normalizedUnit) {
     entry.unit = normalizedUnit;
@@ -806,20 +835,22 @@ function normalizeDefaultSingleServing(entry, { transcript, dishCatalog }) {
     Boolean(dishCatalog?.findExact?.(entry.item) ?? findDishSpec(entry.item));
   if (cls.isPackaged && !isUnbrandedMessTbsp) entry.isPackaged = true;
 
-  const tLower = String(transcript || '').toLowerCase();
+  delete entry._explicitAmount;
 
-  // Pizza: 8 slices to a medium pizza (~100 g per slice)
-  if (entry.category === 'pizza' || /\bpizza\b/i.test(entry.item || '')) {
-    const isHalf = /\b(half|aadha|aadhi|adha|adhi|1\s*\/\s*2|½)\b/i.test(tLower);
-    const hasExplicitSlices = /\b(\d+|one|two|three|four|five|six|seven|eight|ek|do|teen|char)\s+slices?\b/i.test(tLower);
-    if (isHalf && !hasExplicitSlices) {
-      entry.unit = 'slice';
-      entry.quantity = 4;
-      entry.count = 4;
-      entry.grams = 400;
-      entry.low = 360;
-      entry.high = 440;
-    } else if (!hasExplicitSlices && entry.unit !== 'slice') {
+  // Authoritative amountParser: the person's own words ALWAYS win over model
+  // count, quantity, grams, and category rules (category NEVER changes a count).
+  if (typeof transcript === 'string' && transcript.trim()) {
+    const applied = applyParsedAmountToItem(entry, parsedAmount, { dishCatalog, transcript });
+    Object.assign(entry, applied);
+    if (parsedAmount?.explicit) {
+      entry._parsedExplicit = true;
+    }
+    return entry;
+  }
+
+  // Empty transcript fallback: keep safe momo/pizza NAME-only rules and default single serving.
+  if (/\bpizza\b/i.test(entry.item || '')) {
+    if (entry.unit !== 'slice') {
       const qty = typeof entry.quantity === 'number' && entry.quantity > 0 ? entry.quantity : 1;
       entry.unit = 'slice';
       entry.quantity = Math.round(qty * 8);
@@ -827,25 +858,12 @@ function normalizeDefaultSingleServing(entry, { transcript, dishCatalog }) {
       entry.grams = entry.quantity * 100;
       entry.low = Math.round(entry.grams * 0.9);
       entry.high = Math.round(entry.grams * 1.1);
-    } else if (entry.unit !== 'slice') {
-      entry.unit = 'slice';
     }
-    delete entry._explicitAmount;
     return entry;
   }
 
-  // Momos: a plate is 6 pieces (~25 g each)
-  if (entry.category === 'momo' || /\bmomos?|dumplings?\b/i.test(entry.item || '')) {
-    const explicitPieceCount = /\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|ek|do|teen|char|paanch)\s+(?:veg\s+|chicken\s+|paneer\s+|steamed\s+|fried\s+)?(?:momos?|dumplings?|pieces?|pcs?)\b/i.test(tLower);
-    const isHalfPlate = /\bhalf\s+plate\b/i.test(tLower);
-    if (isHalfPlate) {
-      entry.unit = 'pieces';
-      entry.quantity = 3;
-      entry.count = 3;
-      entry.grams = 75;
-      entry.low = 65;
-      entry.high = 85;
-    } else if (entry.unit === 'plate' || !explicitPieceCount) {
+  if (/\bmomos?|dumplings?\b/i.test(entry.item || '')) {
+    if (entry.unit === 'plate' || !entry.unit) {
       const plates = entry.unit === 'plate' && typeof entry.quantity === 'number' && entry.quantity > 0 ? entry.quantity : 1;
       entry.unit = 'pieces';
       entry.quantity = Math.round(plates * 6);
@@ -854,118 +872,31 @@ function normalizeDefaultSingleServing(entry, { transcript, dishCatalog }) {
       entry.low = Math.round(entry.grams * 0.85);
       entry.high = Math.round(entry.grams * 1.15);
     }
-    delete entry._explicitAmount;
     return entry;
   }
 
-  // Fruits: ALWAYS pieces (or slice for watermelon/pineapple), never katori
-  if (entry.form === 'fruit') {
-    if (!entry.unit || entry.unit === 'katori' || entry.unit === 'grams') {
-      entry.unit = 'pieces';
-    }
-    if (entry.quantity === undefined) {
-      entry.quantity = entry.count || 1;
-    }
-    delete entry._explicitAmount;
+  if (entry.form === 'fruit' && (!entry.unit || entry.unit === 'katori' || entry.unit === 'grams')) {
+    entry.unit = 'pieces';
+    if (entry.quantity === undefined) entry.quantity = entry.count || 1;
     return entry;
   }
 
-  // Drinks: ALWAYS bottle/can/glass/cup/ml, never katori or grams
-  if (entry.form === 'drink') {
-    if (entry.isPackaged === true) {
-      if (entry.unit === 'katori' || entry.unit === 'grams') {
-        entry.unit = 'bottle';
-      }
-      if (entry.quantity === undefined) {
-        entry.quantity = 1;
-      }
-      delete entry._explicitAmount;
-      return entry;
-    }
-    const spec = dishCatalog?.findExact?.(entry.item) ?? findDishSpec(entry.item);
-    if (!entry.unit || entry.unit === 'katori' || entry.unit === 'grams') {
-      entry.unit = spec?.unit || 'cup';
-    }
-    // Fall through so fresh drinks (e.g. "thodi chai") respect half-serving logic.
-  }
-
-  // Packaged units / brands must NOT be coerced into mess-table katori servings.
-  if (
-    entry.form === 'packaged' ||
-    entry.form === 'restaurant_dish' ||
-    entry.isPackaged === true ||
-    entry.brand ||
-    (normalizedUnit && (PACKAGED_UNITS.has(normalizedUnit) || normalizedUnit === 'grams' || normalizedUnit === 'ml' || normalizedUnit === 'plate')) ||
-    EXPLICIT_BRAND_RE.test(entry.item || '') ||
-    GENERIC_PACKAGED_RE.test(entry.item || '')
-  ) {
-    if (PRICE_SMALL_PACK_RE.test(tLower) && (entry.unit === 'packet' || !entry.unit || entry.unit === 'pieces')) {
-      entry.unit = 'small_packet';
-      entry.quantity = 1;
-    }
-    if (normalizedUnit === 'packet' && /\bmaggi\b/i.test(`${entry.item || ''} ${entry.brand || ''}`)) {
-      const qty = typeof entry.quantity === 'number' && entry.quantity > 0 ? entry.quantity : 1;
-      const maggiGrams = Math.round(70 * qty);
-      entry.grams = maggiGrams;
-      entry.low = maggiGrams;
-      entry.high = maggiGrams;
-      entry.quantity = qty;
-    } else if (entry.unit && entry.quantity === undefined) {
-      entry.quantity = entry.unit === 'pieces' || entry.unit === 'slice' ? entry.count : 1;
-    }
-    delete entry._explicitAmount;
+  if (entry.form === 'drink' && entry.isPackaged === true && (entry.unit === 'katori' || entry.unit === 'grams')) {
+    entry.unit = 'bottle';
+    if (entry.quantity === undefined) entry.quantity = 1;
     return entry;
   }
 
   const spec = dishCatalog?.findExact?.(entry.item) ?? findDishSpec(entry.item);
-  const resolvedUnit = spec?.unit || entry.unit || 'katori';
-  const isCountable = resolvedUnit === 'pieces' || resolvedUnit === 'slice';
-  const unitGrams =
-    spec && Number.isFinite(spec.gramsPerUnit) && spec.gramsPerUnit > 0
-      ? Math.round(spec.gramsPerUnit)
-      : DEFAULT_UNIT_GRAMS[resolvedUnit] ?? 150;
-
-  const amountInfo = getClauseAmountMatch(entry.item, transcript, dishCatalog);
-
-  if (amountInfo?.isHalf) {
-    const halfGrams = Math.max(1, Math.round(unitGrams * 0.5));
-    entry.unit = resolvedUnit;
-    entry.quantity = 0.5;
-    entry.count = 1;
-    entry.grams = halfGrams;
-    entry.low = Math.min(halfGrams, Math.max(0, Math.round(halfGrams * 0.85)));
-    entry.high = Math.max(halfGrams, Math.round(halfGrams * 1.15));
-    delete entry._explicitAmount;
-    return entry;
-  }
-
-  const explicitFlag = entry._explicitAmount;
-  const detectedExplicit =
-    explicitFlag === false
-      ? false
-      : explicitFlag === true
-        ? true
-        : amountInfo
-          ? amountInfo.explicit
-          : null;
-
-  if (detectedExplicit === false) {
-    entry.unit = resolvedUnit;
-    entry.quantity = 1;
-    entry.count = 1;
-    entry.grams = unitGrams;
-    entry.low = Math.min(unitGrams, Math.max(0, Math.round(unitGrams * 0.85)));
-    entry.high = Math.max(unitGrams, Math.round(unitGrams * 1.15));
-  } else if (entry.unit === undefined && spec?.unit) {
+  if (entry.unit === undefined && spec?.unit) {
     entry.unit = spec.unit;
     if (entry.quantity === undefined) {
-      entry.quantity = isCountable ? entry.count : 1;
+      entry.quantity = spec.unit === 'pieces' || spec.unit === 'slice' ? entry.count : 1;
     }
   } else if (entry.unit && entry.quantity === undefined) {
-    entry.quantity = isCountable ? entry.count : 1;
+    entry.quantity = entry.unit === 'pieces' || entry.unit === 'slice' ? entry.count : 1;
   }
 
-  delete entry._explicitAmount;
   return entry;
 }
 
@@ -1196,10 +1127,16 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     typeof options.activeMealType === 'string' && MEAL_TYPE_SET.has(options.activeMealType.trim().toLowerCase())
       ? options.activeMealType.trim().toLowerCase()
       : null;
+  const localTime = typeof options.localTime === 'string' ? options.localTime : null;
   const mealExplicitInText = hasExplicitMealInTranscript(transcript);
 
-  function resolveMealTypeArg(rawMealType) {
+  function resolveMealTypeArg(rawMealType, { applyLateNight = false } = {}) {
     const cleaned = cleanEnum(rawMealType, MEAL_TYPE_SET);
+    const allowLateNightOverride = !activeMealType || activeMealType === 'snacks' || activeMealType === 'dinner';
+    if (applyLateNight && !mealExplicitInText && allowLateNightOverride) {
+      const lateNightSlot = inferLateNightMealTypeServer(transcript, localTime);
+      if (lateNightSlot) return lateNightSlot;
+    }
     if (activeMealType && !mealExplicitInText) {
       return activeMealType;
     }
@@ -1218,6 +1155,16 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       assignIfPresent(args, 'count', cleanIntInRange(argsIn.count, 1, 50));
       assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET));
       assignIfPresent(args, 'grams', cleanIntInRange(argsIn.grams, MIN_GRAMS, MAX_GRAMS));
+      if (transcript && (args.op === 'set' || (!args.op && (args.quantity !== undefined || args.grams !== undefined)))) {
+        const parsed = parseAmountForFood(transcript, item, { dishCatalog });
+        if (parsed.explicit) {
+          const applied = applyParsedAmountToItem({ item, unit: args.unit }, parsed, { dishCatalog, transcript });
+          args.unit = applied.unit;
+          args.quantity = applied.quantity;
+          args.count = applied.count;
+          args.grams = applied.grams;
+        }
+      }
       if (!args.op && args.quantity === undefined && args.count === undefined && args.grams === undefined) {
         return null;
       }
@@ -1242,6 +1189,15 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, maxQty, 2));
       assignIfPresent(args, 'unit', unit ?? spec?.unit);
       assignIfPresent(args, 'grams', cleanIntInRange(argsIn.grams, MIN_GRAMS, MAX_GRAMS));
+      if (transcript) {
+        const parsed = parseAmountForFood(transcript, item, { dishCatalog });
+        const applied = applyParsedAmountToItem(args, parsed, { dishCatalog, transcript });
+        args.unit = applied.unit;
+        args.quantity = applied.quantity;
+        args.count = applied.count;
+        args.grams = applied.grams;
+        if (parsed.explicit) args._parsedExplicit = true;
+      }
       return { type: name, tier, args };
     }
 
@@ -1276,8 +1232,15 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       const validItems = validateLogItems(argsIn.items);
       if (!validItems) return null;
 
-      const normalizedItems = validItems.map((entry) =>
-        normalizeDefaultSingleServing({ ...entry }, { transcript, dishCatalog })
+      const parsedList = transcript
+        ? parseAmountsFromText(transcript, validItems.map((it) => it.item), { dishCatalog })
+        : validItems.map(() => null);
+
+      const normalizedItems = validItems.map((entry, idx) =>
+        normalizeDefaultSingleServing(
+          { ...entry },
+          { transcript, dishCatalog, parsedAmount: parsedList[idx] }
+        )
       );
 
       const nutrition = calculateMealNutrition(normalizedItems, [], { dishCatalog });
@@ -1286,15 +1249,19 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
         const out = { ...item };
         if (src?.unit) out.unit = src.unit;
         if (typeof src?.quantity === 'number') out.quantity = src.quantity;
+        if (typeof src?.count === 'number') out.count = src.count;
         if (src?.brand) out.brand = src.brand;
         if (src?.form) out.form = src.form;
         if (src?.category) out.category = src.category;
         if (typeof src?.isPackaged === 'boolean') out.isPackaged = src.isPackaged;
-        if (src?.quantity === 0.5 && typeof src.grams === 'number' && src.grams > 0 && out.grams !== src.grams) {
+        if (src?._parsedExplicit === true) out._parsedExplicit = true;
+        // Preserve authoritative grams from amountParser (handles fractional counts,
+        // grams/ml units, and prevents reconcileCountAndGrams from snapping back to model count)
+        if (typeof src?.grams === 'number' && src.grams > 0 && out.grams !== src.grams) {
           const factor = src.grams / 100;
           out.grams = src.grams;
-          out.low = src.low;
-          out.high = src.high;
+          out.low = typeof src.low === 'number' ? src.low : src.grams;
+          out.high = typeof src.high === 'number' ? src.high : src.grams;
           if (out.per100g) {
             out.kcal = Math.round(factor * (out.per100g.kcal || 0));
             out.protein = Math.round(factor * (out.per100g.protein || 0) * 10) / 10;
@@ -1312,7 +1279,7 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       };
       const args = {};
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
-      assignIfPresent(args, 'mealType', resolveMealTypeArg(argsIn.mealType));
+      assignIfPresent(args, 'mealType', resolveMealTypeArg(argsIn.mealType, { applyLateNight: true }));
       return {
         type: name,
         tier,
@@ -1348,6 +1315,15 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       assignIfPresent(args, 'targetMealType', cleanEnum(argsIn.targetMealType, MEAL_TYPE_SET));
       assignIfPresent(args, 'extraItem', cleanStr(argsIn.extraItem));
       assignIfPresent(args, 'extraCount', cleanIntInRange(argsIn.extraCount, 1, 20));
+      if (args.extraItem && transcript) {
+        const parsed = parseAmountForFood(transcript, args.extraItem, { dishCatalog });
+        const applied = applyParsedAmountToItem({ item: args.extraItem }, parsed, { dishCatalog, transcript });
+        if (parsed.explicit) {
+          args.extraCount = Math.max(1, Math.min(20, Math.round(applied.count)));
+        } else {
+          args.extraCount = 1;
+        }
+      }
       return { type: name, tier, args };
     }
 
@@ -1371,17 +1347,20 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       if (typeof argsIn.replaceMeal === 'boolean') {
         args.replaceMeal = argsIn.replaceMeal;
       }
-      if (hasHalfAmountForItem(item, transcript, dishCatalog)) {
-        const spec = dishCatalog?.findExact?.(item) ?? findDishSpec(item);
-        const unit = args.unit || spec?.unit || 'katori';
-        const unitGrams =
-          spec && Number.isFinite(spec.gramsPerUnit) && spec.gramsPerUnit > 0
-            ? spec.gramsPerUnit
-            : DEFAULT_UNIT_GRAMS[unit] ?? 150;
-        args.quantity = 0.5;
-        args.unit = unit;
-        args.grams = Math.max(1, Math.round(unitGrams * 0.5));
-        delete args.count;
+      if (transcript) {
+        const parsed = parseAmountForFood(transcript, item, { dishCatalog });
+        if (parsed.explicit) {
+          const applied = applyParsedAmountToItem(args, parsed, { dishCatalog, transcript });
+          args.unit = applied.unit;
+          args.quantity = applied.quantity;
+          args.grams = applied.grams;
+          if (applied.unit === 'pieces' || applied.unit === 'slice') {
+            args.count = applied.count;
+          } else {
+            delete args.count;
+          }
+          args._parsedExplicit = true;
+        }
       }
       if (
         args.count === undefined &&
@@ -1396,13 +1375,24 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     case 'add_item_to_logged_meal': {
       const item = cleanStr(argsIn.item);
       if (!item) return null;
+      const unit = normalizeNaturalUnit(argsIn.unit);
       const spec = dishCatalog?.findExact?.(item) ?? findDishSpec(item);
+      const maxQty = unit === 'grams' || unit === 'ml' ? 2000 : 20;
       const args = { item };
       assignIfPresent(args, 'count', cleanIntInRange(argsIn.count, 1, 50));
-      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, 20, 2));
-      assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET) ?? spec?.unit);
+      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, maxQty, 2));
+      assignIfPresent(args, 'unit', unit ?? spec?.unit);
       assignIfPresent(args, 'grams', cleanIntInRange(argsIn.grams, MIN_GRAMS, MAX_GRAMS));
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      if (transcript) {
+        const parsed = parseAmountForFood(transcript, item, { dishCatalog });
+        const applied = applyParsedAmountToItem(args, parsed, { dishCatalog, transcript });
+        args.unit = applied.unit;
+        args.quantity = applied.quantity;
+        args.count = applied.count;
+        args.grams = applied.grams;
+        if (parsed.explicit) args._parsedExplicit = true;
+      }
       if (argsIn.targetLastMeal === true) {
         args.targetLastMeal = true;
       } else {
@@ -1530,6 +1520,14 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       assignIfPresent(args, 'mealType', resolveMealTypeArg(argsIn.mealType));
       args.quantity = cleanNumInRange(argsIn.quantity, 0.25, 10, 2) ?? 1;
       args.unit = cleanEnum(argsIn.unit, UNIT_SET) ?? spec?.unit ?? 'katori';
+      if (transcript) {
+        const parsed = parseAmountForFood(transcript, dish, { dishCatalog });
+        if (parsed.explicit) {
+          const applied = applyParsedAmountToItem({ item: dish, unit: args.unit }, parsed, { dishCatalog, transcript });
+          args.quantity = applied.quantity;
+          args.unit = applied.unit;
+        }
+      }
       return { type: name, tier, args };
     }
 
@@ -1725,6 +1723,14 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       assignIfPresent(args, 'category', cleanStr(argsIn.category, 40)?.toLowerCase().replace(/[\s-]+/g, '_'));
       assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, maxQty, 2));
       assignIfPresent(args, 'unit', unit);
+      if (transcript) {
+        const parsed = parseAmountForFood(transcript, dish, { dishCatalog });
+        if (parsed.explicit) {
+          const applied = applyParsedAmountToItem({ item: dish, unit: args.unit }, parsed, { dishCatalog, transcript });
+          args.quantity = applied.quantity;
+          args.unit = applied.unit;
+        }
+      }
       return { type: name, tier: 'answer', args };
     }
 
@@ -1942,6 +1948,7 @@ export function buildCommandResponse({
   transcript = '',
   dishCatalog = getDefaultDishCatalog(),
   activeMealType = null,
+  localTime = null,
   modelUsed = null,
   fallbackAnswer = null,
 } = {}) {
@@ -1978,6 +1985,7 @@ export function buildCommandResponse({
         dishCatalog,
         transcript: safeTranscript,
         activeMealType,
+        localTime,
       });
       if (!validated) continue;
 

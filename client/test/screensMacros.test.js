@@ -22,7 +22,8 @@ import {
   buildCheckLogSummary,
   buildCheckLogSummaryParts,
   buildPacketProductFromResponse,
-  createItemFromProduct
+  createItemFromProduct,
+  formatCheckLogPortion
 } from "../src/photo/checkLogLogic.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -128,6 +129,7 @@ test("Item 12: tapping Kurkure on '1 packet (50 g)' chips keeps packet unit/coun
   assert.equal(applied.grams, 55);
   assert.equal(applied.packGrams, 55);
   assert.equal(applied.kcal, Math.round(551 * 0.55));
+  assert.equal(formatCheckLogPortion(applied), "1\u00A0packet (55\u00A0g)");
 
   // Multiple packets preserved
   const twoPackets = { ...chipsPacket, count: 2, quantity: 2, grams: 100 };
@@ -227,6 +229,11 @@ test("Item 12: EVERY category in CATEGORY_PRESETS preserves user's unit/count an
   const kurkure = choices.find((c) => /kurkure/i.test(c.displayName || c.name));
   assert.ok(kurkure, "Kurkure should appear in chips choices");
   assert.equal(kurkure.unit, "packet");
+  const appliedPresetKurkure = applyProductToItem(
+    { id: "chips-preset", item: "Chips", count: 1, quantity: 1, unit: "packet", grams: 50 },
+    kurkure
+  );
+  assert.equal(formatCheckLogPortion(appliedPresetKurkure), "1\u00A0packet (50\u00A0g)");
 });
 
 test("Item 9 helper safety: applyProductToItem and buildPacketProductFromResponse keep null macros for from-packet", () => {

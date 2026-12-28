@@ -270,6 +270,7 @@ function lookupUsualChoicesFromDb(usualDef, { productsDb, form, category }) {
   if (!usualDef || !productsDb?.available) return [];
   const results = [];
   const seenIds = new Set();
+  const seenLabels = new Set();
 
   for (const choice of usualDef.choices) {
     const hits = productsDb.searchProducts(choice.search, {
@@ -286,8 +287,11 @@ function lookupUsualChoicesFromDb(usualDef, { productsDb, form, category }) {
       })
     ) || hits[0];
     if (best && !seenIds.has(best.id)) {
-      seenIds.add(best.id);
       const shortLabel = choice.label || shortenChoiceLabel(best, usualDef.key);
+      const labelKey = String(shortLabel || '').trim().toLowerCase();
+      if (labelKey && seenLabels.has(labelKey)) continue;
+      seenIds.add(best.id);
+      if (labelKey) seenLabels.add(labelKey);
       results.push({
         ...best,
         displayName: shortLabel,
@@ -760,11 +764,18 @@ export function createProductResolver({
         });
       }
       const seenIds = new Set(candidates.map((c) => c.id));
+      const seenLabels = new Set(
+        candidates
+          .map((c) => String(c.choiceLabel || shortenChoiceLabel(c, usualDef ? usualDef.key : effectiveCategory) || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
       for (const hit of localHits) {
-        if (!seenIds.has(hit.id)) {
-          seenIds.add(hit.id);
-          candidates.push(hit);
-        }
+        if (seenIds.has(hit.id)) continue;
+        const hitLabel = String(shortenChoiceLabel(hit, usualDef ? usualDef.key : effectiveCategory) || '').trim().toLowerCase();
+        if (isGeneric && hitLabel && seenLabels.has(hitLabel)) continue;
+        seenIds.add(hit.id);
+        if (hitLabel) seenLabels.add(hitLabel);
+        candidates.push(hit);
       }
     }
 
@@ -1018,17 +1029,23 @@ export function createProductResolver({
       finalCandidates.length >= 2 &&
       (Boolean(usualDef) || hasHighCalorieSpread(finalCandidates));
 
-    const topCandidates = finalCandidates.slice(0, 6).map((c) => {
+    const topCandidates = [];
+    const seenTopLabels = new Set();
+    for (const c of finalCandidates) {
       const shortLabel = usualDef
         ? (c.choiceLabel || shortenChoiceLabel(c, usualDef.key))
         : (c.displayName || c.name);
-      return {
+      const labelKey = String(shortLabel || '').trim().toLowerCase();
+      if (needsBrandChoice && labelKey && seenTopLabels.has(labelKey)) continue;
+      if (labelKey) seenTopLabels.add(labelKey);
+      topCandidates.push({
         ...c,
         displayName: needsBrandChoice ? shortLabel : (c.displayName || c.name),
         choiceLabel: shortLabel,
         shapeRecipe: c.shapeRecipe || null,
-      };
-    });
+      });
+      if (topCandidates.length >= 6) break;
+    }
 
     return {
       product,

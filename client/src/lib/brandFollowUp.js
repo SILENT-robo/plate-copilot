@@ -1138,9 +1138,12 @@ function getEffectiveCandidateList(foodName, rememberedProducts = [], candidates
   const seen = new Set();
   const out = [];
 
-  const pushProduct = (prod) => {
+  const pushProduct = (prod, { isRemembered = false } = {}) => {
     if (!prod || typeof prod !== "object") return;
-    const key = cleanDishName(prod.displayName || prod.name || prod.id || "");
+    const label = isRemembered
+      ? (prod.displayName || prod.name || prod.id || "")
+      : (category ? shortenChoiceLabel(prod, category) : (prod.displayName || prod.name || prod.id || ""));
+    const key = cleanDishName(label);
     if (!key || seen.has(key)) return;
     seen.add(key);
     out.push(prod);
@@ -1157,7 +1160,7 @@ function getEffectiveCandidateList(foodName, rememberedProducts = [], candidates
         (cleanName && prodName.includes(cleanName)) ||
         (prodCat && cleanName.includes(prodCat))
       ) {
-        pushProduct(prod);
+        pushProduct(prod, { isRemembered: true });
       }
     }
   }
@@ -1199,17 +1202,26 @@ export function getBrandChoicesForFood(foodName, rememberedProducts = [], candid
       if (dk) rememberedKeys.add(`name:${dk}`);
     }
   }
-  const rawChoices = getEffectiveCandidateList(foodName, rememberedProducts, candidates).slice(0, 6);
-  const choices = rawChoices.map((prod) => {
+  const effective = getEffectiveCandidateList(foodName, rememberedProducts, candidates);
+  const choices = [];
+  const seenLabels = new Set();
+  for (const prod of effective) {
     const isRemembered =
       (prod.id && rememberedKeys.has(String(prod.id))) ||
       rememberedKeys.has(`name:${cleanDishName(prod.displayName || prod.name || "")}`);
-    if (isRemembered) return prod;
-    const shortLabel = category ? shortenChoiceLabel(prod, category) : (prod.displayName || prod.name);
-    return shortLabel && shortLabel !== prod.displayName
-      ? { ...prod, displayName: shortLabel }
-      : prod;
-  });
+    const shortLabel = isRemembered
+      ? (prod.displayName || prod.name)
+      : (category ? shortenChoiceLabel(prod, category) : (prod.displayName || prod.name));
+    const labelKey = cleanDishName(shortLabel);
+    if (labelKey && seenLabels.has(labelKey)) continue;
+    if (labelKey) seenLabels.add(labelKey);
+    choices.push(
+      shortLabel && shortLabel !== prod.displayName
+        ? { ...prod, displayName: shortLabel }
+        : prod
+    );
+    if (choices.length >= 6) break;
+  }
   const typicalProduct = buildTypicalProductForFood(foodName);
   return {
     choices,

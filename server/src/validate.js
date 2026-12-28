@@ -356,6 +356,25 @@ export function deriveLabelPosFromBox2d(box2d) {
 
 export const PIECE_BOX_OVERLAP_THRESHOLD = 0.6;
 export const MAX_PIECE_BOXES = 20;
+export const MAX_FLATBREAD_EDGES_SEEN = 6;
+
+const FLATBREAD_EDGES_EXCLUDE_RE =
+  /\b(?:parath?a|parotta|bhatur[ae]|bhatoora|pani\s*puri|bhel\s*puri|sev\s*puri|dahi\s*puri|puri\s*bhaji|poori\s*bhaji)\b|(?:पराठा|पराठे|भटूरा|भटूरे|पानी\s*पूरी)/i;
+const FLATBREAD_EDGES_INCLUDE_RE =
+  /\b(?:roti|rotti|chapat+i|chappathi|phulka|fulka|puri|poori|pooree|naan|kulcha)\b|(?:रोटी|रोटियां|रोटियाँ|चपाती|फुलका|फुल्का|पूरी|पूड़ी|नान|कुलचा)/i;
+
+/**
+ * Returns true ONLY for flat breads eligible for `edgesSeen` stack/fan counting:
+ * roti, chapati, phulka, puri, naan, and kulcha (never paratha, dosa, idli, vada, pakora, samosa, etc.).
+ * @param {unknown} name
+ * @returns {boolean}
+ */
+export function isFlatbreadForEdgesSeen(name) {
+  const clean = cleanDishName(name);
+  if (!clean) return false;
+  if (FLATBREAD_EDGES_EXCLUDE_RE.test(clean)) return false;
+  return FLATBREAD_EDGES_INCLUDE_RE.test(clean);
+}
 
 /**
  * Validates and deduplicates per-piece bounding boxes for counted foods.
@@ -663,6 +682,13 @@ export function validatePortionOutput(parsed) {
     let pieceBoxes = null;
     let pieceBoxCount = 0;
     let stackHidesMore = false;
+    let edgesSeen = null;
+
+    const isFlatbread = !isNonCounted && isFlatbreadForEdgesSeen(item);
+    const rawEdgesSeen =
+      isFlatbread && isFiniteInteger(raw.edgesSeen) && raw.edgesSeen >= 1
+        ? Math.min(MAX_FLATBREAD_EDGES_SEEN, raw.edgesSeen)
+        : null;
 
     if (!isNonCounted && Array.isArray(raw.pieces)) {
       const deduped = dedupePieceBoxes(raw.pieces);
@@ -670,13 +696,33 @@ export function validatePortionOutput(parsed) {
         pieceBoxes = deduped;
         pieceBoxCount = deduped.length;
         stackHidesMore = raw.stackHidesMore === true;
-        if (stackHidesMore && raw.count > pieceBoxCount) {
+        if (rawEdgesSeen !== null) {
+          edgesSeen = rawEdgesSeen;
+          finalCount = Math.min(MAX_FLATBREAD_EDGES_SEEN, Math.max(pieceBoxCount, rawEdgesSeen));
+          if (pieceBoxCount !== rawEdgesSeen) {
+            finalConfidence = confidence === 'low' ? 'low' : 'medium';
+          }
+        } else if (stackHidesMore && raw.count > pieceBoxCount) {
           finalCount = pieceBoxCount + 1;
           finalConfidence = confidence === 'low' ? 'low' : 'medium';
         } else {
           finalCount = pieceBoxCount;
         }
         if (finalCount !== raw.count && raw.count > 0) {
+          const ratio = finalCount / raw.count;
+          finalGrams = Math.min(MAX_GRAMS, Math.max(MIN_GRAMS, Math.round(raw.grams * ratio)));
+          finalLow = Math.min(finalGrams, Math.max(0, Math.round(raw.low * ratio)));
+          finalHigh = Math.max(finalGrams, Math.round(raw.high * ratio));
+        }
+      }
+    }
+
+    if (rawEdgesSeen !== null && edgesSeen === null) {
+      edgesSeen = rawEdgesSeen;
+      finalCount = Math.min(MAX_FLATBREAD_EDGES_SEEN, rawEdgesSeen);
+      if (finalCount !== raw.count) {
+        finalConfidence = confidence === 'low' ? 'low' : 'medium';
+        if (raw.count > 0) {
           const ratio = finalCount / raw.count;
           finalGrams = Math.min(MAX_GRAMS, Math.max(MIN_GRAMS, Math.round(raw.grams * ratio)));
           finalLow = Math.min(finalGrams, Math.max(0, Math.round(raw.low * ratio)));
@@ -714,6 +760,9 @@ export function validatePortionOutput(parsed) {
       portionEntry.pieceBoxes = pieceBoxes;
       portionEntry.pieceBoxCount = pieceBoxCount;
       portionEntry.stackHidesMore = stackHidesMore;
+    }
+    if (edgesSeen !== null) {
+      portionEntry.edgesSeen = edgesSeen;
     }
     valid.push(portionEntry);
 

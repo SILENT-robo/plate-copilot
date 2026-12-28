@@ -1,4 +1,9 @@
-import { getDefaultMealType, MEAL_TYPES, shiftDayKey } from "../lib/dayBoundary.js";
+import {
+  getDefaultMealType,
+  inferLateNightFoodMealType,
+  MEAL_TYPES,
+  shiftDayKey
+} from "../lib/dayBoundary.js";
 import { resolveDayFromUserText } from "../lib/dayTextParser.js";
 import { getMealsForLogicalDay } from "../lib/storage.js";
 import { resolveDayToken } from "./actionValidator.js";
@@ -158,8 +163,10 @@ export function resolveFoodAddActions(
   const hasOpenDraft = Boolean(
     mealDraft && Array.isArray(mealDraft.items) && mealDraft.items.length > 0
   );
+  const draftDayKey = mealDraft?.dayKey || todayKey;
   const addUtterance = isAddFoodUtterance(cleanTranscript);
   const namedMeal = detectExplicitMealName(cleanTranscript);
+  const lateNightSlot = namedMeal ? null : inferLateNightFoodMealType(cleanTranscript, now);
   const effectiveScreenDayKey = screenDayKey || todayKey;
   const out = [];
 
@@ -186,11 +193,14 @@ export function resolveFoodAddActions(
       resolvedDayKey = effectiveScreenDayKey;
     }
 
+    const isDraftForResolvedDay = Boolean(
+      hasOpenDraft && resolvedDayKey && draftDayKey === resolvedDayKey
+    );
     const isFutureDay = Boolean(todayKey && resolvedDayKey > todayKey);
     const isFoodAdd =
       type === "add_item_to_logged_meal" ||
       type === "draft_add_item" ||
-      (type === "log_meal" && (hasOpenDraft || addUtterance || isFutureDay)) ||
+      (type === "log_meal" && (isDraftForResolvedDay || addUtterance || isFutureDay)) ||
       (type === "edit_logged_item" && (addUtterance || args.op === "add") && args.replaceMeal !== true);
 
     if (!isFoodAdd) {
@@ -207,11 +217,17 @@ export function resolveFoodAddActions(
     const dayToken = dayKeyToToken(resolvedDayKey, todayKey);
     const rawActiveSlot = MEAL_TYPES.includes(activeMealType) ? activeMealType : null;
     const rawArgSlot = MEAL_TYPES.includes(args.mealType) ? args.mealType : null;
-    const targetMeal = namedMeal || rawActiveSlot || rawArgSlot || getDefaultMealType(now);
+    const allowLateNightOverride = !rawActiveSlot || rawActiveSlot === "snacks" || rawActiveSlot === "dinner";
+    const targetMeal =
+      namedMeal ||
+      (allowLateNightOverride ? lateNightSlot : null) ||
+      rawActiveSlot ||
+      rawArgSlot ||
+      getDefaultMealType(now);
     const baseId = action.id || `add-${i}`;
 
-    // 1. Draft open -> add directly to the open draft
-    if (hasOpenDraft) {
+    // 1. Draft open for THIS day -> add directly to the open draft
+    if (isDraftForResolvedDay) {
       items.forEach((it, idx) => {
         const name = String(it.item || it.dish || it.name || "").trim();
         const qty = it.quantity ?? it.count ?? 1;
@@ -259,11 +275,13 @@ export function resolveFoodAddActions(
       continue;
     }
 
-    // 3. Today or past day -> add if target meal is logged, else open check screen draft
+    // 3. Today or past day -> add if target meal is logged (unless a model sent draft_add_item
+    //    for a different day without an explicit add utterance), else open check screen draft
     const dayMeals = getMealsForLogicalDay(meals, resolvedDayKey);
     const isTargetLogged = dayMeals.some((m) => m.mealType === targetMeal);
+    const forceOwnCheckScreen = type === "draft_add_item" && !isDraftForResolvedDay && !addUtterance;
 
-    if (isTargetLogged) {
+    if (isTargetLogged && !forceOwnCheckScreen) {
       const primary = items[0];
       const primaryName = String(primary.item || primary.dish || primary.name || "").trim();
       const primaryQty = Number(primary.quantity ?? primary.count ?? 1) || 1;

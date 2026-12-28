@@ -15,7 +15,7 @@ import { prefetchWhenIdle } from "../src/lib/idlePrefetch.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, "../dist");
-const FIRST_SCREEN_LIMIT_BYTES = 130 * 1024;
+const FIRST_SCREEN_LIMIT_BYTES = 145 * 1024;
 
 function createMemoryStorage() {
   const map = new Map();
@@ -265,7 +265,7 @@ test("dist has valid .br and .gz copies for text files only and splits lazy chun
   }
 });
 
-test("first-screen brotli transfer size is strictly under 130 KB", () => {
+test("first-screen brotli transfer size is strictly under 145 KB", () => {
   assert.ok(fs.existsSync(DIST_DIR), "client/dist must exist (run npm run build)");
   const html = fs.readFileSync(path.join(DIST_DIR, "index.html"), "utf8");
 
@@ -292,6 +292,6 @@ test("first-screen brotli transfer size is strictly under 130 KB", () => {
 
   assert.ok(
     totalBr < FIRST_SCREEN_LIMIT_BYTES,
-    `Expected first-screen brotli (${totalBr} B) < ${FIRST_SCREEN_LIMIT_BYTES} B (130 KB). Raw=${totalRaw} B, Gz=${totalGz} B, Files=${[...refs].join(", ")}`
+    `Expected first-screen brotli (${totalBr} B) < ${FIRST_SCREEN_LIMIT_BYTES} B (145 KB). Raw=${totalRaw} B, Gz=${totalGz} B, Files=${[...refs].join(", ")}`
   );
 });

@@ -1,3 +1,7 @@
+import {
+  applyParsedAmountToItem,
+  parseAmountForFood,
+} from "../../../data/amountParser.js";
 import { APP_ACTIONS } from "../../../data/actionRegistry.js";
 import { MAX_ITEM_GRAMS } from "../../../data/limits.js";
 import {
@@ -13,6 +17,7 @@ import {
 import {
   getLogicalDayKey,
   getWeekdayName,
+  inferLateNightFoodMealType,
   MEAL_TYPES,
   parseDayKey,
   shiftDayKey
@@ -389,6 +394,20 @@ export function validateProposedAction(action, stateContext = {}) {
         normalizedArgs.delta = d;
         normalizedArgs.step = Math.abs(d);
       }
+      if (useUserTextDay && direction === "set") {
+        const parsed = parseAmountForFood(transcript, dish);
+        if (parsed.explicit) {
+          const applied = applyParsedAmountToItem({ item: dish, unit: normalizedArgs.unit }, parsed, { transcript });
+          normalizedArgs.unit = applied.unit;
+          normalizedArgs.quantity = applied.quantity;
+          normalizedArgs.count = applied.count;
+          if (parsed.unit === "grams" || parsed.unit === "ml") {
+            normalizedArgs.grams = applied.grams;
+          } else {
+            delete normalizedArgs.grams;
+          }
+        }
+      }
       break;
     }
 
@@ -412,6 +431,14 @@ export function validateProposedAction(action, stateContext = {}) {
         normalizedArgs.grams = Math.round(Number(args.grams));
       }
       copyProductMeta(args, normalizedArgs);
+      if (useUserTextDay) {
+        const parsed = parseAmountForFood(transcript, dish);
+        const applied = applyParsedAmountToItem(normalizedArgs, parsed, { transcript });
+        normalizedArgs.unit = applied.unit;
+        normalizedArgs.quantity = applied.quantity;
+        normalizedArgs.count = applied.count;
+        normalizedArgs.grams = applied.grams;
+      }
       break;
     }
 
@@ -465,24 +492,19 @@ export function validateProposedAction(action, stateContext = {}) {
       if (dayRes.invalid || !dayRes.dayKey) return { ok: false, reason: "I couldn't tell which day that was." };
       const rawValidatedItems = validateLogItems(args.items || action.nutrition?.items || action.items);
       if (!rawValidatedItems) return { ok: false, reason: "No food items were found to log." };
-      const PACKAGED_UNITS_SET = new Set(["packet", "small_packet", "bottle", "can", "scoop", "bar", "grams", "ml"]);
-      const isPackagedEntry = (it) =>
-        Boolean(
-          it &&
-            (it.isPackaged === true ||
-              it.brand ||
-              it.productId ||
-              (it.nutritionSource && it.nutritionSource !== "typical-value") ||
-              (it.unit && PACKAGED_UNITS_SET.has(it.unit)) ||
-              it.needsBrandChoice === true)
-        );
-      const items = rawValidatedItems.map((entry) => {
-        if (isPackagedEntry(entry)) return entry;
-        const [normalized] = normalizeUnquantifiedMealItems([entry], transcript);
-        return normalized || entry;
-      });
+      const items = normalizeUnquantifiedMealItems(rawValidatedItems, transcript);
       let resolvedSlot = slotRes.value;
-      if (!resolvedSlot && transcript) {
+      const allowLateNightOverride = !activeMealType || activeMealType === "snacks" || activeMealType === "dinner";
+      if (!mealExplicitInText && transcript) {
+        const lateNightSlot = allowLateNightOverride
+          ? inferLateNightFoodMealType(transcript, stateContext?.now || new Date())
+          : null;
+        if (lateNightSlot) {
+          resolvedSlot = lateNightSlot;
+        } else if (!resolvedSlot) {
+          resolvedSlot = inferContextualMealType(transcript, stateContext?.now || new Date());
+        }
+      } else if (!resolvedSlot && transcript) {
         resolvedSlot = inferContextualMealType(transcript, stateContext?.now || new Date());
       }
       normalizedArgs.mealType = resolvedSlot;
@@ -555,6 +577,13 @@ export function validateProposedAction(action, stateContext = {}) {
         if (args.extraCount !== undefined && isFiniteInRange(Number(args.extraCount), 1, 20)) {
           normalizedArgs.extraCount = Math.round(Number(args.extraCount));
         }
+        if (useUserTextDay && normalizedArgs.extraItem) {
+          const parsedExtra = parseAmountForFood(transcript, normalizedArgs.extraItem);
+          const appliedExtra = applyParsedAmountToItem({ item: normalizedArgs.extraItem }, parsedExtra, { transcript });
+          normalizedArgs.extraCount = parsedExtra.explicit
+            ? Math.max(1, Math.min(20, Math.round(appliedExtra.count)))
+            : 1;
+        }
       } else {
         const dayRes = resolveActionDay(args.day);
         if (dayRes.invalid || !dayRes.dayKey) return { ok: false, reason: "I couldn't tell which day that was." };
@@ -594,8 +623,16 @@ export function validateProposedAction(action, stateContext = {}) {
       const rawQty = args.quantity ?? args.count;
       let qty = rawQty !== undefined ? Number(rawQty) : undefined;
       let grams = args.grams !== undefined ? Number(args.grams) : undefined;
-      const unitAlias = args.unit ? normalizeUnitAlias(args.unit) : null;
-      if (hasHalfServingForItem(dish, transcript)) {
+      let unitAlias = args.unit ? normalizeUnitAlias(args.unit) : null;
+      if (useUserTextDay) {
+        const parsed = parseAmountForFood(transcript, dish);
+        if (parsed.explicit) {
+          const applied = applyParsedAmountToItem({ item: dish, unit: unitAlias }, parsed, { transcript });
+          unitAlias = applied.unit;
+          qty = applied.quantity;
+          grams = parsed.unit === "grams" || parsed.unit === "ml" ? applied.grams : undefined;
+        }
+      } else if (hasHalfServingForItem(dish, transcript)) {
         qty = 0.5;
         grams = undefined;
       }
@@ -654,7 +691,23 @@ export function validateProposedAction(action, stateContext = {}) {
       }
       if (Array.isArray(args.items) && args.items.length > 0) {
         const validItems = validateLogItems(args.items);
-        if (validItems) normalizedArgs.items = validItems;
+        if (validItems) normalizedArgs.items = normalizeUnquantifiedMealItems(validItems, transcript);
+      }
+      if (useUserTextDay) {
+        const parsed = parseAmountForFood(transcript, dish);
+        const applied = applyParsedAmountToItem(normalizedArgs, parsed, { transcript });
+        normalizedArgs.unit = applied.unit;
+        normalizedArgs.quantity = applied.quantity;
+        normalizedArgs.count = applied.count;
+        normalizedArgs.grams = applied.grams;
+      }
+      const allowLateNightOverride = !activeMealType || activeMealType === "snacks" || activeMealType === "dinner";
+      if (!mealExplicitInText && transcript && allowLateNightOverride) {
+        const lateNightSlot = inferLateNightFoodMealType(transcript, stateContext?.now || new Date());
+        if (lateNightSlot) {
+          normalizedArgs.mealType = lateNightSlot;
+          normalizedArgs.targetLastMeal = false;
+        }
       }
       break;
     }

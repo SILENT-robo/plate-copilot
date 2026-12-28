@@ -143,12 +143,15 @@ test('Item 2: Home, Check, and suggestions use one meal-of-day function at 1 AM'
   assert.equal(pickInitialMealType(noMeals, at1am), 'dinner');
   assert.equal(inferMealTypeFromClockAndText('2 chapati', at1am, noMeals), 'dinner');
 
-  // Dinner already logged at 1 AM -> snacks everywhere
+  // Dinner already logged at 1 AM -> dinner for meal foods, snacks for snack foods/default
   assert.equal(getCurrentMealType(dinnerLogged, at1am), 'snacks');
   assert.equal(getDefaultMealType(at1am, dinnerLogged), 'snacks');
   assert.equal(pickMealTypeOnReopen(dinnerLogged, at1am), 'snacks');
   assert.equal(pickInitialMealType(dinnerLogged, at1am), 'snacks');
-  assert.equal(inferMealTypeFromClockAndText('2 chapati', at1am, dinnerLogged), 'snacks');
+  assert.equal(inferMealTypeFromClockAndText('2 chapati', at1am, dinnerLogged), 'dinner');
+  assert.equal(inferMealTypeFromClockAndText('2 roti aur dal khaya', at1am, dinnerLogged), 'dinner');
+  assert.equal(inferMealTypeFromClockAndText('biscuits and tea', at1am, dinnerLogged), 'snacks');
+  assert.equal(inferMealTypeFromClockAndText('', at1am, dinnerLogged), 'snacks');
 
   // 5:05 AM starts a fresh day -> breakfast
   assert.equal(getCurrentMealType(noMeals, at505am), 'breakfast');

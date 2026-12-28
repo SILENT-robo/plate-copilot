@@ -194,14 +194,18 @@ export async function submitCheckCommandTask({
     }
     if (res.discarded) {
       setCheckCommandNotice("");
-      handleDiscardMealDraft();
+      if (draftDayKey === todayKey) {
+        handleDiscardMealDraft();
+      } else {
+        closePhotoFlow();
+      }
       return;
     }
     const nextSlot = res.nextMealType || pf.mealType || activeMealType;
     const nextItems = Array.isArray(res.nextItems) ? res.nextItems : pf.items || [];
     const isDraftMode = pf.mode === "check" && pf.checkMode !== "edit" && !pf.isPlanEdit;
     setPhotoFlow((prev) => (prev ? { ...prev, mealType: nextSlot, items: nextItems } : null));
-    if (isDraftMode) {
+    if (isDraftMode && draftDayKey === todayKey) {
       persistState((prev) => ({
         ...prev,
         mealDraft:
@@ -237,7 +241,9 @@ export async function submitCheckCommandTask({
       const pending = photoMergeRef.current?.makePendingPostLogCheck(pf, newMeal, draftEditsRef.current) || null;
       if (pending) pendingPostLogCheckRef.current = pending;
       appendMealWithNotice(newMeal, { offerUndo: false });
-      persistState((prev) => ({ ...prev, mealDraft: null }));
+      if (draftDayKey === todayKey) {
+        persistState((prev) => ({ ...prev, mealDraft: null }));
+      }
       setActiveMealType(nextSlot);
       showMealLoggedToast(newMeal.id, nextSlot);
       closePhotoFlow({ keepAnalysisRunning: Boolean(pending) });
@@ -495,8 +501,10 @@ export async function selectPhotoFlowFileTask({
       setStageMessage,
       setPhotoFlow,
       getPhotoFlow: () => photoFlowRef.current,
-      persistMealDraft: (val) =>
-        persistState((prev) => ({ ...prev, mealDraft: typeof val === "function" ? val(prev.mealDraft) : val })),
+      persistMealDraft: (val) => {
+        if (targetDayKey !== todayKey) return;
+        persistState((prev) => ({ ...prev, mealDraft: typeof val === "function" ? val(prev.mealDraft) : val }));
+      },
       getPendingLog: () => pendingPostLogCheckRef.current,
       clearPendingLog: () => {
         pendingPostLogCheckRef.current = null;

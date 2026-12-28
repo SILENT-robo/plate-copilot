@@ -632,6 +632,7 @@ function evaluateModelOutput(response, { input, dishCatalog, hasAnyReads = false
     dishCatalog,
     transcript,
     activeMealType: input.context?.activeMealType || null,
+    localTime: input.context?.time || null,
   });
 
   const fallbackAnswer =
@@ -800,6 +801,10 @@ async function resolveSingleFoodItemWithProduct({
   signal,
 }) {
   const withHandmade = attachHandmadeShapeRecipe(item);
+  const parsedExplicit = withHandmade._parsedExplicit === true;
+  if ('_parsedExplicit' in withHandmade) {
+    delete withHandmade._parsedExplicit;
+  }
   if (!productResolver || !shouldResolveWithProducts(withHandmade, dishCatalog)) {
     return {
       ...withHandmade,
@@ -905,14 +910,25 @@ async function resolveSingleFoodItemWithProduct({
         ? resolved.needsBrandChoice || (genericNoBrand && brandCandidates.length > 0)
         : genericNoBrand && brandCandidates.length > 0;
 
-  const effectiveUnit = resolved.item?.unit || requestedUnit || product.unit || 'pieces';
-  const effectiveQty = Number.isFinite(resolved.item?.quantity) && resolved.item.quantity > 0
-    ? resolved.item.quantity
-    : quantity;
+  const isMomosItem = /\bmomos?|dumplings?\b/i.test(rawName);
+  const preserveParsedAmount =
+    parsedExplicit || requestedUnit === 'grams' || requestedUnit === 'ml';
+  const effectiveUnit = preserveParsedAmount
+    ? (isMomosItem && requestedUnit === 'plate' ? 'pieces' : (requestedUnit || resolved.item?.unit || product.unit || 'pieces'))
+    : (resolved.item?.unit || requestedUnit || product.unit || 'pieces');
+  const effectiveQty = preserveParsedAmount
+    ? (isMomosItem && requestedUnit === 'plate' ? Math.round(quantity * 6) : quantity)
+    : (Number.isFinite(resolved.item?.quantity) && resolved.item.quantity > 0
+        ? resolved.item.quantity
+        : quantity);
   const per100g = product.per100g || withHandmade.per100g;
-  const grams = Number.isFinite(resolved.item?.grams) && resolved.item.grams > 0
-    ? resolved.item.grams
-    : determineResolvedGrams({ item: withHandmade, product, unit: effectiveUnit, quantity: effectiveQty });
+  const grams = preserveParsedAmount
+    ? (requestedUnit === 'grams' || requestedUnit === 'ml'
+        ? Math.max(1, Math.min(2000, Math.round(quantity)))
+        : determineResolvedGrams({ item: withHandmade, product, unit: effectiveUnit, quantity: effectiveQty }))
+    : (Number.isFinite(resolved.item?.grams) && resolved.item.grams > 0
+        ? resolved.item.grams
+        : determineResolvedGrams({ item: withHandmade, product, unit: effectiveUnit, quantity: effectiveQty }));
   // Plain-code math ONLY: recompute ALL kcal/protein/carbs/fat strictly from per100g and grams!
   const computed = per100g ? computeItemFromPer100g(per100g, grams) : null;
   const shapeRecipe =
@@ -1522,6 +1538,7 @@ export function createCommandHandler({
         transcript: result.transcript,
         dishCatalog,
         activeMealType: input.context?.activeMealType || null,
+        localTime: input.context?.time || null,
         modelUsed: activeModel,
         fallbackAnswer: result.fallbackAnswer,
       });
@@ -1564,6 +1581,7 @@ export function createCommandHandler({
               transcript: groundedEval.transcript,
               dishCatalog,
               activeMealType: input.context?.activeMealType || null,
+              localTime: input.context?.time || null,
               modelUsed: retryModel,
               fallbackAnswer: groundedEval.fallbackAnswer,
             });

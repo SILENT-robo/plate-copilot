@@ -671,7 +671,7 @@ export async function submitAgentCommand({
   // Point 5: If an active draft has an open question and the bar input directly answers it
   // (e.g. "with ghee", "it's rajma"), answer it immediately in code without calling the model!
   const latestDraft = stateRef?.current?.mealDraft || appState?.mealDraft || null;
-  if (latestDraft && latestDraft.dayKey === todayKey && Array.isArray(latestDraft.items) && latestDraft.items.length > 0) {
+  if (latestDraft && latestDraft.dayKey === effectiveScreenDayKey && Array.isArray(latestDraft.items) && latestDraft.items.length > 0) {
     const latestState = stateRef?.current || appState || {};
     const draftMenuDay = findMenuDayForDate(latestState.menu, latestDraft.dayKey);
     const draftMenuDishes = draftMenuDay

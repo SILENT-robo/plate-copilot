@@ -1,5 +1,6 @@
 import React, { Suspense } from "react";
 import { lazyWithReload } from "../lib/chunkReload.js";
+import { CommandBar } from "../ui/index.js";
 
 const MenuUploadFlow = lazyWithReload(() =>
   import("../onboarding/MenuUploadFlow.jsx").then((m) => ({ default: m.MenuUploadFlow }))
@@ -122,6 +123,8 @@ export function SecondaryRoutes(props) {
     onUndoSkipMeal,
     onBackToToday,
     isCommandBusy,
+    isAnalyzing,
+    stageMessage,
     commandBusyLabel,
     activeAddBite,
     pushPage,
@@ -225,7 +228,15 @@ export function SecondaryRoutes(props) {
               setSelectedDayKey(resolvedDay);
               handleOpenCameraFlow(activeMealType, resolvedDay, { returnToDayKey: resolvedDay });
             }}
-            commandBar={globalCommandBar}
+            commandBar={
+              <CommandBar
+                onOpenAsk={() => handleOpenAsk("", { dayKey, returnToDayKey: dayKey })}
+                onMic={handleStartListening}
+                onCamera={() => handleOpenCameraFlow(activeMealType, dayKey, { returnToDayKey: dayKey })}
+                busy={isCommandBusy || isAnalyzing}
+                busyLabel={isAnalyzing ? stageMessage || "Analyzing photo..." : commandBusyLabel}
+              />
+            }
           />
         </Suspense>
       );

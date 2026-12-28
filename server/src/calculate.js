@@ -182,7 +182,8 @@ export function reconcileCountAndGrams(portionItem, spec = null) {
   }
 
   const hasAuthoritativePieceBoxes =
-    Number.isInteger(portionItem.pieceBoxCount) && portionItem.pieceBoxCount > 0;
+    (Number.isInteger(portionItem.pieceBoxCount) && portionItem.pieceBoxCount > 0) ||
+    (Number.isInteger(portionItem.edgesSeen) && portionItem.edgesSeen > 0);
 
   const expected = Math.round(count * unitGrams);
   const impliedCount = Math.round(grams / unitGrams);
@@ -285,6 +286,9 @@ export function calculateItemNutrition(
     if (portionItem.stackHidesMore === true) {
       result.stackHidesMore = true;
     }
+  }
+  if (Number.isInteger(portionItem.edgesSeen) && portionItem.edgesSeen > 0) {
+    result.edgesSeen = portionItem.edgesSeen;
   }
   return result;
 }
