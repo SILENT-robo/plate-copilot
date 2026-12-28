@@ -21,7 +21,7 @@ import {
   SRGBColorSpace,
   WebGLRenderer
 } from "three";
-import { buildBreadStackSlices } from "./breadStackConfig.js";
+import { buildBreadStackSlices, computeBreadStackFrame } from "./breadStackConfig.js";
 
 function makeRng(initialSeed = 7) {
   let s = initialSeed;
@@ -144,10 +144,9 @@ function createBreadSliceGeometry(size = 1.6) {
   return geo;
 }
 
-function buildStackScene(canvas, { count, breadName, width, height, dpr = 2, preserveDrawingBuffer = false }) {
-  const config = buildBreadStackSlices(count, breadName);
-  const safeW = Math.max(1, Math.round(width || 342));
-  const safeH = Math.max(1, Math.round(height || 242));
+function buildStackScene(canvas, { count, breadName, width, height, dpr = 1, preserveDrawingBuffer = false }) {
+  const frame = computeBreadStackFrame({ count, breadName, width, height, pixelRatio: dpr });
+  const config = frame.config;
 
   const renderer = new WebGLRenderer({
     canvas,
@@ -156,8 +155,8 @@ function buildStackScene(canvas, { count, breadName, width, height, dpr = 2, pre
     preserveDrawingBuffer,
     powerPreference: "default"
   });
-  renderer.setPixelRatio(Math.min(2, dpr));
-  renderer.setSize(safeW, safeH, false);
+  renderer.setPixelRatio(frame.pixelRatio);
+  renderer.setSize(frame.width, frame.height, false);
   renderer.toneMapping = NeutralToneMapping;
   renderer.toneMappingExposure = 0.96;
   renderer.shadowMap.enabled = true;
@@ -245,28 +244,32 @@ function buildStackScene(canvas, { count, breadName, width, height, dpr = 2, pre
 
   scene.add(group);
 
-  // Frame camera so the entire bread stack (1..20) sits centered with full top/bottom margin
-  const stackH = Math.max(0.45, config.totalHeight);
-  const centerY = stackH * 0.5;
-  const aspect = Math.max(0.2, safeW / Math.max(1, safeH));
-  const fov = 32;
-  const halfFov = ((fov / 2) * Math.PI) / 180;
-  const elev = Math.atan2(0.42, 0.94);
-  const halfExtentY =
-    (stackH * 0.5 + (style.puff || 0) + 0.14) * Math.cos(elev) +
-    style.radius * Math.sin(elev);
-  const halfExtentX = style.radius * style.ovalX * 1.16;
-  const needDistH = (halfExtentY * 1.32) / Math.tan(halfFov) + style.radius;
-  const needDistW = (halfExtentX * 1.24) / (Math.tan(halfFov) * aspect) + style.radius;
-  const dist = Math.max(4.0, needDistH, needDistW);
-
-  const camera = new PerspectiveCamera(fov, aspect, 0.1, 60);
-  camera.position.set(dist * 0.08, centerY + dist * 0.42, dist * 0.94);
-  camera.lookAt(0, centerY, 0);
+  // Frame camera using the exact shared computeBreadStackFrame() used by 2D fallback
+  const camera = new PerspectiveCamera(frame.fov, frame.aspect, 0.1, 60);
+  camera.position.set(frame.cameraPos.x, frame.cameraPos.y, frame.cameraPos.z);
+  camera.lookAt(frame.lookAt.x, frame.lookAt.y, frame.lookAt.z);
   camera.updateProjectionMatrix();
 
   renderer.shadowMap.needsUpdate = true;
   renderer.render(scene, camera);
+
+  const applyFrame = (nextW, nextH, nextDpr) => {
+    const nextFrame = computeBreadStackFrame({
+      count,
+      breadName,
+      width: nextW,
+      height: nextH,
+      pixelRatio: nextDpr
+    });
+    renderer.setPixelRatio(nextFrame.pixelRatio);
+    renderer.setSize(nextFrame.width, nextFrame.height, false);
+    camera.fov = nextFrame.fov;
+    camera.aspect = nextFrame.aspect;
+    camera.position.set(nextFrame.cameraPos.x, nextFrame.cameraPos.y, nextFrame.cameraPos.z);
+    camera.lookAt(nextFrame.lookAt.x, nextFrame.lookAt.y, nextFrame.lookAt.z);
+    camera.updateProjectionMatrix();
+    renderer.render(scene, camera);
+  };
 
   const dispose = () => {
     floorGeo.dispose();
@@ -278,7 +281,7 @@ function buildStackScene(canvas, { count, breadName, width, height, dpr = 2, pre
     renderer.dispose();
   };
 
-  return { renderer, scene, camera, group, config, dispose };
+  return { renderer, scene, camera, group, config, applyFrame, dispose };
 }
 
 /**
@@ -287,19 +290,19 @@ function buildStackScene(canvas, { count, breadName, width, height, dpr = 2, pre
  */
 export function mountBreadStackController(
   canvas,
-  { count = 1, breadName = "chapati", width = 342, height = 242, onReady, onFallback } = {}
+  { count = 1, breadName = "chapati", width = 342, height = 242, pixelRatio = null, onReady, onFallback } = {}
 ) {
   const rect = canvas.getBoundingClientRect();
   const w = Math.max(1, Math.round(rect.width || canvas.clientWidth || width));
   const h = Math.max(1, Math.round(rect.height || canvas.clientHeight || height));
-  const dpr = Math.min(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
+  const dpr = pixelRatio ?? (typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
 
   let stage;
   try {
     stage = buildStackScene(canvas, { count, breadName, width: w, height: h, dpr });
   } catch {
     onFallback?.("webgl_error");
-    return { dispose() {} };
+    return { resize() {}, dispose() {} };
   }
 
   let dead = false;
@@ -362,6 +365,10 @@ export function mountBreadStackController(
   canvas.addEventListener("webglcontextlost", onContextLost, false);
 
   return {
+    resize(nextW, nextH, nextDpr) {
+      if (dead) return;
+      stage.applyFrame(nextW, nextH, nextDpr ?? (typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1));
+    },
     dispose() {
       dead = true;
       if (rafId) cancelAnimationFrame(rafId);

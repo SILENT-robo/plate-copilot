@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ALLERGY_BANNER_TEXT,
   cleanDishName,
@@ -606,6 +606,42 @@ export function HomeView({
     ]
   );
 
+  const macroSubRef = useRef(null);
+  const [useShortLeftPrefix, setUseShortLeftPrefix] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = macroSubRef.current;
+    if (!el || macroLines.isOverTarget || !macroLines.line2Short || !macroLines.line2) {
+      setUseShortLeftPrefix(false);
+      return undefined;
+    }
+    const checkOverflow = () => {
+      const node = macroSubRef.current;
+      if (!node || macroLines.isOverTarget || !macroLines.line2Short) return;
+      const fullSpan = node.querySelector(".pc-macro-full");
+      const prevText = fullSpan ? fullSpan.textContent : "";
+      if (fullSpan && prevText !== macroLines.line2) {
+        fullSpan.textContent = macroLines.line2;
+      }
+      const overflows = node.scrollWidth > node.clientWidth + 1;
+      if (fullSpan && prevText !== macroLines.line2) {
+        fullSpan.textContent = prevText;
+      }
+      setUseShortLeftPrefix(overflows);
+    };
+    checkOverflow();
+    if (typeof ResizeObserver === "undefined") {
+      if (typeof window !== "undefined") {
+        window.addEventListener("resize", checkOverflow);
+        return () => window.removeEventListener("resize", checkOverflow);
+      }
+      return undefined;
+    }
+    const ro = new ResizeObserver(checkOverflow);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [macroLines.line2, macroLines.line2Short, macroLines.isOverTarget]);
+
   const renderMacroSummary = (extraClass = "") => {
     if (showSwap) {
       return <p className={`pc-home-sentence ${extraClass}`.trim()}>{swapState.sentence}</p>;
@@ -620,6 +656,10 @@ export function HomeView({
     if (macroLines.isAdjustOrMessage) {
       return <p className={`pc-home-sentence ${extraClass}`.trim()}>{macroLines.line1}</p>;
     }
+    const line2Text =
+      !macroLines.isOverTarget && useShortLeftPrefix && macroLines.line2Short
+        ? macroLines.line2Short
+        : macroLines.line2;
     return (
       <div className="pc-home-macro-group">
         <p
@@ -633,10 +673,11 @@ export function HomeView({
         </p>
         {macroLines.line2 ? (
           <p
+            ref={macroSubRef}
             className={`pc-home-macro-sub${macroLines.isOverTarget ? " pc-home-macro-sub--over" : ""}`}
             aria-label={macroLines.line2}
           >
-            <span className="pc-macro-full">{macroLines.line2}</span>
+            <span className="pc-macro-full">{line2Text}</span>
             <span className="pc-macro-compact" aria-hidden="true">
               {macroLines.line2Compact}
             </span>

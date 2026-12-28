@@ -43,6 +43,7 @@ import {
   countMealsOfTypeForDay,
   createTapLock,
   findSameAsLastTimeCandidate,
+  mapPlanEntryToItem,
   findSameAsYesterdayCandidate,
   formatMealLoggedStatus,
   MAX_FAVOURITES
@@ -1511,7 +1512,7 @@ export function App() {
         return;
       }
       const planItems = Array.isArray(activePlatePlan?.meals?.[activeMealType]) ? activePlatePlan.meals[activeMealType] : Array.isArray(mealRecordOrPlan?.items) ? mealRecordOrPlan.items : [];
-      const normalizedPlanItems = planItems.map((it) => normalizeAnalyzedItem({ ...it, item: it.dish || it.item || it.name, count: it.quantity || it.count || 1 }, it.id || generateUuidV4()));
+      const normalizedPlanItems = planItems.map((it) => mapPlanEntryToItem(it, it?.id || generateUuidV4())).filter(Boolean);
       setPhotoFlow({
         mode: "check",
         checkMode: "edit",
@@ -1562,12 +1563,12 @@ export function App() {
         if (!newMeal && messItems.length > 0) {
           newMeal = {
             id: generateUuidV4(), mealType: slot, timestamp: Date.now(), dayKey: selectedDayKey,
-            items: messItems.map((it) => normalizeAnalyzedItem({ ...it, item: it.dish || it.item || it.name, count: it.quantity || it.count || 1 }, generateUuidV4()))
+            items: messItems.map((it) => mapPlanEntryToItem(it, generateUuidV4())).filter(Boolean)
           };
         } else if (!newMeal && Array.isArray(plannedItems) && plannedItems.length > 0) {
           newMeal = {
             id: generateUuidV4(), mealType: slot, timestamp: Date.now(), dayKey: selectedDayKey,
-            items: plannedItems.map((it) => normalizeAnalyzedItem({ ...it, item: it.dish || it.item || it.name, count: it.quantity || it.count || 1 }, generateUuidV4()))
+            items: plannedItems.map((it) => mapPlanEntryToItem(it, generateUuidV4())).filter(Boolean)
           };
         }
         if (!newMeal) return;

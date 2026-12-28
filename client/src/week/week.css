@@ -480,11 +480,15 @@ button.pc-day-slot:active {
   max-height: 242px;
 }
 
-.pc-report-visual canvas,
 .pc-report-visual svg {
   max-width: 100%;
   max-height: 100%;
   height: auto;
+}
+
+.pc-report-visual .pc-bread-stack-layer {
+  width: 100%;
+  height: 100%;
 }
 
 .pc-report-stats {

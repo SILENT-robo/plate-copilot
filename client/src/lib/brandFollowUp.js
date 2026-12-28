@@ -5,6 +5,7 @@
  */
 
 import { cleanDishName, getAllergenLabel, normalizeAllergies } from "./allergens.js";
+import { hasBrandInText, reapplyAmountFromTranscript } from "../../../data/amountParser.js";
 import { hasKnownBrand, shortenChoiceLabel } from "../../../data/indianBrands.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
 
@@ -1106,20 +1107,32 @@ export function shouldAskWhichBrand(item, rememberedProducts = [], candidates = 
   if (item.nutritionSource === "from-packet") {
     return false;
   }
+  const name = String(item.item || item.dish || item.name || "").trim();
+  const askedSet = askedFoods instanceof Set ? askedFoods : new Set(Array.isArray(askedFoods) ? askedFoods : []);
+  const askKey = getBrandAskKey(item);
+  const cleanName = cleanDishName(name);
+  if ((askKey && askedSet.has(askKey)) || (cleanName && askedSet.has(cleanName))) {
+    return false;
+  }
+
   const explicitAsk = item.needsBrandChoice === true;
+  if (explicitAsk) {
+    return true;
+  }
   if (!explicitAsk && item.productId) {
     return false;
   }
 
-  const name = String(item.item || item.dish || item.name || "").trim();
-  if (!name) return false;
-
-  const askedSet = askedFoods instanceof Set ? askedFoods : new Set(Array.isArray(askedFoods) ? askedFoods : []);
-  const askKey = getBrandAskKey(item);
-  const cleanName = cleanDishName(name);
-  if (askedSet.has(askKey) || askedSet.has(cleanName)) {
-    return false;
+  const sourceTranscript = typeof item.sourceTranscript === "string" ? item.sourceTranscript.trim() : "";
+  if (
+    sourceTranscript &&
+    !hasBrandInText(sourceTranscript) &&
+    findCategoryPreset(sourceTranscript)
+  ) {
+    return true;
   }
+
+  if (!name) return false;
 
   if (isMessDishName(name)) return false;
   if (!explicitAsk && item.brand && String(item.brand).trim()) return false;
@@ -1128,7 +1141,7 @@ export function shouldAskWhichBrand(item, rememberedProducts = [], candidates = 
   const effective = getEffectiveCandidateList(name, rememberedProducts, candidates);
   if (effective.length < 2) return false;
 
-  if (explicitAsk) return true;
+  if (findCategoryPreset(name)) return true;
   return getCalorieSpreadRatio(effective) > BRAND_CALORIE_SPREAD_THRESHOLD;
 }
 
@@ -1375,6 +1388,20 @@ export function applyProductToItem(item, product, { packGrams = null, unit = "",
       ? quantity
       : existingAmount;
 
+  let effectiveCountFromItem = countFromItem;
+  if (typeof base.sourceTranscript === "string" && base.sourceTranscript.trim()) {
+    const reapplied = reapplyAmountFromTranscript(base.sourceTranscript, base, prod);
+    if (reapplied.parsed?.explicit && typeof reapplied.parsed.amount === "number" && reapplied.parsed.amount > 0) {
+      effectiveCountFromItem = reapplied.parsed.amount;
+      if (reapplied.parsed.unit && !hasExplicitUnit) {
+        resolvedUnit = normalizeNaturalUnit(reapplied.parsed.unit);
+        if (resolvedUnit === "bar" && (isSavorySnackNoBar(prod, resolvedName) || isSavorySnackNoBar(base))) {
+          resolvedUnit = "packet";
+        }
+      }
+    }
+  }
+
   let gramsPerUnit;
   if (typeof packGrams === "number" && Number.isFinite(packGrams) && packGrams > 0) {
     gramsPerUnit = packGrams;
@@ -1382,7 +1409,9 @@ export function applyProductToItem(item, product, { packGrams = null, unit = "",
     gramsPerUnit = getGramsPerNaturalUnit(prod, resolvedUnit);
   }
 
-  const nextCount = isPackUnit && !quantity ? Math.max(1, Math.round(existingAmount)) : countFromItem;
+  const nextCount = isPackUnit && !quantity && !(typeof base.sourceTranscript === "string" && base.sourceTranscript.trim())
+    ? Math.max(1, Math.round(existingAmount))
+    : effectiveCountFromItem;
   const nextGrams = Math.round(
     (typeof packGrams === "number" && packGrams > 0 && isPackUnit
       ? packGrams * Math.max(1, Math.round(nextCount))

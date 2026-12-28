@@ -314,22 +314,27 @@ export function inferMacroQuery(text) {
   const day = /\byesterday\b/.test(lower) ? 'yesterday' : /\btomorrow\b/.test(lower) ? 'tomorrow' : 'today';
   if (/\bmacros?\b/.test(lower)) {
     const isLeft = /\b(left|remaining|bach[ae]|baki|baaki)\b/.test(lower);
-    return { kind: isLeft ? 'left' : 'eaten', metric: 'all', mode: isLeft ? 'left' : 'eaten', day };
+    return { kind: isLeft ? 'left' : 'eaten', metric: 'all', metrics: ['kcal', 'protein', 'carbs', 'fat'], mode: isLeft ? 'left' : 'eaten', day };
   }
   const hasKcal = /\b(calories?|kcals?|cals?)\b/.test(lower);
   const hasProtein = /\b(protein|prot)\b/.test(lower);
   const hasCarbs = /\b(carbs?|carbohydrates?)\b/.test(lower);
   const hasFat = /\b(fats?)\b/.test(lower);
-  const count = [hasKcal, hasProtein, hasCarbs, hasFat].filter(Boolean).length;
+  const metrics = [];
+  if (hasKcal) metrics.push('kcal');
+  if (hasProtein) metrics.push('protein');
+  if (hasCarbs) metrics.push('carbs');
+  if (hasFat) metrics.push('fat');
+  const count = metrics.length;
   const isLeft = /\b(left|remaining|bach[ae]|bachi|baki|baaki)\b/.test(lower);
   if (count === 0) {
     if (/\b(what(?:'s|\s+is|\s+are)?\s+left|how\s+much\s+(?:is\s+)?left|kitna\s+bach[ae]|kitna\s+baki)\b/.test(lower)) {
-      return { kind: 'left', metric: 'all', mode: 'left', day };
+      return { kind: 'left', metric: 'all', metrics: ['kcal', 'protein', 'carbs', 'fat'], mode: 'left', day };
     }
     return null;
   }
-  const metric = count === 1 ? (hasKcal ? 'kcal' : hasProtein ? 'protein' : hasCarbs ? 'carbs' : 'fat') : 'all';
-  return { kind: isLeft ? 'left' : 'eaten', metric, mode: isLeft ? 'left' : 'eaten', day };
+  const metric = count === 1 ? metrics[0] : 'all';
+  return { kind: isLeft ? 'left' : 'eaten', metric, metrics, mode: isLeft ? 'left' : 'eaten', day };
 }
 
 export function inferPlanStyleConstraint(text) {
@@ -375,11 +380,12 @@ export function buildDeterministicDataFallback(toolResults = [], options = {}) {
     if ((dayMeals.mealCount || 0) === 0) {
       return { kind: 'user_data', heading: '', text: 'Nothing logged for that day.', isEstimate: false };
     }
-    if (query?.metric && query.metric !== 'all') {
+    if (query?.metrics && query.metrics.length >= 1 && query.metrics.length < 4) {
+      const joined = query.metrics.map((m) => fmtMacroVal(m, dayMeals.totals?.[m])).join(' and ');
       return {
         kind: 'user_data',
         heading: '',
-        text: `${fmtMacroVal(query.metric, dayMeals.totals?.[query.metric])} logged.`,
+        text: `${joined} logged.`,
         isEstimate: false,
       };
     }
@@ -406,23 +412,22 @@ export function buildDeterministicDataFallback(toolResults = [], options = {}) {
 
   const left = list.find((tr) => tr?.name === 'get_targets_left')?.result;
   if (left && typeof left === 'object') {
-    if (query?.metric && query.metric !== 'all') {
-      const key =
-        query.metric === 'kcal'
-          ? 'Kcal'
-          : query.metric.charAt(0).toUpperCase() + query.metric.slice(1);
+    if (query?.metrics && query.metrics.length >= 1 && query.metrics.length < 4) {
+      const toKey = (m) => (m === 'kcal' ? 'Kcal' : m.charAt(0).toUpperCase() + m.slice(1));
       if (query.mode === 'eaten' || !left.hasTargets) {
+        const joined = query.metrics.map((m) => fmtMacroVal(m, left[`eaten${toKey(m)}`])).join(' and ');
         return {
           kind: 'user_data',
           heading: '',
-          text: `${fmtMacroVal(query.metric, left[`eaten${key}`])} logged.`,
+          text: `${joined} logged.`,
           isEstimate: false,
         };
       }
+      const joined = query.metrics.map((m) => fmtMacroVal(m, left[`left${toKey(m)}`])).join(' and ');
       return {
         kind: 'user_data',
         heading: '',
-        text: `${fmtMacroVal(query.metric, left[`left${key}`])} left.`,
+        text: `${joined} left.`,
         isEstimate: false,
       };
     }
@@ -1674,12 +1679,31 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
       const macroQ = inferMacroQuery(transcript);
       const rawMetric = cleanEnum(argsIn.metric, MACRO_METRIC_SET);
-      const resolvedMetric = rawMetric
-        ? normalizeMacroKey(rawMetric) || rawMetric
-        : macroQ?.metric || null;
+      const rawMetrics = Array.isArray(argsIn.metrics)
+        ? [...new Set(argsIn.metrics.map((m) => normalizeMacroKey(m)).filter((m) => m && ['kcal', 'protein', 'carbs', 'fat'].includes(m)))]
+        : [];
+      const order = ['kcal', 'protein', 'carbs', 'fat'];
+      const sortedRawMetrics = rawMetrics.length > 0
+        ? order.filter((m) => rawMetrics.includes(m))
+        : [];
+      let resolvedMetrics = null;
+      if (macroQ?.metrics && macroQ.metrics.length >= 2) {
+        // Transcript named 2 or 3 macros — never let model collapse to 1!
+        resolvedMetrics = macroQ.metrics;
+      } else if (sortedRawMetrics.length >= 1) {
+        resolvedMetrics = sortedRawMetrics;
+      } else if (macroQ?.metrics && macroQ.metrics.length === 1) {
+        resolvedMetrics = macroQ.metrics;
+      }
+      const resolvedMetric = resolvedMetrics
+        ? (resolvedMetrics.length === 1 ? resolvedMetrics[0] : 'all')
+        : (rawMetric ? normalizeMacroKey(rawMetric) || rawMetric : macroQ?.metric || null);
       const rawMode = cleanEnum(argsIn.mode, LEFT_MODE_SET);
       const resolvedMode = rawMode || macroQ?.mode || null;
       assignIfPresent(args, 'metric', resolvedMetric);
+      if (resolvedMetrics && resolvedMetrics.length > 0) {
+        args.metrics = resolvedMetrics;
+      }
       assignIfPresent(args, 'mode', resolvedMode);
       return { type: name, tier: 'answer', args };
     }
@@ -1706,8 +1730,13 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       const args = {};
       const macroQ = inferMacroQuery(transcript);
       const rawMetric = cleanEnum(argsIn.metric, WEEK_METRIC_SET);
-      const metricVal = rawMetric || (macroQ?.metric && macroQ.metric !== 'all' ? macroQ.metric : macroQ?.metric === 'all' ? 'all' : null);
+      const metricVal = (macroQ?.metrics && macroQ.metrics.length >= 2)
+        ? 'all'
+        : rawMetric || (macroQ?.metric && macroQ.metric !== 'all' ? macroQ.metric : macroQ?.metric === 'all' ? 'all' : null);
       assignIfPresent(args, 'metric', metricVal);
+      if (macroQ?.metrics && macroQ.metrics.length >= 2) {
+        args.metrics = macroQ.metrics;
+      }
       if (name === 'week_summary') {
         assignIfPresent(args, 'day', cleanDay(argsIn.day));
         const rawSup = cleanEnum(argsIn.superlative, SUPERLATIVE_SET);

@@ -741,21 +741,25 @@ export function createItemFromCatalogEntry(entry, id = generateUuidV4()) {
   const spec = entry?.spec || findDishSpec(rawDish);
 
   if (spec) {
-    const grams =
+    const isChutney = /\bchutne(?:y|ys|ies)\b|चटनी/i.test(spec.dish || rawDish);
+    const defaultQty = isChutney && spec.unit === "tablespoon" ? 2 : 1;
+    const perUnitGrams =
       typeof spec.gramsPerUnit === "number" && spec.gramsPerUnit > 0
         ? spec.gramsPerUnit
         : KATORI_GRAMS;
+    const grams = isChutney && spec.unit === "tablespoon" ? 30 : Math.round(perUnitGrams * defaultQty);
     const per100g = spec.per100g ? { ...spec.per100g } : null;
     const macros = per100g
       ? computeNutritionFromGrams(per100g, grams)
       : { kcal: null, protein: null, carbs: null, fat: null };
     const portionType = mapSpecUnitToPortionType(spec.unit, spec.dish);
-    const gramsPerPiece = portionType === "countable" ? grams : null;
+    const gramsPerPiece = portionType === "countable" ? perUnitGrams : null;
 
     return normalizePhotoItemForDisplay({
       id,
       item: dishName,
       count: 1,
+      quantity: defaultQty,
       unit: spec.unit,
       grams,
       low: grams,

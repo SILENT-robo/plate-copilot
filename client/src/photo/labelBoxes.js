@@ -49,6 +49,15 @@ const EXPLICIT_NON_KATORI_UNIT_SET = new Set([
   "bowl",
   "glass",
   "cup",
+  "grams",
+  "gram",
+  "g",
+  "katori",
+  "tablespoon",
+  "teaspoon",
+  "tbsp",
+  "tsp",
+  "handful",
 ]);
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
@@ -232,9 +241,7 @@ export function formatPhotoPortion(item) {
   let qty =
     typeof item.quantity === "number" &&
     Number.isFinite(item.quantity) &&
-    type !== "katori" &&
-    type !== "tbsp" &&
-    type !== "handful"
+    item.quantity > 0
       ? item.quantity
       : null;
 
@@ -275,6 +282,9 @@ export function formatPhotoPortion(item) {
   }
 
   if (type === "countable") {
+    if (!Number.isInteger(qty) && qty > 0) {
+      return formatFractionNumber(qty);
+    }
     return String(Math.max(1, Math.round(qty)));
   }
 
@@ -307,6 +317,10 @@ export function formatPhotoPortion(item) {
 
   if (type === "tbsp") {
     return formatNumberUnit(formatFractionNumber(Math.max(0.5, qty)), "tbsp");
+  }
+
+  if (type === "tsp") {
+    return formatNumberUnit(formatFractionNumber(Math.max(0.5, qty)), "tsp");
   }
 
   return formatNumberUnit(formatFractionNumber(Math.max(0.5, qty)), "katori");

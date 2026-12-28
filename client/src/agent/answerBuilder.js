@@ -284,7 +284,19 @@ export function buildCodeAnswer(action, appContext = {}) {
     const mealsForCalc = allMeals.length > 0 ? filteredForDay : dayMeals;
     const summary = computeMacroSummary({ meals: mealsForCalc, targets });
     const parsedQuery = parseMacroQuery(appContext.transcript || "");
-    const rawMetric = normalizeMacroKey(args.metric) || parsedQuery?.metric || "all";
+    const canonicalOrder = ["kcal", "protein", "carbs", "fat"];
+    const argMetrics = Array.isArray(args.metrics)
+      ? canonicalOrder.filter((m) => args.metrics.map((x) => normalizeMacroKey(x)).includes(m))
+      : [];
+    const requestedMetrics =
+      parsedQuery?.metrics && parsedQuery.metrics.length >= 2
+        ? parsedQuery.metrics
+        : argMetrics.length >= 1
+          ? argMetrics
+          : null;
+    const rawMetric = requestedMetrics
+      ? (requestedMetrics.length === 1 ? requestedMetrics[0] : "all")
+      : (normalizeMacroKey(args.metric) || parsedQuery?.metric || "all");
     const mode =
       args.mode === "eaten" || args.mode === "left"
         ? args.mode
@@ -295,6 +307,63 @@ export function buildCodeAnswer(action, appContext = {}) {
     const dayWord =
       resolvedDayKey === todayKey ? "today" : isYesterday ? "yesterday" : capitalizeWord(getWeekdayName(resolvedDayKey));
     const noticeSuffix = summary.missingMacrosNotice ? ` ${summary.missingMacrosNotice}.` : "";
+
+    // 2- or 3-macro questions answer EACH named macro cleanly
+    if (requestedMetrics && (requestedMetrics.length === 2 || requestedMetrics.length === 3)) {
+      const joinList = (parts) =>
+        parts.length === 2 ? `${parts[0]} and ${parts[1]}` : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+      const fmtWithLabel = (m, val) => {
+        const label = m === "kcal" ? "" : ` ${MACRO_LABELS[m] || m}`;
+        return `${formatSingleMacroValue(m, val)}${label}`;
+      };
+
+      if (mode === "eaten") {
+        const eatenParts = requestedMetrics.map((m) => fmtWithLabel(m, summary.eaten[m]));
+        const targetParts = requestedMetrics
+          .filter((m) => summary.target[m] !== null)
+          .map((m) => fmtWithLabel(m, summary.target[m]));
+        const copy = targetParts.length > 0
+          ? `Target: ${joinList(targetParts)}.${noticeSuffix}`.trim()
+          : noticeSuffix.trim();
+        return {
+          type,
+          kind: "user_data",
+          isEstimate: false,
+          heading: `${joinList(eatenParts)} ${dayWord}.`,
+          sections: [],
+          copy,
+          primaryButton: null,
+          secondaryButton: { label: "Back" }
+        };
+      }
+
+      const withTargets = requestedMetrics.filter((m) => summary.target[m] !== null);
+      if (withTargets.length === 0) {
+        const eatenParts = requestedMetrics.map((m) => fmtWithLabel(m, summary.eaten[m]));
+        return {
+          type,
+          heading: "No daily target set yet.",
+          sections: [],
+          copy: `${joinList(eatenParts)} logged ${dayWord}. Set your target on the You page to see what\u2019s left.${noticeSuffix}`.trim(),
+          primaryButton: { label: "Open You", actionType: "open_you" },
+          secondaryButton: { label: "Back" }
+        };
+      }
+      const leftParts = withTargets.map((m) => fmtWithLabel(m, summary.left[m]));
+      const loggedOfParts = withTargets.map(
+        (m) => `${formatSingleMacroValue(m, summary.eaten[m])} of ${fmtWithLabel(m, summary.target[m])}`
+      );
+      return {
+        type,
+        kind: "user_data",
+        isEstimate: false,
+        heading: `${joinList(leftParts)} left.`,
+        sections: [],
+        copy: `${joinList(loggedOfParts)} logged so far.${noticeSuffix}`.trim(),
+        primaryButton: null,
+        secondaryButton: { label: "Back" }
+      };
+    }
 
     // Single-macro questions MUST answer ONLY that one macro!
     if (rawMetric !== "all") {

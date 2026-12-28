@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildDoneSummary,
+  buildMealMacroLines,
   buildMealSentence,
   classifyAllergyMenuDishes,
   enforcePlanLimits,
@@ -83,9 +84,36 @@ test("buildMealSentence produces calm deterministic copy with zero guilt or body
   });
   assert.equal(
     finishesTarget,
-    "38\u00A0g protein, 105\u00A0g carbs, 32\u00A0g fat Today: 88 of 82\u00A0g protein, 305 of 350\u00A0g carbs, 62 of 70\u00A0g fat"
+    "38\u00A0g protein, 105\u00A0g carbs, 32\u00A0g fat Left today: 32\u00A0g protein, 150\u00A0g carbs, 40\u00A0g fat"
   );
   assert.doesNotMatch(finishesTarget, /finishes today['’]s target|protein done for today/i);
+
+  // Unlogged Snacks meal must NOT be added to "Today" when logged totals are 82/181/72
+  const unloggedSnacks = buildMealMacroLines({
+    mealType: "snacks",
+    isLogged: false,
+    mealItems: [{ dish: "Peanuts", kcal: 260, protein: 6, carbs: 32, fat: 12 }],
+    dayMeals: [{ mealType: "lunch", items: [{ kcal: 1700, protein: 82, carbs: 181, fat: 72 }] }],
+    targets: { kcal: 2600, protein: 82, carbs: 408, fat: 81 },
+    hasMenu: true
+  });
+  assert.equal(unloggedSnacks.line1, "6\u00A0g protein, 32\u00A0g carbs, 12\u00A0g fat");
+  assert.equal(unloggedSnacks.line2, "Left today: 0\u00A0g protein, 227\u00A0g carbs, 9\u00A0g fat");
+  assert.equal(unloggedSnacks.line2Short, "Left: 0\u00A0g protein, 227\u00A0g carbs, 9\u00A0g fat");
+  assert.equal(unloggedSnacks.daySummary.eaten.protein, 82);
+  assert.equal(unloggedSnacks.daySummary.eaten.carbs, 181);
+  assert.equal(unloggedSnacks.daySummary.eaten.fat, 72);
+
+  // Over target counts logged food only
+  const overTarget = buildMealMacroLines({
+    mealType: "snacks",
+    isLogged: false,
+    mealItems: [{ dish: "Peanuts", kcal: 260, protein: 6, carbs: 32, fat: 12 }],
+    dayMeals: [{ mealType: "lunch", items: [{ kcal: 2200, protein: 95, carbs: 310, fat: 70 }] }],
+    targets: { kcal: 2600, protein: 82, carbs: 408, fat: 80 },
+    hasMenu: true
+  });
+  assert.equal(overTarget.line2, "Today: 95 of 82\u00A0g protein, 310 of 408\u00A0g carbs, 70 of 80\u00A0g fat");
 
   const remaining = buildMealSentence({
     mealType: "lunch",
@@ -97,7 +125,7 @@ test("buildMealSentence produces calm deterministic copy with zero guilt or body
   });
   assert.equal(
     remaining,
-    "9\u00A0g protein, 24\u00A0g carbs, 4\u00A0g fat Left today: 56\u00A0g protein, 236\u00A0g carbs, 51\u00A0g fat"
+    "9\u00A0g protein, 24\u00A0g carbs, 4\u00A0g fat Left today: 65\u00A0g protein, 260\u00A0g carbs, 55\u00A0g fat"
   );
 
   const logged = buildMealSentence({
@@ -433,6 +461,11 @@ test("Round 5: HomeView wiring, diet/allergy/dislike filtering, canteen extras, 
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const homeViewSrc = fs.readFileSync(path.resolve(__dirname, "../src/home/HomeView.jsx"), "utf8");
   const homeCssSrc = fs.readFileSync(path.resolve(__dirname, "../src/home/home.css"), "utf8");
+
+  // Item 1: line 2 stays 13px at 360px+ with no 12px/11px overrides (only <= 340px allowed)
+  const subRulesWithout340 = homeCssSrc.replace(/@media\s*\(max-width:\s*340px\)\s*\{[\s\S]*?\n\}/g, "");
+  assert.doesNotMatch(subRulesWithout340, /\.pc-home-macro-sub(?:--over)?\s*\{[^}]*font-size:\s*(?:11|12)(?:\.\d+)?px/);
+  assert.match(homeViewSrc, /line2Short/);
 
   // Item 25: strip unactionable calorie reassurance lines
   assert.equal(typeof homeLogic.stripUnactionableReassurance, "function");

@@ -1,6 +1,11 @@
-import React, { Suspense } from "react";
+import React, { Suspense, useEffect, useRef, useState } from "react";
 import { lazyWithReload } from "../lib/chunkReload.js";
 import { CommandBar } from "../ui/index.js";
+import {
+  attachFormKeyboardFocusHandlers,
+  FORM_PAGES_HIDE_BAR_ON_FOCUS,
+  shouldHideCommandBarForPage
+} from "../ui/formKeyboardFocus.js";
 
 const MenuUploadFlow = lazyWithReload(() =>
   import("../onboarding/MenuUploadFlow.jsx").then((m) => ({ default: m.MenuUploadFlow }))
@@ -49,11 +54,27 @@ function RouteLoadingFallback() {
   return <div className="pc-screen" aria-busy="true" />;
 }
 
-function PageWithCommandBar({ children, commandBar }) {
+function PageWithCommandBar({ children, commandBar, page = "", hideBarOnFormFocus = false }) {
+  const mainRef = useRef(null);
+  const [formFieldFocused, setFormFieldFocused] = useState(false);
+
+  useEffect(() => {
+    if (!hideBarOnFormFocus || !mainRef.current) {
+      setFormFieldFocused(false);
+      return undefined;
+    }
+    return attachFormKeyboardFocusHandlers(mainRef.current, {
+      onFocusChange: setFormFieldFocused
+    });
+  }, [hideBarOnFormFocus, page]);
+
   if (!commandBar) return children;
+  const hideBar = hideBarOnFormFocus
+    ? shouldHideCommandBarForPage(page, formFieldFocused) || formFieldFocused
+    : false;
   return (
     <div
-      className="pc-page-with-bar"
+      className={`pc-page-with-bar${hideBar ? " pc-page-with-bar--keyboard" : ""}`}
       style={{
         display: "flex",
         flexDirection: "column",
@@ -73,26 +94,32 @@ function PageWithCommandBar({ children, commandBar }) {
           min-height: 0;
           padding-bottom: 10px;
         }
+        .pc-page-with-bar--keyboard .pc-page-with-bar-main > .pc-screen {
+          padding-bottom: 24px;
+        }
         .pc-page-with-bar-main > .pc-screen > .pc-disclaimer {
           display: none;
         }
       `}</style>
       <div
+        ref={mainRef}
         className="pc-page-with-bar-main"
         style={{ flex: "1 1 0", minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}
       >
         {children}
       </div>
-      <div
-        style={{
-          flex: "0 0 auto",
-          background: "var(--page)",
-          padding: "8px var(--pc-pad-x, 24px) max(12px, env(safe-area-inset-bottom))",
-          borderTop: "1px solid var(--line)"
-        }}
-      >
-        {commandBar}
-      </div>
+      {!hideBar ? (
+        <div
+          style={{
+            flex: "0 0 auto",
+            background: "var(--page)",
+            padding: "8px var(--pc-pad-x, 24px) max(12px, env(safe-area-inset-bottom))",
+            borderTop: "1px solid var(--line)"
+          }}
+        >
+          {commandBar}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -292,7 +319,11 @@ export function SecondaryRoutes(props) {
     case "menu":
       return (
         <Suspense fallback={<RouteLoadingFallback />}>
-          <PageWithCommandBar commandBar={globalCommandBar}>
+          <PageWithCommandBar
+            commandBar={globalCommandBar}
+            page="menu"
+            hideBarOnFormFocus={FORM_PAGES_HIDE_BAR_ON_FOCUS.has("menu")}
+          >
             <MessMenuScreen
               menu={appState.menu}
               allergies={safePreferences.allergies}
@@ -325,7 +356,11 @@ export function SecondaryRoutes(props) {
     case "you":
       return (
         <Suspense fallback={<RouteLoadingFallback />}>
-          <PageWithCommandBar commandBar={globalCommandBar}>
+          <PageWithCommandBar
+            commandBar={globalCommandBar}
+            page="you"
+            hideBarOnFormFocus={FORM_PAGES_HIDE_BAR_ON_FOCUS.has("you")}
+          >
             <YouTargetsScreen
               profile={appState.profile}
               preferences={safePreferences}
@@ -344,7 +379,11 @@ export function SecondaryRoutes(props) {
     case "allergies":
       return (
         <Suspense fallback={<RouteLoadingFallback />}>
-          <PageWithCommandBar commandBar={globalCommandBar}>
+          <PageWithCommandBar
+            commandBar={globalCommandBar}
+            page="allergies"
+            hideBarOnFormFocus={FORM_PAGES_HIDE_BAR_ON_FOCUS.has("allergies")}
+          >
             <AllergiesDislikesScreen
               allergies={safePreferences.allergies}
               dislikes={safePreferences.dislikes}
@@ -359,7 +398,11 @@ export function SecondaryRoutes(props) {
     case "favourites":
       return (
         <Suspense fallback={<RouteLoadingFallback />}>
-          <PageWithCommandBar commandBar={globalCommandBar}>
+          <PageWithCommandBar
+            commandBar={globalCommandBar}
+            page="favourites"
+            hideBarOnFormFocus={FORM_PAGES_HIDE_BAR_ON_FOCUS.has("favourites")}
+          >
             <FavouritesScreen
               favourites={safeFavourites}
               allergies={safePreferences.allergies}
@@ -381,7 +424,11 @@ export function SecondaryRoutes(props) {
     case "canteen":
       return (
         <Suspense fallback={<RouteLoadingFallback />}>
-          <PageWithCommandBar commandBar={globalCommandBar}>
+          <PageWithCommandBar
+            commandBar={globalCommandBar}
+            page="canteen"
+            hideBarOnFormFocus={FORM_PAGES_HIDE_BAR_ON_FOCUS.has("canteen")}
+          >
             <CanteenScreen
               deviceId={appState.deviceId}
               canteen={appState.canteen}
@@ -407,7 +454,11 @@ export function SecondaryRoutes(props) {
     case "account":
       return (
         <Suspense fallback={<RouteLoadingFallback />}>
-          <PageWithCommandBar commandBar={globalCommandBar}>
+          <PageWithCommandBar
+            commandBar={globalCommandBar}
+            page="account"
+            hideBarOnFormFocus={FORM_PAGES_HIDE_BAR_ON_FOCUS.has("account")}
+          >
             <AccountScreen
               user={accountUser}
               isSignedIn={isSignedIn}

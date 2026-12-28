@@ -180,9 +180,10 @@ export function buildBreadStackSlices(count, breadName = "chapati") {
   const slices = [];
   for (let i = 0; i < safeCount; i += 1) {
     const t = safeCount > 1 ? i / (safeCount - 1) : 1;
-    // Slight natural tower wobble matching t-tower.webp
-    const xOffset = (rnd() - 0.5) * 0.14 + Math.sin(i * 0.9) * 0.045;
-    const zOffset = (rnd() - 0.5) * 0.1 + Math.cos(i * 0.7) * 0.03;
+    // Slight natural tower wobble matching t-tower.webp (single bread sits centered)
+    const wobble = safeCount > 1 ? 1 : 0;
+    const xOffset = ((rnd() - 0.5) * 0.14 + Math.sin(i * 0.9) * 0.045) * wobble;
+    const zOffset = ((rnd() - 0.5) * 0.1 + Math.cos(i * 0.7) * 0.03) * wobble;
     const rotY = (rnd() - 0.5) * Math.PI * 2;
     const tiltX = (rnd() - 0.5) * 0.075;
     const tiltZ = (rnd() - 0.5) * 0.085;
@@ -223,54 +224,207 @@ export function buildBreadStackAriaLabel(count, breadName = "chapati") {
 }
 
 /**
- * Clean 2D canvas fallback matching t-tower.webp lighting, wavy rim, toasted spots,
- * and warm cast shadow on a transparent background.
+ * Single shared perspective framing function for BOTH the 2D still canvas and
+ * the live 3D Three.js bread stack. Uses post-layout CSS box size and actual
+ * device pixel ratio (up to 3, never capped at 2 so 1, 2, 2.625 are exact).
  */
-export function drawBreadStack2D(canvas, { count = 1, breadName = "chapati", width = 342, height = 242 } = {}) {
-  if (!canvas || typeof canvas.getContext !== "function") return false;
+export function computeBreadStackFrame({
+  count = 1,
+  breadName = "chapati",
+  width = 342,
+  height = 242,
+  pixelRatio = 1
+} = {}) {
   const config = buildBreadStackSlices(count, breadName);
-  if (config.count === 0) return false;
+  const safeW = Math.max(1, Math.round(Number(width) || 342));
+  const safeH = Math.max(1, Math.round(Number(height) || 242));
+  const rawDpr = Number(pixelRatio);
+  const safeDpr = Number.isFinite(rawDpr) && rawDpr > 0 ? Math.min(3, Math.max(1, rawDpr)) : 1;
+  const backingWidth = Math.max(1, Math.round(safeW * safeDpr));
+  const backingHeight = Math.max(1, Math.round(safeH * safeDpr));
 
-  const dpr = Math.min(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
-  canvas.width = Math.max(1, Math.round(width * dpr));
-  canvas.height = Math.max(1, Math.round(height * dpr));
+  const { style, slices } = config;
+  const stackH = Math.max(0.28, config.totalHeight);
+  const centerY = stackH * 0.5;
+  const aspect = Math.max(0.2, safeW / Math.max(1, safeH));
+  const fov = 32;
+  const halfFovRad = ((fov / 2) * Math.PI) / 180;
+  const tanHalfFov = Math.tan(halfFovRad);
+  const elev = Math.atan2(0.42, 0.94);
+  const cosE = Math.cos(elev);
+  const sinE = Math.sin(elev);
+
+  const rxWorld = style.radius * style.ovalX;
+  const rzWorld = style.radius;
+  const halfExtentY = (stackH * 0.5 + (style.puff || 0) + 0.08) * cosE + rzWorld * sinE;
+  const halfExtentX = rxWorld * 1.1;
+  const needDistH = (halfExtentY * 1.28) / tanHalfFov + rzWorld * 0.7;
+  const needDistW = (halfExtentX * 1.22) / (tanHalfFov * aspect) + rzWorld * 0.7;
+  const dist = Math.max(2.2, needDistH, needDistW);
+
+  // Compute camera basis and one perspective foreshortening pass so the stack's
+  // projected bounding box sits centered vertically in BOTH 2D and 3D.
+  const makeBasis = (camP, tgt) => {
+    const fdx = tgt.x - camP.x;
+    const fdy = tgt.y - camP.y;
+    const fdz = tgt.z - camP.z;
+    const fLen = Math.hypot(fdx, fdy, fdz) || 1;
+    const fwd = { x: fdx / fLen, y: fdy / fLen, z: fdz / fLen };
+    const rLen = Math.hypot(-fwd.z, 0, fwd.x) || 1;
+    const rgt = { x: -fwd.z / rLen, y: 0, z: fwd.x / rLen };
+    const u = {
+      x: rgt.y * fwd.z - rgt.z * fwd.y,
+      y: rgt.z * fwd.x - rgt.x * fwd.z,
+      z: rgt.x * fwd.y - rgt.y * fwd.x
+    };
+    return { fwd, rgt, u };
+  };
+  const makeProjector = (camP, basis) => (wx, wy, wz) => {
+    const dx = wx - camP.x;
+    const dy = wy - camP.y;
+    const dz = wz - camP.z;
+    const camX = dx * basis.rgt.x + dy * basis.rgt.y + dz * basis.rgt.z;
+    const camY = dx * basis.u.x + dy * basis.u.y + dz * basis.u.z;
+    const camZ = dx * basis.fwd.x + dy * basis.fwd.y + dz * basis.fwd.z;
+    const depth = Math.max(0.1, camZ);
+    const ndcX = camX / (depth * tanHalfFov * aspect);
+    const ndcY = camY / (depth * tanHalfFov);
+    return {
+      px: (ndcX * 0.5 + 0.5) * safeW,
+      py: (0.5 - ndcY * 0.5) * safeH,
+      scale: (safeH * 0.5) / (depth * tanHalfFov)
+    };
+  };
+
+  let cameraPos = {
+    x: 0,
+    y: centerY + dist * sinE,
+    z: dist * cosE
+  };
+  let lookAt = { x: 0, y: centerY, z: 0 };
+  let basis = makeBasis(cameraPos, lookAt);
+  let projectPoint = makeProjector(cameraPos, basis);
+
+  // Measure preliminary projected vertical center and compensate for near-rim foreshortening
+  const preTop = projectPoint(0, stackH, -rzWorld).py;
+  const preBot = projectPoint(0, 0, rzWorld).py;
+  const preCenterY = (preTop + preBot) * 0.5;
+  const midScale = projectPoint(0, centerY, 0).scale || 1;
+  // Screen Y increases downward: if projected center is too low (> safeH/2), move camera/lookAt DOWN (-shift)
+  const shiftWorldY = -((preCenterY - safeH * 0.5) / midScale) / Math.max(0.2, cosE);
+  cameraPos = { x: 0, y: cameraPos.y + shiftWorldY, z: cameraPos.z };
+  lookAt = { x: 0, y: lookAt.y + shiftWorldY, z: 0 };
+  basis = makeBasis(cameraPos, lookAt);
+  projectPoint = makeProjector(cameraPos, basis);
+
+  // Compute projected 2D slice ellipses and overall projected bounding box
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  const sliceFrames = slices.map((sl) => {
+    const syWorld = sl.y + style.thickness * 0.5;
+    const c = projectPoint(sl.xOffset, syWorld, sl.zOffset);
+    const leftPt = projectPoint(sl.xOffset - rxWorld, syWorld, sl.zOffset);
+    const rightPt = projectPoint(sl.xOffset + rxWorld, syWorld, sl.zOffset);
+    const backPt = projectPoint(sl.xOffset, syWorld, sl.zOffset - rzWorld);
+    const frontPt = projectPoint(sl.xOffset, syWorld, sl.zOffset + rzWorld);
+    const topEdge = projectPoint(sl.xOffset, sl.y + style.thickness, sl.zOffset);
+    const botEdge = projectPoint(sl.xOffset, sl.y, sl.zOffset);
+
+    const rx = Math.max(4, Math.abs(rightPt.px - leftPt.px) * 0.5);
+    const ry = Math.max(2, Math.abs(frontPt.py - backPt.py) * 0.5);
+    const thicknessPx = Math.max(2, Math.abs(botEdge.py - topEdge.py));
+
+    minX = Math.min(minX, c.px - rx);
+    maxX = Math.max(maxX, c.px + rx);
+    minY = Math.min(minY, c.py - ry - thicknessPx * 0.4);
+    maxY = Math.max(maxY, c.py + ry + thicknessPx * 0.6);
+
+    return {
+      index: sl.index,
+      sx: c.px,
+      sy: c.py,
+      rx,
+      ry,
+      thicknessPx,
+      seedOffset: sl.seedOffset
+    };
+  });
+
+  if (!Number.isFinite(minX)) {
+    minX = 0;
+    maxX = 0;
+    minY = 0;
+    maxY = 0;
+  }
+
+  const shadowCenter = projectPoint(0, -0.04, 0);
+  const shadowRx = Math.max(4, shadowCenter.scale * rxWorld * 1.15);
+  const shadowRy = Math.max(2, shadowRx * sinE * 0.9);
+
+  return {
+    config,
+    width: safeW,
+    height: safeH,
+    pixelRatio: safeDpr,
+    backingWidth,
+    backingHeight,
+    aspect,
+    fov,
+    elev,
+    dist,
+    centerY,
+    cameraPos,
+    lookAt,
+    shadow: { x: shadowCenter.px, y: shadowCenter.py, rx: shadowRx, ry: shadowRy },
+    bounds2d: {
+      minX,
+      maxX,
+      minY,
+      maxY,
+      width: maxX - minX,
+      height: maxY - minY,
+      centerX: (minX + maxX) * 0.5,
+      centerY: (minY + maxY) * 0.5
+    },
+    sliceFrames
+  };
+}
+
+/**
+ * Clean 2D canvas fallback matching the live 3D stack size and placement exactly
+ * using computeBreadStackFrame().
+ */
+export function drawBreadStack2D(canvas, { count = 1, breadName = "chapati", width = 342, height = 242, pixelRatio = null } = {}) {
+  if (!canvas || typeof canvas.getContext !== "function") return false;
+  const dpr = pixelRatio ?? (typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
+  const frame = computeBreadStackFrame({ count, breadName, width, height, pixelRatio: dpr });
+  if (frame.config.count === 0) return false;
+
+  canvas.width = frame.backingWidth;
+  canvas.height = frame.backingHeight;
 
   const ctx = canvas.getContext("2d");
   if (!ctx) return false;
 
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, width, height);
+  ctx.setTransform(frame.pixelRatio, 0, 0, frame.pixelRatio, 0, 0);
+  ctx.clearRect(0, 0, frame.width, frame.height);
 
-  const { style, slices } = config;
-  const cx = width * 0.48;
-  const rx = Math.min(width * 0.34, height * 0.46) * style.radius * style.ovalX;
-  const ry = rx * (style.shape === "slice" ? 0.42 : 0.30);
+  const { style, slices } = frame.config;
 
-  const padTop = Math.max(10, height * 0.08);
-  const padBottom = Math.max(12, height * 0.10);
-  const topYMin = padTop + ry + 6;
-  const bottomYMax = height - padBottom - ry;
-  const availableStackH = Math.max(0, bottomYMax - topYMin);
-  const maxStep = style.shape === "idli" ? 16 : 11;
-  const stepPx = config.count <= 1 ? 0 : Math.min(maxStep, availableStackH / Math.max(1, config.count - 1));
-  const actualStackH = stepPx * Math.max(0, config.count - 1);
-  const bottomY = bottomYMax - (availableStackH - actualStackH) * 0.5;
-  const thicknessPx = Math.max(
-    style.shape === "idli" ? 12 : 5,
-    Math.min(18, style.shape === "slice" ? 12 : style.shape === "idli" ? 16 : 7.5 + actualStackH * 0.01)
-  );
-
-  // Soft cast shadow on ground (warm dark tint that looks crisp on yellow Report card)
+  // Soft cast shadow on ground using exact projected floor coordinates
   ctx.save();
-  ctx.translate(cx + rx * 0.24, bottomY + ry * 0.42);
-  ctx.scale(1.06, 0.36);
-  const shGrad = ctx.createRadialGradient(0, 0, rx * 0.1, 0, 0, rx * 1.15);
+  ctx.translate(frame.shadow.x, frame.shadow.y);
+  ctx.scale(1, Math.max(0.15, frame.shadow.ry / Math.max(1, frame.shadow.rx)));
+  const shGrad = ctx.createRadialGradient(0, 0, frame.shadow.rx * 0.1, 0, 0, frame.shadow.rx);
   shGrad.addColorStop(0, "rgba(23, 32, 28, 0.22)");
   shGrad.addColorStop(0.65, "rgba(23, 32, 28, 0.12)");
   shGrad.addColorStop(1, "rgba(23, 32, 28, 0)");
   ctx.fillStyle = shGrad;
   ctx.beginPath();
-  ctx.arc(0, 0, rx * 1.15, 0, Math.PI * 2);
+  ctx.arc(0, 0, frame.shadow.rx, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
@@ -301,25 +455,24 @@ export function drawBreadStack2D(canvas, { count = 1, breadName = "chapati", wid
   };
 
   for (let i = 0; i < slices.length; i += 1) {
-    const sl = slices[i];
-    const sy = bottomY - i * stepPx;
-    const sx = cx + sl.xOffset * rx * 0.42;
+    const sf = frame.sliceFrames[i];
+    const { sx, sy, rx, ry, thicknessPx, seedOffset } = sf;
     const isTop = i === slices.length - 1;
     const isSlice = style.shape === "slice";
     const rnd = makeRng(211 + i * 37);
 
     // Side edge thickness
     ctx.save();
-    drawWavyPath(sx, sy + thicknessPx * 0.55, rx * 0.99, ry * 0.98, sl.seedOffset, isSlice);
+    drawWavyPath(sx, sy + thicknessPx * 0.55, rx * 0.99, ry * 0.98, seedOffset, isSlice);
     ctx.fillStyle = style.edge;
     ctx.fill();
     ctx.restore();
 
     // Top face with warm shading gradient
     ctx.save();
-    drawWavyPath(sx, sy, rx, ry, sl.seedOffset, isSlice);
+    drawWavyPath(sx, sy, rx, ry, seedOffset, isSlice);
     const faceGrad = ctx.createLinearGradient(sx - rx, sy - ry, sx + rx, sy + ry);
-    faceGrad.addColorStop(0, isTop ? style.base : style.base);
+    faceGrad.addColorStop(0, style.base);
     faceGrad.addColorStop(0.65, style.base);
     faceGrad.addColorStop(1, style.edge);
     ctx.fillStyle = faceGrad;

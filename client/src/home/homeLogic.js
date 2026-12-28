@@ -21,6 +21,7 @@ import {
   formatNumber
 } from "../lib/nutrition.js";
 import {
+  classifyPortionType,
   computeDishNutrition,
   CUP_GRAMS,
   formatFractionNumber,
@@ -503,7 +504,7 @@ export function sortDishesProteinFirst(items = []) {
 
 const MACRO_ENTRIES = [["protein", "P"], ["carbs", "C"], ["fat", "F"]];
 
-function formatTargetStatusLine(summary, over, compact = false) {
+function formatTargetStatusLine(summary, over, compact = false, { shortPrefix = false } = {}) {
   const parts = [];
   for (const [key, abbr] of MACRO_ENTRIES) {
     const t = summary?.target?.[key] ?? null;
@@ -519,7 +520,8 @@ function formatTargetStatusLine(summary, over, compact = false) {
       );
     }
   }
-  return `${over ? "Today" : compact ? "Left" : "Left today"}: ${parts.join(", ")}`;
+  const prefix = over ? "Today" : (compact || shortPrefix ? "Left" : "Left today");
+  return `${prefix}: ${parts.join(", ")}`;
 }
 
 const hasAnyMacroTarget = (s) => MACRO_ENTRIES.some(([k]) => (s?.target?.[k] ?? null) !== null);
@@ -528,6 +530,7 @@ const msgResult = (msg, extras = {}) => ({
   line1: msg,
   line1Compact: msg,
   line2: "",
+  line2Short: "",
   line2Compact: "",
   missingMacrosNotice: "",
   isFuture: false,
@@ -587,27 +590,15 @@ export function buildMealMacroLines({
     ? computeMacroSummary({ meals: dayMeals, targets })
     : computeMacroSummary({ totals: dayTotals, targets });
 
-  let line2Summary = loggedSummary;
-  if (!isLogged && loggedSummary.hasTargets && !loggedSummary.anyMacroOver) {
-    line2Summary = Array.isArray(dayMeals)
-      ? computeMacroSummary({ items: [...dayMeals.flatMap((m) => m?.items || []), ...mealItems], targets })
-      : computeMacroSummary({
-          totals: {
-            kcal: (Number(dayTotals?.kcal) || 0) + mealSummary.eaten.kcal,
-            protein: (Number(dayTotals?.protein) || 0) + mealSummary.eaten.protein,
-            carbs: (Number(dayTotals?.carbs) || 0) + mealSummary.eaten.carbs,
-            fat: (Number(dayTotals?.fat) || 0) + mealSummary.eaten.fat
-          },
-          targets
-        });
-  }
-
+  // Line 2 ALWAYS reflects logged food only — identical to Your progress (buildProgressModel)
+  const line2Summary = loggedSummary;
   const showLine2 = hasAnyMacroTarget(line2Summary);
   const isOverTarget = showLine2 && line2Summary.anyMacroOver;
   return {
     line1: formatMacroLine(mealSummary.eaten),
     line1Compact: formatMacroLine(mealSummary.eaten, { compact: true }),
     line2: showLine2 ? formatTargetStatusLine(line2Summary, isOverTarget, false) : "",
+    line2Short: showLine2 && !isOverTarget ? formatTargetStatusLine(line2Summary, false, false, { shortPrefix: true }) : "",
     line2Compact: showLine2 ? formatTargetStatusLine(line2Summary, isOverTarget, true) : "",
     missingMacrosNotice: isLogged
       ? loggedSummary.missingMacrosNotice || mealSummary.missingMacrosNotice || ""
@@ -655,12 +646,26 @@ export function formatDiffPortion(item, { oldQty, isAdded = false, asTake = fals
   if (asTake) {
     return formatStoryPortion({ ...item, asTake: true });
   }
-  const unit = normalizeUnit(
-    item.unit ||
-      lookupDishPortion(getDishName(item))?.unit ||
-      (item.portionType === "grams" ? "grams" : "")
-  );
-  const newQty = getNumericQuantity(item);
+  const explicitUnit = normalizeUnitString(item.unit);
+  const specUnit = lookupDishPortion(getDishName(item))?.unit;
+  const classifiedType = classifyPortionType(item);
+  const fallbackUnit =
+    classifiedType === "countable"
+      ? "pieces"
+      : classifiedType === "tbsp"
+        ? "tablespoon"
+        : classifiedType === "tsp"
+          ? "teaspoon"
+          : classifiedType === "grams"
+            ? "grams"
+            : classifiedType;
+  const unit = normalizeUnit(explicitUnit || specUnit || fallbackUnit);
+  const newQty =
+    typeof item.quantity === "number" && Number.isFinite(item.quantity) && item.quantity > 0
+      ? item.quantity
+      : unit === "grams" && typeof item.grams === "number" && Number.isFinite(item.grams) && item.grams > 0
+        ? item.grams
+        : getNumericQuantity({ ...item, unit });
 
   if (isAdded) {
     return `${applyNbspToUnits(formatStoryPortion({ ...item, unit, quantity: newQty }))}, added`;
@@ -670,7 +675,7 @@ export function formatDiffPortion(item, { oldQty, isAdded = false, asTake = fals
     if (unit === "grams") {
       return `${formatNumberUnit(Math.round(newQty), "g")}, was ${formatNumberUnit(Math.round(oldQty), "g")}`;
     }
-    if (isWholeUnit(unit)) {
+    if (isWholeUnit(unit) && Number.isInteger(newQty) && Number.isInteger(oldQty)) {
       return `${Math.round(newQty)}, was ${Math.round(oldQty)}`;
     }
     return `${formatFractionNumber(newQty)}, was ${formatFractionNumber(oldQty)}`;

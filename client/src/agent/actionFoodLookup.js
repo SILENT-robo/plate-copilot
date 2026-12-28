@@ -12,6 +12,7 @@
  * and cannot be logged with 0 kcal in silence.
  */
 
+import { reapplyAmountFromTranscript } from "../../../data/amountParser.js";
 import { matchDish } from "../../../data/dishMatch.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
 import { applyProductToItem } from "../lib/brandFollowUp.js";
@@ -71,12 +72,45 @@ function stripLookupMeta(item) {
  * @param {{ id?: string, transcript?: string }} [options]
  * @returns {object}
  */
-export function buildDraftItemFromActionItem(rawItem, { id = generateUuidV4() } = {}) {
+export function buildDraftItemFromActionItem(rawItem, { id = generateUuidV4(), transcript = "" } = {}) {
   const safeRaw = rawItem && typeof rawItem === "object" ? rawItem : {};
+  const sourceTranscript = String(safeRaw.sourceTranscript || transcript || "").trim().slice(0, 240);
   const rawName = String(safeRaw.item || safeRaw.dish || safeRaw.name || "").trim();
   const rawQty = Number(safeRaw.quantity ?? safeRaw.count);
   const qty = Number.isFinite(rawQty) && rawQty > 0 ? rawQty : 1;
   const explicitUnit = normalizeUnitString(safeRaw.unit) || "";
+
+  if (safeRaw.lookupStatus === "failed") {
+    return {
+      id,
+      item: formatDishName(rawName) || rawName || "Food item",
+      count: Math.max(1, Math.round(qty)),
+      quantity: qty,
+      ...(explicitUnit ? { unit: explicitUnit } : {}),
+      ...(sourceTranscript ? { sourceTranscript } : {}),
+      grams: null,
+      low: null,
+      high: null,
+      baseGrams: null,
+      baseLow: null,
+      baseHigh: null,
+      kcal: null,
+      protein: null,
+      carbs: null,
+      fat: null,
+      per100g: null,
+      confidence: "low",
+      nutritionSource: null,
+      portionType: explicitUnit
+        ? classifyPortionType({ item: rawName, unit: explicitUnit, count: qty })
+        : "grams",
+      gramsPerPiece: null,
+      lookupStatus: "failed",
+      lookupError: typeof safeRaw.lookupError === "string" && safeRaw.lookupError.trim()
+        ? safeRaw.lookupError.trim()
+        : LOOKUP_FAILED_TEXT
+    };
+  }
 
   const isResolvedPackaged = Boolean(
     safeRaw.productId ||
@@ -91,7 +125,12 @@ export function buildDraftItemFromActionItem(rawItem, { id = generateUuidV4() } 
   if (!isResolvedPackaged && rawName) {
     const spec = findDishSpec(rawName) || matchDish(rawName);
     if (spec) {
-      const computed = computeDishNutrition(spec.dish, qty, explicitUnit || undefined);
+      const isChutney = /\bchutne(?:y|ys|ies)\b|चटनी/i.test(spec.dish || rawName);
+      const hasExplicitQty = safeRaw.quantity !== undefined || safeRaw.count !== undefined;
+      const effectiveQty = isChutney && !hasExplicitQty && (!explicitUnit || explicitUnit === "tablespoon")
+        ? 2
+        : qty;
+      const computed = computeDishNutrition(spec.dish, effectiveQty, explicitUnit || undefined);
       const rawGrams = Number(safeRaw.grams);
       const useExplicitGrams =
         (explicitUnit === "grams" || explicitUnit === "ml") && Number.isFinite(rawGrams) && rawGrams > 0;
@@ -121,6 +160,7 @@ export function buildDraftItemFromActionItem(rawItem, { id = generateUuidV4() } 
           per100g: { ...spec.per100g },
           allergens: [...(spec.allergens || [])],
           allergensKnown: true,
+          ...(sourceTranscript ? { sourceTranscript } : {}),
           nutritionSource: "typical-value",
           confidence: "high"
         }),
@@ -131,7 +171,13 @@ export function buildDraftItemFromActionItem(rawItem, { id = generateUuidV4() } 
 
   // Step B: Already has complete nutrition from server (e.g. log_meal)
   if (hasCompleteNutrition(safeRaw)) {
-    return normalizeAnalyzedItem(stripLookupMeta(safeRaw), id);
+    return normalizeAnalyzedItem(
+      stripLookupMeta({
+        ...safeRaw,
+        ...(sourceTranscript ? { sourceTranscript } : {})
+      }),
+      id
+    );
   }
 
   // Step C: Needs /api/products/resolve lookup
@@ -141,6 +187,7 @@ export function buildDraftItemFromActionItem(rawItem, { id = generateUuidV4() } 
     count: Math.max(1, Math.round(qty)),
     quantity: qty,
     ...(explicitUnit ? { unit: explicitUnit } : {}),
+    ...(sourceTranscript ? { sourceTranscript } : {}),
     grams: null,
     low: null,
     high: null,
@@ -235,11 +282,13 @@ export async function resolveActionItemViaProducts(
   }
 
   let res = null;
+  const sourceTranscript = String(pendingItem.sourceTranscript || "").trim();
   try {
     const params = {
       query,
       quantity,
       ...(unit ? { unit } : {}),
+      ...(sourceTranscript ? { transcript: sourceTranscript } : {}),
       includeShape: true,
       allowGemini: true,
       deviceId,
@@ -261,17 +310,25 @@ export async function resolveActionItemViaProducts(
   }
 
   if (res.product && res.product.per100g && typeof res.product.per100g.kcal === "number") {
-    const effectiveQty =
+    let effectiveQty =
       typeof res.item?.quantity === "number" && Number.isFinite(res.item.quantity) && res.item.quantity > 0
         ? res.item.quantity
         : quantity;
-    const effectiveUnit = res.item?.unit || unit || res.product.unit || "";
+    let effectiveUnit = res.item?.unit || unit || res.product.unit || "";
+    if (sourceTranscript) {
+      const reapplied = reapplyAmountFromTranscript(sourceTranscript, pendingItem, res.product);
+      if (reapplied.parsed?.explicit && Number(reapplied.parsed.amount) > 0) {
+        effectiveQty = Number(reapplied.parsed.amount);
+        if (reapplied.parsed.unit) effectiveUnit = reapplied.parsed.unit;
+      }
+    }
     const applied = applyProductToItem(
       {
         id: pendingItem.id,
         item: pendingItem.item,
         quantity: effectiveQty,
-        count: effectiveQty
+        count: effectiveQty,
+        ...(sourceTranscript ? { sourceTranscript } : {})
       },
       res.product,
       { quantity: effectiveQty, unit: effectiveUnit }

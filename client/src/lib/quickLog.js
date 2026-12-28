@@ -225,14 +225,22 @@ function formatPortionText(quantity, unit, grams) {
   return "1 serving";
 }
 
-function mapPlanEntryToItem(entry) {
-  const name = typeof entry?.dish === "string" ? entry.dish : typeof entry?.name === "string" ? entry.name : "";
+export function mapPlanEntryToItem(entry, id = generateUuidV4()) {
+  const name = typeof entry?.dish === "string" ? entry.dish : typeof entry?.name === "string" ? entry.name : typeof entry?.item === "string" ? entry.item : "";
   if (!name.trim()) return null;
   const grams = typeof entry.grams === "number" && Number.isFinite(entry.grams) ? entry.grams : 0;
+  const rawUnit = typeof entry.unit === "string" && entry.unit.trim() ? entry.unit.trim().toLowerCase() : null;
+  const rawQty = typeof entry.quantity === "number" && Number.isFinite(entry.quantity) && entry.quantity > 0 ? entry.quantity : null;
+  const quantity = rawQty !== null ? rawQty : (rawUnit === "grams" || rawUnit === "ml") && grams > 0 ? grams : null;
+  const isPieceUnit = rawUnit === "pieces" || rawUnit === "slice";
+  const count = isPieceUnit && quantity !== null ? quantity : (rawUnit === null && typeof entry.count === "number" && Number.isFinite(entry.count) && entry.count > 0 ? entry.count : 1);
   return normalizeAnalyzedItem(
     {
+      ...entry,
       item: name.trim(),
-      count: typeof entry.quantity === "number" && Number.isFinite(entry.quantity) ? entry.quantity : 1,
+      count,
+      ...(rawUnit ? { unit: rawUnit } : {}),
+      ...(quantity !== null ? { quantity } : {}),
       grams,
       low: grams,
       high: grams,
@@ -244,7 +252,7 @@ function mapPlanEntryToItem(entry) {
       confidence: "high",
       nutritionSource: entry.nutritionSource || "typical-value"
     },
-    generateUuidV4()
+    id
   );
 }
 

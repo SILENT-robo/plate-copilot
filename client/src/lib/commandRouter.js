@@ -559,6 +559,9 @@ export function formatCleanPortion(item) {
         classifyPortionType({ ...item, item: name }) === "countable"));
 
   if (isCountable) {
+    if (qty !== null && !Number.isInteger(qty) && qty > 0) {
+      return `${prefix}${formatFractionNumber(qty)}`;
+    }
     if (qty !== null && Math.abs(qty - 0.5) < 0.05) {
       return `${prefix}\u00BD`;
     }
@@ -628,8 +631,8 @@ export function formatCleanPortion(item) {
     return `${prefix}${label}`;
   }
 
-  // Gram-measured foods (e.g. Salad 120 g)
-  if (unit === "grams" || unit === "gram" || unit === "g") {
+  // Gram-measured foods (e.g. Salad 120 g, or unknown dish with unit: null and grams > 0)
+  if (unit === "grams" || unit === "gram" || unit === "g" || (!unit && grams !== null && grams > 0 && classifyPortionType({ ...item, item: name }) === "grams")) {
     const gramVal = grams !== null && grams > 0 ? grams : qty !== null ? qty : 0;
     if (gramVal > 0) {
       return `${prefix}${formatNumberUnit(Math.max(1, Math.round(gramVal)), "g")}`;
@@ -948,12 +951,17 @@ export function parseMacroQuery(text) {
     };
   }
 
-  // 3. Detect explicit macro word
+  // 3. Detect explicit macro word(s) in canonical order
   const hasKcal = /\b(calories?|kcals?|cals?)\b/.test(lower);
   const hasProtein = /\b(protein|prot)\b/.test(lower);
   const hasCarbs = /\b(carbs?|carbohydrates?)\b/.test(lower);
   const hasFat = /\b(fats?)\b/.test(lower);
-  const count = [hasKcal, hasProtein, hasCarbs, hasFat].filter(Boolean).length;
+  const metrics = [];
+  if (hasKcal) metrics.push("kcal");
+  if (hasProtein) metrics.push("protein");
+  if (hasCarbs) metrics.push("carbs");
+  if (hasFat) metrics.push("fat");
+  const count = metrics.length;
 
   const isLeft = /\b(left|remaining|bach[ae]|bachi|baki|baaki)\b/.test(lower);
   const isEaten = /\b(hua|hui|hue|had|ate|eaten|logged|khaya|khai|tha|thi|the|total|intake|consumed|kitn[aei])\b/.test(lower);
@@ -968,15 +976,14 @@ export function parseMacroQuery(text) {
     return null;
   }
 
-  const metric = count === 1
-    ? (hasKcal ? "kcal" : hasProtein ? "protein" : hasCarbs ? "carbs" : "fat")
-    : "all";
+  const metric = count === 1 ? metrics[0] : "all";
+  const metricsExtra = count >= 2 && count <= 3 ? { metrics } : {};
 
   if (isLeft) {
-    return { kind: "left", metric, dayToken };
+    return { kind: "left", metric, ...metricsExtra, dayToken };
   }
   if (isEaten || dayToken === "yesterday" || dayToken === "today") {
-    return { kind: "eaten", metric, dayToken };
+    return { kind: "eaten", metric, ...metricsExtra, dayToken };
   }
   return null;
 }

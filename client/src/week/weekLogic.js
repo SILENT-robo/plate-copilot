@@ -282,19 +282,34 @@ export function formatDayDishLabel(item, index = 0) {
     }
   }
 
-  const count =
+  const rawCountNum =
     typeof item?.count === "number" && Number.isFinite(item.count) && item.count > 1
-      ? Math.round(item.count)
+      ? item.count
       : null;
+  const isExplicitPieceUnit = rawUnit === "pieces" || rawUnit === "piece";
+  const isSpoonableOrGrams =
+    rawUnit === "katori" ||
+    rawUnit === "cup" ||
+    rawUnit === "glass" ||
+    rawUnit === "tablespoon" ||
+    rawUnit === "teaspoon" ||
+    rawUnit === "grams" ||
+    rawUnit === "gram" ||
+    rawUnit === "g" ||
+    /\b(rajma|pulav|pulao|biryani|dal|daal|sambh?ar|rasam|kadhi|curry|gravy|sab[zj]i|masala|chole|chhole|curd|dahi|raita|khichdi|rice|kheer|halwa|handi)\b/i.test(rawName);
   const isCountable =
-    item?.portionType === "countable" ||
-    BREAD_PATTERNS.some((b) => b.re.test(rawName)) ||
-    BANANA_RE.test(rawName) ||
-    /\b(egg|eggs|samosa|kachori|vada|gulab\s+jamun|rasgulla)\b/i.test(rawName);
+    !isSpoonableOrGrams &&
+    (isExplicitPieceUnit ||
+      item?.portionType === "countable" ||
+      (!rawUnit &&
+        (BREAD_PATTERNS.some((b) => b.re.test(rawName)) ||
+          BANANA_RE.test(rawName) ||
+          /\b(egg|eggs|samosa|kachori|vada|gulab\s+jamun|rasgulla)\b/i.test(rawName))));
 
-  if (count && isCountable) {
+  if (rawCountNum && isCountable && (isExplicitPieceUnit || Number.isInteger(rawCountNum))) {
     const label = isHindi || hasBrand ? displayName : lower;
-    return `${count}\u00A0${label}`;
+    const countText = Number.isInteger(rawCountNum) ? String(rawCountNum) : String(rawCountNum);
+    return `${countText}\u00A0${label}`;
   }
   const isGrams =
     rawUnit === "grams" ||

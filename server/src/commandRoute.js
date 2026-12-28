@@ -27,6 +27,13 @@
  */
 
 import { validateWavBuffer } from './audioValidation.js';
+import {
+  applyParsedAmountToItem,
+  doesMentionMatchItem,
+  extractMentionedFoodsFromText,
+  hasBrandInText,
+  reapplyAmountFromTranscript,
+} from '../../data/amountParser.js';
 import { findDishSpec } from '../../data/dishesTable.js';
 import { findUsualWeight } from '../../data/usualWeights.js';
 import { calculateMealNutrition } from './calculate.js';
@@ -102,7 +109,7 @@ const MEDICAL_TEXT_RE =
   /\b(diagnos|doctor|medicine|tablet|pill|prescription|disease|diabetes|thyroid|symptom|cure|treat)\b/i;
 
 const TODAY_AMOUNTS_QUESTION_RE =
-  /\b(how\s+much\s+(?:protein|calories?|kcal|carbs?|fat)\s+(?:is|are)?\s*(?:left|remaining|today)|(?:protein|calories?|kcal|carbs?|fat)\s+(?:left|remaining)|what(?:'s|\s+is)\s+left|macros?\s+(?:today|left|remaining)|today'?s\s+macros?|aaj\s+(?:ke\s+)?macros?|kitn[aei]\s+(?:protein|calories?|kcal|carbs?|fat)\s+(?:bach[aei]|baki|hua|hui|hue|khaya|khai|h)|how\s+much\s+(?:have\s+i|did\s+i)\s+(?:eaten|logged|had)(?:\s+(?:today|tonight|so\s+far))?)\b/i;
+  /\b(how\s+much\s+(?:protein|calories?|kcal|carbs?|carbohydrates?|fat)(?:\s*(?:,|and|&)\s*(?:protein|calories?|kcal|carbs?|carbohydrates?|fat))*\s+(?:is|are|did\s+i|have\s+i)?\s*(?:left|remaining|today|eat|eaten|logged|had)|(?:protein|calories?|kcal|carbs?|carbohydrates?|fat)(?:\s*(?:,|and|&)\s*(?:protein|calories?|kcal|carbs?|carbohydrates?|fat))*\s+(?:left|remaining|today)|what(?:'s|\s+is)\s+left|macros?\s+(?:today|left|remaining)|today'?s\s+macros?|aaj\s+(?:ke\s+)?macros?|kitn[aei]\s+(?:protein|calories?|kcal|carbs?|fat)\s+(?:bach[aei]|baki|hua|hui|hue|khaya|khai|h)|how\s+much\s+(?:have\s+i|did\s+i)\s+(?:eaten|logged|had)(?:\s+(?:today|tonight|so\s+far))?)\b/i;
 
 function isTodayAmountsQuestion(text) {
   const s = String(text || '').trim();
@@ -866,30 +873,80 @@ async function resolveSingleFoodItemWithProduct({
   if ('_parsedExplicit' in withHandmade) {
     delete withHandmade._parsedExplicit;
   }
+  const sourceTranscript = String(transcript || withHandmade.sourceTranscript || '').trim().slice(0, 240);
+  if (withHandmade.lookupStatus === 'failed') {
+    return {
+      ...withHandmade,
+      needsBrandChoice: false,
+      brandCandidates: [],
+      ...(sourceTranscript ? { sourceTranscript } : {}),
+    };
+  }
   if (!productResolver || !shouldResolveWithProducts(withHandmade, dishCatalog)) {
     return {
       ...withHandmade,
       nutritionSource: withHandmade.nutritionSource || 'typical-value',
       needsBrandChoice: false,
       brandCandidates: [],
+      ...(sourceTranscript ? { sourceTranscript } : {}),
     };
   }
 
   const rawName = String(withHandmade.item || withHandmade.dish || '').trim();
-  const explicitBrand =
+  const modelBrand =
     typeof withHandmade.brand === 'string' && withHandmade.brand.trim()
       ? withHandmade.brand.trim()
       : null;
-  const query = explicitBrand && !rawName.toLowerCase().includes(explicitBrand.toLowerCase())
-    ? `${explicitBrand} ${rawName}`.trim()
-    : rawName;
-  const requestedUnit = normalizeNaturalUnit(withHandmade.unit) || undefined;
+
+  // Item 5: Code decides for generic packaged categories!
+  // If the user's transcript has NO brand and the item is a packaged category,
+  // strip any model-invented brand so the app ALWAYS asks which brand.
+  const GENERIC_CAT_QUERY_MAP = {
+    chips: 'chips',
+    biscuits: 'biscuits',
+    chocolate: 'chocolate bar',
+    namkeen: 'namkeen',
+    cold_drink: 'cold drink',
+    energy_drink: 'energy drink',
+    juice: 'juice',
+    noodles: 'instant noodles',
+    protein_bar: 'protein bar',
+    wafers: 'wafers',
+    ice_cream: 'ice cream',
+    rusk: 'rusk',
+    whey: 'whey protein',
+  };
+  const catKey = String(withHandmade.category || '').toLowerCase().replace(/[\s-]+/g, '_');
+  const transcriptHasBrand = sourceTranscript ? hasBrandInText(sourceTranscript) : false;
+  const userTranscriptNamesPackagedCat = sourceTranscript
+    ? /\b(chips|crisps|biscuits?|cookies?|chocolates?|chocolate\s*bars?|namkeen|bhujia|mixture|instant\s*noodles?|noodles?|cold\s*drinks?|soft\s*drinks?|sodas?|protein\s*bars?|energy\s*bars?|wafers?|ice\s*cream|rusks?)\b/i.test(sourceTranscript) &&
+      !/\bcup\s+noodles?\b/i.test(sourceTranscript)
+    : false;
+  const forceGenericNoBrand =
+    Boolean(sourceTranscript) &&
+    !transcriptHasBrand &&
+    !/\bcup\s+noodles?\b/i.test(rawName) &&
+    (userTranscriptNamesPackagedCat || (withHandmade.isPackaged === true && Boolean(GENERIC_CAT_QUERY_MAP[catKey])));
+  const genericCategoryQuery =
+    GENERIC_CAT_QUERY_MAP[catKey] ||
+    (sourceTranscript.match(/\b(chips|crisps|biscuits?|cookies?|chocolate\s*bars?|chocolates?|namkeen|bhujia|mixture|instant\s*noodles?|noodles?|cold\s*drinks?|soft\s*drinks?|sodas?|protein\s*bars?|energy\s*bars?|wafers?|ice\s*cream|rusks?)\b/i)?.[0]?.toLowerCase()) ||
+    rawName;
+  const explicitBrand = forceGenericNoBrand ? null : modelBrand;
+  const effectiveLookupName = forceGenericNoBrand ? genericCategoryQuery : rawName;
+  const query = explicitBrand && !effectiveLookupName.toLowerCase().includes(explicitBrand.toLowerCase())
+    ? `${explicitBrand} ${effectiveLookupName}`.trim()
+    : effectiveLookupName;
+  const preApplied = reapplyAmountFromTranscript(sourceTranscript, withHandmade, null, { dishCatalog });
+  const preParsedExplicit = parsedExplicit || Boolean(preApplied.parsed?.explicit);
+  const requestedUnit = normalizeNaturalUnit(preApplied.parsed?.unit || withHandmade.unit) || undefined;
   const quantity =
-    typeof withHandmade.quantity === 'number' && Number.isFinite(withHandmade.quantity) && withHandmade.quantity > 0
-      ? withHandmade.quantity
-      : typeof withHandmade.count === 'number' && Number.isFinite(withHandmade.count) && withHandmade.count > 0
-        ? withHandmade.count
-        : 1;
+    preApplied.parsed?.explicit && Number(preApplied.parsed.amount) > 0
+      ? Number(preApplied.parsed.amount)
+      : typeof withHandmade.quantity === 'number' && Number.isFinite(withHandmade.quantity) && withHandmade.quantity > 0
+        ? withHandmade.quantity
+        : typeof withHandmade.count === 'number' && Number.isFinite(withHandmade.count) && withHandmade.count > 0
+          ? withHandmade.count
+          : 1;
 
   // Include ₹5/₹10 price pack hint from transcript if not already inside query
   const priceHintMatch = /(?:₹|rs\.?)\s*(5|10)\b|\b(5|10)\s*(?:rupay|rupee|rupees)\s*(?:wala|wali|wale)?\b/i.exec(transcript);
@@ -912,6 +969,7 @@ async function resolveSingleFoodItemWithProduct({
         query: resolvedQuery,
         quantity,
         unit: requestedUnit,
+        transcript: sourceTranscript,
         form: withHandmade.form || undefined,
         category: withHandmade.category || undefined,
         isPackaged: typeof withHandmade.isPackaged === 'boolean' ? withHandmade.isPackaged : undefined,
@@ -962,33 +1020,47 @@ async function resolveSingleFoodItemWithProduct({
     : Array.isArray(resolved.brandCandidates)
       ? resolved.brandCandidates
       : [];
-  const brandCandidates = preferSavedCandidates(rawCandidates, savedProducts, rawName);
-  const explicitBrandPresent = hasExplicitBrand(rawName, explicitBrand);
-  const genericNoBrand = isGenericPackagedFood(rawName, explicitBrand);
+  const brandCandidates = preferSavedCandidates(rawCandidates, savedProducts, effectiveLookupName);
+  const explicitBrandPresent = forceGenericNoBrand ? false : hasExplicitBrand(rawName, explicitBrand);
+  const genericNoBrand = forceGenericNoBrand || isGenericPackagedFood(effectiveLookupName, explicitBrand);
   const brandMismatch = resolved.brandMismatch === true;
-  const needsBrandChoice = brandMismatch
+  const needsBrandChoice = forceGenericNoBrand
     ? true
-    : explicitBrandPresent
-      ? false
-      : typeof resolved.needsBrandChoice === 'boolean'
-        ? resolved.needsBrandChoice || (genericNoBrand && brandCandidates.length > 0)
-        : genericNoBrand && brandCandidates.length > 0;
+    : brandMismatch
+      ? true
+      : explicitBrandPresent
+        ? false
+        : typeof resolved.needsBrandChoice === 'boolean'
+          ? resolved.needsBrandChoice || (genericNoBrand && brandCandidates.length > 0)
+          : genericNoBrand && brandCandidates.length > 0;
 
   const isMomosItem = /\bmomos?|dumplings?\b/i.test(rawName);
+  const isPizzaItem = /\bpizza\b/i.test(rawName);
+  const postApplied = reapplyAmountFromTranscript(sourceTranscript, withHandmade, product, { dishCatalog });
+  const hasPostExplicit = Boolean(postApplied.parsed?.explicit && Number(postApplied.parsed.amount) > 0);
+  const effectiveParsedExplicit = preParsedExplicit || hasPostExplicit;
+  const finalRequestedUnit =
+    isPizzaItem
+      ? (postApplied.item?.unit || requestedUnit)
+      : ((hasPostExplicit && normalizeNaturalUnit(postApplied.parsed.unit)) || requestedUnit);
+  const finalRequestedQty =
+    isPizzaItem
+      ? (Number(postApplied.item?.quantity) > 0 ? Number(postApplied.item.quantity) : quantity)
+      : (hasPostExplicit ? Number(postApplied.parsed.amount) : quantity);
   const preserveParsedAmount =
-    parsedExplicit || requestedUnit === 'grams' || requestedUnit === 'ml';
+    effectiveParsedExplicit || finalRequestedUnit === 'grams' || finalRequestedUnit === 'ml';
   const effectiveUnit = preserveParsedAmount
-    ? (isMomosItem && requestedUnit === 'plate' ? 'pieces' : (requestedUnit || resolved.item?.unit || product.unit || 'pieces'))
-    : (resolved.item?.unit || requestedUnit || product.unit || 'pieces');
+    ? (isMomosItem && finalRequestedUnit === 'plate' ? 'pieces' : (finalRequestedUnit || resolved.item?.unit || product.unit || 'pieces'))
+    : (resolved.item?.unit || finalRequestedUnit || product.unit || 'pieces');
   const effectiveQty = preserveParsedAmount
-    ? (isMomosItem && requestedUnit === 'plate' ? Math.round(quantity * 6) : quantity)
+    ? (isMomosItem && finalRequestedUnit === 'plate' ? Math.round(finalRequestedQty * 6) : finalRequestedQty)
     : (Number.isFinite(resolved.item?.quantity) && resolved.item.quantity > 0
         ? resolved.item.quantity
-        : quantity);
+        : finalRequestedQty);
   const per100g = product.per100g || withHandmade.per100g;
   const grams = preserveParsedAmount
-    ? (requestedUnit === 'grams' || requestedUnit === 'ml'
-        ? Math.max(1, Math.min(2000, Math.round(quantity)))
+    ? (finalRequestedUnit === 'grams' || finalRequestedUnit === 'ml'
+        ? Math.max(1, Math.min(2000, Math.round(finalRequestedQty)))
         : determineResolvedGrams({ item: withHandmade, product, unit: effectiveUnit, quantity: effectiveQty }))
     : (Number.isFinite(resolved.item?.grams) && resolved.item.grams > 0
         ? resolved.item.grams
@@ -1002,11 +1074,14 @@ async function resolveSingleFoodItemWithProduct({
 
   const baseEnriched = {
     ...withHandmade,
+    ...(sourceTranscript ? { sourceTranscript } : {}),
     item: brandMismatch
       ? (resolved.readName || product.displayName || rawName)
-      : needsBrandChoice
-        ? rawName
-        : (product.displayName || product.name || rawName),
+      : forceGenericNoBrand
+        ? (genericCategoryQuery.charAt(0).toUpperCase() + genericCategoryQuery.slice(1))
+        : needsBrandChoice
+          ? rawName
+          : (product.displayName || product.name || rawName),
     unit: effectiveUnit,
     quantity: effectiveQty,
     count: effectiveUnit === 'pieces' || effectiveUnit === 'slice' ? Math.max(1, Math.round(effectiveQty)) : (effectiveQty || 1),
@@ -1621,6 +1696,152 @@ export function createCommandHandler({
         fallbackAnswer: result.fallbackAnswer,
       });
 
+      // Item 2: Never silently lose any food mentioned in the user's words on log_meal.
+      // 1) If missing food is in the dish table -> add it directly with the user's amount.
+      // 2) If not in the dish table -> ask the model once more for the missing food(s).
+      // 3) If still missing -> show the line with "Couldn't look this up. Try again".
+      if (result.transcript && payload.actions.some((a) => a.type === 'log_meal')) {
+        const logActionIdx = payload.actions.findIndex((a) => a.type === 'log_meal');
+        const logAct = payload.actions[logActionIdx];
+        const currentItems = Array.isArray(logAct.nutrition?.items) ? [...logAct.nutrition.items] : [];
+        const mentioned = extractMentionedFoodsFromText(result.transcript, { dishCatalog });
+
+        const itemMatchesMention = (existingItem, mentionName) =>
+          doesMentionMatchItem(mentionName, existingItem, { dishCatalog });
+
+        const missingMentions = mentioned.filter(
+          (m) => !currentItems.some((it) => itemMatchesMention(it, m.name))
+        );
+
+        if (missingMentions.length > 0) {
+          const stillMissingForRetry = [];
+          const recoveredFromTable = [];
+
+          for (const m of missingMentions) {
+            const spec = dishCatalog?.findExact?.(m.name) ?? findDishSpec(m.name);
+            if (spec) {
+              const applied = applyParsedAmountToItem(
+                { item: spec.dish, unit: spec.unit, count: 1, quantity: 1 },
+                m.explicit ? { found: true, explicit: true, amount: m.amount, unit: m.unit } : { found: true, explicit: false, amount: null, unit: null },
+                { dishCatalog, transcript: result.transcript }
+              );
+              const grams = Number(applied.grams) > 0 ? Number(applied.grams) : spec.gramsPerUnit;
+              const computed = computeItemFromPer100g(spec.per100g, grams);
+              recoveredFromTable.push({
+                item: spec.dish,
+                count: applied.count,
+                quantity: applied.quantity,
+                unit: applied.unit,
+                grams: computed.grams,
+                low: Math.round(computed.grams * 0.85),
+                high: Math.round(computed.grams * 1.15),
+                kcal: computed.kcal,
+                protein: computed.protein,
+                carbs: computed.carbs,
+                fat: computed.fat,
+                per100g: { ...spec.per100g },
+                allergens: [...(spec.allergens || [])],
+                allergensKnown: true,
+                confidence: 'high',
+                nutritionSource: 'typical-value',
+                sourceTranscript: result.transcript.slice(0, 240),
+              });
+            } else {
+              stillMissingForRetry.push(m);
+            }
+          }
+
+          let recoveredFromRetry = [];
+          const failedPlaceholders = [];
+
+          if (stillMissingForRetry.length > 0) {
+            const missingLabel = stillMissingForRetry
+              .map((m) => (m.explicit && m.amount ? `${m.amount}${m.unit ? ` ${m.unit}` : ''} ${m.name}` : m.name))
+              .join(', ');
+            try {
+              const retryRes = await invokeModel(activeModel, {
+                correctiveNote: `The previous log_meal call missed these food(s) from the user's message: ${missingLabel}. Call log_meal with ONLY those missing food(s) and their realistic nutrition per 100 g.`,
+                forceFinal: true,
+                maxAttempts: 1,
+              });
+              if (!abortController.signal.aborted && !res.writableEnded && !res.destroyed) {
+                const retryEval = evaluateModelOutput(retryRes, {
+                  input,
+                  dishCatalog,
+                  hasAnyReads,
+                  hasPersonalDataReads,
+                });
+                const retryPayload = buildCommandResponse({
+                  functionCalls: retryEval.functionCalls,
+                  transcript: result.transcript,
+                  dishCatalog,
+                  activeMealType: input.context?.activeMealType || null,
+                  mealPickedByUser: Boolean(input.context?.mealPickedByUser),
+                  localTime: input.context?.time || null,
+                  modelUsed: activeModel,
+                  fallbackAnswer: retryEval.fallbackAnswer,
+                });
+                const retryLog = retryPayload.actions.find((a) => a.type === 'log_meal');
+                const retryItems = Array.isArray(retryLog?.nutrition?.items) ? retryLog.nutrition.items : [];
+                for (const m of stillMissingForRetry) {
+                  const found = retryItems.find((ri) => itemMatchesMention(ri, m.name));
+                  if (found && !currentItems.some((it) => itemMatchesMention(it, found.item))) {
+                    recoveredFromRetry.push({
+                      ...found,
+                      sourceTranscript: result.transcript.slice(0, 240),
+                    });
+                  }
+                }
+              }
+            } catch (err) {
+              if (abortController.signal.aborted && isAbortError(err)) {
+                return;
+              }
+            }
+
+            const existingAfterRetry = [...currentItems, ...recoveredFromTable, ...recoveredFromRetry];
+            for (const m of stillMissingForRetry) {
+              if (!existingAfterRetry.some((it) => itemMatchesMention(it, m.name))) {
+                const titleName = m.name.charAt(0).toUpperCase() + m.name.slice(1);
+                failedPlaceholders.push({
+                  item: titleName,
+                  count: m.amount && m.amount >= 1 ? Math.round(m.amount) : 1,
+                  quantity: m.amount || 1,
+                  ...(m.unit ? { unit: m.unit } : {}),
+                  grams: null,
+                  low: null,
+                  high: null,
+                  kcal: null,
+                  protein: null,
+                  carbs: null,
+                  fat: null,
+                  per100g: null,
+                  confidence: 'low',
+                  nutritionSource: null,
+                  lookupStatus: 'failed',
+                  lookupError: "Couldn't look this up. Try again",
+                  sourceTranscript: result.transcript.slice(0, 240),
+                });
+              }
+            }
+          }
+
+          if (recoveredFromTable.length > 0 || recoveredFromRetry.length > 0 || failedPlaceholders.length > 0) {
+            const mergedItems = [...recoveredFromTable, ...currentItems, ...recoveredFromRetry, ...failedPlaceholders];
+            const totals = {
+              kcal: Math.round(mergedItems.reduce((s, it) => s + (Number(it.kcal) || 0), 0)),
+              protein: Math.round(mergedItems.reduce((s, it) => s + (Number(it.protein) || 0), 0) * 10) / 10,
+              carbs: Math.round(mergedItems.reduce((s, it) => s + (Number(it.carbs) || 0), 0) * 10) / 10,
+              fat: Math.round(mergedItems.reduce((s, it) => s + (Number(it.fat) || 0), 0) * 10) / 10,
+            };
+            payload.actions[logActionIdx] = {
+              ...logAct,
+              nutrition: { items: mergedItems, totals },
+            };
+          }
+        }
+      }
+
       if (productResolver && payload.actions.length > 0) {
         const savedProducts = extractSavedProductsFromToolResults(allToolResults);
         payload = await enrichPayloadWithProducts(payload, {
@@ -1711,6 +1932,7 @@ export function createCommandHandler({
               args: {
                 day: 'today',
                 ...(macroQ?.metric ? { metric: macroQ.metric } : {}),
+                ...(macroQ?.metrics && macroQ.metrics.length > 0 ? { metrics: macroQ.metrics } : {}),
                 ...(macroQ?.mode ? { mode: macroQ.mode } : {}),
               },
             },

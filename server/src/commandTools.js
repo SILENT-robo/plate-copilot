@@ -1189,12 +1189,16 @@ export const FUNCTION_DECLARATIONS = [
   },
   {
     name: 'what_is_left',
-    description: 'Answer remaining or eaten calories, protein, carbs, or fat for a day. For single-macro questions ("how much carbs left", "aaj kitna carbs hua"), set metric to that single macro so the app answers ONLY that one. For "what\'s left" or "macros today", set metric="all".',
+    description: 'Answer remaining or eaten calories, protein, carbs, or fat for a day. For single-macro questions ("how much carbs left", "aaj kitna carbs hua"), set metric to that single macro so the app answers ONLY that one. For 2-3 macro questions ("how much carbs and fat did I eat today?"), set metrics array to all named macros. For "what\'s left" or "macros today", set metric="all".',
     parameters: {
       type: Type.OBJECT,
       properties: {
         day: { type: Type.STRING },
         metric: { type: Type.STRING, format: 'enum', enum: MACRO_METRIC_ENUM },
+        metrics: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING, format: 'enum', enum: ['kcal', 'protein', 'carbs', 'fat'] },
+        },
         mode: { type: Type.STRING, format: 'enum', enum: LEFT_MODE_ENUM },
       },
     },
@@ -1231,6 +1235,10 @@ export const FUNCTION_DECLARATIONS = [
       type: Type.OBJECT,
       properties: {
         metric: { type: Type.STRING, format: 'enum', enum: WEEK_METRIC_ENUM },
+        metrics: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING, format: 'enum', enum: ['kcal', 'protein', 'carbs', 'fat'] },
+        },
         day: { type: Type.STRING, description: 'Optional "today", "yesterday", weekday name, or "YYYY-MM-DD".' },
         superlative: { type: Type.STRING, format: 'enum', enum: SUPERLATIVE_ENUM },
       },

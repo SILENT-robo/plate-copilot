@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   buildBreadStackAriaLabel,
   clampBreadCount,
@@ -80,6 +80,7 @@ export function BreadStackView({
   const containerRef = useRef(null);
   const canvas2dRef = useRef(null);
   const canvas3dRef = useRef(null);
+  const ctrlRef = useRef(null);
   const [ready3d, setReady3d] = useState(false);
   const [useFallbackOnly, setUseFallbackOnly] = useState(
     () => isSaveDataEnabled() || isReducedMotion() || !hasWebGLSupport()
@@ -87,58 +88,82 @@ export function BreadStackView({
 
   const defaultW = typeof width === "number" && Number.isFinite(width) && width > 0 ? width : 342;
   const defaultH = typeof height === "number" && Number.isFinite(height) && height > 0 ? height : 242;
-  const [measured, setMeasured] = useState({ width: defaultW, height: defaultH });
+  const getCurrentDpr = () => (typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
+  const [measured, setMeasured] = useState(() => ({
+    width: defaultW,
+    height: defaultH,
+    pixelRatio: getCurrentDpr(),
+    ready: false
+  }));
 
-  useEffect(() => {
+  const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+  useIsoLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return undefined;
-    const readSize = () => {
+    const readBox = () => {
       const rect = el.getBoundingClientRect();
+      const dpr = getCurrentDpr();
       if (rect.width >= 1 && rect.height >= 1) {
         const w = Math.round(rect.width);
         const h = Math.round(rect.height);
-        setMeasured((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+        setMeasured((prev) =>
+          prev.ready && prev.width === w && prev.height === h && prev.pixelRatio === dpr
+            ? prev
+            : { width: w, height: h, pixelRatio: dpr, ready: true }
+        );
       }
     };
-    readSize();
-    if (typeof ResizeObserver === "undefined") return undefined;
-    const ro = new ResizeObserver(readSize);
-    ro.observe(el);
-    return () => ro.disconnect();
+    readBox();
+
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(readBox) : null;
+    if (ro) ro.observe(el);
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", readBox);
+    }
+    return () => {
+      ro?.disconnect();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", readBox);
+      }
+    };
   }, [width, height]);
 
   const numericW = measured.width > 0 ? measured.width : defaultW;
   const numericH = measured.height > 0 ? measured.height : defaultH;
+  const pixelRatio = measured.pixelRatio || 1;
   const ariaLabel = useMemo(
     () => buildBreadStackAriaLabel(safeCount, breadName),
     [safeCount, breadName]
   );
 
-  // Draw crisp 2D canvas stack immediately so first paint is never empty
-  useEffect(() => {
+  // Draw crisp 2D canvas stack immediately using post-layout box size and exact pixelRatio
+  useIsoLayoutEffect(() => {
     if (safeCount === 0 || !canvas2dRef.current) return;
     drawBreadStack2D(canvas2dRef.current, {
       count: safeCount,
       breadName,
       width: numericW,
-      height: numericH
+      height: numericH,
+      pixelRatio
     });
-  }, [safeCount, breadName, numericW, numericH]);
+  }, [safeCount, breadName, numericW, numericH, pixelRatio]);
 
-  // Dynamically load Three.js bread stack after first paint
+  // Dynamically load Three.js bread stack once post-layout box is measured
   useEffect(() => {
-    if (safeCount === 0 || useFallbackOnly) return undefined;
+    if (safeCount === 0 || useFallbackOnly || !measured.ready) return undefined;
     let cancelled = false;
-    let ctrl = null;
     const rafId = requestAnimationFrame(() => {
       import("./breadStack3d.js")
         .then(({ mountBreadStackController }) => {
           if (cancelled || !canvas3dRef.current) return;
-          ctrl = mountBreadStackController(canvas3dRef.current, {
+          const ctrl = mountBreadStackController(canvas3dRef.current, {
             count: safeCount,
             breadName,
             width: numericW,
             height: numericH,
+            pixelRatio,
             onReady: () => {
               if (!cancelled) setReady3d(true);
             },
@@ -149,6 +174,7 @@ export function BreadStackView({
               }
             }
           });
+          ctrlRef.current = ctrl;
         })
         .catch(() => {
           if (!cancelled) setUseFallbackOnly(true);
@@ -158,10 +184,18 @@ export function BreadStackView({
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafId);
-      ctrl?.dispose();
+      ctrlRef.current?.dispose();
+      ctrlRef.current = null;
       setReady3d(false);
     };
-  }, [safeCount, breadName, numericW, numericH, useFallbackOnly]);
+  }, [safeCount, breadName, useFallbackOnly, measured.ready]);
+
+  // Re-frame existing live 3D stack smoothly whenever box size or pixelRatio changes
+  useEffect(() => {
+    if (ctrlRef.current && measured.ready) {
+      ctrlRef.current.resize?.(numericW, numericH, pixelRatio);
+    }
+  }, [numericW, numericH, pixelRatio, measured.ready]);
 
   if (safeCount === 0) return null;
 

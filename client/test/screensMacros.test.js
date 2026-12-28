@@ -312,7 +312,7 @@ test("Item 1: HomeView renders 2 macro lines, over-target line, compact 320px sp
     { item: "Paneer", grams: 150, kcal: 540, protein: 22, carbs: 116, fat: 36 }
   ];
 
-  // Under target (planned meal preview, 0 logged so far -> Left today: 48/228/38)
+  // Under target (planned meal preview, 0 logged so far -> logged-only Left today: 82/408/80)
   const underLines = buildMealMacroLines({
     mealType: "dinner",
     isLogged: false,
@@ -323,8 +323,8 @@ test("Item 1: HomeView renders 2 macro lines, over-target line, compact 320px sp
   });
   assert.equal(underLines.line1, "34\u00A0g protein, 180\u00A0g carbs, 42\u00A0g fat");
   assert.equal(underLines.line1Compact, "P 34\u00A0g, C 180\u00A0g, F 42\u00A0g");
-  assert.equal(underLines.line2, "Left today: 48\u00A0g protein, 228\u00A0g carbs, 38\u00A0g fat");
-  assert.equal(underLines.line2Compact, "Left: P 48\u00A0g, C 228\u00A0g, F 38\u00A0g");
+  assert.equal(underLines.line2, "Left today: 82\u00A0g protein, 408\u00A0g carbs, 80\u00A0g fat");
+  assert.equal(underLines.line2Compact, "Left: P 82\u00A0g, C 408\u00A0g, F 80\u00A0g");
   assert.equal(underLines.isOverTarget, false);
 
   // Over target (when any of protein/carbs/fat > target)

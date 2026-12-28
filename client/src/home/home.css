@@ -570,8 +570,8 @@
 }
 
 .pc-home-macro-sub--over {
-  font-size: 12px;
-  letter-spacing: -0.2px;
+  font-size: 13px;
+  letter-spacing: -0.25px;
 }
 
 .pc-home-macro-missing {
@@ -834,7 +834,7 @@
   }
 
   .pc-home-macro-sub {
-    font-size: 12px;
+    font-size: 13px;
   }
 
   .pc-home-sentence--lg {
@@ -1014,8 +1014,8 @@
   }
 
   .pc-home-macro-sub--over {
-    font-size: 11px;
-    letter-spacing: -0.25px;
+    font-size: 13px;
+    letter-spacing: -0.3px;
   }
 }
 

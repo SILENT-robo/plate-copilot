@@ -60,7 +60,7 @@ function lookupSpec(name) {
 }
 
 const CURRY_OR_BOWL_RE =
-  /\b(rice|pulao|biryani|khichdi|dal|daal|sambh?ar|rasam|kadhi|curry|gravy|sab[zj]i|bhaji|masala|korma|makhani|bhurji|chole|chana|rajma|lobia|paneer|kofta|palak|gobh?i|bhindi|baingan|aloo|matar|curd|dahi|raita|yogh?urt|kheer|halwa|payasam|upma|poha|porridge|butter\s+chicken)\b/i;
+  /\b(rice|pulao|pulav|pilaf|biryani|khichdi|dal|daal|sambh?ar|rasam|kadhi|curry|gravy|sab[zj]i|bhaji|masala|korma|makhani|bhurji|chole|chhole|chana|rajma|rajmah|lobia|paneer|kofta|palak|gobh?i|bhindi|baingan|aloo|matar|curd|dahi|raita|yogh?urt|kheer|halwa|payasam|upma|poha|porridge|handi|tadka|butter\s+chicken)\b/i;
 
 const EXPLICIT_CURRY_END_RE = /\b(curry|gravy|sab[zj]i|masala)\b/i;
 
@@ -465,10 +465,6 @@ export function classifyPortionType(item) {
     return "grams";
   }
 
-  if (Number(item.count) > 1) {
-    return "countable";
-  }
-
   if (COUNTABLE_SNACK_OR_BREAD_RE.test(name) && !EXPLICIT_CURRY_END_RE.test(name)) {
     return "countable";
   }
@@ -488,6 +484,13 @@ export function classifyPortionType(item) {
     return "tbsp";
   }
   if (SINGLE_COUNTABLE_RE.test(name)) {
+    return "countable";
+  }
+
+  // Only treat unitless count > 1 as countable when it is a WHOLE number AND no grams are stored
+  const rawCountNum = Number(item.count);
+  const hasGrams = typeof item.grams === "number" && Number.isFinite(item.grams) && item.grams > 0;
+  if (!explicitUnit && Number.isInteger(rawCountNum) && rawCountNum > 1 && !hasGrams) {
     return "countable";
   }
 
@@ -751,6 +754,10 @@ export function formatNaturalPortion(item, { nbsp = false } = {}) {
   if (type === "ml" || unit === "ml") {
     return `${Math.max(1, unit === "ml" && qty >= 10 ? Math.round(qty) : (grams || Math.round(qty)))}${sp}ml`;
   }
+  if (type === "tsp" || unit === "teaspoon") {
+    const clamped = Math.max(0.5, qty);
+    return `${formatFractionNumber(clamped)}${sp}tsp`;
+  }
   if (type === "slice" || unit === "slice") {
     const count = Math.max(1, Math.round(qty));
     return isPizza || CAKE_RE.test(name) || item.category === "cake" || item.category === "pizza"
@@ -764,6 +771,10 @@ export function formatNaturalPortion(item, { nbsp = false } = {}) {
   }
   if (type === "countable" || unit === "pieces") {
     if (Math.abs(qty - 0.5) < 0.05) return isFruit || isMomos ? `½${sp}piece` : "½";
+    if (!Number.isInteger(qty) && qty > 0) {
+      const frac = formatFractionNumber(qty);
+      return isFruit || isMomos ? `${frac}${sp}pieces` : frac;
+    }
     const count = Math.max(1, Math.round(qty));
     return isFruit || isMomos ? `${count}${sp}${count === 1 ? "piece" : "pieces"}` : String(count);
   }
@@ -838,6 +849,7 @@ export function formatStoryPortion(item) {
   }
 
   if (unit === "pieces" || unit === "slice") {
+    if (!Number.isInteger(qty) && qty > 0) return formatFractionNumber(qty);
     return String(Math.max(1, Math.round(qty)));
   }
 

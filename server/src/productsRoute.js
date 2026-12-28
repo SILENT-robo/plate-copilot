@@ -12,6 +12,10 @@ import {
   getFallbackShapeRecipe,
 } from '../../data/foodShapeRecipes.js';
 import {
+  extractLeadingAmountAndUnit,
+  reapplyAmountFromTranscript,
+} from '../../data/amountParser.js';
+import {
   hasKnownBrand,
   shortenChoiceLabel,
 } from '../../data/indianBrands.js';
@@ -570,6 +574,7 @@ export function createProductResolver({
     query: rawQuery,
     quantity = 1,
     unit = undefined,
+    transcript = '',
     form = undefined,
     category = undefined,
     isPackaged = undefined,
@@ -592,9 +597,29 @@ export function createProductResolver({
       };
     }
 
-    const priceHint = parsePricePackHint(query);
-    const coreQueryRaw = stripUnitAndQuantityPrefix(query) || query;
+    const userText = normalizeText(transcript || '');
+    const leadFromQuery = extractLeadingAmountAndUnit(query);
+    const parsedPre = reapplyAmountFromTranscript(userText || query, {
+      item: query,
+      brand: brand || '',
+      category: category || '',
+      form: form || '',
+      unit,
+    });
+    const hasExplicitPre = parsedPre.parsed?.explicit && Number(parsedPre.parsed.amount) > 0;
+    const effectiveQuantityInput =
+      hasExplicitPre && (!Number.isFinite(Number(quantity)) || Number(quantity) === 1 || Number(quantity) !== Number(parsedPre.parsed.amount))
+        ? Number(parsedPre.parsed.amount)
+        : (Number.isFinite(Number(quantity)) && Number(quantity) > 0 ? Number(quantity) : 1);
+    const effectiveUnitInput =
+      unit || (hasExplicitPre && parsedPre.parsed.unit ? parsedPre.parsed.unit : undefined);
+
+    const priceHint = parsePricePackHint(userText || query);
+    const baseQueryForStrip = leadFromQuery.explicit ? leadFromQuery.restQuery : query;
+    const coreQueryRaw = stripUnitAndQuantityPrefix(baseQueryForStrip) || baseQueryForStrip || query;
     const coreQuery = stripPricePhrase(coreQueryRaw) || coreQueryRaw;
+    quantity = effectiveQuantityInput;
+    unit = effectiveUnitInput;
     const classification = inferFoodFormAndCategory({
       query: coreQuery,
       brand,
@@ -1064,7 +1089,23 @@ export function createProductResolver({
     if (effectiveForm === 'drink' && (effectiveUnit === 'katori' || effectiveUnit === 'grams' || effectiveUnit === 'g')) {
       effectiveUnit = 'ml';
     }
-    const grams = gramsForQuantityAndUnit(product, quantity, effectiveUnit, {
+    let effectiveQty = Number(quantity) > 0 ? Number(quantity) : 1;
+    // Re-apply user's amount from transcript/query against resolved product name/brand
+    const reapplied = reapplyAmountFromTranscript(
+      userText || query,
+      { item: query, unit: effectiveUnit, quantity: effectiveQty, count: effectiveQty, brand: product.brand || brand || '', category: effectiveCategory, form: effectiveForm },
+      product
+    );
+    if (reapplied.parsed?.explicit && Number(reapplied.parsed.amount) > 0) {
+      effectiveQty = Number(reapplied.parsed.amount);
+      if (reapplied.parsed.unit) {
+        effectiveUnit = reapplied.parsed.unit;
+      }
+      if (effectiveForm === 'drink' && (effectiveUnit === 'katori' || effectiveUnit === 'grams' || effectiveUnit === 'g')) {
+        effectiveUnit = 'ml';
+      }
+    }
+    const grams = gramsForQuantityAndUnit(product, effectiveQty, effectiveUnit, {
       form: effectiveForm,
       priceHint,
     });
@@ -1073,8 +1114,7 @@ export function createProductResolver({
     const needsBrandChoice =
       isGeneric &&
       !mentionsBrand &&
-      finalCandidates.length >= 2 &&
-      (Boolean(usualDef) || hasHighCalorieSpread(finalCandidates));
+      (Boolean(usualDef) || finalCandidates.length >= 2 || hasHighCalorieSpread(finalCandidates));
 
     const topCandidates = [];
     const seenTopLabels = new Set();
@@ -1098,8 +1138,8 @@ export function createProductResolver({
       product,
       item: {
         item: product.displayName,
-        count: Number(quantity) > 0 ? Number(quantity) : 1,
-        quantity: Number(quantity) > 0 ? Number(quantity) : 1,
+        count: effectiveQty,
+        quantity: effectiveQty,
         unit: effectiveUnit,
         form: effectiveForm,
         category: effectiveCategory,
@@ -1115,6 +1155,7 @@ export function createProductResolver({
         packGrams: effectiveUnit === 'small_packet' ? grams : product.packGrams,
         packSizesG: product.packSizesG,
         shapeRecipe: product.shapeRecipe,
+        ...(userText ? { sourceTranscript: userText.slice(0, 240) } : {}),
       },
       nutritionSource: product.nutritionSource,
       candidates: topCandidates,
@@ -1527,6 +1568,9 @@ export function createProductsRouter({
     const brand = typeof body.brand === 'string' && body.brand.trim()
       ? body.brand.trim().slice(0, 60)
       : undefined;
+    const transcript = typeof body.transcript === 'string' && body.transcript.trim()
+      ? body.transcript.trim().slice(0, 240)
+      : '';
     const includeShape = body.includeShape !== false;
     const allowGemini = body.allowGemini !== false;
     const savedProducts = Array.isArray(body.savedProducts) ? body.savedProducts.slice(0, 30) : [];
@@ -1544,6 +1588,7 @@ export function createProductsRouter({
         query,
         quantity,
         unit,
+        transcript,
         form,
         category,
         isPackaged,

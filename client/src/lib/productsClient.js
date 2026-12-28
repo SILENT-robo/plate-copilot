@@ -225,6 +225,7 @@ export async function resolveProduct({
   query,
   quantity,
   unit,
+  transcript = "",
   includeShape = true,
   allowGemini = true,
   deviceId = "",
@@ -246,6 +247,9 @@ export async function resolveProduct({
   }
   if (typeof unit === "string" && unit.trim()) {
     body.unit = unit.trim();
+  }
+  if (typeof transcript === "string" && transcript.trim()) {
+    body.transcript = transcript.trim().slice(0, 240);
   }
 
   const cacheStore = getProductsCacheStore(fetchImpl);

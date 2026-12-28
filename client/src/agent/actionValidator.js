@@ -1200,7 +1200,17 @@ export function validateProposedAction(action, stateContext = {}) {
       normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
       normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
       const parsedMacro = parseMacroQuery(transcript);
-      if (args.metric) {
+      const canonicalOrder = ["kcal", "protein", "carbs", "fat"];
+      const argMetrics = Array.isArray(args.metrics)
+        ? canonicalOrder.filter((m) => args.metrics.map((x) => cleanText(String(x), 16).toLowerCase()).includes(m))
+        : [];
+      if (parsedMacro?.metrics && parsedMacro.metrics.length >= 2) {
+        normalizedArgs.metrics = parsedMacro.metrics;
+        normalizedArgs.metric = "all";
+      } else if (argMetrics.length >= 1) {
+        normalizedArgs.metrics = argMetrics;
+        normalizedArgs.metric = argMetrics.length === 1 ? argMetrics[0] : "all";
+      } else if (args.metric) {
         normalizedArgs.metric = cleanText(String(args.metric), 32).toLowerCase();
       } else if (parsedMacro?.metric) {
         normalizedArgs.metric = parsedMacro.metric;

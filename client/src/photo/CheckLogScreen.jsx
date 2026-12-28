@@ -642,11 +642,15 @@ export function CheckLogScreen({
   const resolveProductViaHandlerOrClient = async (query, itemContext = null) => {
     const trimmed = String(query || "").trim();
     if (!trimmed) return null;
+    const qty = Number(itemContext?.quantity ?? itemContext?.count);
+    const safeQty = Number.isFinite(qty) && qty > 0 ? qty : 1;
+    const transcript = typeof itemContext?.sourceTranscript === "string" ? itemContext.sourceTranscript : "";
     if (typeof onResolveProduct === "function") {
       return onResolveProduct({
         query: trimmed,
-        quantity: itemContext?.count || 1,
+        quantity: safeQty,
         unit: itemContext?.unit || undefined,
+        ...(transcript ? { transcript } : {}),
         includeShape: true,
         allowGemini: !isOffline
       });
@@ -654,8 +658,9 @@ export function CheckLogScreen({
     if (isOffline) return null;
     return resolveProduct({
       query: trimmed,
-      quantity: itemContext?.count || 1,
+      quantity: safeQty,
       unit: itemContext?.unit || undefined,
+      ...(transcript ? { transcript } : {}),
       includeShape: true,
       allowGemini: true,
       deviceId

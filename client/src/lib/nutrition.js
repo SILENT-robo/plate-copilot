@@ -24,10 +24,32 @@ function portionTypeToUnit(portionType) {
       return "glass";
     case "tbsp":
       return "tablespoon";
+    case "tsp":
+      return "teaspoon";
     case "handful":
       return "handful";
     case "grams":
       return "grams";
+    case "ml":
+      return "ml";
+    case "plate":
+      return "plate";
+    case "bowl":
+      return "bowl";
+    case "packet":
+      return "packet";
+    case "small_packet":
+      return "small_packet";
+    case "bottle":
+      return "bottle";
+    case "can":
+      return "can";
+    case "bar":
+      return "bar";
+    case "scoop":
+      return "scoop";
+    case "slice":
+      return "slice";
     default:
       return "";
   }
@@ -93,9 +115,11 @@ export function normalizeAnalyzedItem(rawItem, id) {
   const resolvedUnit =
     explicitUnit || spec?.unit || portionTypeToUnit(portionType) || undefined;
   const grams = typeof rawItem.grams === "number" && Number.isFinite(rawItem.grams) ? rawItem.grams : isPendingLookup ? null : 0;
-  const count = typeof rawItem.count === "number" && Number.isFinite(rawItem.count) ? rawItem.count : 1;
+  const rawCount = typeof rawItem.count === "number" && Number.isFinite(rawItem.count) ? rawItem.count : 1;
+  const isPieceResolved = resolvedUnit === "pieces" || resolvedUnit === "slice";
+  const count = isPieceResolved || !resolvedUnit ? rawCount : 1;
   const quantity =
-    resolvedUnit === "grams" && grams > 0
+    (resolvedUnit === "grams" || resolvedUnit === "ml") && grams > 0
       ? round1(grams)
       : typeof rawItem.quantity === "number" && Number.isFinite(rawItem.quantity) && rawItem.quantity > 0
         ? rawItem.quantity
@@ -148,6 +172,7 @@ export function normalizeAnalyzedItem(rawItem, id) {
     ...(typeof rawItem.lookupQuery === "string" && rawItem.lookupQuery ? { lookupQuery: rawItem.lookupQuery } : {}),
     ...(typeof rawItem.lookupQuantity === "number" && Number.isFinite(rawItem.lookupQuantity) ? { lookupQuantity: rawItem.lookupQuantity } : {}),
     ...(typeof rawItem.lookupUnit === "string" && rawItem.lookupUnit ? { lookupUnit: rawItem.lookupUnit } : {}),
+    ...(typeof rawItem.sourceTranscript === "string" && rawItem.sourceTranscript.trim() ? { sourceTranscript: rawItem.sourceTranscript.trim().slice(0, 240) } : {}),
     ...(rawItem.productId ? { productId: rawItem.productId } : {}),
     ...(rawItem.brand ? { brand: rawItem.brand } : {}),
     ...(rawItem.form ? { form: rawItem.form } : {}),
