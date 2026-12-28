@@ -11,6 +11,28 @@ export const DEFAULT_MEAL_MIN_KCAL = {
   dinner: 350
 };
 
+const MAX_PLAN_SESSION_CACHE = 50;
+let planCacheByFetch = new WeakMap();
+const fallbackPlanCache = { entries: new Map(), inFlight: new Map() };
+
+function getPlanCacheStore(fetchImpl) {
+  if (!fetchImpl || (typeof fetchImpl !== "function" && typeof fetchImpl !== "object")) {
+    return fallbackPlanCache;
+  }
+  let store = planCacheByFetch.get(fetchImpl);
+  if (!store) {
+    store = { entries: new Map(), inFlight: new Map() };
+    planCacheByFetch.set(fetchImpl, store);
+  }
+  return store;
+}
+
+export function clearPlanSessionCache() {
+  planCacheByFetch = new WeakMap();
+  fallbackPlanCache.entries.clear();
+  fallbackPlanCache.inFlight.clear();
+}
+
 export class PlanError extends Error {
   constructor(code, message, status = 0) {
     super(message);
@@ -117,6 +139,24 @@ export async function generateDayPlan({
     meals: filtered.meals,
     canteenItems: filtered.canteenItems
   });
+  const cacheStore = getPlanCacheStore(fetchImpl);
+  const cacheKey = JSON.stringify(body);
+  if (cacheStore.entries.has(cacheKey)) {
+    const cached = cacheStore.entries.get(cacheKey);
+    return {
+      ...cached,
+      dateKey,
+      createdAt: Date.now()
+    };
+  }
+  if (cacheStore.inFlight.has(cacheKey)) {
+    const shared = await cacheStore.inFlight.get(cacheKey);
+    return {
+      ...shared,
+      dateKey,
+      createdAt: Date.now()
+    };
+  }
 
   const headers = {
     "Content-Type": "application/json"
@@ -125,60 +165,76 @@ export async function generateDayPlan({
     headers["X-Device-Id"] = deviceId;
   }
 
-  let response;
+  const reqPromise = (async () => {
+    let response;
+    try {
+      response = await fetchImpl("/api/plan", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal
+      });
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      throw new PlanError(
+        "NETWORK_ERROR",
+        "Could not reach the server to build today's plan."
+      );
+    }
+
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+
+    if (!response.ok) {
+      throw new PlanError(
+        data?.error?.code || "PLAN_FAILED",
+        data?.error?.message || "Could not build today's plan. Please try again.",
+        response.status
+      );
+    }
+
+    const offTarget =
+      typeof data?.offTarget === "boolean"
+        ? data.offTarget
+        : body.targets.kcal > 0 &&
+          Math.abs((data?.totals?.kcal || 0) - body.targets.kcal) / body.targets.kcal > 0.1;
+
+    const result = {
+      dateKey,
+      createdAt: Date.now(),
+      targets: body.targets,
+      meals: data?.meals || { breakfast: [], lunch: [], snacks: [], dinner: [] },
+      canteenAddOns: Array.isArray(data?.canteenAddOns) ? data.canteenAddOns : [],
+      totals: data?.totals || { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+      mealTotals: data?.mealTotals || {
+        breakfast: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+        lunch: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+        snacks: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+        dinner: { kcal: 0, protein: 0, carbs: 0, fat: 0 }
+      },
+      offTarget,
+      excludedUnknownCount: filtered.excludedUnknownCount || 0,
+      excludedDislikeCount: filtered.excludedDislikeCount || 0,
+      excludedAllergyCount: filtered.excludedAllergyCount || 0,
+      excludedUnknownIngredientCount: filtered.excludedUnknownIngredientCount || 0
+    };
+    while (cacheStore.entries.size >= MAX_PLAN_SESSION_CACHE) {
+      const oldestKey = cacheStore.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      cacheStore.entries.delete(oldestKey);
+    }
+    cacheStore.entries.set(cacheKey, result);
+    return result;
+  })();
+
+  cacheStore.inFlight.set(cacheKey, reqPromise);
   try {
-    response = await fetchImpl("/api/plan", {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      signal
-    });
-  } catch (err) {
-    if (err?.name === "AbortError") throw err;
-    throw new PlanError(
-      "NETWORK_ERROR",
-      "Could not reach the server to build today's plan."
-    );
+    return await reqPromise;
+  } finally {
+    cacheStore.inFlight.delete(cacheKey);
   }
-
-  let data = null;
-  try {
-    data = await response.json();
-  } catch {
-    data = null;
-  }
-
-  if (!response.ok) {
-    throw new PlanError(
-      data?.error?.code || "PLAN_FAILED",
-      data?.error?.message || "Could not build today's plan. Please try again.",
-      response.status
-    );
-  }
-
-  const offTarget =
-    typeof data?.offTarget === "boolean"
-      ? data.offTarget
-      : body.targets.kcal > 0 &&
-        Math.abs((data?.totals?.kcal || 0) - body.targets.kcal) / body.targets.kcal > 0.1;
-
-  return {
-    dateKey,
-    createdAt: Date.now(),
-    targets: body.targets,
-    meals: data?.meals || { breakfast: [], lunch: [], snacks: [], dinner: [] },
-    canteenAddOns: Array.isArray(data?.canteenAddOns) ? data.canteenAddOns : [],
-    totals: data?.totals || { kcal: 0, protein: 0, carbs: 0, fat: 0 },
-    mealTotals: data?.mealTotals || {
-      breakfast: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
-      lunch: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
-      snacks: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
-      dinner: { kcal: 0, protein: 0, carbs: 0, fat: 0 }
-    },
-    offTarget,
-    excludedUnknownCount: filtered.excludedUnknownCount || 0,
-    excludedDislikeCount: filtered.excludedDislikeCount || 0,
-    excludedAllergyCount: filtered.excludedAllergyCount || 0,
-    excludedUnknownIngredientCount: filtered.excludedUnknownIngredientCount || 0
-  };
 }

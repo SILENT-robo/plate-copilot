@@ -100,6 +100,8 @@ const VALID_UNITS = new Set([
   "slices",
   "tablespoon",
   "tbsp",
+  "teaspoon",
+  "tsp",
   "handful",
   "g",
   "grams",
@@ -135,6 +137,7 @@ function normalizeUnitAlias(rawUnit) {
   if (u === "scoops") return "scoop";
   if (u === "bars") return "bar";
   if (u === "bowls") return "bowl";
+  if (u === "tsp" || u === "teaspoons") return "teaspoon";
   if (u === "g") return "grams";
   return u;
 }
@@ -494,7 +497,9 @@ export function validateProposedAction(action, stateContext = {}) {
       if (!rawValidatedItems) return { ok: false, reason: "No food items were found to log." };
       const items = normalizeUnquantifiedMealItems(rawValidatedItems, transcript);
       let resolvedSlot = slotRes.value;
-      const allowLateNightOverride = !activeMealType || activeMealType === "snacks" || activeMealType === "dinner";
+      const mealPickedByUser = Boolean(stateContext?.mealPickedByUser);
+      const allowLateNightOverride =
+        !mealPickedByUser && (!activeMealType || activeMealType === "snacks" || activeMealType === "dinner");
       if (!mealExplicitInText && transcript) {
         const lateNightSlot = allowLateNightOverride
           ? inferLateNightFoodMealType(transcript, stateContext?.now || new Date())

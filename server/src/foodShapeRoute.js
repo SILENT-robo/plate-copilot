@@ -19,7 +19,7 @@ import {
   validateShapeRecipe,
 } from '../../data/foodShapeRecipes.js';
 import { DEFAULT_TEXT_MODEL } from './config.js';
-import { AppError, formatErrorBody, isAbortError } from './errors.js';
+import { AppError, formatErrorBody, getUpstreamStatus, isAbortError } from './errors.js';
 import { DEFAULT_CALL_TIMEOUT_MS, getThinkingLevel, getTimeoutMs } from './gemini.js';
 import { parseModelJson } from './validate.js';
 
@@ -262,12 +262,14 @@ export function createFoodShapeHandler({
   cacheTtlMs = SHAPE_CACHE_TTL_MS,
   maxCacheEntries = MAX_SHAPE_CACHE_ENTRIES,
   timeoutMs,
+  limitTracker = null,
 } = {}) {
   const cache = createShapeCache({
     ttlMs: cacheTtlMs,
     maxEntries: maxCacheEntries,
     now,
   });
+  const inFlight = new Map();
 
   const model =
     typeof config?.textLogModel === 'string' && config.textLogModel.trim()
@@ -303,12 +305,34 @@ export function createFoodShapeHandler({
       return;
     }
 
-    // 3. Fallback when Gemini is not configured.
-    if (!aiClient || typeof aiClient.models?.generateContent !== 'function') {
+    // 3. Fallback when Gemini is not configured or daily-limit skipped.
+    if (
+      !aiClient ||
+      typeof aiClient.models?.generateContent !== 'function' ||
+      limitTracker?.isSkipped?.(model)
+    ) {
       res.status(200).json({
         recipe: getFallbackShapeRecipe(name, category),
         cached: false,
       });
+      return;
+    }
+
+    // 3b. Deduplicate concurrent requests for the same unknown food.
+    if (inFlight.has(cacheKey)) {
+      try {
+        const sharedRecipe = await inFlight.get(cacheKey);
+        if (!res.writableEnded && !res.destroyed) {
+          res.status(200).json({ recipe: cloneRecipe(sharedRecipe), cached: true });
+        }
+      } catch {
+        if (!res.writableEnded && !res.destroyed) {
+          res.status(200).json({
+            recipe: getFallbackShapeRecipe(name, category),
+            cached: false,
+          });
+        }
+      }
       return;
     }
 
@@ -340,15 +364,18 @@ export function createFoodShapeHandler({
       res.on('close', onClose);
     }
 
+    const workPromise = generateShapeRecipeWithGemini({
+      aiClient,
+      model,
+      name,
+      category,
+      signal: controller.signal,
+      timeoutMs,
+    });
+    inFlight.set(cacheKey, workPromise);
+
     try {
-      const recipe = await generateShapeRecipeWithGemini({
-        aiClient,
-        model,
-        name,
-        category,
-        signal: controller.signal,
-        timeoutMs,
-      });
+      const recipe = await workPromise;
       cache.set(cacheKey, recipe);
       if (!res.writableEnded && !res.destroyed) {
         res.status(200).json({ recipe, cached: false });
@@ -357,6 +384,9 @@ export function createFoodShapeHandler({
       if (controller.signal.aborted && isAbortError(err)) {
         return;
       }
+      if (getUpstreamStatus(err) === 429) {
+        limitTracker?.record429?.(model, err);
+      }
       if (!res.writableEnded && !res.destroyed) {
         res.status(200).json({
           recipe: getFallbackShapeRecipe(name, category),
@@ -364,6 +394,7 @@ export function createFoodShapeHandler({
         });
       }
     } finally {
+      inFlight.delete(cacheKey);
       if (typeof res.off === 'function') {
         res.off('close', onClose);
       } else if (typeof res.removeListener === 'function') {

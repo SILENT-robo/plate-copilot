@@ -44,7 +44,7 @@ test('Item 2: stacked/folded flatbreads use max(pieceBoxes, edgesSeen) capped at
       // 2 stacked rotis: 1 outline box, edgesSeen: 2 -> count 2, medium confidence
       { ...baseMacros, item: 'Chapati', count: 1, grams: 40, pieces: [[110, 110, 390, 390]], edgesSeen: 2 },
       // 3 stacked puris: 1 outline box, edgesSeen: 3 -> count 3, medium confidence
-      { ...baseMacros, item: 'Puri', count: 1, grams: 40, pieces: [[110, 110, 390, 390]], edgesSeen: 3 },
+      { ...baseMacros, item: 'Puri', count: 1, grams: 25, low: 20, high: 35, pieces: [[110, 110, 390, 390]], edgesSeen: 3 },
       // 1 folded roti: 1 outline box, edgesSeen: 1 -> count 1, high confidence
       { ...baseMacros, item: 'Roti', count: 1, grams: 40, pieces: [[110, 110, 390, 390]], edgesSeen: 1 },
       // 2 separate naan boxes + edgesSeen: 2 -> count 2, high confidence
@@ -70,7 +70,7 @@ test('Item 2: stacked/folded flatbreads use max(pieceBoxes, edgesSeen) capped at
 
   assert.equal(byItem['Puri'].count, 3);
   assert.equal(byItem['Puri'].confidence, 'medium');
-  assert.equal(byItem['Puri'].grams, 120);
+  assert.equal(byItem['Puri'].grams, 75);
 
   assert.equal(byItem['Roti'].count, 1);
   assert.equal(byItem['Roti'].confidence, 'high');

@@ -3,6 +3,7 @@
  * with a single high-amount sanity re-ask (> 2x max_per_meal or > 1,600 kcal).
  */
 
+import { createHash } from 'node:crypto';
 import { cleanDishName, findDishSpec } from '../../data/dishesTable.js';
 import { isCondimentDishName, matchDish, normalizeDishPhoneticKey } from '../../data/dishMatch.js';
 import { calculateMealNutrition, dedupeFindItems, round1 } from './calculate.js';
@@ -52,6 +53,25 @@ export function createAnalyzeResultCache({
       if (!cleanDevice || cleanDevice.length > 128) return null;
       if (!VALID_REQUEST_ID_RE.test(cleanReq)) return null;
       return `${cleanDevice}\0${cleanReq}`;
+    },
+    buildContentKey(deviceIdOrIp, imageBuffer, hints = []) {
+      if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
+        return null;
+      }
+      const scope = String(deviceIdOrIp || '').trim().slice(0, 128);
+      const normalizedHints = Array.isArray(hints)
+        ? hints
+            .map((h) => String(h || '').trim().toLowerCase())
+            .filter(Boolean)
+            .sort()
+        : [];
+      const hash = createHash('sha256');
+      hash.update(scope);
+      hash.update('\0');
+      hash.update(JSON.stringify(normalizedHints));
+      hash.update('\0');
+      hash.update(imageBuffer);
+      return `content:${hash.digest('hex')}`;
     },
     get(key) {
       if (!key) return null;
@@ -642,6 +662,7 @@ export async function analyzeTrayPhoto({
   }
 
   let carefulWon = false;
+  let carefulSkippedByLimit = false;
   let carefulResult = null;
   let carefulError = null;
   let fastResult = null;
@@ -727,7 +748,7 @@ export async function analyzeTrayPhoto({
         items: normalizePhotoOutputItems(calculated.items, dishCatalog),
       };
 
-      if (!carefulWon && !signal?.aborted && fastResult.items.length > 0) {
+      if (!carefulWon && !carefulSkippedByLimit && !signal?.aborted && fastResult.items.length > 0) {
         onDraft?.(fastResult);
       }
       return fastResult;
@@ -780,6 +801,14 @@ export async function analyzeTrayPhoto({
       return carefulResult;
     } catch (err) {
       carefulError = err;
+      if (
+        err?.code === 'CAREFUL_COOLDOWN' ||
+        err?.code === 'RATE_LIMIT_DAILY' ||
+        err?.code === 'RATE_LIMIT_MINUTE' ||
+        err?.status === 429
+      ) {
+        carefulSkippedByLimit = true;
+      }
       return null;
     }
   })();

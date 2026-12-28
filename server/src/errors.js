@@ -30,19 +30,23 @@ export function formatErrorBody(code, message) {
   };
 }
 
+const PER_DAY_TEXT_RE = /PerDay|requests_per_day|\bper\s+day\b|\bdaily\s+(?:limit|quota)\b/i;
+
 function containsPerDayQuotaId(value, depth = 0) {
   if (depth > 6 || value === null || value === undefined) {
     return false;
   }
   if (typeof value === 'string') {
-    // Check JSON-encoded payloads (e.g. ApiError.message from @google/genai)
-    if (value.includes('PerDay') && value.includes('quotaId')) {
-      try {
-        const parsed = JSON.parse(value);
-        return containsPerDayQuotaId(parsed, depth + 1);
-      } catch {
-        return /quotaId["']?\s*:\s*["'][^"']*PerDay/i.test(value);
+    if (value.includes('PerDay') || PER_DAY_TEXT_RE.test(value)) {
+      if (value.trim().startsWith('{') || value.trim().startsWith('[')) {
+        try {
+          const parsed = JSON.parse(value);
+          return containsPerDayQuotaId(parsed, depth + 1);
+        } catch {
+          return /quotaId["']?\s*:\s*["'][^"']*PerDay/i.test(value) || PER_DAY_TEXT_RE.test(value);
+        }
       }
+      return PER_DAY_TEXT_RE.test(value);
     }
     return false;
   }
@@ -51,6 +55,12 @@ function containsPerDayQuotaId(value, depth = 0) {
   }
   if (typeof value === 'object') {
     if (typeof value.quotaId === 'string' && value.quotaId.includes('PerDay')) {
+      return true;
+    }
+    if (typeof value.quotaMetric === 'string' && value.quotaMetric.toLowerCase().includes('per_day')) {
+      return true;
+    }
+    if (typeof value.quota_metric === 'string' && value.quota_metric.toLowerCase().includes('per_day')) {
       return true;
     }
     return Object.values(value).some((v) => containsPerDayQuotaId(v, depth + 1));
@@ -176,13 +186,13 @@ export function mapToAppError(err) {
       return new AppError(
         'RATE_LIMIT_DAILY',
         429,
-        'Daily analysis limit reached. Please try again tomorrow.'
+        'The free limit for today is used up. You can still add food from the list.'
       );
     }
     return new AppError(
       'RATE_LIMIT_MINUTE',
       429,
-      'Too many requests right now. Please wait a minute and try again.'
+      'Lots of people are using this right now. Try again in a minute.'
     );
   }
 

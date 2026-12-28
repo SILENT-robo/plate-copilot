@@ -13,6 +13,14 @@ import {
   isTimeoutError,
   mapToAppError,
 } from './errors.js';
+import {
+  abortableSleep,
+  createGeminiLimitTracker,
+  FLASH_LITE_DAILY_MESSAGE,
+  FLASH_LITE_MAX_RETRY_WAIT_MS,
+  FLASH_LITE_MINUTE_MESSAGE,
+  parseGemini429,
+} from './geminiLimits.js';
 
 export const DEFAULT_CALL_TIMEOUT_MS = 12_000;
 export const HYDROGEN_TIMEOUT_MULTIPLIER = 3;
@@ -397,7 +405,7 @@ const PLAN_DISH_SCHEMA = {
     unit: {
       type: Type.STRING,
       format: 'enum',
-      enum: ['pieces', 'katori', 'cup', 'glass', 'slice', 'tablespoon', 'handful', 'serving'],
+      enum: ['pieces', 'katori', 'cup', 'glass', 'slice', 'plate', 'tablespoon', 'handful', 'serving'],
     },
     grams: { type: Type.INTEGER },
     kcalPer100g: { type: Type.INTEGER },
@@ -445,7 +453,7 @@ export const PLAN_SCHEMA = {
           unit: {
             type: Type.STRING,
             format: 'enum',
-            enum: ['pieces', 'katori', 'cup', 'glass', 'slice', 'tablespoon', 'serving'],
+            enum: ['pieces', 'katori', 'cup', 'glass', 'slice', 'plate', 'tablespoon', 'serving'],
           },
           grams: { type: Type.INTEGER },
           kcalPer100g: { type: Type.INTEGER },
@@ -499,7 +507,7 @@ export const PORTION_SYSTEM_INSTRUCTION = [
   '7. Small curled/broken fried snack pieces or broken papad pieces are "Fryums" (measured by the handful, ~15 g per handful, typically 15 to 30 g on a plate; set count to 1). "Papad" / "Fried Papad" counts ONLY whole flat discs (~15 g per whole disc). Condiments (chutney, pickle, ketchup, butter, jam, sauce, dip, spread) are measured in tablespoons (~15 g per tbsp).',
   '8. kcalPer100g must be 0 to 900; proteinPer100g, carbsPer100g, and fatPer100g must be 0 to 100.',
   '9. Set confidence to "high", "medium", or "low".',
-  '10. Distinguish Bhatura from Puri: Bhatura is large (~70 g each, over 15 cm, puffed, oval, usually 1 or 2 with chole), whereas Puri is small (~40 g each, round, usually several).',
+  '10. Distinguish Bhatura from Puri: Bhatura is large (~70 g each, over 15 cm, puffed, oval, usually 1 or 2 with chole), whereas Puri is small (~25 g each, round, usually several).',
   '11. For any curry, dal, sabzi, curd, raita, sambar, kadhi, rasam, rajma, chole, gravy, paneer dish (non-pakora/paratha/tikka), or rice/pulao/biryani/khichdi, portions are ALWAYS measured in katori (never pieces): ALWAYS set count to 1 and never count paneer cubes or chunks as count.',
   '12. Count only separate pieces you can really see. Folded or cut food is ONE piece (a dosa folded over, a paratha cut in triangles, a roti folded in half). Never add hidden pieces.',
 ].join('\n');
@@ -518,7 +526,7 @@ export const CAREFUL_SYSTEM_INSTRUCTION = [
   '8. For countable items (chapati, roti, puri, bhatura, idli, dosa, vada, samosa, boiled egg, gulab jamun, bread slice, pakora, bhaji, nuggets, cut fruit, paneer pakora/paratha/tikka), return "pieces" with one small tight box [ymin, xmin, ymax, xmax] (0..1000) per separate piece you can really see, and set "stackHidesMore" to true ONLY if a visible stack hides another piece underneath (otherwise false). For roti, chapati, phulka, puri, naan, and kulcha ONLY, also return "edgesSeen": how many separate bread edges or layers you can really see in the stack or fan (one roti folded in half or quarters shows one outline and is 1). Do not use edgesSeen for idli, vada, paratha, dosa, pakora, samosa, or other foods. Folded or cut food is ONE piece (a dosa folded over, a paratha cut in triangles, a roti folded in half — put ONE box around the whole piece, never two). Never add hidden pieces to count or pieces. Set grams to total weight across the visible pieces. For curry, dal, sabzi, curd, raita, sambar, kadhi, rasam, rajma, chole, gravy, non-dry paneer dishes, or rice/pulao/biryani/khichdi, ALWAYS set count to 1 (katori portion, ~150 g per typical katori; if two bowls of the same dish appear, combine or list each bowl with its own tight box_2d) and omit or leave "pieces" empty.',
   '9. Small curled/broken fried snack pieces or broken papad pieces are "Fryums" (handful, ~15 g per handful, count 1). "Papad" / "Fried Papad" counts ONLY whole flat discs (~15 g each). Condiments (chutney, pickle, ketchup, butter, jam, sauce, dip, spread) are tablespoons (~15 g per tbsp).',
   '10. kcalPer100g must be 0 to 900; proteinPer100g, carbsPer100g, and fatPer100g must be 0 to 100. Set confidence to "high", "medium", or "low".',
-  '11. Distinguish Bhatura from Puri: Bhatura is large (~70 g each, over 15 cm, puffed, oval, usually 1 or 2 with chole); Puri is small (~40 g each, round, usually 3 or more).',
+  '11. Distinguish Bhatura from Puri: Bhatura is large (~70 g each, over 15 cm, puffed, oval, usually 1 or 2 with chole); Puri is small (~25 g each, round, usually 3 or more).',
 ].join('\n');
 
 const MENU_SYSTEM_INSTRUCTION = [
@@ -546,7 +554,7 @@ const PLAN_SYSTEM_INSTRUCTION = [
   'Instructions:',
   '1. For each meal (breakfast, lunch, snacks, dinner), select dishes ONLY from that meal\'s list in meals[mealType]. Copy the exact dish name. If a meal list is empty, return [].',
   '2. Optionally select up to 3 canteenAddOns ONLY from canteenItems, assigning each to breakfast, lunch, snacks, or dinner.',
-  '3. Allowed units ONLY: "pieces", "katori", "cup", "glass", "slice", "tablespoon", "handful", "serving".',
+  '3. Allowed units ONLY: "pieces", "katori", "cup", "glass", "slice", "plate", "tablespoon", "handful", "serving".',
   '4. Aim for meal calorie shares of 25% breakfast, 32% lunch, 13% snacks, 30% dinner while meeting mealMinKcal.',
   '5. Consider all four targets (kcal, protein, carbs, fat): stay close to targets.kcal, aim to reach targets.protein, balance carbs, and avoid going over targets.fat by more than 15% when the menu allows it.',
   '6. Never assign more than 40 grams in a single item of butter, jam, pickle, or peanut butter.',
@@ -823,6 +831,15 @@ export function createFailoverGenAIClient({
   }
 
   return {
+    getActiveMode() {
+      if ((!primaryClient && backupClient) || (backupClient && now() < bypassVertexUntil)) {
+        return 'key';
+      }
+      if (primaryClient) {
+        return 'vertex';
+      }
+      return null;
+    },
     models: {
       async generateContent(request) {
         if (!primaryClient && backupClient) {
@@ -954,7 +971,16 @@ async function callWithTimeoutAndRetry({
   timeoutMs,
   signal,
   maxAttempts = 2,
+  model = '',
+  limitTracker = null,
+  now = () => Date.now(),
+  sleep = abortableSleep,
 }) {
+  const hydrogenCall = isHydrogenModel(model);
+
+  if (!hydrogenCall && limitTracker?.isSkipped?.(model)) {
+    throw new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
+  }
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (signal?.aborted) {
@@ -1003,6 +1029,31 @@ async function callWithTimeoutAndRetry({
         : isAbortError(err) && isTimeoutError(attemptController.signal.reason)
           ? new AppError('TIMEOUT', 504, 'This request took too long. Please try again.')
           : err;
+
+      if (getUpstreamStatus(normalizedErr) === 429) {
+        const parsed429 = parseGemini429(normalizedErr, now());
+        if (hydrogenCall) {
+          limitTracker?.record429?.(model, normalizedErr);
+          throw mapToAppError(normalizedErr);
+        }
+        if (parsed429.kind === 'day') {
+          limitTracker?.record429?.(model, normalizedErr);
+          throw new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
+        }
+        const canWaitAndRetry =
+          attempt === 0 &&
+          maxAttempts > 1 &&
+          normalizedErr?._backupAttempted !== true &&
+          parsed429.retryAfterMs !== null &&
+          parsed429.retryAfterMs > 0 &&
+          parsed429.retryAfterMs < FLASH_LITE_MAX_RETRY_WAIT_MS;
+        if (canWaitAndRetry) {
+          await sleep(parsed429.retryAfterMs, signal);
+          continue;
+        }
+        limitTracker?.record429?.(model, normalizedErr);
+        throw new AppError('RATE_LIMIT_MINUTE', 429, FLASH_LITE_MINUTE_MESSAGE);
+      }
 
       const canRetry = attempt === 0 && isRetryableError(normalizedErr);
       if (canRetry) {
@@ -1059,6 +1110,8 @@ export function createGeminiAnalyzer({
   fastPortionModel = isHydrogenModel(portionModel) ? portionFallbackModel : portionModel,
   hydrogenFailureThreshold = HYDROGEN_FAILURE_THRESHOLD,
   hydrogenCooldownMs = HYDROGEN_COOLDOWN_MS,
+  limitTracker = createGeminiLimitTracker({ now }),
+  sleep = abortableSleep,
 }) {
   let hydrogenConsecutiveFailures = 0;
   let skipHydrogenUntil = 0;
@@ -1104,6 +1157,10 @@ export function createGeminiAnalyzer({
       timeoutMs,
       signal,
       maxAttempts,
+      model,
+      limitTracker,
+      now,
+      sleep,
       invoke: (attemptSignal) =>
         aiClient.models.generateContent({
           model,
@@ -1197,7 +1254,7 @@ export function createGeminiAnalyzer({
     },
 
     async readPhotoCareful({ imageBase64, mimeType, hints = [], signal }) {
-      if (now() < skipHydrogenUntil) {
+      if (limitTracker?.isSkipped?.(portionModel) || now() < skipHydrogenUntil) {
         throw new AppError('CAREFUL_COOLDOWN', 503, 'Careful model temporarily bypassed.');
       }
 
@@ -1234,6 +1291,17 @@ export function createGeminiAnalyzer({
         return text;
       } catch (err) {
         if (signal?.aborted && isAbortError(err)) {
+          throw err;
+        }
+        if (
+          getUpstreamStatus(err) === 429 ||
+          err?.code === 'RATE_LIMIT_DAILY' ||
+          err?.code === 'RATE_LIMIT_MINUTE'
+        ) {
+          // callWithTimeoutAndRetry already recorded the raw upstream 429 with its retryDelay/resetTime.
+          if (!(err instanceof AppError) && getUpstreamStatus(err) === 429) {
+            limitTracker?.record429?.(portionModel, err);
+          }
           throw err;
         }
         hydrogenConsecutiveFailures += 1;

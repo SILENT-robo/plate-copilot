@@ -128,6 +128,7 @@ export async function processAgentCommandResponse({
   tomorrowKey,
   screenDayKey = "",
   activeMealType,
+  mealPickedByUser = false,
   handlers,
   lock,
   signal = undefined,
@@ -329,6 +330,7 @@ export async function processAgentCommandResponse({
     todayKey,
     screenDayKey: effectiveScreenDayKey,
     activeMealType,
+    mealPickedByUser: Boolean(mealPickedByUser),
     meals: liveState.meals || [],
     mealDraft: liveState.mealDraft || null,
     now
@@ -344,6 +346,7 @@ export async function processAgentCommandResponse({
       todayKey,
       screenDayKey: effectiveScreenDayKey,
       activeMealType,
+      mealPickedByUser: Boolean(mealPickedByUser),
       transcript: cleanTranscript,
       now
     }
@@ -577,6 +580,7 @@ export async function submitAgentCommand({
   tomorrowKey,
   screenDayKey = "",
   activeMealType,
+  mealPickedByUser = false,
   handlers,
   lock,
   buildAnswerContext,
@@ -786,6 +790,7 @@ export async function submitAgentCommand({
     tomorrowKey,
     screenDayKey: effectiveScreenDayKey,
     activeMealType,
+    mealPickedByUser: Boolean(mealPickedByUser),
     handlers,
     lock,
     signal,

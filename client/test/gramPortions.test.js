@@ -43,6 +43,7 @@ test("single-line Salad 120 g never shows 1 g on Check, Home, Day, Progress, or 
   const salad = normalizeAnalyzedItem(
     {
       item: "Salad",
+      unit: "grams",
       count: 1,
       grams: 120,
       low: 90,
@@ -317,6 +318,7 @@ test("stepping gram foods moves by 25 g and syncs quantity across Home and Check
   const salad = normalizeAnalyzedItem(
     {
       item: "Salad",
+      unit: "grams",
       count: 1,
       grams: 120,
       low: 90,

@@ -586,6 +586,7 @@ export async function generateAndSavePlanTask({
   profileOverride,
   preferencesOverride,
   targetsOverride,
+  force = false,
   isOffline,
   handleSavePlanForDate
 }) {
@@ -593,6 +594,22 @@ export async function generateAndSavePlanTask({
   const activeProfile = profileOverride ?? latestState.profile;
   const activeTargets = targetsOverride ?? (activeProfile ? computeTargets(activeProfile) : null);
   if (!activeTargets?.valid) return null;
+  if (!force) {
+    const existing = latestState.plansByDate?.[dateKey];
+    if (
+      existing &&
+      !existing.outOfDate &&
+      !existing.targetsOutOfDate &&
+      existing.meals &&
+      existing.targets &&
+      existing.targets.kcal === activeTargets.kcal &&
+      existing.targets.protein === activeTargets.protein &&
+      existing.targets.carbs === activeTargets.carbs &&
+      existing.targets.fat === activeTargets.fat
+    ) {
+      return existing;
+    }
+  }
   if (!findMenuDayForDate(latestState.menu, dateKey)) {
     setError(missingMenuMessage);
     return null;

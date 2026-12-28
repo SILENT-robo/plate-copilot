@@ -127,7 +127,8 @@ export function CheckLogScreen({
   onRecordOutsideFood,
   onRecordDishMemory,
   onResolveProduct,
-  onPacketPhoto
+  onPacketPhoto,
+  initialAddOpen = false
 }) {
   const headingRef = useRef(null);
   const heroRef = useRef(null);
@@ -149,7 +150,7 @@ export function CheckLogScreen({
   const [mealPickerOpen, setMealPickerOpen] = useState(false);
   const [renamingIndex, setRenamingIndex] = useState(null);
   const [renameQuery, setRenameQuery] = useState("");
-  const [addOpen, setAddOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(Boolean(initialAddOpen));
   const [addQuery, setAddQuery] = useState("");
   const [isResolvingAdd, setIsResolvingAdd] = useState(false);
   const [removedUndo, setRemovedUndo] = useState(null);
@@ -181,6 +182,12 @@ export function CheckLogScreen({
   useEffect(() => {
     setDraftMealType(mealType || "dinner");
   }, [mealType]);
+
+  useEffect(() => {
+    if (initialAddOpen) {
+      setAddOpen(true);
+    }
+  }, [initialAddOpen]);
 
   useEffect(() => {
     const incoming = Array.isArray(items) ? items : [];

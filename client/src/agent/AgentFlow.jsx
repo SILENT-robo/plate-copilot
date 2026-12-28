@@ -10,7 +10,7 @@ import {
 import { getMealLabel } from "../lib/dayBoundary.js";
 import { formatCleanPortion } from "../lib/commandRouter.js";
 import { formatAllergenDishesLabel, formatDishName, formatItemDisplayName, formatNumberUnit } from "../lib/dishFormat.js";
-import { formatUserErrorMessage } from "../lib/errorMessages.js";
+import { formatUserErrorMessage, isDailyLimitError } from "../lib/errorMessages.js";
 import { calculateMealTotals, formatAllFourMacrosLine } from "../lib/nutrition.js";
 import { formatNaturalPortion } from "../lib/portions.js";
 import { TrayView } from "../tray/TrayView.jsx";
@@ -88,15 +88,20 @@ function QuoteHeader({ quote, onClose }) {
   );
 }
 
-function OfflineOrErrorBanner({ isOffline, error, onRetry }) {
+function OfflineOrErrorBanner({ isOffline, error, onRetry, onOpenFoodSearch }) {
   if (!isOffline && !error) return null;
   const message = isOffline
     ? "You\u2019re offline right now. Tapping still works."
     : formatUserErrorMessage(error, "Something went slow. Tapping still works.", { isOffline });
+  const dailyLimit = !isOffline && isDailyLimitError(error);
   return (
     <div className="pc-agent-pending-block" role="status">
       <p className="pc-agent-muted">{message}</p>
-      {!isOffline && typeof onRetry === "function" ? (
+      {dailyLimit && typeof onOpenFoodSearch === "function" ? (
+        <Button variant="primary" onClick={onOpenFoodSearch}>
+          Search food
+        </Button>
+      ) : !isOffline && typeof onRetry === "function" ? (
         <Button variant="secondary" onClick={onRetry}>
           Try again
         </Button>
@@ -300,6 +305,7 @@ export function AgentFlow({
   onOpenTray,
   onOpenCamera,
   onOpenAsk,
+  onOpenFoodSearch,
   onStartListening,
   onFixDish,
   onRetry,
@@ -389,7 +395,7 @@ export function AgentFlow({
               <p className="pc-agent-muted">{resultData.cancelledMessage}</p>
             </div>
           ) : null}
-          <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} />
+          <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} onOpenFoodSearch={onOpenFoodSearch} />
           <div className="pc-agent-list-plain">
             {safeSuggestions.map((item) => {
               const label = typeof item === "string" ? item : item?.text || "";
@@ -653,7 +659,7 @@ export function AgentFlow({
 
           <PartialSummaryBlock partialSummary={resultData?.partialSummary} />
 
-          <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} />
+          <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} onOpenFoodSearch={onOpenFoodSearch} />
 
           <div className="pc-agent-spacer" />
 
@@ -727,7 +733,7 @@ export function AgentFlow({
           {answer.isEstimate && !answer.trustLabel ? <p className="pc-agent-muted">Estimate only.</p> : null}
           <PartialSummaryBlock partialSummary={resultData?.partialSummary} />
 
-          <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} />
+          <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} onOpenFoodSearch={onOpenFoodSearch} />
 
           <div className="pc-agent-spacer" />
 
@@ -792,7 +798,7 @@ export function AgentFlow({
             </div>
             <p className="pc-agent-copy">{batchPreview.copy}</p>
             <PartialSummaryBlock partialSummary={resultData?.partialSummary} />
-            <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} />
+            <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} onOpenFoodSearch={onOpenFoodSearch} />
             <div className="pc-agent-spacer" />
             <ButtonRow>
               {batchPreview.canConfirm ? (
@@ -892,7 +898,7 @@ export function AgentFlow({
             </div>
           ) : null}
 
-          <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} />
+          <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} onOpenFoodSearch={onOpenFoodSearch} />
 
           <div className="pc-agent-spacer" />
 
@@ -991,7 +997,7 @@ export function AgentFlow({
             </>
           )}
 
-          <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} />
+          <OfflineOrErrorBanner isOffline={isOffline} error={resultData?.error} onRetry={onRetry} onOpenFoodSearch={onOpenFoodSearch} />
 
           <div className="pc-agent-spacer" />
 

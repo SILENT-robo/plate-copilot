@@ -13,10 +13,13 @@ import {
   GLASS_GRAMS,
   HANDFUL_GRAMS,
   KATORI_GRAMS,
+  PLATE_GRAMS,
   TBSP_GRAMS,
+  TSP_GRAMS,
   findDishSpec,
 } from './dishesTable.js';
-import { matchDish } from './dishMatch.js';
+import { isCondimentDishName, matchDish } from './dishMatch.js';
+import { findUsualWeight } from './usualWeights.js';
 
 export const DEFAULT_UNIT_GRAMS = Object.freeze({
   pieces: 40,
@@ -30,9 +33,10 @@ export const DEFAULT_UNIT_GRAMS = Object.freeze({
   cup: CUP_GRAMS,
   glass: GLASS_GRAMS,
   bowl: 200,
-  plate: 250,
+  plate: PLATE_GRAMS,
   katori: KATORI_GRAMS,
   tablespoon: TBSP_GRAMS,
+  teaspoon: TSP_GRAMS,
   handful: HANDFUL_GRAMS,
   grams: 1,
   ml: 1,
@@ -136,6 +140,12 @@ const UNIT_ALIAS_MAP = new Map([
   ['bars', 'bar'],
   ['बार', 'bar'],
   // spoon / handful
+  ['tsp', 'teaspoon'],
+  ['teaspoon', 'teaspoon'],
+  ['teaspoons', 'teaspoon'],
+  ['chhota chammach', 'teaspoon'],
+  ['chota chammach', 'teaspoon'],
+  ['छोटा चम्मच', 'teaspoon'],
   ['tbsp', 'tablespoon'],
   ['tablespoon', 'tablespoon'],
   ['tablespoons', 'tablespoon'],
@@ -168,6 +178,7 @@ const CANONICAL_UNITS = new Set([
   'plate',
   'katori',
   'tablespoon',
+  'teaspoon',
   'handful',
   'grams',
   'ml',
@@ -371,6 +382,24 @@ const EXTRA_FOOD_ALIASES = Object.freeze({
   'kadhi pakora': ['kadhi', 'कढ़ी'],
   'boondi raita': ['raita', 'रायता'],
   chutney: ['chutney', 'चटनी'],
+  pickle: ['pickle', 'achar', 'achaar', 'अचार'],
+  butter: ['butter', 'मक्खन'],
+  jam: ['jam', 'जैम'],
+  ketchup: ['ketchup', 'sauce', 'सॉस', 'केचप'],
+  ghee: ['ghee', 'घी'],
+  sugar: ['sugar', 'cheeni', 'chini', 'चीनी'],
+  sandwich: ['sandwich', 'sandwiches', 'सैंडविच'],
+  burger: ['burger', 'burgers', 'बर्गर'],
+  roll: ['roll', 'rolls', 'रोल'],
+  soup: ['soup', 'सूप'],
+  juice: ['juice', 'जूस'],
+  shake: ['shake', 'milkshake', 'शेक'],
+  cake: ['cake', 'cakes', 'केक'],
+  halwa: ['halwa', 'हलवा'],
+  salad: ['salad', 'सलाद'],
+  curry: ['curry', 'करी'],
+  biryani: ['biryani', 'बिरयानी'],
+  pulao: ['pulao', 'pulav', 'पुलाव'],
   'gulab jamun': ['gulab jamun', 'गुलाब जामुन'],
   jalebi: ['jalebi', 'जलेबी'],
   'besan laddu': ['laddu', 'ladoo', 'लड्डू'],
@@ -1006,9 +1035,15 @@ const PIZZA_NAME_RE = /\bpizza\b/i;
 const MAGGI_NAME_RE = /\bmaggi\b/i;
 const PRICE_SMALL_PACK_RE = /(?:₹|rs\.?)\s*(?:5|10)\b|\b(?:5|10)\s*(?:rupay|rupee|rupees)\b/i;
 
-function computeGramsForUnit(unit, qty, spec, itemName, brand) {
+function computeGramsForUnit(unit, qty, spec, itemName, brand, existingPerUnitGrams = null) {
   if (unit === 'grams' || unit === 'ml') {
     return Math.max(1, Math.min(2000, Math.round(qty)));
+  }
+  if (unit === 'teaspoon') {
+    return Math.max(1, Math.round(qty * TSP_GRAMS));
+  }
+  if (unit === 'tablespoon') {
+    return Math.max(1, Math.round(qty * TBSP_GRAMS));
   }
   if (unit === 'packet' && MAGGI_NAME_RE.test(`${itemName || ''} ${brand || ''}`)) {
     return Math.max(1, Math.round(70 * qty));
@@ -1016,11 +1051,23 @@ function computeGramsForUnit(unit, qty, spec, itemName, brand) {
   if (spec && spec.unit === unit && Number.isFinite(spec.gramsPerUnit) && spec.gramsPerUnit > 0) {
     return Math.max(1, Math.round(qty * spec.gramsPerUnit));
   }
+  const usual = findUsualWeight(itemName, unit);
+  if (usual && usual.unit === unit && Number.isFinite(usual.typical) && usual.typical > 0) {
+    return Math.max(1, Math.round(qty * usual.typical));
+  }
+  if (unit === 'pieces') {
+    if (Number.isFinite(existingPerUnitGrams) && existingPerUnitGrams > 0) {
+      return Math.max(1, Math.round(qty * existingPerUnitGrams));
+    }
+    return null;
+  }
   const unitGrams = DEFAULT_UNIT_GRAMS[unit] ?? 150;
   return Math.max(1, Math.round(qty * unitGrams));
 }
 
 function getDefaultSingleUnit(item, spec) {
+  const name = String(item.item || item.dish || item.name || '').trim();
+  if (isCondimentDishName(name)) return 'tablespoon';
   if (item.form === 'fruit') return 'pieces';
   if (item.form === 'drink') {
     if (item.isPackaged === true) return 'bottle';
@@ -1029,20 +1076,22 @@ function getDefaultSingleUnit(item, spec) {
   if (spec?.unit) return spec.unit;
   const u = normalizeUnitToken(item.unit);
   if (u && u !== 'kg' && u !== 'litre') return u;
-  const name = String(item.item || item.dish || item.name || '').toLowerCase();
-  if (/\b(?:biscuits?|cookies?|biskut|biskit|rusks?|oreos?|parle|marie|good\s*day|bourbon|hide\s*(?:&|and)\s*seek|jim\s*jam|monaco|krackjack|50\s*-?\s*50)\b/i.test(name)) {
+  const usual = findUsualWeight(name);
+  if (usual?.unit) return usual.unit;
+  const lower = name.toLowerCase();
+  if (/\b(?:biscuits?|cookies?|biskut|biskit|rusks?|oreos?|parle|marie|good\s*day|bourbon|hide\s*(?:&|and)\s*seek|jim\s*jam|monaco|krackjack|50\s*-?\s*50)\b/i.test(lower)) {
     return 'pieces';
   }
-  if (/\b(?:chips?|crisps?|wafers?|kurkure|bingo|balaji|lay'?s|maggi|yippee|ramen|namkeen|bhujia)\b/i.test(name)) {
+  if (/\b(?:chips?|crisps?|wafers?|kurkure|bingo|balaji|lay'?s|maggi|yippee|ramen|namkeen|bhujia)\b/i.test(lower)) {
     return 'packet';
   }
-  if (/\b(?:chocolates?|5\s*-?\s*star|kit\s*kat|dairy\s*milk|snickers|munch|perk|protein\s*bars?|chikki)\b/i.test(name)) {
+  if (/\b(?:chocolates?|5\s*-?\s*star|kit\s*kat|dairy\s*milk|snickers|munch|perk|protein\s*bars?|chikki)\b/i.test(lower)) {
     return 'bar';
   }
-  if (/\b(?:7\s*-?\s*up|coke|cola|pepsi|sprite|fanta|thums\s*up|maaza|frooti|soda|cold\s*drink|soft\s*drink)\b/i.test(name)) {
+  if (/\b(?:7\s*-?\s*up|coke|cola|pepsi|sprite|fanta|thums\s*up|maaza|frooti|soda|cold\s*drink|soft\s*drink)\b/i.test(lower)) {
     return 'bottle';
   }
-  if (/\b(?:whey|protein\s*powder)\b/i.test(name)) {
+  if (/\b(?:whey|protein\s*powder)\b/i.test(lower)) {
     return 'scoop';
   }
   return 'katori';
@@ -1150,6 +1199,38 @@ export function applyParsedAmountToItem(item, parsed, { dishCatalog = null, tran
     return out;
   }
 
+  // Condiments (chutney, pickle, butter, jam, ketchup, ghee, sugar) are ALWAYS
+  // tablespoon (15 g) or teaspoon (5 g) if said — never katori.
+  if (isCondimentDishName(itemName)) {
+    const qty = parsed?.explicit && typeof parsed.amount === 'number' && parsed.amount > 0 ? parsed.amount : 1;
+    if (parsed?.explicit && (parsed.unit === 'grams' || parsed.unit === 'ml')) {
+      const grams = Math.max(1, Math.min(2000, Math.round(qty)));
+      out.unit = parsed.unit;
+      out.quantity = grams;
+      out.count = 1;
+      out.grams = grams;
+      out.low = Math.min(grams, Math.max(0, Math.round(grams * 0.85)));
+      out.high = Math.max(grams, Math.round(grams * 1.15));
+      return out;
+    }
+    const unit = parsed?.explicit && parsed.unit === 'teaspoon' ? 'teaspoon' : 'tablespoon';
+    const perUnit = unit === 'teaspoon' ? TSP_GRAMS : TBSP_GRAMS;
+    const grams = Math.max(1, Math.round(qty * perUnit));
+    out.unit = unit;
+    out.quantity = qty;
+    out.count = 1;
+    out.grams = grams;
+    out.low = Math.min(grams, Math.max(0, Math.round(grams * 0.85)));
+    out.high = Math.max(grams, Math.round(grams * 1.15));
+    return out;
+  }
+
+  const prevCount = Number(item?.count ?? item?.quantity) > 0 ? Number(item.count ?? item.quantity) : 1;
+  const existingPerUnitGrams =
+    !spec && Number.isFinite(Number(item?.grams)) && Number(item.grams) > 0
+      ? Number(item.grams) / prevCount
+      : null;
+
   // All other foods: person's explicit number ALWAYS wins
   if (parsed?.explicit && typeof parsed.amount === 'number' && parsed.amount > 0) {
     const qty = parsed.amount;
@@ -1159,15 +1240,21 @@ export function applyParsedAmountToItem(item, parsed, { dishCatalog = null, tran
     const unit = isPriceSmallPack
       ? 'small_packet'
       : parsed.unit || getDefaultSingleUnit(out, spec);
-    const grams = computeGramsForUnit(unit, qty, spec, itemName, brand);
+    const grams = computeGramsForUnit(unit, qty, spec, itemName, brand, existingPerUnitGrams);
     const isCountable = unit === 'pieces' || unit === 'slice';
 
     out.unit = unit;
     out.quantity = unit === 'grams' || unit === 'ml' ? grams : qty;
     out.count = isCountable ? (qty < 1 ? 1 : Math.max(1, Math.round(qty))) : 1;
-    out.grams = grams;
-    out.low = Math.min(grams, Math.max(0, Math.round(grams * 0.85)));
-    out.high = Math.max(grams, Math.round(grams * 1.15));
+    if (grams !== null) {
+      out.grams = grams;
+      out.low = Math.min(grams, Math.max(0, Math.round(grams * 0.85)));
+      out.high = Math.max(grams, Math.round(grams * 1.15));
+    } else {
+      delete out.grams;
+      delete out.low;
+      delete out.high;
+    }
     return out;
   }
 
@@ -1183,12 +1270,18 @@ export function applyParsedAmountToItem(item, parsed, { dishCatalog = null, tran
           : (spec && Number.isFinite(spec.gramsPerUnit) && spec.gramsPerUnit > 0
               ? Math.round(spec.gramsPerUnit)
               : DEFAULT_UNIT_GRAMS.serving))
-      : computeGramsForUnit(unit, 1, spec, itemName, brand);
+      : computeGramsForUnit(unit, 1, spec, itemName, brand, existingPerUnitGrams);
   out.unit = unit;
   out.quantity = unit === 'grams' || unit === 'ml' ? grams : 1;
   out.count = 1;
-  out.grams = grams;
-  out.low = Math.min(grams, Math.max(0, Math.round(grams * 0.85)));
-  out.high = Math.max(grams, Math.round(grams * 1.15));
+  if (grams !== null) {
+    out.grams = grams;
+    out.low = Math.min(grams, Math.max(0, Math.round(grams * 0.85)));
+    out.high = Math.max(grams, Math.round(grams * 1.15));
+  } else {
+    delete out.grams;
+    delete out.low;
+    delete out.high;
+  }
   return out;
 }

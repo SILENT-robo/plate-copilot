@@ -271,7 +271,7 @@ test('Fault 3: Bhatura is in dishes table, FIND distinguishes it from Puri, and 
   assert.equal(promo1.grams, 140);
   assert.deepEqual(promo1.box_2d, [150, 150, 550, 650]);
 
-  // Case 2: Chole + Puri (count 4, small round) -> stays Puri (4 * 40 = 160 g)
+  // Case 2: Chole + Puri (count 4, small round) -> stays Puri (4 * 25 = 100 g)
   const manyPuri = await analyzeTrayPhoto({
     imageBuffer: Buffer.from('img'),
     mimeType: 'image/jpeg',
@@ -287,7 +287,7 @@ test('Fault 3: Bhatura is in dishes table, FIND distinguishes it from Puri, and 
       async estimatePortions() {
         return JSON.stringify({
           items: [
-            { item: 'Puri', count: 4, grams: 160, low: 140, high: 180, kcalPer100g: 350, proteinPer100g: 7.5, carbsPer100g: 46, fatPer100g: 15, confidence: 'high' },
+            { item: 'Puri', count: 4, grams: 100, low: 85, high: 115, kcalPer100g: 350, proteinPer100g: 7.5, carbsPer100g: 46, fatPer100g: 15, confidence: 'high' },
             { item: 'Chole', count: 1, grams: 150, low: 120, high: 180, kcalPer100g: 150, proteinPer100g: 6.8, carbsPer100g: 20.5, fatPer100g: 4.5, confidence: 'high' },
           ],
         });
@@ -296,9 +296,9 @@ test('Fault 3: Bhatura is in dishes table, FIND distinguishes it from Puri, and 
   });
   const keptPuri = manyPuri.items.find((i) => i.item === 'Puri');
   assert.ok(keptPuri, 'Expected 4 small puris with chole to stay Puri');
-  assert.equal(keptPuri.grams, 160);
+  assert.equal(keptPuri.grams, 100);
 
-  // Case 3: Aloo Sabzi + Puri (count 2, NO chole) -> stays Puri (2 * 40 = 80 g)
+  // Case 3: Aloo Sabzi + Puri (count 2, NO chole) -> stays Puri (2 * 25 = 50 g)
   const withAloo = await analyzeTrayPhoto({
     imageBuffer: Buffer.from('img'),
     mimeType: 'image/jpeg',
@@ -314,14 +314,14 @@ test('Fault 3: Bhatura is in dishes table, FIND distinguishes it from Puri, and 
       async estimatePortions() {
         return JSON.stringify({
           items: [
-            { item: 'Puri', count: 2, grams: 80, low: 70, high: 90, kcalPer100g: 350, proteinPer100g: 7.5, carbsPer100g: 46, fatPer100g: 15, confidence: 'high' },
+            { item: 'Puri', count: 2, grams: 50, low: 40, high: 60, kcalPer100g: 350, proteinPer100g: 7.5, carbsPer100g: 46, fatPer100g: 15, confidence: 'high' },
             { item: 'Aloo Sabzi', count: 1, grams: 150, low: 120, high: 180, kcalPer100g: 100, proteinPer100g: 2, carbsPer100g: 14.5, fatPer100g: 3.8, confidence: 'high' },
           ],
         });
       },
     },
   });
-  assert.equal(withAloo.items.find((i) => i.item === 'Puri').grams, 80);
+  assert.equal(withAloo.items.find((i) => i.item === 'Puri').grams, 50);
 
   // Case 4: Chole + Puri (count 2) + menu hints -> promoted to Bhatura
   const withHints = await analyzeTrayPhoto({

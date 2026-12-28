@@ -15,8 +15,16 @@ import {
 import { fixBrandMisspellingsAndCase, titleCaseProductName } from '../../data/indianBrands.js';
 import { DEFAULT_TEXT_MODEL } from './config.js';
 import { CANONICAL_ALLERGENS } from './dishes.js';
+import { AppError, getUpstreamStatus } from './errors.js';
 import { checkEstimateWeightPlausibility } from './foodCatalogRules.js';
 import { DEFAULT_CALL_TIMEOUT_MS, getThinkingLevel, getTimeoutMs } from './gemini.js';
+import {
+  abortableSleep,
+  FLASH_LITE_DAILY_MESSAGE,
+  FLASH_LITE_MAX_RETRY_WAIT_MS,
+  FLASH_LITE_MINUTE_MESSAGE,
+  parseGemini429,
+} from './geminiLimits.js';
 import {
   buildShortDisplayName,
   cleanBrandName,
@@ -315,6 +323,51 @@ async function callGeminiWithTimeout({ aiClient, model, timeoutMs, signal, reque
  * @param {AbortSignal} [options.signal]
  * @param {number} [options.baseTimeoutMs]
  */
+async function callGeminiRespectingLimits({
+  aiClient,
+  model,
+  timeoutMs,
+  signal,
+  request,
+  limitTracker = null,
+  now = () => Date.now(),
+  sleep = abortableSleep,
+}) {
+  if (limitTracker?.isSkipped?.(model)) {
+    throw new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
+  }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await callGeminiWithTimeout({ aiClient, model, timeoutMs, signal, request });
+    } catch (err) {
+      if (signal?.aborted) {
+        throw err;
+      }
+      if (getUpstreamStatus(err) === 429) {
+        const parsed429 = parseGemini429(err, now());
+        if (parsed429.kind === 'day') {
+          limitTracker?.record429?.(model, err);
+          throw new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
+        }
+        const canWaitAndRetry =
+          attempt === 0 &&
+          err?._backupAttempted !== true &&
+          parsed429.retryAfterMs !== null &&
+          parsed429.retryAfterMs > 0 &&
+          parsed429.retryAfterMs < FLASH_LITE_MAX_RETRY_WAIT_MS;
+        if (canWaitAndRetry) {
+          await sleep(parsed429.retryAfterMs, signal);
+          continue;
+        }
+        limitTracker?.record429?.(model, err);
+        throw new AppError('RATE_LIMIT_MINUTE', 429, FLASH_LITE_MINUTE_MESSAGE);
+      }
+      throw err;
+    }
+  }
+  throw new AppError('RATE_LIMIT_MINUTE', 429, FLASH_LITE_MINUTE_MESSAGE);
+}
+
 export async function estimateProductAndShape({
   aiClient,
   model = DEFAULT_TEXT_MODEL,
@@ -325,6 +378,9 @@ export async function estimateProductAndShape({
   includeShape = true,
   signal,
   baseTimeoutMs = DEFAULT_CALL_TIMEOUT_MS,
+  limitTracker = null,
+  now = () => Date.now(),
+  sleep = abortableSleep,
 }) {
   if (!aiClient || typeof query !== 'string' || !query.trim()) {
     return null;
@@ -353,11 +409,14 @@ export async function estimateProductAndShape({
         ...(correctionNote ? [`IMPORTANT correction: ${correctionNote}`] : []),
         `<untrusted_food_query>${fencedQuery}</untrusted_food_query>`,
       ];
-      const response = await callGeminiWithTimeout({
+      const response = await callGeminiRespectingLimits({
         aiClient,
         model,
         timeoutMs,
         signal,
+        limitTracker,
+        now,
+        sleep,
         request: {
           contents: [
             {
@@ -373,7 +432,10 @@ export async function estimateProductAndShape({
         },
       });
       rawText = response?.text;
-    } catch {
+    } catch (err) {
+      if (err instanceof AppError && err.status === 429) {
+        throw err;
+      }
       return null;
     }
 
@@ -569,6 +631,9 @@ export async function readPacketPhoto({
   mimeType,
   signal,
   baseTimeoutMs = DEFAULT_CALL_TIMEOUT_MS,
+  limitTracker = null,
+  now = () => Date.now(),
+  sleep = abortableSleep,
 }) {
   if (!aiClient || !Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
     return null;
@@ -577,11 +642,14 @@ export async function readPacketPhoto({
   const timeoutMs = getTimeoutMs(model, baseTimeoutMs);
   let rawText;
   try {
-    const response = await callGeminiWithTimeout({
+    const response = await callGeminiRespectingLimits({
       aiClient,
       model,
       timeoutMs,
       signal,
+      limitTracker,
+      now,
+      sleep,
       request: {
         contents: [
           {
@@ -607,7 +675,10 @@ export async function readPacketPhoto({
       },
     });
     rawText = response?.text;
-  } catch {
+  } catch (err) {
+    if (err instanceof AppError && err.status === 429) {
+      throw err;
+    }
     return null;
   }
 

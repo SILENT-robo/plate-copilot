@@ -27,6 +27,8 @@
  */
 
 import { validateWavBuffer } from './audioValidation.js';
+import { findDishSpec } from '../../data/dishesTable.js';
+import { findUsualWeight } from '../../data/usualWeights.js';
 import { calculateMealNutrition } from './calculate.js';
 import {
   buildCommandSystemInstruction,
@@ -65,7 +67,15 @@ import {
   isTimeoutError,
   mapToAppError,
 } from './errors.js';
-import { DEFAULT_CALL_TIMEOUT_MS, getThinkingLevel, getTimeoutMs } from './gemini.js';
+import { DEFAULT_CALL_TIMEOUT_MS, getThinkingLevel, getTimeoutMs, isHydrogenModel } from './gemini.js';
+import {
+  abortableSleep,
+  createGeminiLimitTracker,
+  FLASH_LITE_DAILY_MESSAGE,
+  FLASH_LITE_MAX_RETRY_WAIT_MS,
+  FLASH_LITE_MINUTE_MESSAGE,
+  parseGemini429,
+} from './geminiLimits.js';
 import {
   MAX_COMMAND_TRANSCRIPT_LENGTH,
   parseAnalyzeHints,
@@ -307,7 +317,21 @@ function isStrongModelFallbackError(err) {
   return true; // Any strong-model failure falls back gracefully to primary result
 }
 
-async function callWithTimeoutAndRetry({ invoke, timeoutMs, signal, maxAttempts = 2 }) {
+async function callWithTimeoutAndRetry({
+  invoke,
+  timeoutMs,
+  signal,
+  maxAttempts = 2,
+  modelName = '',
+  limitTracker = null,
+  now = () => Date.now(),
+  sleep = abortableSleep,
+}) {
+  const hydrogenCall = isHydrogenModel(modelName);
+  if (!hydrogenCall && limitTracker?.isSkipped?.(modelName)) {
+    throw new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
+  }
+
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (signal?.aborted) {
       throw signal.reason || new DOMException('Request cancelled', 'AbortError');
@@ -352,6 +376,31 @@ async function callWithTimeoutAndRetry({ invoke, timeoutMs, signal, maxAttempts 
         : isAbortError(err) && isTimeoutError(attemptController.signal.reason)
           ? new AppError('TIMEOUT', 504, 'This command took too long. Please try again.')
           : err;
+
+      if (getUpstreamStatus(normalizedErr) === 429) {
+        const parsed429 = parseGemini429(normalizedErr, now());
+        if (hydrogenCall) {
+          limitTracker?.record429?.(modelName, normalizedErr);
+          throw mapToAppError(normalizedErr);
+        }
+        if (parsed429.kind === 'day') {
+          limitTracker?.record429?.(modelName, normalizedErr);
+          throw new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
+        }
+        const canWaitAndRetry =
+          attempt === 0 &&
+          maxAttempts > 1 &&
+          normalizedErr?._backupAttempted !== true &&
+          parsed429.retryAfterMs !== null &&
+          parsed429.retryAfterMs > 0 &&
+          parsed429.retryAfterMs < FLASH_LITE_MAX_RETRY_WAIT_MS;
+        if (canWaitAndRetry) {
+          await sleep(parsed429.retryAfterMs, signal);
+          continue;
+        }
+        limitTracker?.record429?.(modelName, normalizedErr);
+        throw new AppError('RATE_LIMIT_MINUTE', 429, FLASH_LITE_MINUTE_MESSAGE);
+      }
 
       if (attempt + 1 < maxAttempts && isRetryableCommandError(normalizedErr)) {
         continue;
@@ -632,6 +681,7 @@ function evaluateModelOutput(response, { input, dishCatalog, hasAnyReads = false
     dishCatalog,
     transcript,
     activeMealType: input.context?.activeMealType || null,
+    mealPickedByUser: Boolean(input.context?.mealPickedByUser),
     localTime: input.context?.time || null,
   });
 
@@ -710,11 +760,18 @@ function determineResolvedGrams({ item, product, unit, quantity }) {
   if (unit === 'grams' || unit === 'ml') {
     return Math.max(1, Math.min(2000, Math.round(safeQty)));
   }
+  if (unit === 'teaspoon') {
+    return Math.round(5 * safeQty);
+  }
   if (unit === 'plate') {
     if (isMomos) {
       return Math.round(safeQty * 6 * (product?.gramsPerUnit >= 15 && product.gramsPerUnit <= 40 ? product.gramsPerUnit : 25));
     }
-    return Math.round(safeQty * (product?.gramsPerUnit >= 120 ? product.gramsPerUnit : 300));
+    const specPlate = findDishSpec(item?.item || item?.dish || '')?.unit === 'plate'
+      ? findDishSpec(item?.item || item?.dish || '').gramsPerUnit
+      : null;
+    const usualPlate = findUsualWeight(itemName, 'plate')?.typical ?? null;
+    return Math.round(safeQty * (specPlate || (product?.gramsPerUnit >= 120 ? product.gramsPerUnit : null) || usualPlate || 300));
   }
   if (unit === 'packet') {
     if (/\bmaggi\b/i.test(itemName) && !(product?.packGrams > 0 && product.packGrams <= 40)) {
@@ -786,10 +843,14 @@ function determineResolvedGrams({ item, product, unit, quantity }) {
   if (Number.isFinite(product?.gramsPerUnit) && product.gramsPerUnit > 0) {
     return Math.round(product.gramsPerUnit * safeQty);
   }
+  const usual = findUsualWeight(itemName, unit);
+  if (usual && usual.unit === unit && usual.typical > 0) {
+    return Math.round(usual.typical * safeQty);
+  }
   if (Number.isFinite(item?.grams) && item.grams > 0) {
     return Math.round(item.grams);
   }
-  return Math.round(40 * safeQty);
+  return Math.round((usual?.typical ?? 40) * safeQty);
 }
 
 async function resolveSingleFoodItemWithProduct({
@@ -861,7 +922,10 @@ async function resolveSingleFoodItemWithProduct({
         signal,
       });
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof AppError && err.status === 429) {
+      throw err;
+    }
     resolved = null;
   }
 
@@ -1167,6 +1231,9 @@ export function createCommandHandler({
   productResolver = null,
   baseTimeoutMs = DEFAULT_CALL_TIMEOUT_MS,
   bindAbortController,
+  now = () => Date.now(),
+  limitTracker = createGeminiLimitTracker({ now }),
+  sleep = abortableSleep,
 }) {
   const primaryModel = textLogModel || DEFAULT_TEXT_MODEL;
   const strongModel = commandStrongModel || DEFAULT_COMMAND_STRONG_MODEL;
@@ -1311,6 +1378,10 @@ export function createCommandHandler({
           timeoutMs,
           signal: abortController.signal,
           maxAttempts,
+          modelName,
+          limitTracker,
+          now,
+          sleep,
           invoke: (attemptSignal) =>
             aiClient.models.generateContent({
               model: modelName,
@@ -1329,16 +1400,19 @@ export function createCommandHandler({
         });
       };
 
+      const strongSkipped = Boolean(strongModel && limitTracker?.isSkipped?.(strongModel));
       const canEscalate =
         Boolean(strongModel) &&
         strongModel !== primaryModel &&
-        !input.conversationState.escalated;
+        !input.conversationState.escalated &&
+        !strongSkipped;
 
       const allToolResults = collectAllToolResults(input);
       const hasAnyReads = allToolResults.length > 0;
       const hasPersonalDataReads = allToolResults.some((tr) => tr.name !== 'get_dish_nutrition');
 
-      let activeModel = input.conversationState.escalated ? strongModel : primaryModel;
+      let activeModel =
+        input.conversationState.escalated && !strongSkipped ? strongModel : primaryModel;
       let escalated = input.conversationState.escalated;
       let totalInvalidCount = input.conversationState.invalidCount;
       const forceFinal = input.round >= MAX_AGENT_ROUNDS;
@@ -1433,7 +1507,7 @@ export function createCommandHandler({
         }
       }
 
-      if (shouldEscalate && canEscalate && !escalated) {
+      if (shouldEscalate && canEscalate && !escalated && !limitTracker?.isSkipped?.(strongModel)) {
         escalated = true;
         try {
           const strongResponse = await invokeModel(strongModel, {
@@ -1466,6 +1540,9 @@ export function createCommandHandler({
         } catch (err) {
           if (abortController.signal.aborted && isAbortError(err)) {
             return;
+          }
+          if (!(err instanceof AppError) && getUpstreamStatus(err) === 429) {
+            limitTracker?.record429?.(strongModel, err);
           }
           // Gracefully carry on with the primary model's result on 429/403/404/503/timeout/any error.
           if (!isStrongModelFallbackError(err)) {
@@ -1538,6 +1615,7 @@ export function createCommandHandler({
         transcript: result.transcript,
         dishCatalog,
         activeMealType: input.context?.activeMealType || null,
+        mealPickedByUser: Boolean(input.context?.mealPickedByUser),
         localTime: input.context?.time || null,
         modelUsed: activeModel,
         fallbackAnswer: result.fallbackAnswer,
@@ -1559,7 +1637,12 @@ export function createCommandHandler({
         payload.answer = normalizeReadBackedAnswer(payload.answer, { hasAnyReads, hasPersonalDataReads });
         let numCheck = verifyAnswerNumbersAgainstToolResults(payload.answer.text, allToolResults);
         if (!numCheck.ok) {
-          const retryModel = canEscalate && !escalated ? strongModel : activeModel;
+          const retryModel =
+            canEscalate && !escalated && !limitTracker?.isSkipped?.(strongModel)
+              ? strongModel
+              : isHydrogenModel(activeModel) && limitTracker?.isSkipped?.(activeModel)
+                ? primaryModel
+                : activeModel;
           const correctiveNote = `Your previous answer had number(s) (${numCheck.badNumbers.join(', ')}) not found in the tool results. Retry with data_answer using ONLY numbers from the tool results, in concise style like "30 g of protein yesterday."`;
           try {
             const groundedRes = await invokeModel(retryModel, {
@@ -1581,6 +1664,7 @@ export function createCommandHandler({
               transcript: groundedEval.transcript,
               dishCatalog,
               activeMealType: input.context?.activeMealType || null,
+              mealPickedByUser: Boolean(input.context?.mealPickedByUser),
               localTime: input.context?.time || null,
               modelUsed: retryModel,
               fallbackAnswer: groundedEval.fallbackAnswer,

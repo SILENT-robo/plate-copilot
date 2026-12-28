@@ -222,6 +222,7 @@ export function App() {
     const initMeals = getMealsForLogicalDay(initialLoad.state?.meals, getLogicalDayKey(initNow));
     return getDefaultMealType(initNow, initMeals);
   });
+  const [mealPickedByUser, setMealPickedByUser] = useState(false);
 
   // Full-screen overlay flows (closed first on Back)
   const [photoFlow, setPhotoFlow] = useState(null);
@@ -273,6 +274,7 @@ export function App() {
   const [isGeneratingToday, setIsGeneratingToday] = useState(false);
   const [todayPlanError, setTodayPlanError] = useState("");
   const todayAbortRef = useRef(null);
+  const autoPlannedDaysRef = useRef(new Set());
   const [isGeneratingTomorrow, setIsGeneratingTomorrow] = useState(false);
   const [tomorrowError, setTomorrowError] = useState("");
   const tomorrowAbortRef = useRef(null);
@@ -421,6 +423,7 @@ export function App() {
     hasPickedInitialMealRef.current = true;
     const initMeals = getMealsForLogicalDay(stateRef.current.meals, getLogicalDayKey(new Date()));
     setActiveMealType(pickMealTypeOnReopen(initMeals, new Date()));
+    setMealPickedByUser(false);
   }, []);
 
   useEffect(() => {
@@ -1615,6 +1618,7 @@ export function App() {
       });
       if (nav.mealType) {
         setActiveMealType(nav.mealType);
+        setMealPickedByUser(true);
       }
       if (nav.kind === "overlay" && nav.page === "camera") { handleOpenCameraFlow(nav.mealType); return; }
       if (nav.kind === "overlay" && nav.page === "ask") {
@@ -1753,6 +1757,7 @@ export function App() {
         tomorrowKey,
         screenDayKey,
         activeMealType,
+        mealPickedByUser,
         handlers: buildAgentHandlers(rt),
         lock: agentLockRef.current,
         signal: commandRun?.controller?.signal,
@@ -1766,7 +1771,7 @@ export function App() {
         onSetAgentFlow: setAgentFlow
       });
     },
-    [getAgentRuntime, buildAgentHandlers, buildAnswerContextForState, todayKey, tomorrowKey, screenDayKey, activeMealType, handleGenerateTodayPlan, handleGenerateTomorrowPlan, storeBatchUndo]
+    [getAgentRuntime, buildAgentHandlers, buildAnswerContextForState, todayKey, tomorrowKey, screenDayKey, activeMealType, mealPickedByUser, handleGenerateTodayPlan, handleGenerateTomorrowPlan, storeBatchUndo]
   );
 
   const handleRecordDishMemory = useCallback(
@@ -1778,6 +1783,33 @@ export function App() {
       }));
     },
     [persistState]
+  );
+
+  const handleOpenFoodSearch = useCallback(
+    (mealTypeOverride) => {
+      setAgentFlow(null);
+      setAnalyzeError("");
+      setCommandError("");
+      const slot = mealTypeOverride || activeMealType;
+      const dayKey = selectedDayKey || todayKey;
+      pushHistoryState("check");
+      setPhotoFlow({
+        mode: "check",
+        checkMode: "draft",
+        source: "search",
+        initialAddOpen: true,
+        mealType: slot,
+        dayKey,
+        targetDayKey: dayKey,
+        draftId: generateUuidV4(),
+        photoUrl: "",
+        foundItems: [],
+        items: [],
+        loggedMeal: null,
+        initialSelectedIndex: 0
+      });
+    },
+    [activeMealType, selectedDayKey, todayKey]
   );
 
   const handleOpenAsk = useCallback((initialText = "", extra = {}) => {
@@ -1793,10 +1825,11 @@ export function App() {
       transcript: "",
       resultData: null,
       targetMealType: extra?.mealType || null,
+      mealPickedByUser: extra?.mealPickedByUser !== undefined ? Boolean(extra.mealPickedByUser) : mealPickedByUser,
       targetDayKey: extra?.dayKey || null,
       returnToDayKey: extra?.returnToDayKey || null
     });
-  }, []);
+  }, [mealPickedByUser]);
 
   const handleCancelAgent = useCallback(() => {
     audioRecorderRef.current?.cancel?.();
@@ -1836,6 +1869,8 @@ export function App() {
         const latest = stateRef.current;
         const activeFlow = agentFlowRef.current;
         const effectiveMealSlot = activeFlow?.targetMealType || activeMealType;
+        const effectiveMealPickedByUser =
+          activeFlow?.mealPickedByUser !== undefined ? Boolean(activeFlow.mealPickedByUser) : mealPickedByUser;
         const effectiveDayKey = activeFlow?.targetDayKey || screenDayKey;
         const todayDraft = getActiveMealDraft(latest, todayKey);
         const draftMatchesDay = Boolean(todayDraft && effectiveDayKey === todayKey);
@@ -1843,6 +1878,7 @@ export function App() {
           latestState: latest,
           todayKey,
           activeMealType: effectiveMealSlot,
+          mealPickedByUser: effectiveMealPickedByUser,
           currentPage,
           selectedDayKey: effectiveDayKey,
           hasDraft: draftMatchesDay,
@@ -1872,6 +1908,7 @@ export function App() {
           tomorrowKey,
           screenDayKey: effectiveDayKey,
           activeMealType: effectiveMealSlot,
+          mealPickedByUser: effectiveMealPickedByUser,
           handlers: buildAgentHandlers(rt, { screenDayKey: effectiveDayKey, activeMealType: effectiveMealSlot }),
           lock: agentLockRef.current,
           buildAnswerContext: buildAnswerContextForState,
@@ -1892,7 +1929,7 @@ export function App() {
         if (commandAbortRef.current === controller) { commandAbortRef.current = null; setIsCommandBusy(false); setWorkingSteps([]); }
       }
     },
-    [getAgentRuntime, isOffline, todayKey, tomorrowKey, screenDayKey, activeMealType, currentPage, buildAgentHandlers, buildAnswerContextForState, handleGenerateTodayPlan, handleGenerateTomorrowPlan, storeBatchUndo, handleRecordDishMemory]
+    [getAgentRuntime, isOffline, todayKey, tomorrowKey, screenDayKey, activeMealType, mealPickedByUser, currentPage, buildAgentHandlers, buildAnswerContextForState, handleGenerateTodayPlan, handleGenerateTomorrowPlan, storeBatchUndo, handleRecordDishMemory]
   );
 
   const handleSubmitAgentAudio = useCallback(
@@ -1918,6 +1955,7 @@ export function App() {
           latestState: latest,
           todayKey,
           activeMealType,
+          mealPickedByUser,
           currentPage,
           selectedDayKey: screenDayKey,
           hasDraft: draftMatchesDay,
@@ -1955,7 +1993,7 @@ export function App() {
         if (commandAbortRef.current === controller) { commandAbortRef.current = null; setIsCommandBusy(false); setWorkingSteps([]); }
       }
     },
-    [getAgentRuntime, isOffline, todayKey, screenDayKey, activeMealType, currentPage, processAgentResponse]
+    [getAgentRuntime, isOffline, todayKey, screenDayKey, activeMealType, mealPickedByUser, currentPage, processAgentResponse]
   );
 
   const handleStartListening = useCallback(async () => {
@@ -2140,6 +2178,7 @@ export function App() {
           closePhotoFlow();
           handleOpenAsk("", {
             mealType: camMeal || photoFlow.mealType || activeMealType,
+            mealPickedByUser: true,
             dayKey: camDay || flowDayKey,
             returnToDayKey: returnDay
           });
@@ -2170,9 +2209,10 @@ export function App() {
           setAnalyzeError("");
           setPhotoFlow((prev) => (prev ? { ...prev, mode: "camera", noFoodFound: false, isWrongFile: false } : null));
         }}
-        onChangeMealType={(nextMealType) =>
-          setPhotoFlow((prev) => (prev ? { ...prev, mealType: nextMealType } : null))
-        }
+        onChangeMealType={(nextMealType) => {
+          setMealPickedByUser(true);
+          setPhotoFlow((prev) => (prev ? { ...prev, mealType: nextMealType } : null));
+        }}
         onDeleteMeal={(mealId) => {
           if (mealId) handleDeleteMeal(mealId);
           closePhotoFlow();
@@ -2346,6 +2386,8 @@ export function App() {
         isCommandBusy={isCommandBusy}
         commandNotice={checkCommandNotice}
         errorMessage={analyzeError}
+        initialAddOpen={Boolean(photoFlow.initialAddOpen)}
+        onOpenFoodSearch={() => handleOpenFoodSearch(photoFlow.mealType || activeMealType)}
         onRetry={() => lastPhotoFile && handleSelectPhotoFlowFile(lastPhotoFile, { isRetry: true })}
       />
       </Suspense>
@@ -2431,6 +2473,7 @@ export function App() {
         onOpenTray={() => { setAgentFlow(null); pushPage("tray"); }}
         onOpenCamera={() => handleOpenCameraFlow(activeMealType)}
         onOpenAsk={() => handleOpenAsk("")}
+        onOpenFoodSearch={() => handleOpenFoodSearch(activeMealType)}
         onStartListening={handleStartListening} onStopListening={handleStopListening}
         onFixDish={(dish, meal, index) => { setAgentFlow(null); handleOpenFixDish(dish, meal, index); }}
         onRetry={() => { if (agentFlow.initialText) handleSubmitAgentText(agentFlow.initialText); }}
@@ -2468,6 +2511,7 @@ export function App() {
         todayWaterMl={todayWaterMl} todayWaterGoalMl={todayWaterGoalMl}
         pushPage={pushPage} popOne={popOne}
         resetToHome={resetToHome} navigateAgentPage={navigateAgentPage} setActiveMealType={setActiveMealType}
+        setMealPickedByUser={setMealPickedByUser}
         setSelectedDayKey={setSelectedDayKey} setActiveAddBite={setActiveAddBite} setWaterToast={setWaterToast}
         setMealLoggedToast={setMealLoggedToast}
         setCommandError={setCommandError} setAnalyzeError={setAnalyzeError} handleOpenAsk={handleOpenAsk}
@@ -2495,6 +2539,8 @@ export function App() {
         onDismissPhotoNameCorrection={() => setPhotoNameCorrection(null)}
         recentOutsideFoods={appState.recentOutsideFoods || []}
         onStartOutsideLog={handleStartOutsideLog}
+        autoPlannedDaysRef={autoPlannedDaysRef}
+        onOpenFoodSearch={handleOpenFoodSearch}
       />
       </LazyBoundary>
     );

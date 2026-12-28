@@ -65,7 +65,9 @@ export function PhotoFlow({
   initialSelectedIndex,
   onSubmitCommand,
   isCommandBusy = false,
-  commandNotice = ""
+  commandNotice = "",
+  initialAddOpen = false,
+  onOpenFoodSearch
 }) {
   const [inlineFixIndex, setInlineFixIndex] = useState(null);
 
@@ -123,6 +125,7 @@ export function PhotoFlow({
         errorMessage={errorMessage}
         onCancel={onCancel}
         onRetry={onRetry}
+        onOpenFoodSearch={onOpenFoodSearch}
       />
     );
   }
@@ -184,6 +187,7 @@ export function PhotoFlow({
         onSubmitCommand={onSubmitCommand}
         isCommandBusy={isCommandBusy}
         commandNotice={commandNotice}
+        initialAddOpen={initialAddOpen}
       />
     );
   }

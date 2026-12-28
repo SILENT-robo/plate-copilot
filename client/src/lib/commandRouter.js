@@ -321,6 +321,26 @@ export function normalizeUnquantifiedMealItems(items, transcript = "") {
     const parsed = parsedList[idx];
 
     if (hasTranscript && name) {
+      const rawUnitLower = typeof raw.unit === "string" ? raw.unit.toLowerCase().trim() : "";
+      if (
+        rawUnitLower === "grams" &&
+        typeof raw.grams === "number" &&
+        Number.isFinite(raw.grams) &&
+        raw.grams > 0 &&
+        (!parsed || !parsed.explicit)
+      ) {
+        const roundedG = Math.round(raw.grams);
+        const out = {
+          ...raw,
+          item: name,
+          dish: name,
+          unit: "grams",
+          grams: roundedG,
+          quantity: roundedG
+        };
+        delete out.explicitAmount;
+        return out;
+      }
       const applied = applyParsedAmountToItem(raw, parsed, { transcript });
       const out = {
         ...raw,

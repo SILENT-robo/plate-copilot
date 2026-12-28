@@ -14,6 +14,7 @@ import {
 } from "../lib/dayBoundary.js";
 import { formatMenuDate, isMenuStale } from "../lib/dietFilter.js";
 import { formatDishName, formatItemDisplayName } from "../lib/dishFormat.js";
+import { isDailyLimitError } from "../lib/errorMessages.js";
 import { calculateMealTotals } from "../lib/nutrition.js";
 import { TrayView } from "../tray/TrayView.jsx";
 import { WaterLine } from "../water/WaterLine.jsx";
@@ -144,7 +145,9 @@ export function HomeView({
   onAcceptPhotoNameCorrection,
   onDismissPhotoNameCorrection,
   recentOutsideFoods = [],
-  onStartOutsideLog
+  onStartOutsideLog,
+  autoPlannedDaysRef: propAutoPlannedDaysRef,
+  onOpenFoodSearch
 }) {
   const [swapState, setSwapState] = useState(null);
   const [oldMenuDismissed, setOldMenuDismissed] = useState(false);
@@ -152,7 +155,8 @@ export function HomeView({
   const [trayAnim, setTrayAnim] = useState("load");
   const [manualSlotView, setManualSlotView] = useState(false);
   const swipeRef = useRef(null);
-  const autoPlannedDaysRef = useRef(new Set());
+  const localAutoPlannedDaysRef = useRef(new Set());
+  const autoPlannedDaysRef = propAutoPlannedDaysRef || localAutoPlannedDaysRef;
 
   const isTomorrow = Boolean(tomorrowKey && selectedDayKey === tomorrowKey);
   const isFutureDay = Boolean(todayKey && selectedDayKey && selectedDayKey > todayKey);
@@ -969,6 +973,11 @@ export function HomeView({
                   {planError}
                 </p>
               ) : null}
+              {isDailyLimitError(planError) && typeof onOpenFoodSearch === "function" ? (
+                <Button variant="primary" onClick={() => onOpenFoodSearch(activeMealType)}>
+                  Search food
+                </Button>
+              ) : null}
               {!isPastDay && !isFutureDay ? (
                 <button
                   type="button"
@@ -1014,7 +1023,11 @@ export function HomeView({
                         ? `No ${getMealLabel(activeMealType).toLowerCase()} plan yet.`
                         : "Set your daily target to get portion picks.")}
               </p>
-              {hasMenu && !hasTargets && !isPastDay && onOpenYou ? (
+              {isDailyLimitError(planError) && typeof onOpenFoodSearch === "function" ? (
+                <Button variant="primary" onClick={() => onOpenFoodSearch(activeMealType)}>
+                  Search food
+                </Button>
+              ) : hasMenu && !hasTargets && !isPastDay && onOpenYou ? (
                 <Button variant="primary" onClick={onOpenYou}>
                   Set your daily target
                 </Button>
@@ -1283,6 +1296,15 @@ export function HomeView({
         {commandError ? (
           <div className="pc-home-cmd-error" role="alert">
             <span>{commandError}</span>
+            {isDailyLimitError(commandError) && typeof onOpenFoodSearch === "function" ? (
+              <button
+                type="button"
+                className="pc-home-cmd-error-dismiss"
+                onClick={() => onOpenFoodSearch(activeMealType)}
+              >
+                Search food
+              </button>
+            ) : null}
             {onDismissCommandError ? (
               <button
                 type="button"

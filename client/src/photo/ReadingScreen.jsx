@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, ButtonRow, Disclaimer, ScreenFrame, Sentence } from "../ui/index.js";
-import { formatUserErrorMessage } from "../lib/errorMessages.js";
+import { formatUserErrorMessage, isDailyLimitError } from "../lib/errorMessages.js";
 import { NO_FOOD_MESSAGE } from "./checkLogLogic.js";
 import {
   PHOTO_OBJECT_POSITION,
@@ -16,7 +16,8 @@ export function ReadingScreen({
   foundItems = [],
   errorMessage,
   onCancel,
-  onRetry
+  onRetry,
+  onOpenFoodSearch
 }) {
   const headingRef = useRef(null);
   const heroRef = useRef(null);
@@ -166,11 +167,15 @@ export function ReadingScreen({
         <div className="pc-spacer" />
 
         <ButtonRow>
-          {safeErrorMessage && onRetry && (
+          {isDailyLimitError(safeErrorMessage) && typeof onOpenFoodSearch === "function" ? (
+            <Button variant="primary" onClick={onOpenFoodSearch}>
+              Search food
+            </Button>
+          ) : safeErrorMessage && onRetry ? (
             <Button variant="primary" onClick={onRetry}>
               Try again
             </Button>
-          )}
+          ) : null}
           <Button variant="secondary" onClick={onCancel}>
             Cancel
           </Button>

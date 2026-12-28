@@ -282,8 +282,8 @@ test('Job 1: Hydrogen CAREFUL cooldown skips Hydrogen for 5 minutes after 3 cons
   await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
   assert.equal(hydrogenCalls, 1);
 
-  // 2) 429 -> throws (2 fails)
-  hydrogenMode = '429';
+  // 2) 500 -> throws (2 fails)
+  hydrogenMode = '503';
   await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
   assert.equal(hydrogenCalls, 2);
 
@@ -292,12 +292,12 @@ test('Job 1: Hydrogen CAREFUL cooldown skips Hydrogen for 5 minutes after 3 cons
   assert.equal(await analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }), '{"items":[{"from":"hydrogen"}]}');
   assert.equal(hydrogenCalls, 3);
 
-  // 4) 3 consecutive failures (empty, timeout, 429) trip breaker for 5 minutes
+  // 4) 3 consecutive non-429 failures (empty, timeout, 503) trip breaker for 5 minutes
   hydrogenMode = 'empty';
   await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
   hydrogenMode = 'timeout';
   await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
-  hydrogenMode = '429';
+  hydrogenMode = '503';
   await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
   assert.equal(hydrogenCalls, 6);
 

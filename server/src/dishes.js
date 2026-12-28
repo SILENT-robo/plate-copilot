@@ -66,6 +66,7 @@ const VALID_UNITS = new Set([
   'cup',
   'glass',
   'slice',
+  'plate',
   'tablespoon',
   'handful',
 ]);

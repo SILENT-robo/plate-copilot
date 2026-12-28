@@ -35,6 +35,7 @@ import {
   validateBarcodeCheckDigit,
 } from './productsDb.js';
 import { estimateProductAndShape, readPacketPhoto } from './productEstimate.js';
+import { abortableSleep } from './geminiLimits.js';
 
 const GENERIC_PACKAGED_TERMS = new Set([
   'biscuit',
@@ -400,8 +401,62 @@ export function createProductResolver({
   aiClient = null,
   config = null,
   dishCatalog = null,
+  limitTracker = null,
+  now = () => Date.now(),
+  sleep = abortableSleep,
 } = {}) {
   const model = config?.textLogModel || DEFAULT_TEXT_MODEL;
+  const estimateCache = new Map();
+  const estimateInFlight = new Map();
+  const MAX_ESTIMATE_CACHE_ENTRIES = 500;
+
+  async function cachedEstimateProductAndShape(params) {
+    const key = [
+      String(params.query || '').trim().toLowerCase(),
+      String(params.form || '').trim().toLowerCase(),
+      String(params.category || '').trim().toLowerCase(),
+      String(params.requestedUnit || '').trim().toLowerCase(),
+      params.includeShape ? '1' : '0',
+    ].join('|');
+    if (estimateCache.has(key)) {
+      return estimateCache.get(key);
+    }
+    if (estimateInFlight.has(key)) {
+      return estimateInFlight.get(key);
+    }
+    if (typeof params.onBeforeGemini === 'function') {
+      params.onBeforeGemini();
+    }
+    const promise = estimateProductAndShape({
+      aiClient,
+      model,
+      query: params.query,
+      form: params.form,
+      category: params.category,
+      requestedUnit: params.requestedUnit,
+      includeShape: params.includeShape,
+      signal: params.signal,
+      limitTracker,
+      now,
+      sleep,
+    })
+      .then((res) => {
+        if (res) {
+          while (estimateCache.size >= MAX_ESTIMATE_CACHE_ENTRIES) {
+            const oldestKey = estimateCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            estimateCache.delete(oldestKey);
+          }
+          estimateCache.set(key, res);
+        }
+        return res;
+      })
+      .finally(() => {
+        estimateInFlight.delete(key);
+      });
+    estimateInFlight.set(key, promise);
+    return promise;
+  }
 
   /**
    * Local-first search; calls remote OFF ONLY when `allowRemote` is true and local results are sparse.
@@ -632,9 +687,6 @@ export function createProductResolver({
 
       // A2. Gemini estimate per piece/slice/plate/bowl (with weight check + 1 retry)
       if (allowGemini && aiClient) {
-        if (typeof onBeforeGemini === 'function') {
-          onBeforeGemini();
-        }
         const preferredUnit =
           unit ||
           (effectiveForm === 'fruit'
@@ -646,14 +698,13 @@ export function createProductResolver({
                 : effectiveForm === 'drink'
                   ? 'glass'
                   : '');
-        const estimated = await estimateProductAndShape({
-          aiClient,
-          model,
+        const estimated = await cachedEstimateProductAndShape({
           query: query,
           form: effectiveForm,
           category: effectiveCategory,
           requestedUnit: preferredUnit,
           includeShape,
+          onBeforeGemini,
           signal,
         });
         if (estimated && (estimated.edible === 'no' || estimated.edible === 'cant_tell')) {
@@ -959,17 +1010,13 @@ export function createProductResolver({
 
     // B4. No good match -> single combined Gemini estimate+shape call (with weight retry!)
     if (!chosen && allowGemini && aiClient) {
-      if (typeof onBeforeGemini === 'function') {
-        onBeforeGemini();
-      }
-      const estimated = await estimateProductAndShape({
-        aiClient,
-        model,
+      const estimated = await cachedEstimateProductAndShape({
         query: coreQuery,
         form: effectiveForm,
         category: effectiveCategory,
         requestedUnit: unit || (effectiveForm === 'drink' ? 'bottle' : ''),
         includeShape,
+        onBeforeGemini,
         signal,
       });
       if (estimated && (estimated.edible === 'no' || estimated.edible === 'cant_tell')) {
@@ -1120,6 +1167,9 @@ export function createProductResolver({
         imageBuffer,
         mimeType,
         signal,
+        limitTracker,
+        now,
+        sleep,
       });
     }
 
@@ -1348,6 +1398,9 @@ export function createProductsRouter({
   rateLimiter = null,
   foodsResolveRateLimiter = null,
   uploadPhotoMiddleware = null,
+  limitTracker = null,
+  now = () => Date.now(),
+  sleep = abortableSleep,
 } = {}) {
   const router = express.Router();
   const resolver =
@@ -1358,6 +1411,9 @@ export function createProductsRouter({
       aiClient,
       config,
       dishCatalog,
+      limitTracker,
+      now,
+      sleep,
     });
 
   function checkLookupLimit(req, res, next) {

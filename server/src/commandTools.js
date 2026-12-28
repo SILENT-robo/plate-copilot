@@ -47,6 +47,7 @@ export const UNIT_ENUM = [
   'plate',
   'katori',
   'tablespoon',
+  'teaspoon',
   'handful',
   'grams',
   'ml',
@@ -1584,6 +1585,10 @@ export function sanitizeCommandContext(rawContext) {
   if (Object.hasOwn(rawContext, 'draftMealType') && typeof rawContext.draftMealType === 'string') {
     const draftMealType = rawContext.draftMealType.trim().toLowerCase();
     if (MEAL_TYPE_SET.has(draftMealType)) sanitized.draftMealType = draftMealType;
+  }
+
+  if (Object.hasOwn(rawContext, 'mealPickedByUser') && typeof rawContext.mealPickedByUser === 'boolean') {
+    sanitized.mealPickedByUser = rawContext.mealPickedByUser;
   }
 
   return sanitized;

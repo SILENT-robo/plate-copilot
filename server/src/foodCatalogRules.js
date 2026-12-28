@@ -7,6 +7,9 @@
  */
 
 import { fixBrandMisspellingsAndCase, hasKnownBrand } from '../../data/indianBrands.js';
+import { USUAL_UNIT_WEIGHTS } from '../../data/usualWeights.js';
+
+export { USUAL_UNIT_WEIGHTS };
 
 export const FOOD_FORMS = Object.freeze([
   'fresh_dish',
@@ -823,48 +826,6 @@ export function matchUsualCategory(coreQuery = '', category = '') {
   }
   return null;
 }
-
-/**
- * Sensible unit weight table (Brief Point 10).
- * Estimates more than 2x off (`< low / 2` or `> high * 2`) are rejected/retried once.
- */
-export const USUAL_UNIT_WEIGHTS = Object.freeze([
-  { re: /\b(pani\s*puri|panipuri|gol\s*gapp[ae]|golgapp[ae]|puchka)\b/i, unit: 'pieces', low: 15, high: 25, typical: 20 },
-  { re: /\b(samosa)\b/i, unit: 'pieces', low: 70, high: 130, typical: 100 },
-  { re: /\b(momos?|dumplings?)\b/i, unit: 'pieces', low: 18, high: 35, typical: 25 },
-  { re: /\b(pizza)\b/i, unit: 'slice', low: 75, high: 130, typical: 100 },
-  { re: /\b(burger|zinger|whopper|mc\s*veggie|mc\s*aloo|cheeseburger)\b/i, unit: 'pieces', low: 140, high: 260, typical: 200 },
-  { re: /\b(whey|protein\s*powder|mass\s*gainer)\b/i, unit: 'scoop', low: 25, high: 35, typical: 30 },
-  { re: /\b(biscuits?|cookies?|oreo|parle[- ]?g|bourbon|good\s*day|marie|hide\s*&\s*seek)\b/i, unit: 'pieces', low: 5, high: 12, typical: 8 },
-  { re: /\b(egg\s*roll|anda\s*roll|kathi\s*roll|kati\s*roll|chicken\s*roll|paneer\s*roll|veg\s*roll|frankie|shawarma)\b/i, unit: 'pieces', low: 130, high: 230, typical: 180 },
-  { re: /\b(vada\s*pav|vada\s*pao)\b/i, unit: 'pieces', low: 100, high: 160, typical: 130 },
-  { re: /\b(protein\s*bar|energy\s*bar)\b/i, unit: 'bar', low: 35, high: 70, typical: 50 },
-  { re: /\b(kinder\s*joy|kinderjoy)\b/i, unit: 'pieces', low: 18, high: 25, typical: 20 },
-  { re: /\b(chole\s*kulche|chhole\s*kulche)\b/i, unit: 'plate', low: 220, high: 380, typical: 300 },
-  { re: /\b(bhel\s*puri|bhelpuri|jhalmuri|chaat)\b/i, unit: 'bowl', low: 100, high: 200, typical: 150 },
-  // Whole fruit by kind
-  { re: /\b(dragon\s*fruit|pitaya|pitahaya)\b/i, unit: 'pieces', low: 180, high: 320, typical: 250 },
-  { re: /\b(banana|kela)\b/i, unit: 'pieces', low: 85, high: 135, typical: 110 },
-  { re: /\b(apple|seb)\b/i, unit: 'pieces', low: 120, high: 185, typical: 150 },
-  { re: /\b(mango|aam)\b/i, unit: 'pieces', low: 150, high: 260, typical: 200 },
-  { re: /\b(orange|santra|mosambi|kinnow)\b/i, unit: 'pieces', low: 110, high: 180, typical: 140 },
-  { re: /\b(guava|amrood)\b/i, unit: 'pieces', low: 100, high: 165, typical: 130 },
-  { re: /\b(pear|nashpati)\b/i, unit: 'pieces', low: 125, high: 195, typical: 160 },
-  { re: /\b(pomegranate|anar)\b/i, unit: 'pieces', low: 150, high: 260, typical: 200 },
-  { re: /\b(kiwi)\b/i, unit: 'pieces', low: 60, high: 95, typical: 75 },
-  { re: /\b(chikoo|chickoo|sapota)\b/i, unit: 'pieces', low: 50, high: 90, typical: 70 },
-  { re: /\b(peach|aadu)\b/i, unit: 'pieces', low: 110, high: 180, typical: 150 },
-  { re: /\b(plum)\b/i, unit: 'pieces', low: 45, high: 90, typical: 65 },
-  { re: /\b(strawberr(?:y|ies))\b/i, unit: 'pieces', low: 10, high: 25, typical: 15 },
-  { re: /\b(lychee|litchi)\b/i, unit: 'pieces', low: 15, high: 28, typical: 20 },
-  { re: /\b(custard\s*apple|sitaphal)\b/i, unit: 'pieces', low: 110, high: 200, typical: 150 },
-  { re: /\b(avocado)\b/i, unit: 'pieces', low: 110, high: 190, typical: 150 },
-  { re: /\b(fig|anjeer)\b/i, unit: 'pieces', low: 35, high: 70, typical: 50 },
-  { re: /\b(papaya|papita)\b/i, unit: 'pieces', low: 120, high: 200, typical: 150 },
-  { re: /\b(watermelon|tarbuj|tarbooz)\b/i, unit: 'slice', low: 150, high: 260, typical: 200 },
-  { re: /\b(pineapple|ananas)\b/i, unit: 'slice', low: 75, high: 130, typical: 100 },
-  { re: /\b(grapes?|angoor)\b/i, unit: 'bowl', low: 75, high: 135, typical: 100 },
-]);
 
 /**
  * Checks whether an estimated gramsPerUnit is sensible (within 2x of the usual weight table).

@@ -752,7 +752,7 @@ export function matchDish(rawName, rows = DISH_ROWS) {
 }
 
 const CONDIMENT_EXCLUSION_RE =
-  /\b(butter\s+chicken|butter\s+naan|butter\s+roti|butter\s+chapati|butter\s+toast|garlic\s+butter\s+naan|paneer\s+butter|buttermilk|gulab\s+jamun|gulab\s+jamoon|white\s+sauce\s+pasta|red\s+sauce\s+pasta|pasta|macaroni|noodles|chowmein|manchurian)\b/i;
+  /\b(butter\s+chicken|butter\s+naan|butter\s+roti|butter\s+chapati|butter\s+toast|garlic\s+butter\s+naan|paneer\s+butter|buttermilk|ghee\s+rice|ghee\s+roti|ghee\s+chapati|ghee\s+paratha|ghee\s+dosa|ghee\s+idli|ghee\s+pongal|sugar\s+free|jam\s+toast|toast\s+with\s+jam|bread\s+jam|bread\s+butter|toast\s+with\s+butter|peanut\s+butter\s+toast|jam\s+sandwich|chutney\s+sandwich|gulab\s+jamun|gulab\s+jamoon|white\s+sauce\s+pasta|red\s+sauce\s+pasta|pasta|macaroni|noodles|chowmein|manchurian)\b/i;
 
 const CONDIMENT_RE =
   /\b(chutne?ys?|chatni|chatney|chutni|pickles?|achaa?r|ketchup|catsup|peanut\s+butter|fruit\s+jam|mix(?:ed)?\s+(?:fruit\s+)?jam|jams?|sauces?|dips?|spreads?|mayo|mayonnaise|podi|murabba)\b/i;
@@ -760,11 +760,17 @@ const CONDIMENT_RE =
 const STANDALONE_BUTTER_RE =
   /^(?:(?:table|amul|salted|unsalted|white|peanut|creamy\s+peanut|crunchy\s+peanut|almond|garlic)\s+)?butter$/i;
 
+const STANDALONE_GHEE_RE =
+  /^(?:(?:desi|cow|pure|melted|clarified)\s+)?ghee$/i;
+
+const STANDALONE_SUGAR_RE =
+  /^(?:(?:white|brown|raw|cane|powdered|icing|table)\s+)?(?:sugar|cheeni|chini)$/i;
+
 /**
  * Returns true if the dish is a condiment (chutney, pickle, ketchup, butter,
- * jam, peanut butter, sauce, dip, spread) that must ALWAYS use tablespoon.
- * Excludes full dishes like Butter Chicken, Paneer Butter Masala, Buttermilk,
- * Gulab Jamun, White Sauce Pasta, Red Sauce Pasta.
+ * ghee, sugar, jam, peanut butter, sauce, dip, spread) that must ALWAYS use
+ * tablespoon (or teaspoon if said). Excludes full dishes like Butter Chicken,
+ * Paneer Butter Masala, Ghee Rice, Buttermilk, Gulab Jamun, White/Red Sauce Pasta.
  * @param {unknown} name
  * @returns {boolean}
  */
@@ -776,7 +782,7 @@ export function isCondimentDishName(name) {
   if (CONDIMENT_EXCLUSION_RE.test(cleaned)) {
     return false;
   }
-  if (STANDALONE_BUTTER_RE.test(cleaned)) {
+  if (STANDALONE_BUTTER_RE.test(cleaned) || STANDALONE_GHEE_RE.test(cleaned) || STANDALONE_SUGAR_RE.test(cleaned)) {
     return true;
   }
   return CONDIMENT_RE.test(cleaned);

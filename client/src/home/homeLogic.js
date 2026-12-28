@@ -96,7 +96,7 @@ export const DEVANAGARI_RE = /[\u0900-\u097F]/;
 export function applyNbspToUnits(text) {
   if (typeof text !== "string" || !text) return "";
   return text.replace(
-    /(\d|[½¼¾])\s+(katori|cups?|glass(?:es)?|tbsp|tablespoons?|handfuls?|packets?|small\s+packets?|bottles?|cans?|bars?|scoops?|plates?|bowls?|g|kcal|litres?|ml|pieces?|slices?)\b/gi,
+    /(\d|[½¼¾])\s+(katori|cups?|glass(?:es)?|tbsp|tablespoons?|tsp|teaspoons?|handfuls?|packets?|small\s+packets?|bottles?|cans?|bars?|scoops?|plates?|bowls?|g|kcal|litres?|ml|pieces?|slices?)\b/gi,
     "$1\u00A0$2"
   );
 }
@@ -144,7 +144,11 @@ export function getNumericQuantity(item) {
                 ? GLASS_GRAMS
                 : unit === "tablespoon"
                   ? TBSP_GRAMS
-                  : unit === "handful"
+                  : unit === "teaspoon"
+                    ? 5
+                    : unit === "plate"
+                      ? (spec?.unit === "plate" && spec.gramsPerUnit > 0 ? spec.gramsPerUnit : 250)
+                      : unit === "handful"
                     ? HANDFUL_GRAMS
                     : spec?.gramsPerUnit || KATORI_GRAMS;
     if (denom > 0) return round1(item.grams / denom);

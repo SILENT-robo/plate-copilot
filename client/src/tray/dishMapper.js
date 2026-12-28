@@ -368,6 +368,18 @@ export function mapDishToVisual(dishName) {
   if (hasAny(n, ["butter"]) && !hasAny(n, ["chapati", "roti", "naan", "toast", "bread", "paneer", "chicken", "masala", "pav", "paratha", "peanut"])) {
     return makeVisual({ kind: "butter", color: 0xf6e074, accentColor: 0xe3c24b, isSmallCondiment: true, slotPriority: 5 });
   }
+  if (n === "ghee" || hasAny(n, ["desi ghee", "clarified butter"])) {
+    return makeVisual({ kind: "butter", color: 0xf0c830, accentColor: 0xd4a618, isSmallCondiment: true, slotPriority: 5 });
+  }
+  if (n === "sugar" || hasAny(n, ["white sugar", "brown sugar", "cheeni", "chini"])) {
+    return makeVisual({ kind: "coconut_chutney", color: 0xf7f5f0, accentColor: 0xe6e2d8, isSmallCondiment: true, slotPriority: 5 });
+  }
+  if (n === "veg soup" || hasAny(n, ["veg soup", "soup", "tomato soup", "sweet corn soup", "manchow soup"])) {
+    return makeVisual({ kind: "rasam", color: 0xc8401e, accentColor: 0xe0682c, slotPriority: 42 });
+  }
+  if (n === "cake slice" || hasAny(n, ["cake slice", "cake", "pastry", "sponge cake", "fruit cake"])) {
+    return makeVisual({ kind: "barfi", color: 0xd8a868, accentColor: 0xf4e4c4, isSweet: true, slotPriority: 15 });
+  }
 
   // 3. Sweets (check BEFORE rice/curd/fruit/vermicelli so "rice kheer", "vermicelli kheer", "fruit custard", "suji halwa" land here)
   if (hasAny(n, ["gulab jamun", "gulab jamoon"])) {

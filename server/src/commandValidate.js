@@ -532,6 +532,7 @@ const DEFAULT_UNIT_GRAMS = Object.freeze({
   plate: 250,
   katori: 150,
   tablespoon: 15,
+  teaspoon: 5,
   handful: 30,
   grams: 1,
   ml: 1,
@@ -573,6 +574,7 @@ export function normalizeNaturalUnit(rawUnit) {
   if (u === 'bowls') return 'bowl';
   if (u === 'plates') return 'plate';
   if (u === 'tbsp' || u === 'tablespoons') return 'tablespoon';
+  if (u === 'tsp' || u === 'teaspoon' || u === 'teaspoons') return 'teaspoon';
   if (u === 'handfuls') return 'handful';
   if (u === 'g' || u === 'gram') return 'grams';
   return UNIT_SET.has(u) ? u : null;
@@ -640,7 +642,7 @@ export function shouldResolveWithProducts(item, dishCatalog = null) {
 
   if (
     item.isPackaged !== true &&
-    unit === 'tablespoon' &&
+    (unit === 'tablespoon' || unit === 'teaspoon') &&
     !brand &&
     !hasKnownBrand(name) &&
     (catalogMatch || specMatch)
@@ -829,7 +831,7 @@ function normalizeDefaultSingleServing(entry, { transcript, dishCatalog, parsedA
   entry.category = cls.category;
   const isUnbrandedMessTbsp =
     entry.isPackaged !== true &&
-    entry.unit === 'tablespoon' &&
+    (entry.unit === 'tablespoon' || entry.unit === 'teaspoon') &&
     !entry.brand &&
     !hasKnownBrand(entry.item || '') &&
     Boolean(dishCatalog?.findExact?.(entry.item) ?? findDishSpec(entry.item));
@@ -1127,12 +1129,14 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     typeof options.activeMealType === 'string' && MEAL_TYPE_SET.has(options.activeMealType.trim().toLowerCase())
       ? options.activeMealType.trim().toLowerCase()
       : null;
+  const mealPickedByUser = Boolean(options.mealPickedByUser);
   const localTime = typeof options.localTime === 'string' ? options.localTime : null;
   const mealExplicitInText = hasExplicitMealInTranscript(transcript);
 
   function resolveMealTypeArg(rawMealType, { applyLateNight = false } = {}) {
     const cleaned = cleanEnum(rawMealType, MEAL_TYPE_SET);
-    const allowLateNightOverride = !activeMealType || activeMealType === 'snacks' || activeMealType === 'dinner';
+    const allowLateNightOverride =
+      !mealPickedByUser && (!activeMealType || activeMealType === 'snacks' || activeMealType === 'dinner');
     if (applyLateNight && !mealExplicitInText && allowLateNightOverride) {
       const lateNightSlot = inferLateNightMealTypeServer(transcript, localTime);
       if (lateNightSlot) return lateNightSlot;
@@ -1948,6 +1952,7 @@ export function buildCommandResponse({
   transcript = '',
   dishCatalog = getDefaultDishCatalog(),
   activeMealType = null,
+  mealPickedByUser = false,
   localTime = null,
   modelUsed = null,
   fallbackAnswer = null,
@@ -1985,6 +1990,7 @@ export function buildCommandResponse({
         dishCatalog,
         transcript: safeTranscript,
         activeMealType,
+        mealPickedByUser,
         localTime,
       });
       if (!validated) continue;

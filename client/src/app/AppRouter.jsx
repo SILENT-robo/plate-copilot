@@ -92,7 +92,9 @@ export function AppRouter(props) {
     onAcceptPhotoNameCorrection,
     onDismissPhotoNameCorrection,
     recentOutsideFoods = [],
-    onStartOutsideLog
+    onStartOutsideLog,
+    autoPlannedDaysRef,
+    onOpenFoodSearch
   } = props;
 
   const currentPage = currentRoute?.page || "home";
@@ -121,6 +123,7 @@ export function AppRouter(props) {
           activeMealType={activeMealType}
           onChangeMealType={(slot) => {
             setActiveMealType(slot);
+            props.setMealPickedByUser?.(true);
             setActiveAddBite(null);
           }}
           onSelectDayKey={(key) => {
@@ -211,6 +214,8 @@ export function AppRouter(props) {
           onDismissPhotoNameCorrection={onDismissPhotoNameCorrection}
           recentOutsideFoods={recentOutsideFoods}
           onStartOutsideLog={onStartOutsideLog}
+          autoPlannedDaysRef={autoPlannedDaysRef}
+          onOpenFoodSearch={onOpenFoodSearch}
         />
   );
 }

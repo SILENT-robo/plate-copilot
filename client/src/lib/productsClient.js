@@ -2,6 +2,28 @@ const MAX_QUERY_LENGTH = 120;
 const MAX_BARCODE_LENGTH = 32;
 const BARCODE_FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e", "itf", "code_128"];
 
+const MAX_PRODUCTS_SESSION_CACHE = 100;
+let productsCacheByFetch = new WeakMap();
+const fallbackProductsCache = { entries: new Map(), inFlight: new Map() };
+
+function getProductsCacheStore(fetchImpl) {
+  if (!fetchImpl || (typeof fetchImpl !== "function" && typeof fetchImpl !== "object")) {
+    return fallbackProductsCache;
+  }
+  let store = productsCacheByFetch.get(fetchImpl);
+  if (!store) {
+    store = { entries: new Map(), inFlight: new Map() };
+    productsCacheByFetch.set(fetchImpl, store);
+  }
+  return store;
+}
+
+export function clearProductsSessionCache() {
+  productsCacheByFetch = new WeakMap();
+  fallbackProductsCache.entries.clear();
+  fallbackProductsCache.inFlight.clear();
+}
+
 export class ProductsClientError extends Error {
   constructor(code, message, status = 0) {
     super(message);
@@ -226,39 +248,64 @@ export async function resolveProduct({
     body.unit = unit.trim();
   }
 
-  let response;
+  const cacheStore = getProductsCacheStore(fetchImpl);
+  const cacheKey = JSON.stringify(body);
+  if (cacheStore.entries.has(cacheKey)) {
+    return cacheStore.entries.get(cacheKey);
+  }
+  if (cacheStore.inFlight.has(cacheKey)) {
+    return cacheStore.inFlight.get(cacheKey);
+  }
+
+  const reqPromise = (async () => {
+    let response;
+    try {
+      response = await fetchImpl("/api/products/resolve", {
+        method: "POST",
+        headers: buildHeaders(deviceId, true),
+        body: JSON.stringify(body),
+        signal
+      });
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      throw new ProductsClientError(
+        "NETWORK_ERROR",
+        "Could not reach the server to look up that food."
+      );
+    }
+
+    const data = await parseJsonSafe(response);
+    if (!response.ok) {
+      throw new ProductsClientError(
+        data?.error?.code || "PRODUCT_RESOLVE_FAILED",
+        data?.error?.message || "Could not look up that food.",
+        response.status
+      );
+    }
+
+    const result = {
+      product: data?.product || null,
+      item: data?.item || null,
+      nutritionSource: data?.nutritionSource || data?.product?.nutritionSource || null,
+      candidates: Array.isArray(data?.candidates) ? data.candidates : [],
+      needsBrandChoice: Boolean(data?.needsBrandChoice),
+      shapeRecipe: data?.shapeRecipe || data?.product?.shapeRecipe || null
+    };
+    while (cacheStore.entries.size >= MAX_PRODUCTS_SESSION_CACHE) {
+      const oldestKey = cacheStore.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      cacheStore.entries.delete(oldestKey);
+    }
+    cacheStore.entries.set(cacheKey, result);
+    return result;
+  })();
+
+  cacheStore.inFlight.set(cacheKey, reqPromise);
   try {
-    response = await fetchImpl("/api/products/resolve", {
-      method: "POST",
-      headers: buildHeaders(deviceId, true),
-      body: JSON.stringify(body),
-      signal
-    });
-  } catch (err) {
-    if (err?.name === "AbortError") throw err;
-    throw new ProductsClientError(
-      "NETWORK_ERROR",
-      "Could not reach the server to look up that food."
-    );
+    return await reqPromise;
+  } finally {
+    cacheStore.inFlight.delete(cacheKey);
   }
-
-  const data = await parseJsonSafe(response);
-  if (!response.ok) {
-    throw new ProductsClientError(
-      data?.error?.code || "PRODUCT_RESOLVE_FAILED",
-      data?.error?.message || "Could not look up that food.",
-      response.status
-    );
-  }
-
-  return {
-    product: data?.product || null,
-    item: data?.item || null,
-    nutritionSource: data?.nutritionSource || data?.product?.nutritionSource || null,
-    candidates: Array.isArray(data?.candidates) ? data.candidates : [],
-    needsBrandChoice: Boolean(data?.needsBrandChoice),
-    shapeRecipe: data?.shapeRecipe || data?.product?.shapeRecipe || null
-  };
 }
 
 /**

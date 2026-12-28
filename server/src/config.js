@@ -82,3 +82,19 @@ export function isGeminiConfigured(config) {
     : Boolean(config.apiKey);
   return primaryConfigured || isBackupConfigured(config);
 }
+
+/**
+ * Returns how Gemini is reached ("vertex", "key", or null when unconfigured).
+ * Never returns any credential or secret value.
+ * @param {ReturnType<typeof loadConfig>} config
+ * @returns {'vertex' | 'key' | null}
+ */
+export function getGeminiMode(config) {
+  if (config?.useVertexAi && Boolean(config?.project)) {
+    return 'vertex';
+  }
+  if (Boolean(config?.apiKey) || Boolean(config?.backupApiKey)) {
+    return 'key';
+  }
+  return null;
+}

@@ -636,3 +636,106 @@ test("Edit/remove/rename target last logged meal when logged; prompt 'Nothing is
     }
   }
 });
+
+test("Late-evening rule only applies when the app chose the meal, never when the person opened a meal themselves", async () => {
+  const { resolveFoodAddActions } = await import("../src/agent/mealAddRouting.js");
+  const { validateProposedAction } = await import("../src/agent/actionValidator.js");
+  const { validateSingleToolCall } = await import("../../server/src/commandValidate.js");
+
+  const lateTimes = [
+    new Date(2026, 11, 28, 21, 30), // 9:30 PM
+    new Date(2026, 11, 28, 22, 30), // 10:30 PM
+    new Date(2026, 11, 29, 1, 0)    // 1:00 AM
+  ];
+
+  for (const now of lateTimes) {
+    const dayKey = getLogicalDayKey(now);
+    const dinnerLogged = [
+      makeMeal("din-late", dayKey, "dinner", [makeItem("Yellow Dal", 1, "katori", 150, 165, 9)], 20)
+    ];
+
+    // 1. User tapped/opened Snacks themselves -> "add 2 roti" stays on Snacks (dinner untouched!)
+    const routedUserSnacks = resolveFoodAddActions(
+      [{
+        id: "late-u1",
+        type: "add_item_to_logged_meal",
+        tier: "do",
+        args: { dish: "Chapati", quantity: 2, unit: "pieces", mealType: "dinner" }
+      }],
+      {
+        transcript: "add 2 roti",
+        todayKey: dayKey,
+        screenDayKey: dayKey,
+        activeMealType: "snacks",
+        mealPickedByUser: true,
+        meals: dinnerLogged,
+        now
+      }
+    );
+    assert.equal(routedUserSnacks.length, 1);
+    assert.equal(routedUserSnacks[0].args.mealType, "snacks", `${now.toISOString()} user-picked snacks must stay on snacks`);
+    assert.equal(routedUserSnacks[0].type, "log_meal", "unlogged snacks opens Snacks check screen instead of mutating dinner");
+
+    // 2. App chose Snacks automatically (mealPickedByUser: false) -> late-evening rule routes roti to dinner
+    const routedAppSnacks = resolveFoodAddActions(
+      [{
+        id: "late-a1",
+        type: "add_item_to_logged_meal",
+        tier: "do",
+        args: { dish: "Chapati", quantity: 2, unit: "pieces", mealType: "snacks" }
+      }],
+      {
+        transcript: "add 2 roti",
+        todayKey: dayKey,
+        screenDayKey: dayKey,
+        activeMealType: "snacks",
+        mealPickedByUser: false,
+        meals: dinnerLogged,
+        now
+      }
+    );
+    assert.equal(routedAppSnacks[0].args.mealType, "dinner", `${now.toISOString()} app-chosen snacks routes roti to dinner`);
+    assert.equal(routedAppSnacks[0].type, "add_item_to_logged_meal");
+
+    // 3. User tapped/opened Dinner themselves -> "had biscuits" stays on Dinner
+    const clientValUserDinner = validateProposedAction(
+      {
+        id: "late-ud",
+        type: "log_meal",
+        tier: "do",
+        args: { mealType: "snacks", items: [{ item: "Biscuit", count: 2, unit: "pieces" }] }
+      },
+      {
+        todayKey: dayKey,
+        screenDayKey: dayKey,
+        activeMealType: "dinner",
+        mealPickedByUser: true,
+        transcript: "had biscuits",
+        now
+      }
+    );
+    assert.equal(clientValUserDinner.action.args.mealType, "dinner");
+
+    // 4. Server validateSingleToolCall respects mealPickedByUser: true
+    const serverTime = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    const serverUserSnacks = validateSingleToolCall(
+      "log_meal",
+      {
+        mealType: "dinner",
+        items: [{ item: "Chapati", count: 2, grams: 80, low: 70, high: 90, kcalPer100g: 300, proteinPer100g: 10, carbsPer100g: 53.3, fatPer100g: 4.4, confidence: "high" }]
+      },
+      { transcript: "add 2 roti", activeMealType: "snacks", mealPickedByUser: true, localTime: serverTime }
+    );
+    assert.equal(serverUserSnacks.args.mealType, "snacks");
+
+    const serverAppSnacks = validateSingleToolCall(
+      "log_meal",
+      {
+        mealType: "snacks",
+        items: [{ item: "Chapati", count: 2, grams: 80, low: 70, high: 90, kcalPer100g: 300, proteinPer100g: 10, carbsPer100g: 53.3, fatPer100g: 4.4, confidence: "high" }]
+      },
+      { transcript: "add 2 roti", activeMealType: "snacks", mealPickedByUser: false, localTime: serverTime }
+    );
+    assert.equal(serverAppSnacks.args.mealType, "dinner");
+  }
+});

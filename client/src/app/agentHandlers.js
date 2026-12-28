@@ -63,6 +63,7 @@ import {
   WEIGHT_MIN_KG
 } from "../../../data/limits.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
+import { findUsualWeight } from "../../../data/usualWeights.js";
 import { applyAutoRememberedPrepToItems, tagTranscriptPrepSpecificity } from "../lib/dishFollowUp.js";
 
 const MEAL_PLURALS = Object.freeze({
@@ -151,6 +152,7 @@ function normalizeMergeUnit(rawUnit) {
   if (u === "cups") return "cup";
   if (u === "glasses") return "glass";
   if (u === "tbsp" || u === "tablespoons") return "tablespoon";
+  if (u === "tsp" || u === "teaspoons") return "teaspoon";
   if (u === "handfuls") return "handful";
   if (u === "g" || u === "gram" || u === "grams") return "grams";
   return u;
@@ -188,6 +190,10 @@ function unitToPortionType(unit) {
       return "glass";
     case "tablespoon":
       return "tbsp";
+    case "teaspoon":
+      return "tsp";
+    case "plate":
+      return "plate";
     case "handful":
       return "handful";
     case "grams":
@@ -210,12 +216,16 @@ function getUnitGrams(unit, spec) {
       return GLASS_GRAMS;
     case "tablespoon":
       return TBSP_GRAMS;
+    case "teaspoon":
+      return 5;
+    case "plate":
+      return spec?.unit === "plate" && spec.gramsPerUnit > 0 ? spec.gramsPerUnit : 250;
     case "handful":
       return HANDFUL_GRAMS;
     case "slice":
-      return 35;
+      return findUsualWeight(spec?.dish || "", "slice")?.typical ?? 35;
     case "pieces":
-      return 40;
+      return findUsualWeight(spec?.dish || "", "pieces")?.typical ?? 40;
     case "grams":
       return 1;
     default:
@@ -290,7 +300,13 @@ export function mergeMealItems(existingItems = [], addedItems = []) {
     const exUnit = normalizeMergeUnit(existing.unit) || portionTypeToUnit(existing.portionType);
     const inUnit = normalizeMergeUnit(incoming.unit) || portionTypeToUnit(incoming.portionType);
     const NATURAL_KEEP_UNITS = new Set(["packet", "small_packet", "bottle", "can", "bar", "scoop", "slice", "ml", "plate", "bowl"]);
-    const explicitNatural = NATURAL_KEEP_UNITS.has(inUnit) ? inUnit : NATURAL_KEEP_UNITS.has(exUnit) ? exUnit : "";
+    const explicitNatural = NATURAL_KEEP_UNITS.has(inUnit)
+      ? inUnit
+      : NATURAL_KEEP_UNITS.has(exUnit)
+        ? exUnit
+        : exUnit === "grams" && inUnit === "grams"
+          ? "grams"
+          : "";
     const mergedUnit = explicitNatural || spec?.unit || exUnit || inUnit || "katori";
     const countable = isCountableUnit(mergedUnit);
     const unitGrams = getUnitGrams(mergedUnit, spec);
@@ -348,6 +364,7 @@ export function buildCommandContextForState({
   latestState,
   todayKey,
   activeMealType,
+  mealPickedByUser = false,
   currentPage = "home",
   selectedDayKey = "",
   hasDraft = false,
@@ -372,6 +389,7 @@ export function buildCommandContextForState({
       targets: effTargets,
       day: todayKey,
       activeMealType,
+      mealPickedByUser: Boolean(mealPickedByUser),
       currentPage,
       selectedDayKey: selectedDayKey || todayKey,
       hasDraft: Boolean(hasDraft),

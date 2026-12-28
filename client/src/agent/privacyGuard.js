@@ -621,6 +621,10 @@ export function buildCommandContext(appState = {}, targets = null, now = new Dat
     }
   }
 
+  if (typeof state.mealPickedByUser === "boolean") {
+    contextOut.mealPickedByUser = state.mealPickedByUser;
+  }
+
   return contextOut;
 }
 

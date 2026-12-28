@@ -151,6 +151,7 @@ export function resolveFoodAddActions(
     todayKey = "",
     screenDayKey = "",
     activeMealType = "",
+    mealPickedByUser = false,
     meals = [],
     mealDraft = null,
     now = new Date()
@@ -217,7 +218,8 @@ export function resolveFoodAddActions(
     const dayToken = dayKeyToToken(resolvedDayKey, todayKey);
     const rawActiveSlot = MEAL_TYPES.includes(activeMealType) ? activeMealType : null;
     const rawArgSlot = MEAL_TYPES.includes(args.mealType) ? args.mealType : null;
-    const allowLateNightOverride = !rawActiveSlot || rawActiveSlot === "snacks" || rawActiveSlot === "dinner";
+    const allowLateNightOverride =
+      !mealPickedByUser && (!rawActiveSlot || rawActiveSlot === "snacks" || rawActiveSlot === "dinner");
     const targetMeal =
       namedMeal ||
       (allowLateNightOverride ? lateNightSlot : null) ||

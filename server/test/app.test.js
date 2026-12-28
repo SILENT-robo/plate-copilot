@@ -67,7 +67,10 @@ test('health, security headers, unknown /api 404, and static client SPA fallback
   assert.deepEqual(await healthRes.json(), {
     ok: true,
     geminiConfigured: false,
+    geminiMode: null,
     backupConfigured: false,
+    limitActive: false,
+    activeLimits: {},
     maxUploadBytes: 10485760,
   });
 
@@ -401,7 +404,10 @@ test('/api/health reports backupConfigured: true without exposing GEMINI_BACKUP_
   assert.deepEqual(JSON.parse(raw), {
     ok: true,
     geminiConfigured: true,
+    geminiMode: 'vertex',
     backupConfigured: true,
+    limitActive: false,
+    activeLimits: {},
     maxUploadBytes: 10485760,
   });
 });

@@ -814,7 +814,7 @@ export function calculateDayPlan(validatedPlan, requestPayload, options = {}) {
       let grams;
       if (unit !== rawItem.unit && unit === 'tablespoon') {
         grams = Math.max(Math.round(minQty * TBSP_GRAMS), Math.min(MAX_SPREAD_GRAMS, Math.round(quantity * TBSP_GRAMS)));
-      } else if (spec && isWholeStepUnit(spec.unit) && unit === spec.unit) {
+      } else if (spec && (isWholeStepUnit(spec.unit) || spec.unit === 'plate') && unit === spec.unit) {
         grams = Math.round(quantity * spec.gramsPerUnit);
       } else if (quantity !== rawItem.quantity && rawItem.quantity > 0) {
         grams = Math.round((rawItem.grams / rawItem.quantity) * quantity);

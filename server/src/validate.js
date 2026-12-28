@@ -3,7 +3,7 @@
  */
 
 import { cleanDishName } from './dishes.js';
-import { HANDFUL_GRAMS, KATORI_GRAMS, TBSP_GRAMS } from '../../data/dishesTable.js';
+import { findDishSpec, HANDFUL_GRAMS, KATORI_GRAMS, PLATE_GRAMS, TBSP_GRAMS } from '../../data/dishesTable.js';
 import {
   AGE_MAX,
   AGE_MIN,
@@ -64,6 +64,7 @@ export const ALLOWED_PLAN_UNITS = new Set([
   'cup',
   'glass',
   'slice',
+  'plate',
   'tablespoon',
   'handful',
   'serving',
@@ -74,7 +75,7 @@ const VALID_MENU_DAY_SET = new Set(VALID_MENU_DAYS);
 const MEAL_TYPE_SET = new Set(MEAL_TYPES);
 
 const NON_KATORI_WRAPPER_RE =
-  /\b(pakor[ae]|pakod[ae]|parath?a|parotta|roll|wrap|sandwich|burger|cutlet|tikki|kachori|samosa|vada|wada|bhalla|naan|kulcha|dosa|idli|uttapam|uthappam|chilla|cheela|pattice|patties|momo|momos|puff|toast|slice|bread|roti|chapati|phulka|puri|poori|bhakri|thepla|biscuit|cookie|papad|papadum|fryums?)\b/i;
+  /\b(pakor[ae]|pakod[ae]|parath?a|parotta|roll|wrap|sandwich|burger|cutlet|tikki|kachori|samosa|vada|wada|bhalla|naan|kulcha|dosa|idli|uttapam|uthappam|chilla|cheela|pattice|patties|momo|momos|puff|toast|slice|bread|roti|chapati|phulka|puri|poori|bhatur[ae]|dhokla|fish\s+fry|french\s+fries|bhakri|thepla|biscuit|cookie|papad|papadum|fryums?)\b/i;
 
 const KATORI_FORCE_RE =
   /\b(kadhi|curry|gravy|sab[zj]i|bhaji|dal|daal|dhal|sambh?ar|rasam|rajma|rajmah|chole|chhole|curd|dahi|raita|rice|chawal|pulao|pulav|biryani|khichdi|masala|makhani|korma|kurma|bhurji|do\s+pyaza|kofta|palak|saag|matar|mutter|chana|lobia|yogh?urt|paneer\s+butter|kadai\s+paneer|shahi\s+paneer|chilli\s+paneer|chili\s+paneer|plain\s+paneer|mix(?:ed)?\s+veg|baingan|bhindi|gobh?i|dum\s+aloo|aloo\s+jeera|lauki|turai|tori|tinda|karela|kootu|gatte|mushroom|soya)\b/i;
@@ -85,7 +86,7 @@ const DEVANAGARI_KATORI_RE =
 const DEVANAGARI_NON_KATORI_RE =
   /(टिक्का|पराठा|पकोड़ा|पकौड़ा|पकौड़े|पकोड़े|रोटी|नान|कुलचा|समोसा|कचौरी|कचौड़ी|वड़ा|इडली|डोसा|रोल|सैंडविच)/;
 
-const PANEER_TIKKA_DRY_RE = /\bpaneer\s+tikka\b/i;
+const PANEER_TIKKA_DRY_RE = /\b(?:paneer|chicken)\s+tikka\b/i;
 const GRAVY_WORD_RE = /\b(curry|gravy|masala|makhani|sab[zj]i)\b/i;
 
 /**
@@ -213,6 +214,20 @@ export function formatPhotoLikelyRange(item) {
       return `About ${lowText}\u00A0tbsp`;
     }
     return `Likely ${lowText} to ${highText}\u00A0tbsp`;
+  }
+
+  if (unit === 'plate') {
+    const spec = findDishSpec(name);
+    const perPlate = spec?.unit === 'plate' && spec.gramsPerUnit > 0 ? spec.gramsPerUnit : PLATE_GRAMS;
+    const lowUnits = Math.max(0.5, Math.round((low / perPlate) * 2) / 2);
+    const highUnits = Math.max(lowUnits, Math.round((high / perPlate) * 2) / 2);
+    const lowText = formatQuarterFraction(lowUnits);
+    const highText = formatQuarterFraction(highUnits);
+    const word = highUnits <= 1 ? 'plate' : 'plates';
+    if (lowText === highText) {
+      return `About ${lowText}\u00A0${word}`;
+    }
+    return `Likely ${lowText} to ${highText}\u00A0${word}`;
   }
 
   if (unit === 'handful') {

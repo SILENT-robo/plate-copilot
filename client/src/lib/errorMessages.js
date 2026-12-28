@@ -2,6 +2,20 @@ import { isChunkLoadError } from "./chunkReload.js";
 
 export const OFFLINE_CHUNK_ERROR_MESSAGE = "You're offline. Try again when you're connected.";
 export const GENERIC_CHUNK_ERROR_MESSAGE = "Couldn't load part of the app. Please try again.";
+export const DAILY_LIMIT_MESSAGE = "The free limit for today is used up. You can still add food from the list.";
+export const MINUTE_LIMIT_MESSAGE = "Lots of people are using this right now. Try again in a minute.";
+
+export function isDailyLimitError(errOrMessage) {
+  if (!errOrMessage) return false;
+  if (typeof errOrMessage === "object" && errOrMessage.code === "RATE_LIMIT_DAILY") {
+    return true;
+  }
+  const text =
+    typeof errOrMessage === "string"
+      ? errOrMessage
+      : String(errOrMessage.message || "");
+  return text.includes("The free limit for today is used up");
+}
 
 const TECHNICAL_ERROR_RE =
   /https?:\/\/|wss?:\/\/|file:\/\/|blob:|data:|localhost:\d+|\/assets\/|\/api\/|\b[\w-]+\.(?:js|mjs|jsx|ts|tsx|css|html|json)\b|dynamically imported module|module script|chunkloaderror|loading chunk|preload css|\b(?:TypeError|ReferenceError|SyntaxError|RangeError|URIError|DOMException|AbortError|NetworkError)\b|failed to fetch|load failed|could not reach|\bERR_[A-Z0-9_]+\b|\bE(?:CONNRESET|TIMEDOUT|NOTFOUND|CONNREFUSED)\b|JSON\.parse|unexpected token|unexpected end|cannot read propert|is not a function|is not defined|undefined is not|null is not|\b(?:with\s+)?status\s+[45]\d\d\b|\b(?:no handler|invalid action|unknown action)\b|\b(?:fromDish|toDish|oldItem|newItem|oldDish|newDish|fromItem|toItem|mealType|fromMealType|toMealType|dayKey|resolvedDayKey|sourceDay|targetDay|targetMealType|amountMl|priceRupees|excludeDishes|targetLastMeal|includePreviousWeek|replaceMeal|daysAhead)\b|\b[a-z]{2,}_[a-z0-9_]{2,}\b/i;
@@ -46,6 +60,12 @@ export function formatUserErrorMessage(
         ? err.message.trim()
         : "";
 
+  if (code === "RATE_LIMIT_DAILY" || isDailyLimitError(raw)) {
+    return DAILY_LIMIT_MESSAGE;
+  }
+  if (code === "RATE_LIMIT_MINUTE") {
+    return MINUTE_LIMIT_MESSAGE;
+  }
   if (code === "OFFLINE_CHUNK_LOAD" || (isChunkLoadError(err) && isOffline)) {
     return OFFLINE_CHUNK_ERROR_MESSAGE;
   }

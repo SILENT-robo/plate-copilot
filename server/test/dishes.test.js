@@ -137,7 +137,7 @@ test('data/dishesTable.js matches data/dishes.csv row-for-row with valid portion
   assert.equal(GLASS_GRAMS, 200);
   assert.equal(TBSP_GRAMS, 15);
 
-  const validUnits = new Set(['pieces', 'katori', 'cup', 'glass', 'slice', 'tablespoon', 'handful']);
+  const validUnits = new Set(['pieces', 'katori', 'cup', 'glass', 'slice', 'plate', 'tablespoon', 'handful']);
 
   for (let i = 0; i < parsed.length; i += 1) {
     const csvRow = parsed[i];

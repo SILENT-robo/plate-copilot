@@ -2,6 +2,7 @@
  * Express application factory for Plate Copilot.
  */
 
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -20,7 +21,7 @@ import {
 import { MAX_AUDIO_BYTES, validateWavBuffer } from './audioValidation.js';
 import { calculateDayPlan, calculateMealNutrition } from './calculate.js';
 import { createCommandHandler } from './commandRoute.js';
-import { isBackupConfigured, isGeminiConfigured, loadConfig } from './config.js';
+import { getGeminiMode, isBackupConfigured, isGeminiConfigured, loadConfig } from './config.js';
 import { getDefaultDishCatalog } from './dishes.js';
 import { AppError, formatErrorBody, isAbortError, mapToAppError } from './errors.js';
 import { createFoodShapeHandler } from './foodShapeRoute.js';
@@ -29,6 +30,7 @@ import { openProductsDb } from './productsDb.js';
 import { createProductResolver, createProductsRouter } from './productsRoute.js';
 import { createSpaFallbackHandler, createStaticAssetMiddleware } from './staticAssets.js';
 import { createGeminiAnalyzer, createGenAIClient } from './gemini.js';
+import { abortableSleep, createGeminiLimitTracker } from './geminiLimits.js';
 import {
   DAMAGED_IMAGE_CODE,
   DAMAGED_IMAGE_MESSAGE,
@@ -94,6 +96,17 @@ export function createApp(options = {}) {
         ? createGenAIClient(config)
         : null;
 
+  const limitTracker =
+    options.limitTracker ??
+    createGeminiLimitTracker({
+      now: options.now,
+    });
+  const sleep = options.sleep ?? abortableSleep;
+
+  const planCache = new Map();
+  const planInFlight = new Map();
+  const MAX_PLAN_CACHE_ENTRIES = 200;
+
   const analyzer =
     options.analyzer ??
     createGeminiAnalyzer({
@@ -107,6 +120,8 @@ export function createApp(options = {}) {
       now: options.now,
       hydrogenPortionTimeoutMs: options.hydrogenPortionTimeoutMs,
       carefulPhotoTimeoutMs: options.carefulPhotoTimeoutMs ?? options.hydrogenPortionTimeoutMs,
+      limitTracker,
+      sleep,
     });
 
   const analyzeCache =
@@ -157,6 +172,9 @@ export function createApp(options = {}) {
       aiClient,
       config,
       dishCatalog,
+      limitTracker,
+      now: options.now,
+      sleep,
     });
   const clientDistDir = options.clientDistDir ?? DEFAULT_CLIENT_DIST_DIR;
 
@@ -246,10 +264,19 @@ export function createApp(options = {}) {
   });
 
   app.get('/api/health', (req, res) => {
+    const geminiMode = !geminiConfigured
+      ? null
+      : typeof aiClient?.getActiveMode === 'function'
+        ? aiClient.getActiveMode() || getGeminiMode(config)
+        : getGeminiMode(config);
+    const { limitActive, activeLimits } = limitTracker.getHealthSummary();
     res.status(200).json({
       ok: true,
       geminiConfigured,
+      geminiMode,
       backupConfigured: isBackupConfigured(config),
+      limitActive,
+      activeLimits,
       maxUploadBytes: config.maxUploadBytes,
     });
   });
@@ -430,9 +457,52 @@ export function createApp(options = {}) {
     }
 
     const hints = parseAnalyzeHints(req.body?.hints);
+    const contentKey = analyzeCache.buildContentKey(
+      req.get('x-device-id') || req.ip,
+      file.buffer,
+      hints
+    );
+    const cachedByContent = analyzeCache.get(contentKey);
+    if (cachedByContent) {
+      if (streamMode) {
+        res.status(200);
+        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+        res.flushHeaders?.();
+      }
+      sendAnalyzeResult(res, streamMode, cachedByContent);
+      return;
+    }
+    const inFlightByContent = analyzeCache.getInFlightEntry(contentKey);
+    if (inFlightByContent) {
+      if (streamMode) {
+        res.status(200);
+        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+        res.flushHeaders?.();
+        if (inFlightByContent.draft) {
+          writeNdjson(res, { type: 'draft', data: inFlightByContent.draft });
+        }
+      }
+      try {
+        const result = await inFlightByContent.promise;
+        sendAnalyzeResult(res, streamMode, result);
+      } catch (err) {
+        const appErr = err instanceof AppError ? err : mapToAppError(err);
+        if (streamMode) {
+          writeNdjson(res, {
+            type: 'error',
+            error: { code: appErr.code, message: appErr.message },
+          });
+          if (!res.writableEnded && !res.destroyed) res.end();
+        } else if (!res.headersSent) {
+          res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+        }
+      }
+      return;
+    }
+
     // Keep shared streamed work running when a requestId is present so a broken
     // mobile stream (e.g. ERR_QUIC_PROTOCOL_ERROR) still finishes into cache.
-    const detachAbort = Boolean(cacheKey && streamMode);
+    const detachAbort = Boolean((cacheKey || contentKey) && streamMode);
     const { abortController, cleanup } = detachAbort
       ? { abortController: new AbortController(), cleanup: () => {} }
       : bindAbortController(res);
@@ -463,6 +533,9 @@ export function createApp(options = {}) {
         if (cacheKey) {
           analyzeCache.setInFlightDraft(cacheKey, draftData);
         }
+        if (contentKey) {
+          analyzeCache.setInFlightDraft(contentKey, draftData);
+        }
         if (streamMode) {
           writeNdjson(res, { type: 'draft', data: draftData });
         }
@@ -471,11 +544,17 @@ export function createApp(options = {}) {
       if (cacheKey) {
         analyzeCache.set(cacheKey, result, latestDraft);
       }
+      if (contentKey) {
+        analyzeCache.set(contentKey, result, latestDraft);
+      }
       return result;
     });
 
     if (cacheKey) {
       analyzeCache.setInFlight(cacheKey, workPromise);
+    }
+    if (contentKey) {
+      analyzeCache.setInFlight(contentKey, workPromise);
     }
 
     try {
@@ -513,6 +592,9 @@ export function createApp(options = {}) {
     } finally {
       if (cacheKey) {
         analyzeCache.clearInFlight(cacheKey);
+      }
+      if (contentKey) {
+        analyzeCache.clearInFlight(contentKey);
       }
       cleanup();
     }
@@ -674,20 +756,53 @@ export function createApp(options = {}) {
         return;
       }
 
+      const planKey = createHash('sha256').update(JSON.stringify(planInput)).digest('hex');
+      if (planCache.has(planKey)) {
+        res.status(200).json(planCache.get(planKey));
+        return;
+      }
+      if (planInFlight.has(planKey)) {
+        try {
+          const sharedResult = await planInFlight.get(planKey);
+          if (!res.writableEnded && !res.destroyed) {
+            res.status(200).json(sharedResult);
+          }
+        } catch (err) {
+          const appErr = err instanceof AppError ? err : mapToAppError(err);
+          if (!res.headersSent) {
+            res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+          }
+        }
+        return;
+      }
+
       const { abortController, cleanup } = bindAbortController(res);
-      try {
-        const rawText = await analyzer.generateDayPlan({
+      const workPromise = analyzer
+        .generateDayPlan({
           planInput,
           signal: abortController.signal,
+        })
+        .then((rawText) => {
+          const parsed = parseModelJson(rawText);
+          const validatedPlan = validatePlanOutput(parsed, planInput);
+          const calculated = calculateDayPlan(validatedPlan, planInput, { dishCatalog });
+          while (planCache.size >= MAX_PLAN_CACHE_ENTRIES) {
+            const oldestKey = planCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            planCache.delete(oldestKey);
+          }
+          planCache.set(planKey, calculated);
+          return calculated;
         });
+      planInFlight.set(planKey, workPromise);
+
+      try {
+        const result = await workPromise;
 
         if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
           return;
         }
 
-        const parsed = parseModelJson(rawText);
-        const validatedPlan = validatePlanOutput(parsed, planInput);
-        const result = calculateDayPlan(validatedPlan, planInput, { dishCatalog });
         res.status(200).json(result);
       } catch (err) {
         if (abortController.signal.aborted && isAbortError(err)) {
@@ -698,6 +813,7 @@ export function createApp(options = {}) {
           res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
         }
       } finally {
+        planInFlight.delete(planKey);
         cleanup();
       }
     }
@@ -1007,6 +1123,9 @@ export function createApp(options = {}) {
     productResolver,
     baseTimeoutMs: options.baseTimeoutMs,
     bindAbortController,
+    now: options.now,
+    limitTracker,
+    sleep,
   });
 
   // Round 6: packaged product search, barcode lookup, resolve, packet photo, and 3D shape recipes.
@@ -1020,6 +1139,9 @@ export function createApp(options = {}) {
     rateLimiter,
     foodsResolveRateLimiter,
     uploadPhotoMiddleware,
+    limitTracker,
+    now: options.now,
+    sleep,
   });
   app.use('/api/products', productsRouter);
 
@@ -1028,6 +1150,8 @@ export function createApp(options = {}) {
     config,
     rateLimiter,
     timeoutMs: options.baseTimeoutMs,
+    now: options.now,
+    limitTracker,
   });
   app.post('/api/food-shape', express.json({ limit: '16kb' }), handleFoodShape);
 
