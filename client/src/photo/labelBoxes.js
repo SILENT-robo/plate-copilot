@@ -136,6 +136,9 @@ export function resolvePhotoPortionType(item) {
  */
 export function normalizePhotoItemForDisplay(item) {
   if (!item || typeof item !== "object") return item;
+  if (item.lookupStatus === "loading" || item.lookupStatus === "failed") {
+    return item;
+  }
   const name = item.item || item.dish || item.name || "";
   if (isCondimentDishName(name)) {
     return {

@@ -14,9 +14,10 @@ function loadImage(src) {
   });
 }
 
-function drawFallbackBreadStack(ctx, cx, cy, count = 6) {
+function drawFallbackBreadStack(ctx, cx, cy, count = 6, maxHeight = 320) {
   const layers = Math.min(12, Math.max(1, count));
-  const spacing = layers > 8 ? 14 : 18;
+  const availH = Math.max(80, maxHeight - 96);
+  const spacing = layers > 1 ? Math.min(18, availH / (layers - 1)) : 0;
   const startY = cy + Math.floor(((layers - 1) * spacing) / 2);
 
   ctx.save();
@@ -171,7 +172,7 @@ export async function renderReportCardCanvasBlob({ reportCard, breadStackDataUrl
     const drawH = img.height * scale;
     ctx.drawImage(img, (WIDTH - drawW) / 2, visualTop + (visualH - drawH) / 2, drawW, drawH);
   } else if ((safeData.topBreadStackCount || 0) > 0) {
-    drawFallbackBreadStack(ctx, WIDTH / 2, visualTop + visualH / 2 + 12, safeData.topBreadStackCount);
+    drawFallbackBreadStack(ctx, WIDTH / 2, visualTop + visualH / 2 + 6, safeData.topBreadStackCount, visualH);
   } else {
     drawFallbackPlate(ctx, WIDTH / 2, visualTop + visualH / 2 + 6);
   }
@@ -201,10 +202,21 @@ export async function renderReportCardCanvasBlob({ reportCard, breadStackDataUrl
 
   if (safeData.dailyAverages) {
     const avgLine = `Averages a day: ${formatAllFourMacrosLine(safeData.dailyAverages)}`;
+    const avgFontPx = 26;
     ctx.fillStyle = "rgba(23, 32, 28, 0.78)";
-    ctx.font = `600 26px ${fontStack}`;
+    ctx.font = `600 ${avgFontPx}px ${fontStack}`;
     ctx.textAlign = "center";
-    ctx.fillText(avgLine, WIDTH / 2, rowY + 18);
+    const maxW = WIDTH - PAD * 2;
+    const marker = "protein, ";
+    const splitAt = avgLine.indexOf(marker);
+    if (measureTextWidth(ctx, avgLine, avgFontPx) > maxW && splitAt !== -1) {
+      const first = avgLine.slice(0, splitAt + "protein,".length);
+      const second = avgLine.slice(splitAt + marker.length);
+      ctx.fillText(first, WIDTH / 2, rowY + 12);
+      ctx.fillText(second, WIDTH / 2, rowY + 44);
+    } else {
+      ctx.fillText(avgLine, WIDTH / 2, rowY + 18);
+    }
   }
 
   // Subtle divider above brand + privacy footer

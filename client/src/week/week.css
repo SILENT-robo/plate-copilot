@@ -438,7 +438,12 @@ button.pc-day-slot:active {
 .pc-report-screen {
   background: var(--marker);
   color: var(--ink);
-  --pc-gap: 20px;
+  --pc-gap: 18px;
+}
+
+.pc-report-screen .pc-disclaimer {
+  background: transparent;
+  color: var(--ink);
 }
 
 .pc-report-screen-bg {
@@ -459,7 +464,7 @@ button.pc-day-slot:active {
 
 .pc-report-visual {
   flex: 1 1 0;
-  min-height: 140px;
+  min-height: 110px;
   width: 100%;
   max-width: 100%;
   overflow: hidden;
@@ -468,9 +473,17 @@ button.pc-day-slot:active {
   justify-content: center;
 }
 
+.pc-report-bread-stack {
+  width: 100%;
+  height: 100%;
+  max-width: 342px;
+  max-height: 242px;
+}
+
 .pc-report-visual canvas,
 .pc-report-visual svg {
   max-width: 100%;
+  max-height: 100%;
   height: auto;
 }
 
@@ -514,6 +527,11 @@ button.pc-day-slot:active {
   font-variant-numeric: proportional-nums;
 }
 
+.pc-report-avg-part {
+  display: inline-block;
+  white-space: nowrap;
+}
+
 .pc-report-privacy {
   margin: 0;
   text-align: center;
@@ -521,6 +539,27 @@ button.pc-day-slot:active {
   line-height: 1.35;
   font-weight: 500;
   color: var(--ink);
+}
+
+@media (max-height: 760px) {
+  .pc-report-screen {
+    --pc-gap: 14px;
+    --pc-pad-top: 22px;
+    --pc-pad-bottom: 12px;
+  }
+
+  .pc-report-heading {
+    font-size: 44px;
+    letter-spacing: -1.8px;
+  }
+
+  .pc-report-stats {
+    gap: 8px;
+  }
+
+  .pc-report-stat-row {
+    font-size: 17px;
+  }
 }
 
 @media (max-height: 660px) {
@@ -536,7 +575,7 @@ button.pc-day-slot:active {
   }
 
   .pc-report-visual {
-    min-height: 88px;
+    min-height: 100px;
   }
 
   .pc-report-stats {

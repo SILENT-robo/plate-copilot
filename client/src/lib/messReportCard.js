@@ -196,7 +196,17 @@ export function computeMessReportCard({
 
   const mealSlotStats = {};
   for (const slot of MEAL_TYPES) {
-    mealSlotStats[slot] = { daysLogged: 0, totalProtein: 0, avgProtein: 0 };
+    mealSlotStats[slot] = {
+      daysLogged: 0,
+      totalKcal: 0,
+      totalProtein: 0,
+      totalCarbs: 0,
+      totalFat: 0,
+      avgKcal: 0,
+      avgProtein: 0,
+      avgCarbs: 0,
+      avgFat: 0
+    };
   }
 
   for (let offset = 6; offset >= 0; offset -= 1) {
@@ -238,7 +248,10 @@ export function computeMessReportCard({
         const slotItems = slotMeals.flatMap((m) => (Array.isArray(m?.items) ? m.items : []));
         const slotTotals = calculateMealTotals(slotItems);
         mealSlotStats[slot].daysLogged += 1;
+        mealSlotStats[slot].totalKcal += slotTotals.kcal;
         mealSlotStats[slot].totalProtein += slotTotals.protein;
+        mealSlotStats[slot].totalCarbs += slotTotals.carbs;
+        mealSlotStats[slot].totalFat += slotTotals.fat;
       }
     }
 
@@ -280,7 +293,10 @@ export function computeMessReportCard({
 
   for (const slot of MEAL_TYPES) {
     const s = mealSlotStats[slot];
+    s.avgKcal = s.daysLogged > 0 ? Math.round(s.totalKcal / s.daysLogged) : 0;
     s.avgProtein = s.daysLogged > 0 ? Math.round(s.totalProtein / s.daysLogged) : 0;
+    s.avgCarbs = s.daysLogged > 0 ? Math.round(s.totalCarbs / s.daysLogged) : 0;
+    s.avgFat = s.daysLogged > 0 ? Math.round(s.totalFat / s.daysLogged) : 0;
   }
 
   const needsMoreDays = loggedDaysCount < 3;
@@ -410,7 +426,8 @@ export function computeMessReportCard({
     friedSnackEvenings: `${friedSnackDaysCount} of 7`,
     totalChapatiCount,
     totalBananaCount,
-    rangeLabel
+    rangeLabel,
+    mealSlotStats
   };
 }
 

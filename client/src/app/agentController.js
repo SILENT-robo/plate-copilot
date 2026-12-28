@@ -26,8 +26,15 @@ import {
   selectOpenQuestionsForMeal
 } from "../lib/dishFollowUp.js";
 import { applyProductToItem } from "../lib/brandFollowUp.js";
-import { detectMealType, dishMatchesNeedle, formatCleanPortion } from "../lib/commandRouter.js";
+import { detectMealType, dishMatchesNeedle, formatCleanPortion, normalizeUnquantifiedMealItems } from "../lib/commandRouter.js";
 import { getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
+import {
+  LOOKUP_FAILED_TEXT,
+  buildDraftItemsFromAction,
+  resolvePendingDraftItems
+} from "../agent/actionFoodLookup.js";
+import { hasUnresolvedLookupItems } from "../photo/checkLogLogic.js";
+import { extractItemsFromFoodAction, isAddFoodUtterance, resolveFoodAddActions } from "../agent/mealAddRouting.js";
 import { formatDishName } from "../lib/dishFormat.js";
 import { calculateMealTotals, normalizeAnalyzedItem } from "../lib/nutrition.js";
 import { findMenuDayForDate } from "../lib/planClient.js";
@@ -316,7 +323,18 @@ export async function processAgentCommandResponse({
     return emitCancelled(0);
   }
 
-  const rawOutcome = await executeAgentActions(actions, handlers, {
+  const liveState = stateRef?.current || {};
+  const routedActions = resolveFoodAddActions(actions, {
+    transcript: cleanTranscript,
+    todayKey,
+    screenDayKey: effectiveScreenDayKey,
+    activeMealType,
+    meals: liveState.meals || [],
+    mealDraft: liveState.mealDraft || null,
+    now
+  });
+
+  const rawOutcome = await executeAgentActions(routedActions, handlers, {
     lock,
     batchKey,
     signal,
@@ -936,12 +954,29 @@ export async function applyDraftCommand({
   signal = undefined,
   sendCommand = null,
   fetchImpl = globalThis.fetch,
+  resolveProductFn = null,
+  isOffline = false,
   now = new Date()
 }) {
   const clean = String(text || "").trim();
   if (!clean) {
     return { ok: false, nextMealType: draftMealType, nextItems: draftItems, statusMessage: "" };
   }
+  const resolveActionDraftItems = async (act) => {
+    const built = buildDraftItemsFromAction(act, {
+      dishMemory: dishMemory || appState?.dishMemory,
+      allergies: allergies.length > 0 ? allergies : appState?.preferences?.allergies || [],
+      transcript: clean
+    });
+    if (built.length === 0) return [];
+    return resolvePendingDraftItems(built, {
+      resolveProductFn,
+      fetchImpl,
+      deviceId,
+      isOffline,
+      signal
+    });
+  };
 
   // Point 5: Answer active open follow-up question directly in code (e.g. "with ghee", "it's rajma", "fried")
   const openQuestions = selectOpenQuestionsForMeal(draftItems, {
@@ -996,6 +1031,15 @@ export async function applyDraftCommand({
     };
   }
   if (/^(?:finish|log\s+it|log\s+this|save(?:\s+changes)?|done)[.!?]*$/i.test(lower)) {
+    if (hasUnresolvedLookupItems(draftItems)) {
+      return {
+        ok: false,
+        finished: false,
+        nextMealType: draftMealType,
+        nextItems: draftItems,
+        statusMessage: LOOKUP_FAILED_TEXT
+      };
+    }
     return {
       ok: true,
       finished: true,
@@ -1125,6 +1169,14 @@ export async function applyDraftCommand({
       continue;
     }
     if (type === "draft_step_item" || type === "edit_logged_item") {
+      if (type === "edit_logged_item" && (isAddFoodUtterance(clean) || args.op === "add")) {
+        const normList = await resolveActionDraftItems(act);
+        if (normList.length > 0) {
+          nextItems = mergeMealItems(nextItems, normList);
+          messages.push(`Added ${normList.map((it) => formatDishName(it.item)).join(", ")}.`);
+        }
+        continue;
+      }
       const dishArg = String(args.item || args.dish || "").trim();
       const op = args.op || args.direction || (args.quantity !== undefined || args.count !== undefined || args.grams !== undefined ? "set" : "up");
       const qtyRaw = args.quantity ?? args.count;
@@ -1177,27 +1229,10 @@ export async function applyDraftCommand({
       continue;
     }
     if (type === "draft_add_item" || type === "add_item_to_logged_meal") {
-      const dishName = String(args.item || args.dish || "").trim();
-      if (!dishName) continue;
-      const qty = Number(args.quantity ?? args.count) || 1;
-      const c = computeDishNutrition(dishName, qty, args.unit);
-      const norm = normalizeAnalyzedItem(
-        {
-          item: formatDishName(dishName),
-          quantity: c.quantity,
-          unit: c.unit,
-          count: c.unit === "pieces" || c.unit === "slice" ? Math.max(1, Math.round(c.quantity)) : 1,
-          grams: c.grams,
-          kcal: c.kcal,
-          protein: c.protein,
-          carbs: c.carbs,
-          fat: c.fat,
-          per100g: c.per100g
-        },
-        generateUuidV4()
-      );
-      nextItems = mergeMealItems(nextItems, [norm]);
-      messages.push(`Added ${formatDishName(dishName)}.`);
+      const normList = await resolveActionDraftItems(act);
+      if (normList.length === 0) continue;
+      nextItems = mergeMealItems(nextItems, normList);
+      messages.push(`Added ${normList.map((it) => formatDishName(it.item)).join(", ")}.`);
       continue;
     }
     if (type === "draft_remove_item" || type === "remove_item_from_logged_meal") {
@@ -1242,10 +1277,27 @@ export async function applyDraftCommand({
       if (renamed) messages.push(`Renamed ${formatDishName(fromDish)} to ${formatDishName(toDish)}.`);
       continue;
     }
-    if (type === "log_meal" && args.mealType && MEAL_TYPES.includes(args.mealType)) {
-      nextMealType = args.mealType;
-      messages.push(`Moved to ${getMealLabel(args.mealType).toLowerCase()}.`);
+    if (type === "log_meal") {
+      const normList = await resolveActionDraftItems(act);
+      if (normList.length > 0) {
+        nextItems = mergeMealItems(nextItems, normList);
+        messages.push(`Added ${normList.map((it) => formatDishName(it.item)).join(", ")}.`);
+      } else if (args.mealType && MEAL_TYPES.includes(args.mealType)) {
+        nextMealType = args.mealType;
+        messages.push(`Moved to ${getMealLabel(args.mealType).toLowerCase()}.`);
+      }
     }
+  }
+
+  if (finished && hasUnresolvedLookupItems(nextItems)) {
+    return {
+      ok: false,
+      nextMealType,
+      nextItems,
+      finished: false,
+      discarded,
+      statusMessage: LOOKUP_FAILED_TEXT
+    };
   }
 
   return {

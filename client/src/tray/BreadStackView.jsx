@@ -77,6 +77,7 @@ export function BreadStackView({
   style
 }) {
   const safeCount = clampBreadCount(count);
+  const containerRef = useRef(null);
   const canvas2dRef = useRef(null);
   const canvas3dRef = useRef(null);
   const [ready3d, setReady3d] = useState(false);
@@ -84,8 +85,30 @@ export function BreadStackView({
     () => isSaveDataEnabled() || isReducedMotion() || !hasWebGLSupport()
   );
 
-  const numericW = typeof width === "number" && Number.isFinite(width) ? width : 342;
-  const numericH = typeof height === "number" && Number.isFinite(height) ? height : 242;
+  const defaultW = typeof width === "number" && Number.isFinite(width) && width > 0 ? width : 342;
+  const defaultH = typeof height === "number" && Number.isFinite(height) && height > 0 ? height : 242;
+  const [measured, setMeasured] = useState({ width: defaultW, height: defaultH });
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return undefined;
+    const readSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width >= 1 && rect.height >= 1) {
+        const w = Math.round(rect.width);
+        const h = Math.round(rect.height);
+        setMeasured((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+      }
+    };
+    readSize();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(readSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [width, height]);
+
+  const numericW = measured.width > 0 ? measured.width : defaultW;
+  const numericH = measured.height > 0 ? measured.height : defaultH;
   const ariaLabel = useMemo(
     () => buildBreadStackAriaLabel(safeCount, breadName),
     [safeCount, breadName]
@@ -144,11 +167,13 @@ export function BreadStackView({
 
   return (
     <div
+      ref={containerRef}
       className={`pc-bread-stack ${className}`.trim()}
       style={{
         width: typeof width === "number" ? `${width}px` : width,
         height: typeof height === "number" ? `${height}px` : height,
         maxWidth: "100%",
+        maxHeight: "100%",
         ...style
       }}
       role="img"

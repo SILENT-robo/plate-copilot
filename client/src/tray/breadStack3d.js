@@ -245,19 +245,24 @@ function buildStackScene(canvas, { count, breadName, width, height, dpr = 2, pre
 
   scene.add(group);
 
-  // Frame camera to match docs/storyboard/tray/t-tower.webp (looking slightly down at top toasted face + wavy rim edges)
+  // Frame camera so the entire bread stack (1..20) sits centered with full top/bottom margin
   const stackH = Math.max(0.45, config.totalHeight);
-  const centerY = stackH * 0.44;
+  const centerY = stackH * 0.5;
   const aspect = Math.max(0.2, safeW / Math.max(1, safeH));
   const fov = 32;
   const halfFov = ((fov / 2) * Math.PI) / 180;
-  const needDistH = (stackH * 0.72 + style.radius * 0.9) / Math.tan(halfFov);
-  const needDistW = (style.radius * style.ovalX * 1.38) / (Math.tan(halfFov) * aspect);
-  const dist = Math.max(3.6, needDistH, needDistW);
+  const elev = Math.atan2(0.42, 0.94);
+  const halfExtentY =
+    (stackH * 0.5 + (style.puff || 0) + 0.14) * Math.cos(elev) +
+    style.radius * Math.sin(elev);
+  const halfExtentX = style.radius * style.ovalX * 1.16;
+  const needDistH = (halfExtentY * 1.32) / Math.tan(halfFov) + style.radius;
+  const needDistW = (halfExtentX * 1.24) / (Math.tan(halfFov) * aspect) + style.radius;
+  const dist = Math.max(4.0, needDistH, needDistW);
 
-  const camera = new PerspectiveCamera(fov, aspect, 0.1, 50);
+  const camera = new PerspectiveCamera(fov, aspect, 0.1, 60);
   camera.position.set(dist * 0.08, centerY + dist * 0.42, dist * 0.94);
-  camera.lookAt(0, centerY * 0.94, 0);
+  camera.lookAt(0, centerY, 0);
   camera.updateProjectionMatrix();
 
   renderer.shadowMap.needsUpdate = true;

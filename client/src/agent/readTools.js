@@ -5,13 +5,13 @@ import {
   matchesUserDislike
 } from "../lib/allergens.js";
 import {
-  extractDayMentionsFromText,
   getLogicalDayKey,
   getWeekdayName,
   MEAL_TYPES,
   parseDayKey,
   shiftDayKey
 } from "../lib/dayBoundary.js";
+import { extractDayMentionsFromText } from "../lib/dayTextParser.js";
 import { formatDishName } from "../lib/dishFormat.js";
 import { calculateMealTotals, computeMacroSummary } from "../lib/nutrition.js";
 import { computeDishNutrition, formatPortionAmount, lookupDishPortion, round1 } from "../lib/portions.js";

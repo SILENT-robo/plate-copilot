@@ -83,6 +83,7 @@ export function formatNutritionSource(nutritionSource) {
  * @returns {object}
  */
 export function normalizeAnalyzedItem(rawItem, id) {
+  const isPendingLookup = rawItem.lookupStatus === "loading" || rawItem.lookupStatus === "failed";
   const normalizedName = capitalizeFoodName(rawItem.item || "Food item");
   const normalizedInput = { ...rawItem, item: normalizedName };
   const explicitUnit = normalizeUnitString(rawItem.unit);
@@ -91,7 +92,7 @@ export function normalizeAnalyzedItem(rawItem, id) {
   // Preserve explicit unit (e.g. packet, bottle, ml, slice, pieces) instead of letting mess spec overwrite it!
   const resolvedUnit =
     explicitUnit || spec?.unit || portionTypeToUnit(portionType) || undefined;
-  const grams = typeof rawItem.grams === "number" && Number.isFinite(rawItem.grams) ? rawItem.grams : 0;
+  const grams = typeof rawItem.grams === "number" && Number.isFinite(rawItem.grams) ? rawItem.grams : isPendingLookup ? null : 0;
   const count = typeof rawItem.count === "number" && Number.isFinite(rawItem.count) ? rawItem.count : 1;
   const quantity =
     resolvedUnit === "grams" && grams > 0
@@ -139,9 +140,14 @@ export function normalizeAnalyzedItem(rawItem, id) {
     fat: typeof rawItem.fat === "number" ? rawItem.fat : null,
     per100g: rawItem.per100g ? { ...rawItem.per100g } : null,
     confidence: rawItem.confidence || "medium",
-    nutritionSource: rawItem.nutritionSource || "gemini-estimate",
+    nutritionSource: rawItem.nutritionSource || (isPendingLookup ? null : "gemini-estimate"),
     portionType,
     gramsPerPiece,
+    ...(isPendingLookup ? { lookupStatus: rawItem.lookupStatus } : {}),
+    ...(typeof rawItem.lookupError === "string" && rawItem.lookupError ? { lookupError: rawItem.lookupError } : {}),
+    ...(typeof rawItem.lookupQuery === "string" && rawItem.lookupQuery ? { lookupQuery: rawItem.lookupQuery } : {}),
+    ...(typeof rawItem.lookupQuantity === "number" && Number.isFinite(rawItem.lookupQuantity) ? { lookupQuantity: rawItem.lookupQuantity } : {}),
+    ...(typeof rawItem.lookupUnit === "string" && rawItem.lookupUnit ? { lookupUnit: rawItem.lookupUnit } : {}),
     ...(rawItem.productId ? { productId: rawItem.productId } : {}),
     ...(rawItem.brand ? { brand: rawItem.brand } : {}),
     ...(rawItem.form ? { form: rawItem.form } : {}),
@@ -370,6 +376,10 @@ function posInt(value) {
   return isFiniteMacroNumber(value) && value > 0 ? Math.round(value) : 0;
 }
 
+function isPendingLookupItem(item) {
+  return Boolean(item && (item.lookupStatus === "loading" || item.lookupStatus === "failed"));
+}
+
 function fillFromPer100g(vals, per100g, grams) {
   let filled = false;
   if (!per100g || typeof per100g !== "object" || !(grams > 0)) return false;
@@ -395,7 +405,11 @@ export function resolveItemMacros(item) {
     for (const k of MACRO_KEYS) {
       if (isFiniteMacroNumber(item[k])) vals[k] = item[k];
     }
-    if (item.nutritionSource !== "from-packet" && MACRO_KEYS.some((k) => vals[k] === null)) {
+    if (
+      item.nutritionSource !== "from-packet" &&
+      !isPendingLookupItem(item) &&
+      MACRO_KEYS.some((k) => vals[k] === null)
+    ) {
       const itemGrams = isFiniteMacroNumber(item.grams) && item.grams > 0 ? item.grams : 0;
       if (fillFromPer100g(vals, item.per100g, itemGrams)) backfilled = true;
       if (MACRO_KEYS.some((k) => vals[k] === null)) {
@@ -465,12 +479,15 @@ export function calculateMealTotals(items) {
   if (Array.isArray(items)) {
     for (const item of items) {
       if (!item || typeof item !== "object") continue;
+      const pendingLookup = isPendingLookupItem(item);
       const r = resolveItemMacros(item);
       for (const k of MACRO_KEYS) if (r[k] !== null) sum[k] += r[k];
-      if (r.missingKcal || r.missingProtein) uncountedCount += 1;
-      if (r.missingCarbs) missingCarbsCount += 1;
-      if (r.missingFat) missingFatCount += 1;
-      if (r.missingCarbs && r.missingFat) missingCarbsAndFatCount += 1;
+      if (!pendingLookup) {
+        if (r.missingKcal || r.missingProtein) uncountedCount += 1;
+        if (r.missingCarbs) missingCarbsCount += 1;
+        if (r.missingFat) missingFatCount += 1;
+        if (r.missingCarbs && r.missingFat) missingCarbsAndFatCount += 1;
+      }
     }
   }
   return {

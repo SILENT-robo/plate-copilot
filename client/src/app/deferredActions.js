@@ -186,7 +186,8 @@ export async function submitCheckCommandTask({
       appState: latest,
       context,
       memory: conversationMemoryRef.current,
-      deviceId: latest.deviceId
+      deviceId: latest.deviceId,
+      isOffline
     });
     if (res.answeredQuestion?.memoryUpdate) {
       handleRecordDishMemory(res.answeredQuestion.memoryUpdate);

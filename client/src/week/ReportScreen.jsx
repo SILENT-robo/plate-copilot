@@ -5,6 +5,7 @@ import * as TrayMod from "../tray/index.js";
 import {
   Button,
   CloseIcon,
+  Disclaimer,
   ScreenFrame,
   TopBar
 } from "../ui/index.js";
@@ -14,8 +15,8 @@ import "./week.css";
 
 function FallbackBreadSvg({ count = 6, breadName = "chapati" }) {
   const layers = Math.min(10, Math.max(1, count));
-  const spacing = layers > 7 ? 11 : 14;
-  const baseY = 186;
+  const spacing = layers > 1 ? Math.min(14, 130 / (layers - 1)) : 0;
+  const baseY = 184;
   return (
     <svg
       width="280"
@@ -23,7 +24,7 @@ function FallbackBreadSvg({ count = 6, breadName = "chapati" }) {
       viewBox="0 0 280 220"
       role="img"
       aria-label={`A stack of ${count} ${breadName}`}
-      style={{ display: "block", maxWidth: "100%" }}
+      style={{ display: "block", maxWidth: "100%", maxHeight: "100%", height: "100%", width: "auto" }}
     >
       <ellipse cx="140" cy={baseY + 18} rx="108" ry="16" fill="rgba(23,32,28,0.14)" />
       {Array.from({ length: layers }).map((_, i) => {
@@ -54,6 +55,21 @@ function FallbackBreadSvg({ count = 6, breadName = "chapati" }) {
   );
 }
 
+function renderSplitAverages(averages) {
+  const full = `Averages a day: ${formatAllFourMacrosLine(averages)}`;
+  const marker = "protein, ";
+  const splitAt = full.indexOf(marker);
+  if (splitAt === -1) return full;
+  const first = full.slice(0, splitAt + "protein,".length);
+  const second = full.slice(splitAt + marker.length);
+  return (
+    <>
+      <span className="pc-report-avg-part">{first}</span>{" "}
+      <span className="pc-report-avg-part">{second}</span>
+    </>
+  );
+}
+
 export function ReportScreen({
   reportCard = null,
   meals = [],
@@ -62,8 +78,7 @@ export function ReportScreen({
   profile = null,
   preferences = {},
   todayKey = getLogicalDayKey(new Date()),
-  onClose,
-  commandBar = null
+  onClose
 }) {
   const [shareStatus, setShareStatus] = useState("");
   const [isSharing, setIsSharing] = useState(false);
@@ -162,7 +177,7 @@ export function ReportScreen({
               <Button variant="primary" onClick={onClose}>
                 Back to this week
               </Button>
-              {commandBar}
+              <Disclaimer />
             </footer>
           </>
         ) : (
@@ -182,8 +197,9 @@ export function ReportScreen({
                   <BreadStackView
                     count={model.topBreadStackCount}
                     breadName={model.topBreadName || "chapati"}
-                    width={342}
-                    height={242}
+                    width="100%"
+                    height="100%"
+                    className="pc-report-bread-stack"
                   />
                 ) : (
                   <FallbackBreadSvg
@@ -222,7 +238,7 @@ export function ReportScreen({
 
             {model.dailyAverages && (
               <p className="pc-report-averages">
-                Averages a day: {formatAllFourMacrosLine(model.dailyAverages)}
+                {renderSplitAverages(model.dailyAverages)}
               </p>
             )}
 
@@ -230,10 +246,10 @@ export function ReportScreen({
               <Button variant="primary" onClick={handleShare} disabled={isSharing}>
                 {shareStatus || "Send to the hostel group"}
               </Button>
-              {commandBar}
               <p className="pc-report-privacy">
                 No weight, targets or allergies in the picture.
               </p>
+              <Disclaimer />
             </footer>
           </>
         )}

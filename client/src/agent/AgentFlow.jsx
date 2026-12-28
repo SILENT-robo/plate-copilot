@@ -743,6 +743,8 @@ export function AgentFlow({
                     else if (act === "open_menu") onOpenPage?.("menu");
                     else if (act === "open_week") onOpenPage?.("week");
                     else if (act === "open_sources") onOpenPage?.("sources");
+                    else if (act === "open_draft_add") onConfirmAction?.({ id: "advice-add-draft", type: "open_draft_check", args: answer.primaryButton.draftArgs || {} });
+                    else if (act === "open_camera") onOpenCamera?.();
                     else if (act === "use_plan") onConfirmAction?.(resultData?.pendingAction || { type: "use_plan", answer });
                     else onClose?.();
                   }}

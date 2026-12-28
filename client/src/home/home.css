@@ -255,13 +255,15 @@
 }
 
 .pc-home-scroll {
+  position: relative;
+  z-index: 2;
   flex: 1 1 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--pc-home-body-gap);
-  margin: calc(-1 * var(--pc-home-scroll-bleed-top)) calc(-1 * var(--pc-home-pad-x)) 0;
-  padding: var(--pc-home-scroll-bleed-top) var(--pc-home-pad-x) 0;
+  margin: 0 calc(-1 * var(--pc-home-pad-x));
+  padding: 0 var(--pc-home-pad-x);
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
@@ -274,6 +276,8 @@
 }
 
 .pc-home-tray-wrap {
+  position: relative;
+  z-index: 1;
   align-self: center;
   flex: none;
   width: min(100%, var(--pc-home-tray-w));
@@ -281,6 +285,63 @@
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.pc-home-macro-slot {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  min-width: 0;
+}
+
+/* Dense layout when 4+ dishes are shown: <= 40px rows, tray up to 15% smaller */
+.pc-home--dense {
+  --pc-home-pad-top: 28px;
+  --pc-home-pad-bottom: 14px;
+  --pc-home-gap: 14px;
+  --pc-home-body-gap: 8px;
+  --pc-home-tray-w: 292px;
+  --pc-home-tray-h: 200px;
+  --pc-row-min-h: 38px;
+  --pc-home-row-min-h: 38px;
+}
+
+.pc-home--dense .pc-dish-row,
+.pc-home--dense .pc-home-dish-row {
+  min-height: 36px;
+  padding: 1px 0;
+}
+
+.pc-home--many .pc-dish-row,
+.pc-home--many .pc-home-dish-row {
+  min-height: 38px;
+}
+
+.pc-home--dense .pc-dish-row-name,
+.pc-home--dense .pc-home-dish-name {
+  font-size: 19px;
+  line-height: 1.1;
+}
+
+.pc-home--dense .pc-home-also {
+  min-height: 26px;
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.pc-home--dense .pc-home-also-btn {
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.pc-home--tomorrow.pc-home--dense {
+  --pc-home-tray-w: 320px;
+  --pc-home-tray-h: 220px;
+}
+
+.pc-home--logged.pc-home--dense {
+  --pc-home-tray-w: 304px;
+  --pc-home-tray-h: 208px;
 }
 
 /* Dish list */
@@ -371,18 +432,20 @@
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
 }
 
-.pc-home-ate-row {
+.pc-home-ate-btn {
+  width: 100%;
+  flex: none;
+}
+
+.pc-home-secondary-links {
   display: flex;
   align-items: center;
-  gap: 12px;
-}
-
-.pc-home-ate-row .pc-btn {
-  flex: 1 1 0;
-  min-width: 0;
+  justify-content: center;
+  gap: 20px;
+  min-height: 26px;
 }
 
 .pc-home-quiet-link {
@@ -403,13 +466,12 @@
   white-space: nowrap;
 }
 
-.pc-home-ate-row .pc-home-quiet-link {
-  align-self: center;
-}
-
-.pc-home-same-link {
+.pc-home-sub-link {
   font-size: 14px;
-  min-height: 36px;
+  min-height: 26px;
+  line-height: 1.25;
+  padding: 2px 4px;
+  align-self: center;
 }
 
 .pc-home-dish-name--unmarked {
@@ -782,10 +844,40 @@
   .pc-home-done-title {
     font-size: 28px;
   }
+
+  .pc-home--dense {
+    --pc-home-pad-top: 14px;
+    --pc-home-pad-bottom: 10px;
+    --pc-home-gap: 10px;
+    --pc-home-body-gap: 6px;
+    --pc-home-tray-w: 244px;
+    --pc-home-tray-h: 160px;
+    --pc-row-min-h: 36px;
+    --pc-home-row-min-h: 36px;
+  }
+
+  .pc-home--dense .pc-dish-row-name,
+  .pc-home--dense .pc-home-dish-name {
+    font-size: 18px;
+  }
+
+  .pc-home--tomorrow.pc-home--dense {
+    --pc-home-tray-w: 260px;
+    --pc-home-tray-h: 170px;
+  }
+
+  .pc-home--logged.pc-home--dense {
+    --pc-home-tray-w: 244px;
+    --pc-home-tray-h: 160px;
+  }
 }
 
 /* Very short/narrow viewport fit: 320x640 */
 @media (max-height: 660px), (max-width: 340px) {
+  .pc-home-macro-sub {
+    display: none;
+  }
+
   .pc-home {
     --pc-home-pad-top: 10px;
     --pc-home-pad-x: 16px;
@@ -796,6 +888,38 @@
     --pc-home-tray-h: 136px;
     --pc-home-scroll-bleed-top: 18px;
     --pc-home-row-min-h: 44px;
+  }
+
+  .pc-home--dense {
+    --pc-home-tray-w: 176px;
+    --pc-home-tray-h: 116px;
+    --pc-row-min-h: 36px;
+    --pc-home-row-min-h: 36px;
+  }
+
+  .pc-home--logged.pc-home--dense {
+    --pc-home-tray-w: 176px;
+    --pc-home-tray-h: 116px;
+  }
+
+  .pc-home--tomorrow.pc-home--dense {
+    --pc-home-tray-w: 188px;
+    --pc-home-tray-h: 124px;
+  }
+
+  .pc-home--many {
+    --pc-home-tray-w: 204px;
+    --pc-home-tray-h: 136px;
+  }
+
+  .pc-home--many .pc-dish-row,
+  .pc-home--many .pc-home-dish-row {
+    min-height: 36px;
+  }
+
+  .pc-home--dense .pc-dish-row-name,
+  .pc-home--dense .pc-home-dish-name {
+    font-size: 17px;
   }
 
   .pc-home--add {

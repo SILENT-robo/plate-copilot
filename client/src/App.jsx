@@ -49,14 +49,6 @@ import {
 } from "./lib/quickLog.js";
 import { createStorage, getActiveMealDraft, getMealsForLogicalDay } from "./lib/storage.js";
 import { computeTargetDiff, computeTargets } from "./lib/targets.js";
-import {
-  applyMealItemsUpdate,
-  applyUndoEntry,
-  createUndoEntry,
-  deleteMealWithUndo,
-  restoreMealFromUndo,
-  UNDO_WINDOW_MS
-} from "./lib/undo.js";
 import { generateUuidV4 } from "./lib/uuid.js";
 import {
   WATER_GLASS_ML,
@@ -92,6 +84,18 @@ function loadAgentRuntime() {
     });
   }
   return agentRuntimePromise;
+}
+
+const UNDO_WINDOW_MS = 8000;
+let undoPromise = null;
+function loadUndo() {
+  if (!undoPromise) {
+    undoPromise = importWithReload(() => import("./lib/undo.js")).catch((err) => {
+      undoPromise = null;
+      throw err;
+    });
+  }
+  return undoPromise;
 }
 
 let accountClientPromise = null;
@@ -867,7 +871,8 @@ export function App() {
   );
 
   const handleDeleteMeal = useCallback(
-    (mealId) => {
+    async (mealId) => {
+      const { deleteMealWithUndo } = await loadUndo();
       const { nextMeals, undoEntry: createdUndo } = deleteMealWithUndo(stateRef.current.meals, mealId, Date.now(), UNDO_WINDOW_MS);
       if (!createdUndo) return;
       persistState((prev) => ({ ...prev, meals: nextMeals }));
@@ -890,7 +895,7 @@ export function App() {
     [handleDeleteMeal, persistState, showUndoToast]
   );
 
-  const handleUndoToastAction = () => {
+  const handleUndoToastAction = async () => {
     if (!undoEntry) return;
     if (undoTimerRef.current) { window.clearTimeout(undoTimerRef.current); undoTimerRef.current = null; }
     const entry = undoEntry;
@@ -910,6 +915,7 @@ export function App() {
       });
       return;
     }
+    const { applyUndoEntry, restoreMealFromUndo } = await loadUndo();
     if (entry.kind === "batch" || entry.kind === "remove-favourite" || entry.kind === "skip-meal" || entry.kind === "water") {
       persistState((prev) => applyUndoEntry(prev, entry));
       return;
@@ -992,13 +998,17 @@ export function App() {
       const removed = favObj || (stateRef.current.favourites || []).find((f) => f && f.id === favId) || null;
       persistState((prev) => ({ ...prev, favourites: (prev.favourites || []).filter((f) => f && f.id !== favId) }));
       if (removed) {
-        showUndoToast(
-          createUndoEntry({
-            kind: "remove-favourite",
-            favourite: removed,
-            message: `Removed \u201C${removed.name || "favourite"}\u201D.`
-          })
-        );
+        loadUndo()
+          .then(({ createUndoEntry }) =>
+            showUndoToast(
+              createUndoEntry({
+                kind: "remove-favourite",
+                favourite: removed,
+                message: `Removed \u201C${removed.name || "favourite"}\u201D.`
+              })
+            )
+          )
+          .catch(() => {});
       }
     },
     [persistState, showUndoToast]
@@ -1018,15 +1028,19 @@ export function App() {
           }
         }
       }));
-      showUndoToast(
-        createUndoEntry({
-          kind: "skip-meal",
-          dayKey: key,
-          mealType: slot,
-          previousSkip: prevEntry,
-          message: `${getMealLabel(slot)} marked ${reason === "mess_closed" ? "mess closed" : "skipped"}.`
-        })
-      );
+      loadUndo()
+        .then(({ createUndoEntry }) =>
+          showUndoToast(
+            createUndoEntry({
+              kind: "skip-meal",
+              dayKey: key,
+              mealType: slot,
+              previousSkip: prevEntry,
+              message: `${getMealLabel(slot)} marked ${reason === "mess_closed" ? "mess closed" : "skipped"}.`
+            })
+          )
+        )
+        .catch(() => {});
       if (key === todayKey && stateRef.current.plansByDate?.[todayKey]) {
         importWithReload(() => import("./lib/planAdjust.js"))
           .then(({ adjustRemainingPlan }) => {
@@ -1298,7 +1312,7 @@ export function App() {
   const todayMenuDishes = useMemo(() => getMenuDishNames(appState.menu, todayKey), [appState.menu, todayKey]);
 
   useEffect(() => {
-    if (appState.mealDraft && appState.mealDraft.dayKey && appState.mealDraft.dayKey !== todayKey) {
+    if (appState.mealDraft && getLogicalDayKey(appState.mealDraft.createdAt || 0) !== todayKey) {
       revokePhotoFlowUrl();
       persistState((prev) => ({ ...prev, mealDraft: null }));
     }
@@ -1327,13 +1341,13 @@ export function App() {
   );
 
   const handleOpenMealDraft = useCallback(
-    ({ mealType, dayKey, returnToDayKey, source = "text", items = [] }) => {
+    ({ draftId, mealType, dayKey, returnToDayKey, source = "text", items = [] }) => {
       const activeFlow = agentFlowRef.current;
       const resolvedMealType = mealType || activeFlow?.targetMealType || activeMealType || getDefaultMealType(new Date());
       const resolvedDayKey = dayKey || activeFlow?.targetDayKey || screenDayKey || todayKey;
       const resolvedReturnDay = returnToDayKey || activeFlow?.returnToDayKey || null;
       const draft = {
-        id: generateUuidV4(),
+        id: draftId || generateUuidV4(),
         mealType: resolvedMealType,
         dayKey: resolvedDayKey,
         source,
@@ -1379,6 +1393,17 @@ export function App() {
     },
     [activeMealType, selectedDayKey, todayKey, handleRecordOutsideFood, handleOpenMealDraft]
   );
+
+  const handleUpdateMealDraftItem = useCallback((itemId, resolvedItem) => {
+    setPhotoFlow((prev) => {
+      if (!prev || prev.mode !== "check" || !Array.isArray(prev.items)) return prev;
+      if (!prev.items.some((it) => it?.id === itemId)) return prev;
+      return {
+        ...prev,
+        items: prev.items.map((it) => (it?.id === itemId ? resolvedItem : it))
+      };
+    });
+  }, []);
 
   const handleFinishMealDraft = useCallback(
     (draftOverride) => {
@@ -1617,9 +1642,12 @@ export function App() {
   }, []);
 
   const buildAgentHandlers = useCallback(
-    (runtime) =>
+    (runtime, overrides = {}) =>
       runtime.createAgentHandlers({
-        stateRef, todayKey, tomorrowKey, screenDayKey, activeMealType, lastActionUndoRef,
+        stateRef, todayKey, tomorrowKey,
+        screenDayKey: overrides.screenDayKey || screenDayKey,
+        activeMealType: overrides.activeMealType || activeMealType,
+        lastActionUndoRef,
         appendMealWithNotice, persistState, setActiveMealType, setSelectedDayKey,
         setActiveAddBite, setWaterToast, handleAtePlannedHome, handleLogFavourite,
         handleSameAsLastTime, handleUpdateMeal, handleAddWater, handleUndoWater,
@@ -1648,9 +1676,11 @@ export function App() {
           if (payload?.message) showTargetDiffNotice(payload.message);
         },
         onOpenMealDraft: handleOpenMealDraft,
+        onUpdateMealDraftItem: handleUpdateMealDraftItem,
         onCancelDraftOpen: closePhotoFlow,
         onFinishMealDraft: handleFinishMealDraft,
-        onDiscardMealDraft: handleDiscardMealDraft
+        onDiscardMealDraft: handleDiscardMealDraft,
+        isOffline
       }),
     [
       todayKey, tomorrowKey, screenDayKey, activeMealType, appendMealWithNotice, persistState,
@@ -1661,7 +1691,7 @@ export function App() {
       handleSaveProfileFromYou, handleUpdatePreferences, handleRemoveFavourite,
       handleUpdatePlanMealItems, handleUpdateMenu, handleDeleteMeals,
       handleSetWaterMl, handleSkipMeal, handleSkipDay, handleUpdateCanteen,
-      handleOpenMealDraft, closePhotoFlow, handleFinishMealDraft, handleDiscardMealDraft, undoEntry, showTargetDiffNotice
+      handleOpenMealDraft, handleUpdateMealDraftItem, closePhotoFlow, handleFinishMealDraft, handleDiscardMealDraft, isOffline, undoEntry, showTargetDiffNotice
     ]
   );
 
@@ -1673,7 +1703,11 @@ export function App() {
           for (const entry of token.entries) {
             if (typeof entry?.undo === "function") entry.undo();
             else if (typeof entry === "function") entry();
-            else persistState((prev) => applyUndoEntry(prev, entry));
+            else {
+              loadUndo()
+                .then(({ applyUndoEntry }) => persistState((prev) => applyUndoEntry(prev, entry)))
+                .catch(() => {});
+            }
           }
           return;
         }
@@ -1833,7 +1867,7 @@ export function App() {
           tomorrowKey,
           screenDayKey: effectiveDayKey,
           activeMealType: effectiveMealSlot,
-          handlers: buildAgentHandlers(rt),
+          handlers: buildAgentHandlers(rt, { screenDayKey: effectiveDayKey, activeMealType: effectiveMealSlot }),
           lock: agentLockRef.current,
           buildAnswerContext: buildAnswerContextForState,
           onGenerateTomorrowPlan: handleGenerateTomorrowPlan,
@@ -2136,8 +2170,9 @@ export function App() {
           if (mealId) handleDeleteMeal(mealId);
           closePhotoFlow();
         }}
-        onRemoveLastDish={(mealId) => {
+        onRemoveLastDish={async (mealId) => {
           if (!mealId) return;
+          const { applyMealItemsUpdate } = await loadUndo();
           const applied = applyMealItemsUpdate(stateRef.current.meals, mealId, []);
           persistState((prev) => ({ ...prev, meals: applied.nextMeals }));
           if (applied.undoEntry) showUndoToast(applied.undoEntry);

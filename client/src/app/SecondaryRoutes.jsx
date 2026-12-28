@@ -243,7 +243,6 @@ export function SecondaryRoutes(props) {
             preferences={safePreferences}
             todayKey={todayKey}
             onClose={popOne}
-            commandBar={globalCommandBar}
           />
         </Suspense>
       );

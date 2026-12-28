@@ -1149,8 +1149,9 @@ test("tray CSS keeps oversized canvas pointer-transparent and preserves vertical
   assert.match(trayCss, /\.pc-tray-box--full\s*\{[^}]*touch-action:\s*none;/s);
 
   assert.match(homeCss, /\.pc-home-header\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*2;/s);
-  assert.match(homeCss, /\.pc-home-scroll\s*\{[^}]*margin:\s*calc\(-1\s*\*\s*var\(--pc-home-scroll-bleed-top\)\)\s*calc\(-1\s*\*\s*var\(--pc-home-pad-x\)\)\s*0;/s);
-  assert.match(homeCss, /\.pc-home-scroll\s*\{[^}]*padding:\s*var\(--pc-home-scroll-bleed-top\)\s*var\(--pc-home-pad-x\)\s*0;/s);
+  assert.match(homeCss, /\.pc-home-tray-wrap\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*1;/s);
+  assert.match(homeCss, /\.pc-home-scroll\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*2;/s);
+  assert.match(homeCss, /\.pc-home-scroll\s*\{[^}]*overflow-y:\s*auto;/s);
 
   assert.match(agentCss, /\.pc-agent-quote-bar\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*2;/s);
 });

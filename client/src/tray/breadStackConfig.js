@@ -243,16 +243,21 @@ export function drawBreadStack2D(canvas, { count = 1, breadName = "chapati", wid
 
   const { style, slices } = config;
   const cx = width * 0.48;
-  const rx = Math.min(width * 0.34, height * 0.56) * style.radius * style.ovalX;
+  const rx = Math.min(width * 0.34, height * 0.46) * style.radius * style.ovalX;
   const ry = rx * (style.shape === "slice" ? 0.42 : 0.30);
 
-  const usableHeight = height * 0.56;
-  const rawStackPx = Math.max(1, (config.count - 1) * 11);
-  const stepPx = config.count <= 1 ? 0 : Math.min(style.shape === "idli" ? 16 : 11, usableHeight / Math.max(1, config.count - 1));
-  const bottomY = height * 0.80 + (config.count <= 3 ? -height * 0.08 : 0);
+  const padTop = Math.max(10, height * 0.08);
+  const padBottom = Math.max(12, height * 0.10);
+  const topYMin = padTop + ry + 6;
+  const bottomYMax = height - padBottom - ry;
+  const availableStackH = Math.max(0, bottomYMax - topYMin);
+  const maxStep = style.shape === "idli" ? 16 : 11;
+  const stepPx = config.count <= 1 ? 0 : Math.min(maxStep, availableStackH / Math.max(1, config.count - 1));
+  const actualStackH = stepPx * Math.max(0, config.count - 1);
+  const bottomY = bottomYMax - (availableStackH - actualStackH) * 0.5;
   const thicknessPx = Math.max(
-    style.shape === "idli" ? 14 : 6,
-    Math.min(18, style.shape === "slice" ? 12 : style.shape === "idli" ? 18 : 7.5 + rawStackPx * 0.01)
+    style.shape === "idli" ? 12 : 5,
+    Math.min(18, style.shape === "slice" ? 12 : style.shape === "idli" ? 16 : 7.5 + actualStackH * 0.01)
   );
 
   // Soft cast shadow on ground (warm dark tint that looks crisp on yellow Report card)

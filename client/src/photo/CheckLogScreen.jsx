@@ -24,6 +24,11 @@ import {
   uploadPacketPhoto
 } from "../lib/productsClient.js";
 import {
+  LOOKUP_FAILED_TEXT,
+  LOOKUP_LOADING_TEXT,
+  resolveActionItemViaProducts
+} from "../agent/actionFoodLookup.js";
+import {
   BRAND_ACTION_LABELS,
   MEAL_TYPE_OPTIONS,
   applyProductToItem,
@@ -48,6 +53,7 @@ import {
   getMealMenuDishesForSlot,
   getPackSizeChoices,
   getProductAllergenInfo,
+  hasUnresolvedLookupItems,
   isFavouriteDuplicate,
   renameItemToCatalogEntry,
   resolveUnknownDishAddition,
@@ -969,7 +975,30 @@ export function CheckLogScreen({
     [draftItems, source, activeMealDishes, dishMemory, allergies, rememberedProducts, productCandidatesByItem, askedBrandKeys]
   );
 
+  const handleRetryItemLookup = async (index) => {
+    const current = draftItems[index];
+    if (!current || current.lookupStatus === "loading") return;
+    const itemId = current.id;
+    const loadingItem = { ...current, lookupStatus: "loading", lookupError: undefined };
+    const loadingItems = draftItems.map((it, i) => (i === index ? loadingItem : it));
+    setDraftItems(loadingItems);
+    emitDraftChange(draftMealType, loadingItems, { type: "change", itemId: itemId || null });
+
+    const resolved = await resolveActionItemViaProducts(loadingItem, {
+      resolveProductFn: onResolveProduct,
+      deviceId,
+      isOffline
+    });
+    const normalized = normalizePhotoItemForDisplay(resolved);
+    setDraftItems((prev) => {
+      const next = prev.map((it) => (it?.id === itemId ? normalized : it));
+      emitDraftChange(draftMealType, next, { type: "change", itemId: itemId || null });
+      return next;
+    });
+  };
+
   const handleSubmit = () => {
+    if (hasUnresolvedLookupItems(draftItems)) return;
     const rawClean = sanitizeCheckLogItems(draftItems);
     const cleanItems = rawClean.map((it, i) => {
       const q = openQuestions.get(i);
@@ -1008,6 +1037,7 @@ export function CheckLogScreen({
     [draftItems, mealTotals]
   );
 
+  const hasPendingLookup = hasUnresolvedLookupItems(draftItems);
   const mealLabel = formatMealHeaderLabel(draftMealType, targetDayKey, todayKey);
   const primaryLabel = formatLogButtonLabel(draftMealType, mode);
   const secondaryLabel = formatSecondaryButtonLabel(source, mode);
@@ -1304,17 +1334,23 @@ export function CheckLogScreen({
                           </>
                         ) : null}
                       </span>
-                      <span className="pc-check-row-meta">
-                        <span>{trustLabel}</span>
-                        {packetMissingNote ? (
-                          <span className="pc-check-row-missing">{packetMissingNote}</span>
-                        ) : null}
-                        {rowAllergenInfo?.badgeText ? (
-                          <span className="pc-check-row-allergen">
-                            {rowAllergenInfo.badgeText}
-                          </span>
-                        ) : null}
-                      </span>
+                      {item.lookupStatus === "loading" ? (
+                        <span className="pc-check-row-meta">
+                          <span>{LOOKUP_LOADING_TEXT}</span>
+                        </span>
+                      ) : item.lookupStatus === "failed" ? null : (
+                        <span className="pc-check-row-meta">
+                          <span>{trustLabel}</span>
+                          {packetMissingNote ? (
+                            <span className="pc-check-row-missing">{packetMissingNote}</span>
+                          ) : null}
+                          {rowAllergenInfo?.badgeText ? (
+                            <span className="pc-check-row-allergen">
+                              {rowAllergenInfo.badgeText}
+                            </span>
+                          ) : null}
+                        </span>
+                      )}
                     </span>
                   </button>
 
@@ -1339,6 +1375,19 @@ export function CheckLogScreen({
                     </button>
                   </div>
                 </div>
+
+                {item.lookupStatus === "failed" ? (
+                  <div className="pc-check-which-line" role="alert">
+                    <span className="pc-check-row-allergen">Couldn&apos;t look this up. </span>
+                    <button
+                      type="button"
+                      className="pc-check-which-link"
+                      onClick={() => handleRetryItemLookup(idx)}
+                    >
+                      Try again
+                    </button>
+                  </div>
+                ) : null}
 
                 {activeQuestion ? (
                   <ItemQuestionLine
@@ -1730,7 +1779,7 @@ export function CheckLogScreen({
         <ButtonRow>
           <Button
             variant="primary"
-            disabled={primaryDisabled || isResolvingAdd}
+            disabled={primaryDisabled || hasPendingLookup || isResolvingAdd}
             onClick={handleSubmit}
           >
             {primaryLabel}

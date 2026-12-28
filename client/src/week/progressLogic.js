@@ -1,7 +1,7 @@
-import { getLogicalDayKey, shiftDayKey } from "../lib/dayBoundary.js";
+import { getLogicalDayKey, MEAL_TYPES, shiftDayKey } from "../lib/dayBoundary.js";
 import { formatNumberUnit } from "../lib/dishFormat.js";
 import { computeMessReportCard } from "../lib/messReportCard.js";
-import { computeMacroSummary, formatNumber } from "../lib/nutrition.js";
+import { calculateMealTotals, computeMacroSummary, formatNumber } from "../lib/nutrition.js";
 import {
   DEFAULT_WATER_GOAL_ML,
   getWaterForDay,
@@ -132,6 +132,57 @@ function buildAverageRows({ loggedDaysCount, avgKcal, avgProtein, avgCarbs, avgF
     makeRow("carbs", "Carbs", "g", avgCarbs, targets?.carbs),
     makeRow("fat", "Fat", "g", avgFat, targets?.fat)
   ];
+}
+
+function computeSlotStatsFromMeals(meals, startKey, todayKey) {
+  const stats = {};
+  for (const slot of MEAL_TYPES) {
+    stats[slot] = { totalKcal: 0, totalProtein: 0, totalCarbs: 0, totalFat: 0 };
+  }
+  for (const meal of Array.isArray(meals) ? meals : []) {
+    const key = getMealDayKey(meal);
+    if (!key || key < startKey || key > todayKey) continue;
+    const slot = meal?.mealType;
+    if (!stats[slot]) continue;
+    const totals = calculateMealTotals(Array.isArray(meal?.items) ? meal.items : []);
+    stats[slot].totalKcal += totals.kcal;
+    stats[slot].totalProtein += totals.protein;
+    stats[slot].totalCarbs += totals.carbs;
+    stats[slot].totalFat += totals.fat;
+  }
+  return stats;
+}
+
+/**
+ * Plain factual insight for non-protein weekly macro tabs (carbs, fat, kcal).
+ * Zero advice — strictly names the meal slot contributing the largest share.
+ * @param {"carbs" | "fat" | "kcal"} macro
+ * @param {Record<string, { totalKcal?: number, totalCarbs?: number, totalFat?: number }>} mealSlotStats
+ * @returns {string}
+ */
+export function buildWeekMacroFact(macro, mealSlotStats) {
+  if (!mealSlotStats || typeof mealSlotStats !== "object") return "";
+  const cfg =
+    macro === "carbs"
+      ? { field: "totalCarbs", prefix: "Most carbs come from" }
+      : macro === "fat"
+        ? { field: "totalFat", prefix: "Most fat comes from" }
+        : macro === "kcal"
+          ? { field: "totalKcal", prefix: "Most calories come from" }
+          : null;
+  if (!cfg) return "";
+
+  let topSlot = null;
+  let topValue = 0;
+  for (const slot of MEAL_TYPES) {
+    const val = Number(mealSlotStats[slot]?.[cfg.field]) || 0;
+    if (val > topValue) {
+      topValue = val;
+      topSlot = slot;
+    }
+  }
+  if (!topSlot || topValue <= 0) return "";
+  return `${cfg.prefix} ${topSlot}.`;
 }
 
 /**
@@ -318,8 +369,13 @@ export function buildProgressModel({
       loggedDaysCount === 0
         ? "Once you log a few meals, your macro bars and patterns will show up here."
         : `Log ${remaining} more ${remaining === 1 ? "day" : "days"} to unlock your weekly pattern and report card.`;
-  } else {
+  } else if (selectedMacro === "protein") {
     weekInsight = computedReport?.shortfallInsight || "";
+  } else {
+    const slotStats =
+      computedReport?.mealSlotStats ||
+      computeSlotStatsFromMeals(safeMeals, startKey, todayKey);
+    weekInsight = buildWeekMacroFact(selectedMacro, slotStats);
   }
 
   const avgDaysCount = overview.loggedDaysCount;

@@ -261,6 +261,16 @@ export function buildCheckLogSummary({
 }
 
 /**
+ * Return true if any item is still waiting on a food lookup or failed lookup.
+ * Prevents logging 0 kcal in silence while lookups run or after failure.
+ * @param {Array<object>} items
+ * @returns {boolean}
+ */
+export function hasUnresolvedLookupItems(items) {
+  return Array.isArray(items) && items.some((it) => it && (it.lookupStatus === "loading" || it.lookupStatus === "failed"));
+}
+
+/**
  * Format an item's portion for CheckLogScreen, guaranteeing "0 katori" (or any
  * 0-unit portion) is never displayed.
  * @param {object} item
@@ -268,6 +278,15 @@ export function buildCheckLogSummary({
  */
 export function formatCheckLogPortion(item) {
   if (!item || typeof item !== "object") return "";
+  if ((item.lookupStatus === "loading" || item.lookupStatus === "failed") && (item.grams === null || item.grams === undefined)) {
+    if (item.unit) {
+      const formattedPending = formatPhotoPortion(item);
+      if (formattedPending && !/^0(?:\s|\u00A0|$)/.test(formattedPending)) {
+        return formattedPending;
+      }
+    }
+    return String(item.quantity || item.count || 1);
+  }
   const normalized = normalizePhotoItemForDisplay(item);
   const formatted = formatPhotoPortion(normalized);
   if (formatted && !/^0(?:\s|\u00A0|$)/.test(formatted)) {

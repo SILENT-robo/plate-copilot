@@ -346,7 +346,8 @@ describe("WeekScreen and ReportScreen UI regressions (F15)", () => {
     assert.ok(gatedMatch, "Expected model.needsMoreDays branch in ReportScreen.jsx");
     assert.doesNotMatch(gatedMatch[1], /send/i);
     assert.doesNotMatch(gatedMatch[1], /in the picture/i);
-    assert.match(src, /commandBar/);
+    assert.doesNotMatch(src, /\{commandBar\}/);
+    assert.match(src, /<Disclaimer\s*\/>/);
   });
 
   it("buildDaySlots marks skipped and mess_closed meals without looking forgotten (items 15, 31)", () => {

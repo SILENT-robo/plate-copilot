@@ -651,9 +651,45 @@ export function HomeView({
         : safePlannedItems)
     : [];
 
+  const visibleDishCount = showSwap
+    ? swapState.items.length
+    : showAdjust
+      ? adjustItems.length
+      : isMealLogged
+        ? activeLoggedItems.length
+        : showAdd
+          ? addLoggedItems.length + 1
+          : safePlannedItems.length;
+  const isDenseList =
+    !showDone && !showWorkingOutPlan && !isMealSkipped && hasMenu && visibleDishCount >= 4;
+  const isManyDishes = isDenseList && visibleDishCount >= 5;
+
+  const showFixedMacroSlot =
+    showSwap ||
+    showAdjust ||
+    isMealLogged ||
+    (!showDone &&
+      !showAdd &&
+      !isMealSkipped &&
+      hasMenu &&
+      !showWorkingOutPlan &&
+      safePlannedItems.length > 0 &&
+      !showOldMenu &&
+      !(hasAllergies && !isFutureDay));
+
+  const homeClassName = [
+    "pc-home",
+    modeModifier,
+    isDenseList ? "pc-home--dense" : "",
+    isManyDishes ? "pc-home--many" : "",
+    isMealLogged ? "pc-home--logged" : ""
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
     <div
-      className={`pc-home ${modeModifier}`.trim()}
+      className={homeClassName}
       onTouchStart={handleSwipeStart}
       onTouchEnd={handleSwipeEnd}
     >
@@ -740,18 +776,19 @@ export function HomeView({
 
       {/* Main body */}
       <main className="pc-home-main">
+        <div className="pc-home-tray-wrap">
+          <TrayView
+            items={trayItems}
+            suggestedDish={showAdd ? activeAddBite.dish : ""}
+            animationTrigger={trayAnim}
+            forceStill={showWorkingOutPlan}
+            width="var(--pc-home-tray-w)"
+            height="var(--pc-home-tray-h)"
+            onTapTray={onOpenTray}
+          />
+        </div>
+
         <div className="pc-home-scroll">
-          <div className="pc-home-tray-wrap">
-            <TrayView
-              items={trayItems}
-              suggestedDish={showAdd ? activeAddBite.dish : ""}
-              animationTrigger={trayAnim}
-              forceStill={showWorkingOutPlan}
-              width="var(--pc-home-tray-w)"
-              height="var(--pc-home-tray-h)"
-              onTapTray={onOpenTray}
-            />
-          </div>
 
           {showDone ? (
             <>
@@ -831,90 +868,81 @@ export function HomeView({
               );
             })()
           ) : showAdjust ? (
-            <>
-              <div className="pc-home-dishes">
-                {adjustItems.map((item, idx) => {
-                  const name = getEntryName(item);
-                  const diff = adjustDiffMap.get(cleanDishName(name));
-                  return (
-                    <DishRow
-                      key={`adj-${idx}-${name}`}
-                      name={formatItemDisplayName(item)}
-                      portion={formatDiffPortion(item, { oldQty: diff?.oldQuantity })}
-                      marked
-                      onClick={
-                        onOpenFixDish
-                          ? () =>
-                              onOpenFixDish(
-                                name,
-                                activeAdjust?.nextPlan || effectivePlan,
-                                idx,
-                                activeMealType
-                              )
-                          : undefined
-                      }
-                    />
-                  );
-                })}
-              </div>
-              {renderMacroSummary()}
-            </>
-          ) : showSwap ? (
-            <>
-              <div className="pc-home-dishes">
-                {swapState.items.map((item, idx) => {
-                  const name = getEntryName(item);
-                  const clean = cleanDishName(name);
-                  const isAdded = Boolean(item._isAdded) || clean === cleanDishName(swapState.addedDish);
-                  const oldQty = swapState.oldQuantities?.[clean];
-                  return (
-                    <DishRow
-                      key={`swap-${idx}-${name}`}
-                      name={formatItemDisplayName(item)}
-                      portion={formatDiffPortion(item, { oldQty, isAdded })}
-                      marked
-                      onClick={
-                        onOpenFixDish
-                          ? () =>
-                              onOpenFixDish(
-                                name,
-                                { mealType: activeMealType, items: swapState.items },
-                                idx,
-                                activeMealType
-                              )
-                          : undefined
-                      }
-                    />
-                  );
-                })}
-              </div>
-              {renderMacroSummary("pc-home-sentence--sm")}
-            </>
-          ) : isMealLogged ? (
-            <>
-              <div className="pc-home-dishes">
-                {activeLoggedItems.map((item, idx) => (
+            <div className="pc-home-dishes">
+              {adjustItems.map((item, idx) => {
+                const name = getEntryName(item);
+                const diff = adjustDiffMap.get(cleanDishName(name));
+                return (
                   <DishRow
-                    key={`logged-${idx}-${getEntryName(item)}`}
+                    key={`adj-${idx}-${name}`}
                     name={formatItemDisplayName(item)}
-                    portion={formatDiffPortion(item)}
-                    marked={false}
+                    portion={formatDiffPortion(item, { oldQty: diff?.oldQuantity })}
+                    marked
                     onClick={
                       onOpenFixDish
                         ? () =>
                             onOpenFixDish(
-                              getEntryName(item),
-                              item._mealRecord || latestActiveMeal || { mealType: activeMealType },
+                              name,
+                              activeAdjust?.nextPlan || effectivePlan,
                               idx,
                               activeMealType
                             )
                         : undefined
                     }
                   />
-                ))}
-              </div>
-              {renderMacroSummary()}
-            </>
+                );
+              })}
+            </div>
+          ) : showSwap ? (
+            <div className="pc-home-dishes">
+              {swapState.items.map((item, idx) => {
+                const name = getEntryName(item);
+                const clean = cleanDishName(name);
+                const isAdded = Boolean(item._isAdded) || clean === cleanDishName(swapState.addedDish);
+                const oldQty = swapState.oldQuantities?.[clean];
+                return (
+                  <DishRow
+                    key={`swap-${idx}-${name}`}
+                    name={formatItemDisplayName(item)}
+                    portion={formatDiffPortion(item, { oldQty, isAdded })}
+                    marked
+                    onClick={
+                      onOpenFixDish
+                        ? () =>
+                            onOpenFixDish(
+                              name,
+                              { mealType: activeMealType, items: swapState.items },
+                              idx,
+                              activeMealType
+                            )
+                        : undefined
+                    }
+                  />
+                );
+              })}
+            </div>
+          ) : isMealLogged ? (
+            <div className="pc-home-dishes">
+              {activeLoggedItems.map((item, idx) => (
+                <DishRow
+                  key={`logged-${idx}-${getEntryName(item)}`}
+                  name={formatItemDisplayName(item)}
+                  portion={formatDiffPortion(item)}
+                  marked={false}
+                  onClick={
+                    onOpenFixDish
+                      ? () =>
+                          onOpenFixDish(
+                            getEntryName(item),
+                            item._mealRecord || latestActiveMeal || { mealType: activeMealType },
+                            idx,
+                            activeMealType
+                          )
+                      : undefined
+                  }
+                />
+              ))}
+            </div>
           ) : isMealSkipped ? (
             <div className="pc-home-empty">
               <p className="pc-home-sentence pc-home-sentence--lg" role="status">
@@ -1133,9 +1161,7 @@ export function HomeView({
                 <p className="pc-home-sentence pc-home-sentence--sm pc-home-sentence--muted">
                   {ALLERGY_BANNER_TEXT}
                 </p>
-              ) : (
-                renderMacroSummary(isFutureDay ? "pc-home-sentence--sm" : "")
-              )}
+              ) : null}
 
               {menuPlanNeedsRefresh && !isFutureDay && !isPastDay && typeof onGeneratePlan === "function" ? (
                 <button
@@ -1149,6 +1175,13 @@ export function HomeView({
             </>
           )}
         </div>
+
+        {/* Fixed macro summary — always visible right above Water */}
+        {showFixedMacroSlot ? (
+          <div className="pc-home-macro-slot">
+            {renderMacroSummary(showSwap || isFutureDay ? "pc-home-sentence--sm" : "")}
+          </div>
+        ) : null}
 
         {/* Fixed single-line Water tracker — long dish lists scroll above it */}
         {!isFutureDay && !isPastDay && !showAdd && !showOldMenu && !showWorkingOutPlan ? (
@@ -1347,28 +1380,30 @@ export function HomeView({
           </ButtonRow>
         ) : isMealSkipped ? null : !isMealLogged && safePlannedItems.length > 0 && !waterToast && !mealLoggedToast ? (
           <div className="pc-home-primary-block">
-            <div className="pc-home-ate-row">
-              <Button variant="primary" onClick={handleAteThis}>
-                I ate this
-              </Button>
-              {onSkipMeal ? (
-                <button
-                  type="button"
-                  className="pc-home-quiet-link"
-                  onClick={() => onSkipMeal(activeMealType)}
-                >
-                  Didn’t eat
-                </button>
-              ) : null}
-            </div>
-            {sameAsLastCandidate?.meal && onRepeatLastMeal ? (
-              <button
-                type="button"
-                className="pc-home-quiet-link pc-home-same-link"
-                onClick={() => onRepeatLastMeal(activeMealType, sameAsLastCandidate.meal)}
-              >
-                {sameAsLastCandidate.label || "Same as yesterday"}
-              </button>
+            <Button variant="primary" className="pc-home-ate-btn" onClick={handleAteThis}>
+              I ate this
+            </Button>
+            {(sameAsLastCandidate?.meal && onRepeatLastMeal) || onSkipMeal ? (
+              <div className="pc-home-secondary-links">
+                {sameAsLastCandidate?.meal && onRepeatLastMeal ? (
+                  <button
+                    type="button"
+                    className="pc-home-quiet-link pc-home-sub-link"
+                    onClick={() => onRepeatLastMeal(activeMealType, sameAsLastCandidate.meal)}
+                  >
+                    {sameAsLastCandidate.label || "Same as yesterday"}
+                  </button>
+                ) : null}
+                {onSkipMeal ? (
+                  <button
+                    type="button"
+                    className="pc-home-quiet-link pc-home-sub-link"
+                    onClick={() => onSkipMeal(activeMealType)}
+                  >
+                    Didn’t eat
+                  </button>
+                ) : null}
+              </div>
             ) : null}
           </div>
         ) : showRetryPlanButton && !waterToast && !mealLoggedToast ? (

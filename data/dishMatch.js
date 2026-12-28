@@ -211,6 +211,10 @@ const TOKEN_SYNONYMS = Object.freeze({
   omlette: 'omelet',
   omlet: 'omelet',
   amlet: 'omelet',
+  egg: 'egg',
+  eggs: 'egg',
+  anda: 'egg',
+  ande: 'egg',
 
   // Curd, raita, drinks, condiments, sides
   dahi: 'curd',
