@@ -82,5 +82,5 @@ function startProcess(label, args, cwd) {
 process.on("SIGINT", () => shutdown(0));
 process.on("SIGTERM", () => shutdown(0));
 
-startProcess("server", [serverEntry], rootDir);
+startProcess("server", ["--env-file-if-exists=.env", serverEntry], rootDir);
 startProcess("client", [viteBin], clientDir);

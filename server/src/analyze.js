@@ -161,7 +161,7 @@ export async function analyzeTrayPhoto({
     imageBase64,
     mimeType,
     findItems,
-    hints,
+    hints: [],
     signal,
   });
   const portionParsed = parseModelJson(portionRawText);
@@ -178,7 +178,7 @@ export async function analyzeTrayPhoto({
       imageBase64,
       mimeType,
       findItems,
-      hints,
+      hints: [],
       recheckNotice: initialIssues.recheckNotice,
       signal,
     });

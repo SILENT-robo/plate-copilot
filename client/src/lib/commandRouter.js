@@ -18,10 +18,12 @@ import {
   GLASS_GRAMS,
   HALF_SERVING_MULTIPLIER,
   HALF_SERVING_RE,
+  HANDFUL_GRAMS,
   isHalfServingPhrase,
   KATORI_GRAMS,
   lookupDishPortion,
-  round1
+  round1,
+  TBSP_GRAMS
 } from "./portions.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
 
@@ -509,8 +511,33 @@ export function formatCleanPortion(item) {
     return `${prefix}${formatNumberUnit(1, "katori")}`;
   }
 
+  // Condiments: tablespoons
+  if (unit === "tablespoon" || unit === "tbsp" || unit === "tablespoons") {
+    const ratio =
+      qty !== null
+        ? Math.max(0.5, Math.round(qty * 2) / 2)
+        : grams !== null && grams > 0
+          ? Math.max(0.5, Math.round((grams / TBSP_GRAMS) * 2) / 2)
+          : 1;
+    const label = formatNumberUnit(formatFractionNumber(ratio), "tbsp");
+    return `${prefix}${label}`;
+  }
+
+  // Handful snacks (e.g. Fryums)
+  if (unit === "handful" || unit === "handfuls") {
+    const val =
+      qty !== null
+        ? qty
+        : grams !== null && grams > 0
+          ? grams / HANDFUL_GRAMS
+          : 1;
+    const count = Math.max(1, Math.round(val));
+    const label = formatNumberUnit(count, count === 1 ? "handful" : "handfuls");
+    return `${prefix}${label}`;
+  }
+
   const rawFormatted = stripLeadingAbout(formatPortionAmount({ ...item, item: name }));
-  return rawFormatted.replace(/(\d(?:[.,½¼¾\d]*))\s+(katori|cups?|glass(?:es)?|tbsp|tablespoons?|slices?|g|grams?|ml)\b/gi, "$1\u00A0$2");
+  return rawFormatted.replace(/(\d(?:[.,½¼¾\d]*))\s+(katori|cups?|glass(?:es)?|tbsp|tablespoons?|handfuls?|slices?|g|grams?|ml)\b/gi, "$1\u00A0$2");
 }
 
 export function detectMealType(text) {

@@ -2,8 +2,40 @@ import {
   classifyPortionType,
   getNextSteppedGrams,
   getPortionStepGrams,
+  lookupDishPortion,
   round1
 } from "./portions.js";
+
+function normalizeItemUnit(rawUnit) {
+  const u = typeof rawUnit === "string" ? rawUnit.trim().toLowerCase() : "";
+  if (u === "piece") return "pieces";
+  if (u === "slices") return "slice";
+  if (u === "cups") return "cup";
+  if (u === "glasses") return "glass";
+  if (u === "tbsp" || u === "tablespoons") return "tablespoon";
+  if (u === "handfuls") return "handful";
+  if (u === "g" || u === "gram" || u === "grams") return "grams";
+  return u || "";
+}
+
+function portionTypeToUnit(portionType) {
+  switch (portionType) {
+    case "katori":
+      return "katori";
+    case "cup":
+      return "cup";
+    case "glass":
+      return "glass";
+    case "tbsp":
+      return "tablespoon";
+    case "handful":
+      return "handful";
+    case "grams":
+      return "grams";
+    default:
+      return "";
+  }
+}
 
 /**
  * Ensure a food name starts with a capital letter.
@@ -54,8 +86,15 @@ export function normalizeAnalyzedItem(rawItem, id) {
   const normalizedName = capitalizeFoodName(rawItem.item || "Food item");
   const normalizedInput = { ...rawItem, item: normalizedName };
   const portionType = classifyPortionType(normalizedInput);
+  const spec = lookupDishPortion(normalizedName);
+  const resolvedUnit =
+    spec?.unit || normalizeItemUnit(rawItem.unit) || portionTypeToUnit(portionType) || undefined;
   const grams = typeof rawItem.grams === "number" && Number.isFinite(rawItem.grams) ? rawItem.grams : 0;
   const count = typeof rawItem.count === "number" && Number.isFinite(rawItem.count) ? rawItem.count : 1;
+  const quantity =
+    typeof rawItem.quantity === "number" && Number.isFinite(rawItem.quantity) && rawItem.quantity > 0
+      ? rawItem.quantity
+      : undefined;
   const gramsPerPiece =
     portionType === "countable"
       ? count > 0 && grams > 0
@@ -67,6 +106,8 @@ export function normalizeAnalyzedItem(rawItem, id) {
     id: id || rawItem.id,
     item: normalizedName,
     count,
+    ...(resolvedUnit ? { unit: resolvedUnit } : {}),
+    ...(quantity !== undefined ? { quantity } : {}),
     grams,
     low: typeof rawItem.low === "number" ? rawItem.low : grams,
     high: typeof rawItem.high === "number" ? rawItem.high : grams,

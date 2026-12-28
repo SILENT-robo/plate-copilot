@@ -8,7 +8,7 @@
     "client"
   ],
   "scripts": {
-    "dev": "node scripts/dev.js",
+    "dev": "node --env-file-if-exists=.env scripts/dev.js",
     "build": "node scripts/build.js",
     "start": "node server/src/index.js",
     "test": "node scripts/test.js"

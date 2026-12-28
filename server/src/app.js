@@ -19,7 +19,7 @@ import {
 import { MAX_AUDIO_BYTES, validateWavBuffer } from './audioValidation.js';
 import { calculateDayPlan, calculateMealNutrition } from './calculate.js';
 import { createCommandHandler } from './commandRoute.js';
-import { isGeminiConfigured, loadConfig } from './config.js';
+import { isBackupConfigured, isGeminiConfigured, loadConfig } from './config.js';
 import { getDefaultDishCatalog } from './dishes.js';
 import { AppError, formatErrorBody, isAbortError, mapToAppError } from './errors.js';
 import { createSpaFallbackHandler, createStaticAssetMiddleware } from './staticAssets.js';
@@ -204,6 +204,7 @@ export function createApp(options = {}) {
     res.status(200).json({
       ok: true,
       geminiConfigured,
+      backupConfigured: isBackupConfigured(config),
       maxUploadBytes: config.maxUploadBytes,
     });
   });

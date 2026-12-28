@@ -314,3 +314,82 @@ test('validateBox2d accepts tight boxes, rejects invalid/whole-frame boxes, and 
   // Legitimate large dish under 80% area stays accepted
   assert.deepEqual(validateBox2d([100, 100, 800, 800]), [100, 100, 800, 800]);
 });
+
+test('validateFindOutput gates menuMatch strictly on looksLikeMenuDish === "true"', () => {
+  const result = validateFindOutput({
+    items: [
+      {
+        appearance: 'thin pale yellow lentil curry',
+        seenAs: 'Dal',
+        menuMatch: 'Yellow dal',
+        looksLikeMenuDish: 'true',
+        count: 1,
+        confidence: 'high',
+      },
+      {
+        appearance: 'bright magenta-red diced dry vegetable',
+        seenAs: 'Beetroot sabzi',
+        menuMatch: 'Lobia dry subzi',
+        looksLikeMenuDish: 'false',
+        item: 'Lobia dry subzi', // contradictory legacy field must be ignored
+        count: 1,
+        confidence: 'high',
+      },
+      {
+        appearance: 'brownish dry vegetable stir fry',
+        seenAs: 'Dry vegetable sabzi',
+        menuMatch: 'Lobia dry subzi',
+        looksLikeMenuDish: 'unsure',
+        count: 1,
+        confidence: 'medium',
+      },
+      {
+        appearance: 'round whole wheat flatbreads',
+        seenAs: 'Chapati',
+        menuMatch: 'none',
+        looksLikeMenuDish: 'true',
+        count: 3,
+        confidence: 'high',
+      },
+      {
+        appearance: 'white steamed grains',
+        seenAs: 'Steamed rice',
+        menuMatch: null,
+        looksLikeMenuDish: 'true',
+        count: 1,
+        confidence: 'high',
+      },
+      {
+        appearance: 'fresh cucumber and onion slices',
+        seenAs: 'Salad',
+        menuMatch: '',
+        looksLikeMenuDish: 'true',
+        count: 1,
+        confidence: 'high',
+      },
+    ],
+  });
+
+  assert.equal(result.length, 6);
+  assert.equal(result[0].item, 'Yellow dal');
+  assert.equal(result[0].seenAs, 'Dal');
+  assert.equal(result[0].menuMatch, 'Yellow dal');
+  assert.equal(result[0].looksLikeMenuDish, 'true');
+
+  assert.equal(result[1].item, 'Beetroot sabzi');
+  assert.equal(result[1].seenAs, 'Beetroot sabzi');
+  assert.equal(result[1].menuMatch, 'Lobia dry subzi');
+  assert.equal(result[1].looksLikeMenuDish, 'false');
+
+  assert.equal(result[2].item, 'Dry vegetable sabzi');
+  assert.equal(result[2].looksLikeMenuDish, 'unsure');
+
+  assert.equal(result[3].item, 'Chapati');
+  assert.equal(result[3].menuMatch, null);
+
+  assert.equal(result[4].item, 'Steamed rice');
+  assert.equal(result[4].menuMatch, null);
+
+  assert.equal(result[5].item, 'Salad');
+  assert.equal(result[5].menuMatch, null);
+});

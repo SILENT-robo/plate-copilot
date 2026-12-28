@@ -1,14 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ApiError, ThinkingLevel } from '@google/genai';
-import { isGeminiConfigured, loadConfig } from '../src/config.js';
+import { isBackupConfigured, isGeminiConfigured, loadConfig } from '../src/config.js';
+import { analyzeTrayPhoto } from '../src/analyze.js';
 import { mapToAppError } from '../src/errors.js';
 import {
+  BACKUP_COOLDOWN_MS,
+  createFailoverGenAIClient,
   createGeminiAnalyzer,
   createGenAIClient,
   FIND_SCHEMA,
   getThinkingLevel,
   getTimeoutMs,
+  isVertexFailoverError,
+  mapModelForDeveloperApi,
+  sanitizeErrorSecrets,
 } from '../src/gemini.js';
 
 test('supports Vertex AI mode, API key mode, and unconfigured mode', () => {
@@ -329,7 +335,7 @@ test('caller abort cancels in-flight call immediately without retrying', async (
   assert.equal(observedAbort, true);
 });
 
-test('findFood passes FIND_SCHEMA with optional box_2d and instructs model to emit box_2d', async () => {
+test('findFood passes FIND_SCHEMA with appearance/seenAs/menuMatch/looksLikeMenuDish and optional box_2d', async () => {
   let capturedConfig = null;
   const analyzer = createGeminiAnalyzer({
     findModel: 'gemini-3.1-flash-lite',
@@ -347,11 +353,323 @@ test('findFood passes FIND_SCHEMA with optional box_2d and instructs model to em
   await analyzer.findFood({
     imageBase64: Buffer.from('img').toString('base64'),
     mimeType: 'image/jpeg',
+    hints: ['Lobia dry subzi'],
   });
 
   assert.equal(capturedConfig.responseSchema, FIND_SCHEMA);
   const itemProps = capturedConfig.responseSchema.properties.items.items.properties;
+  const required = capturedConfig.responseSchema.properties.items.items.required;
+  assert.ok(itemProps.appearance);
+  assert.ok(itemProps.seenAs);
+  assert.ok(itemProps.menuMatch);
+  assert.equal(itemProps.menuMatch.nullable, true);
+  assert.ok(itemProps.looksLikeMenuDish);
+  assert.deepEqual(itemProps.looksLikeMenuDish.enum, ['true', 'false', 'unsure']);
+  assert.deepEqual(required, ['appearance', 'seenAs', 'menuMatch', 'looksLikeMenuDish', 'count', 'confidence']);
   assert.ok(itemProps.box_2d);
-  assert.equal(capturedConfig.responseSchema.properties.items.items.required.includes('box_2d'), false);
+  assert.equal(required.includes('box_2d'), false);
   assert.equal(capturedConfig.systemInstruction.includes('box_2d'), true);
+  assert.equal(capturedConfig.systemInstruction.includes('seenAs'), true);
+  assert.equal(capturedConfig.systemInstruction.includes('looksLikeMenuDish'), true);
+});
+
+test('analyzeTrayPhoto does not forward raw menu hints into Stage 2 estimatePortions', async () => {
+  const portionHintsSeen = [];
+  const fakeAnalyzer = {
+    async findFood() {
+      return JSON.stringify({
+        items: [
+          {
+            appearance: 'bright magenta-red diced dry vegetable',
+            seenAs: 'Beetroot sabzi',
+            menuMatch: 'Lobia dry subzi',
+            looksLikeMenuDish: 'false',
+            count: 1,
+            confidence: 'high',
+          },
+        ],
+      });
+    },
+    async estimatePortions(params) {
+      portionHintsSeen.push(params.hints);
+      return JSON.stringify({
+        items: [
+          {
+            item: params.findItems[0].item,
+            count: 1,
+            grams: 120,
+            low: 90,
+            high: 150,
+            kcalPer100g: 95,
+            proteinPer100g: 2.2,
+            carbsPer100g: 12,
+            fatPer100g: 4.5,
+            confidence: 'high',
+          },
+        ],
+      });
+    },
+  };
+
+  const result = await analyzeTrayPhoto({
+    imageBuffer: Buffer.from('img'),
+    mimeType: 'image/jpeg',
+    hints: ['Chapati', 'Lobia dry subzi'],
+    analyzer: fakeAnalyzer,
+  });
+
+  assert.equal(result.items[0].item, 'Beetroot sabzi');
+  assert.deepEqual(portionHintsSeen, [[]]);
+});
+
+test('backup Gemini key config, client initialization, and model mapping', () => {
+  const seenOptions = [];
+  class FakeGenAI {
+    constructor(opts) {
+      seenOptions.push(opts);
+      this.opts = opts;
+      this.models = { async generateContent() { return { text: '{}' }; } };
+    }
+  }
+
+  // Backup key alone
+  const backupOnlyCfg = loadConfig({ GEMINI_BACKUP_API_KEY: 'backup-only-secret' });
+  assert.equal(isGeminiConfigured(backupOnlyCfg), true);
+  assert.equal(isBackupConfigured(backupOnlyCfg), true);
+  assert.ok(createGenAIClient(backupOnlyCfg, FakeGenAI));
+  assert.deepEqual(seenOptions.at(-1), { vertexai: false, apiKey: 'backup-only-secret' });
+
+  // Vertex primary + backup key explicitly passes vertexai: false for backup
+  seenOptions.length = 0;
+  const dualCfg = loadConfig({
+    GOOGLE_GENAI_USE_VERTEXAI: 'true',
+    GOOGLE_CLOUD_PROJECT: 'my-proj',
+    GOOGLE_CLOUD_LOCATION: 'global',
+    GEMINI_BACKUP_API_KEY: 'dual-backup-secret',
+  });
+  assert.equal(isGeminiConfigured(dualCfg), true);
+  assert.equal(isBackupConfigured(dualCfg), true);
+  assert.ok(createGenAIClient(dualCfg, FakeGenAI));
+  assert.deepEqual(seenOptions, [
+    { vertexai: true, project: 'my-proj', location: 'global' },
+    { vertexai: false, apiKey: 'dual-backup-secret' },
+  ]);
+
+  // Model mapping strips Vertex resource paths and @version suffixes and applies explicit overrides
+  assert.equal(
+    mapModelForDeveloperApi('publishers/google/models/gemini-3.1-flash-lite'),
+    'gemini-3.1-flash-lite'
+  );
+  assert.equal(
+    mapModelForDeveloperApi('projects/p/locations/global/publishers/google/models/gemini-3.1-flash-lite@001'),
+    'gemini-3.1-flash-lite'
+  );
+  assert.equal(
+    mapModelForDeveloperApi('models/gemini-4-hydrogen'),
+    'gemini-4-hydrogen'
+  );
+  assert.equal(
+    mapModelForDeveloperApi('publishers/google/models/custom-vertex-model@002', {
+      'custom-vertex-model': 'custom-dev-model',
+    }),
+    'custom-dev-model'
+  );
+});
+
+test('failover triggers once on 401/403/429/503, billing, disabled-project, and no-credentials errors; ignores plain 400 and abort', async () => {
+  const backupSecret = 'AIzaSyFakeBackupSecretXYZ123';
+  const failoverErrors = [
+    new ApiError({ status: 401, message: 'Unauthorized' }),
+    new ApiError({ status: 403, message: 'Permission denied' }),
+    new ApiError({ status: 429, message: 'Resource exhausted' }),
+    new ApiError({ status: 503, message: 'Service unavailable' }),
+    new ApiError({ status: 402, message: 'Payment required' }),
+    Object.assign(new Error('BILLING_DISABLED for project'), { status: 400 }),
+    Object.assign(new Error('SERVICE_DISABLED: Generative Language API has not been used or is disabled'), { status: 400 }),
+    new Error('Could not load the default credentials. Browse to https://cloud.google.com/docs/authentication/'),
+    Object.assign(new Error('Unable to detect a project ID'), { name: 'GoogleAuthError' }),
+  ];
+
+  for (const vertexErr of failoverErrors) {
+    assert.equal(isVertexFailoverError(vertexErr), true, `Expected failover for: ${vertexErr.message}`);
+    let vertexCalls = 0;
+    let backupCalls = 0;
+    let seenBackupModel = '';
+
+    const client = createFailoverGenAIClient({
+      primaryClient: {
+        models: {
+          async generateContent() {
+            vertexCalls += 1;
+            throw vertexErr;
+          },
+        },
+      },
+      backupClient: {
+        models: {
+          async generateContent(req) {
+            backupCalls += 1;
+            seenBackupModel = req.model;
+            return { text: '{"ok":true}' };
+          },
+        },
+      },
+      secrets: [backupSecret],
+    });
+
+    const out = await client.models.generateContent({
+      model: 'projects/p/locations/global/publishers/google/models/gemini-3.1-flash-lite@001',
+      contents: [],
+    });
+    assert.deepEqual(out, { text: '{"ok":true}' });
+    assert.equal(vertexCalls, 1);
+    assert.equal(backupCalls, 1);
+    assert.equal(seenBackupModel, 'gemini-3.1-flash-lite');
+  }
+
+  // Plain 400 invalid argument does NOT fail over
+  {
+    let backupCalls = 0;
+    const plain400 = new ApiError({ status: 400, message: 'Invalid JSON schema field' });
+    assert.equal(isVertexFailoverError(plain400), false);
+    const client = createFailoverGenAIClient({
+      primaryClient: {
+        models: { async generateContent() { throw plain400; } },
+      },
+      backupClient: {
+        models: { async generateContent() { backupCalls += 1; return { text: '{}' }; } },
+      },
+    });
+    await assert.rejects(() => client.models.generateContent({ model: 'gemini-3.1-flash-lite' }));
+    assert.equal(backupCalls, 0);
+  }
+
+  // Caller abort does NOT fail over
+  {
+    let backupCalls = 0;
+    const controller = new AbortController();
+    controller.abort();
+    const client = createFailoverGenAIClient({
+      primaryClient: {
+        models: { async generateContent() { throw new ApiError({ status: 503, message: 'aborted' }); } },
+      },
+      backupClient: {
+        models: { async generateContent() { backupCalls += 1; return { text: '{}' }; } },
+      },
+    });
+    await assert.rejects(() =>
+      client.models.generateContent({
+        model: 'gemini-3.1-flash-lite',
+        config: { abortSignal: controller.signal },
+      })
+    );
+    assert.equal(backupCalls, 0);
+  }
+
+  // Double-503 through createGeminiAnalyzer calls backup strictly ONCE (no retry after backup failed)
+  {
+    let vertexCalls = 0;
+    let backupCalls = 0;
+    const failoverClient = createFailoverGenAIClient({
+      primaryClient: {
+        models: {
+          async generateContent() {
+            vertexCalls += 1;
+            throw new ApiError({ status: 503, message: 'vertex down' });
+          },
+        },
+      },
+      backupClient: {
+        models: {
+          async generateContent() {
+            backupCalls += 1;
+            throw new ApiError({ status: 503, message: `backup down key=${backupSecret}` });
+          },
+        },
+      },
+      secrets: [backupSecret],
+    });
+    const analyzer = createGeminiAnalyzer({
+      aiClient: failoverClient,
+      findModel: 'gemini-3.1-flash-lite',
+      portionModel: 'gemini-3.1-flash-lite',
+    });
+
+    await assert.rejects(
+      () => analyzer.findFood({ imageBase64: Buffer.from('img').toString('base64'), mimeType: 'image/jpeg' }),
+      (err) => err.code === 'UPSTREAM_ERROR' && !err.message.includes(backupSecret)
+    );
+    assert.equal(vertexCalls, 1);
+    assert.equal(backupCalls, 1);
+  }
+
+  // sanitizeErrorSecrets scrubs secret from direct errors
+  const scrubbed = sanitizeErrorSecrets(
+    new ApiError({ status: 403, message: `denied for ${backupSecret}` }),
+    [backupSecret]
+  );
+  assert.equal(scrubbed.message.includes(backupSecret), false);
+  assert.equal(scrubbed.message.includes('[REDACTED]'), true);
+});
+
+test('failover circuit breaker skips Vertex for 5 minutes after 3 consecutive failures, then retries and resets on success', async () => {
+  let fakeNow = 1_000_000;
+  let vertexCalls = 0;
+  let backupCalls = 0;
+  let vertexShouldFail = true;
+
+  const client = createFailoverGenAIClient({
+    now: () => fakeNow,
+    primaryClient: {
+      models: {
+        async generateContent() {
+          vertexCalls += 1;
+          if (vertexShouldFail) {
+            throw new ApiError({ status: 503, message: 'vertex overloaded' });
+          }
+          return { text: '{"from":"vertex"}' };
+        },
+      },
+    },
+    backupClient: {
+      models: {
+        async generateContent() {
+          backupCalls += 1;
+          return { text: '{"from":"backup"}' };
+        },
+      },
+    },
+  });
+
+  // 2 failures, then 1 success -> resets streak (does NOT trip breaker)
+  await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
+  await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
+  vertexShouldFail = false;
+  const okRes = await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
+  assert.deepEqual(okRes, { text: '{"from":"vertex"}' });
+  assert.equal(vertexCalls, 3);
+  assert.equal(backupCalls, 2);
+
+  // 3 consecutive failures -> trips breaker for 5 minutes
+  vertexShouldFail = true;
+  await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
+  await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
+  await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
+  assert.equal(vertexCalls, 6);
+  assert.equal(backupCalls, 5);
+
+  // 4th and 5th calls within 5 minutes go straight to backup without calling Vertex
+  fakeNow += BACKUP_COOLDOWN_MS - 1_000;
+  await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
+  await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
+  assert.equal(vertexCalls, 6);
+  assert.equal(backupCalls, 7);
+
+  // After 5 minutes, tries Vertex again and recovers
+  fakeNow += 1_001;
+  vertexShouldFail = false;
+  const recovered = await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
+  assert.deepEqual(recovered, { text: '{"from":"vertex"}' });
+  assert.equal(vertexCalls, 7);
+  assert.equal(backupCalls, 7);
 });

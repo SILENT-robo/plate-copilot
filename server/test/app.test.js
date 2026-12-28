@@ -60,6 +60,7 @@ test('health, security headers, unknown /api 404, and static client SPA fallback
   assert.deepEqual(await healthRes.json(), {
     ok: true,
     geminiConfigured: false,
+    backupConfigured: false,
     maxUploadBytes: 10485760,
   });
 
@@ -330,4 +331,30 @@ test('trust proxy = 1 uses single proxy hop for IP rate limiting', async (t) => 
   });
   assert.equal(r2.status, 429);
   assert.equal((await r2.json()).error.code, 'RATE_LIMIT_MINUTE');
+});
+
+test('/api/health reports backupConfigured: true without exposing GEMINI_BACKUP_API_KEY', async (t) => {
+  const backupSecret = 'AIzaSyHealthSecretMustNeverLeak';
+  const baseUrl = await startTestServer(t, {
+    config: loadConfig({
+      GOOGLE_GENAI_USE_VERTEXAI: 'true',
+      GOOGLE_CLOUD_PROJECT: 'my-proj',
+      GEMINI_BACKUP_API_KEY: backupSecret,
+      MAX_UPLOAD_BYTES: '10485760',
+    }),
+    aiClient: {
+      models: { async generateContent() { return { text: '{}' }; } },
+    },
+  });
+
+  const res = await fetch(`${baseUrl}/api/health`);
+  assert.equal(res.status, 200);
+  const raw = await res.text();
+  assert.equal(raw.includes(backupSecret), false);
+  assert.deepEqual(JSON.parse(raw), {
+    ok: true,
+    geminiConfigured: true,
+    backupConfigured: true,
+    maxUploadBytes: 10485760,
+  });
 });

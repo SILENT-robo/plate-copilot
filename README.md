@@ -79,6 +79,14 @@ npm start       # Serves /api/* and client/dist/ on 0.0.0.0:$PORT (default 8080)
 npm test        # Runs server/test/*.test.js and client/test/*.test.js offline
 ```
 
+## Run it with your own key
+
+1. Get a free API key in [Google AI Studio](https://aistudio.google.com/apikey).
+2. Copy `.env.example` to `.env` and paste your key into `GEMINI_API_KEY`.
+3. Run `npm install` and then `npm run dev` (development automatically loads `.env` using Node's `--env-file-if-exists=.env`).
+
+Note: the Google AI Studio free tier has small daily limits.
+
 ## Environment Variables
 
 Defaults match `server/src/config.js`:
@@ -90,6 +98,7 @@ Defaults match `server/src/config.js`:
 | `GOOGLE_CLOUD_PROJECT` | - | GCP project ID (required when `GOOGLE_GENAI_USE_VERTEXAI=true`). |
 | `GOOGLE_CLOUD_LOCATION` | `global` | Vertex AI location for Gemini calls. |
 | `GEMINI_API_KEY` | - | Gemini Developer API key when not using Vertex AI. |
+| `GEMINI_BACKUP_API_KEY` | - | Optional Gemini Developer API backup key used when Vertex AI fails with auth, billing, disabled-project, quota, or 503 errors (or alone when no primary is set). |
 | `GEMINI_FIND_MODEL` | `gemini-3.1-flash-lite` | Photo stage 1 (FIND). |
 | `GEMINI_PORTION_MODEL` | `gemini-3.1-flash-lite` | Photo stage 2 (PORTION). |
 | `GEMINI_MENU_MODEL` | `gemini-3.1-flash-lite` | Weekly menu & canteen extraction. |

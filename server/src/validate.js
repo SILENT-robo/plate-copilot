@@ -380,10 +380,42 @@ export function parseAnalyzeHints(rawHints) {
   return result;
 }
 
+function sanitizeLooksLikeMenuDish(value) {
+  if (value === true) {
+    return 'true';
+  }
+  if (value === false) {
+    return 'false';
+  }
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'true') {
+      return 'true';
+    }
+    if (normalized === 'false') {
+      return 'false';
+    }
+  }
+  return 'unsure';
+}
+
+function sanitizeMenuMatch(value) {
+  const clean = sanitizeName(value);
+  if (!clean) {
+    return null;
+  }
+  if (/^(none|null|n\/a|na|no\s*match|-)$/i.test(clean)) {
+    return null;
+  }
+  return clean;
+}
+
 /**
  * Validates stage 1 (FIND) model output.
  * Empty `items: []` returns `[]` so stage 2 can be skipped.
  * Non-empty `items` where all entries fail validation throws `UNREADABLE_REPLY`.
+ * When `seenAs` is present, code enforces the naming rule: use `menuMatch` ONLY
+ * when `looksLikeMenuDish === 'true'` and `menuMatch` is non-empty; otherwise `seenAs`.
  * @param {unknown} parsed
  */
 export function validateFindOutput(parsed) {
@@ -400,7 +432,16 @@ export function validateFindOutput(parsed) {
     if (!isPlainObject(raw)) {
       continue;
     }
-    const item = sanitizeName(raw.item);
+    const seenAs = sanitizeName(raw.seenAs);
+    const menuMatch = sanitizeMenuMatch(raw.menuMatch);
+    const looksLikeMenuDish = sanitizeLooksLikeMenuDish(raw.looksLikeMenuDish);
+    const appearance = sanitizeName(raw.appearance);
+    const legacyItem = sanitizeName(raw.item);
+    const item = seenAs
+      ? looksLikeMenuDish === 'true' && menuMatch
+        ? menuMatch
+        : seenAs
+      : legacyItem;
     const confidence = sanitizeConfidence(raw.confidence);
     if (!item || !confidence) {
       continue;
@@ -413,6 +454,14 @@ export function validateFindOutput(parsed) {
       count: isKatoriDishName(item) ? 1 : raw.count,
       confidence,
     };
+    if (seenAs) {
+      if (appearance) {
+        entry.appearance = appearance;
+      }
+      entry.seenAs = seenAs;
+      entry.menuMatch = menuMatch;
+      entry.looksLikeMenuDish = looksLikeMenuDish;
+    }
     const validBox = validateBox2d(raw.box_2d);
     if (validBox) {
       entry.box_2d = validBox;

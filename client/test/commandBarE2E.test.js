@@ -27,7 +27,10 @@ import {
 } from "../src/agent/actionExecutor.js";
 import { validateProposedAction } from "../src/agent/actionValidator.js";
 import { executeReadTool } from "../src/agent/readTools.js";
-import { createAgentHandlers } from "../src/app/agentHandlers.js";
+import { createAgentHandlers, mergeMealItems } from "../src/app/agentHandlers.js";
+import { formatCleanPortion } from "../src/lib/commandRouter.js";
+import { normalizeAnalyzedItem } from "../src/lib/nutrition.js";
+import { formatStoryPortion } from "../src/lib/portions.js";
 import {
   applyDraftCommand,
   confirmAgentCommandAction,
@@ -970,4 +973,167 @@ test("Fault 10 E2E: 'mess is closed tomorrow' capitalizes and names day; 'who wo
   const otherText = stripTags(h2.renderAgent());
   assert.equal(/Cricket Match Info/i.test(otherText), false);
   assert.match(otherText, /I can help with your meals, water, mess menu, and daily targets\./);
+});
+
+// ── Job 2: Merged meal lines always keep the dish-table unit ─────────────────
+test("Job 2 E2E: 'add 2 roti to my dinner' says 'Chapati 5' (never '5 katori') even when existing item lacked unit or had stale katori", async () => {
+  const existingNormalized = normalizeAnalyzedItem(
+    { item: "Chapati", count: 3, grams: 120, kcal: 360, protein: 12, carbs: 64, fat: 5.3 },
+    "ch-norm"
+  );
+  assert.equal(existingNormalized.unit, "pieces");
+
+  for (const existingChapati of [
+    existingNormalized,
+    { id: "ch-no-unit", item: "Chapati", count: 3, grams: 120, kcal: 360, protein: 12, carbs: 64, fat: 5.3 },
+    { id: "ch-stale-katori", item: "Chapati", count: 3, quantity: 3, unit: "katori", grams: 120, kcal: 360, protein: 12, carbs: 64, fat: 5.3 }
+  ]) {
+    const h = createAppHarness({
+      activeMealType: "dinner",
+      meals: [
+        {
+          id: "din-roti",
+          dayKey: TODAY_KEY,
+          mealType: "dinner",
+          timestamp: Date.parse(`${TODAY_KEY}T20:00:00`),
+          items: [existingChapati]
+        }
+      ]
+    });
+
+    await h.submit("add 2 roti to my dinner", async () => ({
+      status: "done",
+      actions: [
+        { id: "a-roti", type: "add_item_to_logged_meal", tier: "do", args: { item: "roti", count: 2, unit: "pieces", mealType: "dinner", day: "today" } }
+      ],
+      cantDo: null,
+      clarify: null
+    }));
+
+    const dinner = h.stateRef.current.meals.find((m) => m.id === "din-roti");
+    assert.equal(dinner.items.length, 1);
+    const merged = dinner.items[0];
+    assert.equal(merged.unit, "pieces");
+    assert.equal(merged.quantity, 5);
+    assert.equal(merged.count, 5);
+    assert.equal(merged.grams, 200);
+    assert.equal(formatCleanPortion(merged), "5");
+    assert.equal(formatStoryPortion(merged), "5");
+
+    const text = stripTags(h.renderAgent());
+    assert.match(text, /Chapati\s+5\b/);
+    assert.equal(/Chapati\s+5\s*katori/i.test(text), false, `Got katori on ${existingChapati.id}: ${text}`);
+  }
+});
+
+test("Job 2 unit coverage: mergeMealItems keeps dish-table unit for every unit (pieces, slice, katori, cup, glass, tablespoon, handful) and unknown dishes", () => {
+  const cases = [
+    {
+      label: "pieces",
+      existing: { item: "Chapati", count: 3, grams: 120, kcal: 360, protein: 12, carbs: 64, fat: 5.3 },
+      staleUnit: "katori",
+      incoming: { item: "roti", quantity: 2, count: 2, unit: "pieces", grams: 80, kcal: 240, protein: 8, carbs: 42.6, fat: 3.5 },
+      expectedUnit: "pieces",
+      expectedQty: 5,
+      expectedCount: 5,
+      expectedGrams: 200,
+      expectedClean: "5",
+      expectedStory: "5"
+    },
+    {
+      label: "slice",
+      existing: { item: "Bread Slice", count: 2, grams: 70, kcal: 186, protein: 6, carbs: 34.3, fat: 2.5 },
+      staleUnit: "katori",
+      incoming: { item: "toast", quantity: 1, count: 1, unit: "slice", grams: 35, kcal: 93, protein: 3, carbs: 17.2, fat: 1.2 },
+      expectedUnit: "slice",
+      expectedQty: 3,
+      expectedCount: 3,
+      expectedGrams: 105,
+      expectedClean: "3",
+      expectedStory: "3"
+    },
+    {
+      label: "katori",
+      existing: { item: "Yellow Dal", count: 1, grams: 150, kcal: 165, protein: 9, carbs: 22.5, fat: 4.5 },
+      staleUnit: "pieces",
+      incoming: { item: "dal tadka", quantity: 0.5, count: 1, unit: "katori", grams: 75, kcal: 83, protein: 4.5, carbs: 11.3, fat: 2.3 },
+      expectedUnit: "katori",
+      expectedQty: 1.5,
+      expectedCount: 1,
+      expectedGrams: 225,
+      expectedClean: "1½\u00A0katori",
+      expectedStory: "1½ katori"
+    },
+    {
+      label: "cup",
+      existing: { item: "Tea", count: 1, grams: 150, kcal: 83, protein: 2.7, carbs: 11.3, fat: 3 },
+      staleUnit: "katori",
+      incoming: { item: "chai", quantity: 1, count: 1, unit: "cup", grams: 150, kcal: 83, protein: 2.7, carbs: 11.3, fat: 3 },
+      expectedUnit: "cup",
+      expectedQty: 2,
+      expectedCount: 1,
+      expectedGrams: 300,
+      expectedClean: "2\u00A0cups",
+      expectedStory: "2 cups"
+    },
+    {
+      label: "glass",
+      existing: { item: "Sweet Lassi", count: 1, grams: 200, kcal: 190, protein: 6, carbs: 27, fat: 6.4 },
+      staleUnit: "katori",
+      incoming: { item: "lassi", quantity: 0.5, count: 1, unit: "glass", grams: 100, kcal: 95, protein: 3, carbs: 13.5, fat: 3.2 },
+      expectedUnit: "glass",
+      expectedQty: 1.5,
+      expectedCount: 1,
+      expectedGrams: 300,
+      expectedClean: "1½\u00A0glasses",
+      expectedStory: "1½ glasses"
+    },
+    {
+      label: "tablespoon",
+      existing: { item: "Green Chutney", count: 1, grams: 15, kcal: 8, protein: 0.3, carbs: 1.1, fat: 0.3 },
+      staleUnit: "katori",
+      incoming: { item: "mint chutney", quantity: 2, count: 1, unit: "tablespoon", grams: 30, kcal: 17, protein: 0.6, carbs: 2.3, fat: 0.6 },
+      expectedUnit: "tablespoon",
+      expectedQty: 3,
+      expectedCount: 1,
+      expectedGrams: 45,
+      expectedClean: "3\u00A0tbsp",
+      expectedStory: "3 tbsp"
+    },
+    {
+      label: "handful",
+      existing: { item: "Fryums", count: 1, grams: 15, kcal: 72, protein: 0.7, carbs: 9.8, fat: 3.3 },
+      staleUnit: "katori",
+      incoming: { item: "papad curls", quantity: 1, count: 1, unit: "handful", grams: 15, kcal: 72, protein: 0.7, carbs: 9.8, fat: 3.3 },
+      expectedUnit: "handful",
+      expectedQty: 2,
+      expectedCount: 1,
+      expectedGrams: 30,
+      expectedClean: "2\u00A0handfuls",
+      expectedStory: "2 handfuls"
+    }
+  ];
+
+  for (const tc of cases) {
+    for (const existingVariant of [tc.existing, { ...tc.existing, unit: tc.staleUnit }]) {
+      const mergedList = mergeMealItems([existingVariant], [tc.incoming]);
+      assert.equal(mergedList.length, 1, `${tc.label}: should merge into 1 line`);
+      const m = mergedList[0];
+      assert.equal(m.unit, tc.expectedUnit, `${tc.label} unit`);
+      assert.equal(m.quantity, tc.expectedQty, `${tc.label} quantity`);
+      assert.equal(m.count, tc.expectedCount, `${tc.label} count`);
+      assert.equal(m.grams, tc.expectedGrams, `${tc.label} grams`);
+      assert.equal(formatCleanPortion(m), tc.expectedClean, `${tc.label} formatCleanPortion`);
+      assert.equal(formatStoryPortion(m), tc.expectedStory, `${tc.label} formatStoryPortion`);
+    }
+  }
+
+  // Unknown dish (not in dish table) preserves existing/incoming unit
+  const unknownMerged = mergeMealItems(
+    [{ item: "Hostel Special Mystery Stew", quantity: 1, unit: "serving", grams: 180, kcal: 200, protein: 6, carbs: 22, fat: 9 }],
+    [{ item: "Hostel Special Mystery Stew", quantity: 0.5, unit: "serving", grams: 90, kcal: 100, protein: 3, carbs: 11, fat: 4.5 }]
+  );
+  assert.equal(unknownMerged[0].unit, "serving");
+  assert.equal(unknownMerged[0].quantity, 1.5);
+  assert.equal(unknownMerged[0].grams, 270);
 });

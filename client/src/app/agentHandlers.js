@@ -26,10 +26,15 @@ import { calculateMealTotals, normalizeAnalyzedItem } from "../lib/nutrition.js"
 import { findMenuDayForDate } from "../lib/planClient.js";
 import {
   computeDishNutrition,
+  CUP_GRAMS,
   formatPortionAmount,
   getNextSteppedGrams,
+  GLASS_GRAMS,
+  HANDFUL_GRAMS,
+  KATORI_GRAMS,
   lookupDishPortion,
-  round1
+  round1,
+  TBSP_GRAMS
 } from "../lib/portions.js";
 import {
   findLastLoggedMealOfType,
@@ -120,9 +125,112 @@ function isCountableUnit(unit) {
   return u === "pieces" || u === "piece" || u === "slice" || u === "slices";
 }
 
+function normalizeMergeUnit(rawUnit) {
+  const u = String(rawUnit || "").trim().toLowerCase();
+  if (u === "piece") return "pieces";
+  if (u === "slices") return "slice";
+  if (u === "cups") return "cup";
+  if (u === "glasses") return "glass";
+  if (u === "tbsp" || u === "tablespoons") return "tablespoon";
+  if (u === "handfuls") return "handful";
+  if (u === "g" || u === "gram" || u === "grams") return "grams";
+  return u;
+}
+
+function portionTypeToUnit(portionType) {
+  switch (String(portionType || "").trim().toLowerCase()) {
+    case "katori":
+      return "katori";
+    case "cup":
+      return "cup";
+    case "glass":
+      return "glass";
+    case "tbsp":
+      return "tablespoon";
+    case "handful":
+      return "handful";
+    case "grams":
+      return "grams";
+    default:
+      return "";
+  }
+}
+
+function unitToPortionType(unit) {
+  switch (unit) {
+    case "pieces":
+    case "slice":
+      return "countable";
+    case "katori":
+      return "katori";
+    case "cup":
+      return "cup";
+    case "glass":
+      return "glass";
+    case "tablespoon":
+      return "tbsp";
+    case "handful":
+      return "handful";
+    case "grams":
+      return "grams";
+    default:
+      return null;
+  }
+}
+
+function getUnitGrams(unit, spec) {
+  if (spec && spec.unit === unit && Number.isFinite(spec.gramsPerUnit) && spec.gramsPerUnit > 0) {
+    return spec.gramsPerUnit;
+  }
+  switch (unit) {
+    case "katori":
+      return KATORI_GRAMS;
+    case "cup":
+      return CUP_GRAMS;
+    case "glass":
+      return GLASS_GRAMS;
+    case "tablespoon":
+      return TBSP_GRAMS;
+    case "handful":
+      return HANDFUL_GRAMS;
+    case "slice":
+      return 35;
+    case "pieces":
+      return 40;
+    default:
+      return 0;
+  }
+}
+
+function isUnitCompatible(rawUnit, mergedUnit) {
+  const norm = normalizeMergeUnit(rawUnit);
+  if (!norm) return true;
+  return norm === mergedUnit || (isCountableUnit(norm) && isCountableUnit(mergedUnit));
+}
+
+function deriveQtyInMergedUnit(item, mergedUnit, unitGrams) {
+  const rawUnit = normalizeMergeUnit(item?.unit);
+  const countable = isCountableUnit(mergedUnit);
+  const compatible = isUnitCompatible(rawUnit, mergedUnit);
+  const rawQty = Number(item?.quantity);
+  if (compatible && Number.isFinite(rawQty) && rawQty > 0) {
+    return rawQty;
+  }
+  const rawCount = Number(item?.count);
+  if (countable && Number.isFinite(rawCount) && rawCount > 0) {
+    return rawCount;
+  }
+  const rawGrams = Number(item?.grams);
+  if (Number.isFinite(rawGrams) && rawGrams > 0 && unitGrams > 0) {
+    return round1(rawGrams / unitGrams);
+  }
+  return 1;
+}
+
 /**
  * Merge newly added meal items into existing meal items so the same dish
  * (e.g. "Chapati" 3 + "roti" 2) becomes ONE line with summed amount & nutrition.
+ * A merged line always keeps the unit from the dish table when available.
  * @param {Array<object>} existingItems
  * @param {Array<object>} addedItems
  * @returns {Array<object>}
@@ -139,34 +247,38 @@ export function mergeMealItems(existingItems = [], addedItems = []) {
       continue;
     }
     const existing = result[matchIdx];
-    const exUnit = String(existing.unit || "").trim().toLowerCase() || (isCountableUnit(incoming.unit) ? incoming.unit : "");
-    const inUnit = String(incoming.unit || "").trim().toLowerCase() || exUnit;
-    const exQty = Number.isFinite(Number(existing.quantity))
-      ? Number(existing.quantity)
-      : Number.isFinite(Number(existing.count))
-        ? Number(existing.count)
-        : 1;
-    const inQty = Number.isFinite(Number(incoming.quantity))
-      ? Number(incoming.quantity)
-      : Number.isFinite(Number(incoming.count))
-        ? Number(incoming.count)
-        : 1;
+    const spec =
+      lookupDishPortion(existing.item || existing.dish || existing.name || "") ||
+      lookupDishPortion(incoming.item || incoming.dish || incoming.name || "");
+    const exUnit = normalizeMergeUnit(existing.unit) || portionTypeToUnit(existing.portionType);
+    const inUnit = normalizeMergeUnit(incoming.unit) || portionTypeToUnit(incoming.portionType);
+    const mergedUnit = spec?.unit || exUnit || inUnit || "katori";
+    const countable = isCountableUnit(mergedUnit);
+    const unitGrams = getUnitGrams(mergedUnit, spec);
+    const exQty = deriveQtyInMergedUnit(existing, mergedUnit, unitGrams);
+    const inQty = deriveQtyInMergedUnit(incoming, mergedUnit, unitGrams);
     const summedGrams = Math.round((Number(existing.grams) || 0) + (Number(incoming.grams) || 0));
     const unitsCompatible =
-      exUnit === inUnit || (isCountableUnit(exUnit) && isCountableUnit(inUnit));
+      isUnitCompatible(existing.unit, mergedUnit) && isUnitCompatible(incoming.unit, mergedUnit);
     const nextQty = unitsCompatible
       ? round1(exQty + inQty)
-      : summedGrams > 0 && Number(existing.grams) > 0
-        ? round1((exQty * summedGrams) / Number(existing.grams))
+      : summedGrams > 0 && unitGrams > 0
+        ? round1(summedGrams / unitGrams)
         : round1(exQty + inQty);
-    const mergedUnit = exUnit || inUnit || "katori";
-    const countable = isCountableUnit(mergedUnit);
+    const mergedPortionType = unitToPortionType(mergedUnit) || existing.portionType;
+    const hasLow = Number.isFinite(Number(existing.low)) && Number.isFinite(Number(incoming.low));
+    const hasHigh = Number.isFinite(Number(existing.high)) && Number.isFinite(Number(incoming.high));
     result[matchIdx] = {
       ...existing,
       unit: mergedUnit,
+      portionType: mergedPortionType,
       quantity: nextQty,
-      count: countable ? Math.max(1, Math.round(nextQty)) : existing.count || 1,
+      count: countable ? Math.max(1, Math.round(nextQty)) : 1,
       grams: summedGrams > 0 ? summedGrams : existing.grams,
+      baseGrams: summedGrams > 0 ? summedGrams : existing.baseGrams,
+      ...(hasLow ? { low: Math.round(Number(existing.low) + Number(incoming.low)) } : {}),
+      ...(hasHigh ? { high: Math.round(Number(existing.high) + Number(incoming.high)) } : {}),
+      gramsPerPiece: countable ? (spec?.gramsPerUnit || existing.gramsPerPiece || 40) : null,
       kcal: Math.round((Number(existing.kcal) || 0) + (Number(incoming.kcal) || 0)),
       protein: round1((Number(existing.protein) || 0) + (Number(incoming.protein) || 0)),
       carbs: round1((Number(existing.carbs) || 0) + (Number(incoming.carbs) || 0)),

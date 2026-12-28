@@ -273,6 +273,7 @@ function parseCommandJsonBody(body) {
 }
 
 function isRetryableCommandError(err) {
+  if (err && typeof err === 'object' && err._backupAttempted === true) return false;
   if (isTimeoutError(err)) return true;
   const status = getUpstreamStatus(err);
   return status === 500 || status === 502 || status === 503;

@@ -11,6 +11,9 @@ Read `docs/PROJECT.md`, `docs/storyboard/README.md`, then this. The owner's word
 6a. **Packet photo and barcode.** The owner wants to know exactly what was eaten, so the "Which ones?" line also offers "Photograph the packet". One photo is enough: the front (brand and product), the nutrition table (use its printed numbers, noting per 100 g or per serving), or the barcode. Read barcodes with the browser's `BarcodeDetector` where it exists, otherwise Gemini reads the digits; accept them only when the check digit is right. Look the number up in the product file, then at `https://world.openfoodfacts.org/api/v2/product/<code>.json` (3 second limit). Printed numbers that fail the check in 3 are shown for the person to confirm. Always optional: the packet may be gone.
 6b. Do **not** use Gemini's Google Search tool for nutrition values. Google's terms don't allow storing or changing grounded results, and a logged meal is stored.
 
+## A2. Seen in the last release
+5b. "Estimates only" shows twice on Your progress. Once per page, everywhere.
+
 ## B. Asking which one
 6. "ate 3 biscuits" opens the check screen with "Biscuits, 3" and one line below: "Which ones?" with up to 6 things to tap (the person's own first, then the commonest in India for that food), "Type a brand", and "Not sure". Choosing fills in the numbers at once. "Not sure" uses a typical value. **Never block:** Log works without answering.
 7. Ask only when the brand changes the calories by more than about 10%, only once per food, and never for mess dishes or when the brand was already said ("3 Parle-G", "ek Maggi", "2 good day"). Several foods: one question each, in the list, not a chat.
