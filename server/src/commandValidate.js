@@ -468,7 +468,8 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET));
       assignIfPresent(args, 'grams', cleanIntInRange(argsIn.grams, MIN_GRAMS, MAX_GRAMS));
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
-      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      const mealType = transcript && !mealExplicitInText ? null : cleanEnum(argsIn.mealType, MEAL_TYPE_SET);
+      assignIfPresent(args, 'mealType', mealType);
       if (hasHalfAmountForItem(item, transcript, dishCatalog)) {
         const spec = dishCatalog?.findExact?.(item) ?? findDishSpec(item);
         const unit = args.unit || spec?.unit || 'katori';
@@ -549,7 +550,8 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       if (!fromDish || !toDish) return null;
       const args = { fromDish, toDish };
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
-      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      const mealType = transcript && !mealExplicitInText ? null : cleanEnum(argsIn.mealType, MEAL_TYPE_SET);
+      assignIfPresent(args, 'mealType', mealType);
       return { type: name, tier, args };
     }
 

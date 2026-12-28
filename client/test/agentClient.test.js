@@ -1120,3 +1120,295 @@ test("Round 3 (A4): gym advice uses current time (no past 'Before') and excludes
   assert.equal(friedOnly.sections[0].title, "After, at dinner");
   assert.match(friedOnly.heading, /after/i);
 });
+
+test("Fault 1: validateProposedAction, buildSwapPreview, and swap_dish search all meals when no meal is named", async () => {
+  const todayKey = "2026-12-28"; // Monday
+  const tomorrowKey = "2026-12-29"; // Tuesday
+
+  // validateProposedAction strips guessed mealType when transcript names no meal
+  const validated = validateProposedAction(
+    {
+      id: "sw-1",
+      type: "swap_dish",
+      tier: "confirm",
+      args: { fromDish: "paneer", toDish: "egg curry", day: "tomorrow", mealType: "lunch" }
+    },
+    { todayKey, activeMealType: "lunch", transcript: "swap paneer for egg curry tomorrow" }
+  );
+  assert.equal(validated.ok, true);
+  assert.equal(validated.action.args.mealType, null);
+
+  const menu = {
+    days: [
+      {
+        day: "Tuesday",
+        meals: {
+          breakfast: [{ dish: "Poha" }],
+          lunch: [{ dish: "Yellow Dal" }],
+          snacks: [{ dish: "Banana" }],
+          dinner: [{ dish: "Paneer curry" }, { dish: "Egg Curry" }]
+        }
+      },
+      {
+        day: "Monday",
+        meals: {
+          breakfast: [{ dish: "Poha" }],
+          lunch: [{ dish: "Yellow Dal" }],
+          snacks: [{ dish: "Banana" }],
+          dinner: [{ dish: "Paneer curry" }, { dish: "Egg Curry" }]
+        }
+      }
+    ]
+  };
+
+  // Single match in dinner when lunch has no paneer
+  const singlePlan = {
+    [tomorrowKey]: {
+      dateKey: tomorrowKey,
+      meals: {
+        breakfast: [{ dish: "Poha", quantity: 1, unit: "katori", grams: 150, kcal: 210, protein: 4.5 }],
+        lunch: [{ dish: "Yellow Dal", quantity: 1, unit: "katori", grams: 150, kcal: 165, protein: 9 }],
+        snacks: [{ dish: "Banana", quantity: 1, unit: "pieces", grams: 110, kcal: 99, protein: 1.2 }],
+        dinner: [{ dish: "Paneer curry", quantity: 1, unit: "katori", grams: 150, kcal: 323, protein: 11.3, carbs: 12.3, fat: 25.5 }]
+      }
+    }
+  };
+  const okPreview = buildSwapPreview({
+    action: { type: "swap_dish", args: { fromDish: "paneer", toDish: "egg curry", day: "tomorrow", mealType: null } },
+    plansByDate: singlePlan,
+    menu,
+    todayKey,
+    tomorrowKey,
+    diet: "nonveg"
+  });
+  assert.equal(okPreview.status, "ok");
+  assert.equal(okPreview.canConfirm, true);
+  assert.equal(okPreview.mealType, "dinner");
+  assert.equal(okPreview.title, "Change tomorrow\u2019s dinner?");
+
+  // Ambiguous: paneer in both lunch and dinner -> asks which, overrideMealType resolves it
+  const twoMealsPlan = {
+    [tomorrowKey]: {
+      dateKey: tomorrowKey,
+      meals: {
+        breakfast: [{ dish: "Poha", quantity: 1, unit: "katori", grams: 150 }],
+        lunch: [{ dish: "Paneer tikka", quantity: 1, unit: "katori", grams: 150, kcal: 315, protein: 19.5 }],
+        snacks: [],
+        dinner: [{ dish: "Paneer curry", quantity: 1, unit: "katori", grams: 150, kcal: 323, protein: 11.3 }]
+      }
+    }
+  };
+  const ambigPreview = buildSwapPreview({
+    action: { type: "swap_dish", args: { fromDish: "paneer", toDish: "egg curry", day: "tomorrow", mealType: null } },
+    plansByDate: twoMealsPlan,
+    menu,
+    todayKey,
+    tomorrowKey,
+    diet: "nonveg"
+  });
+  assert.equal(ambigPreview.status, "ambiguous_meal");
+  assert.equal(ambigPreview.canConfirm, false);
+  assert.equal(ambigPreview.options.length, 2);
+  assert.deepEqual(
+    ambigPreview.options.map((o) => o.mealType),
+    ["lunch", "dinner"]
+  );
+
+  const resolvedPreview = buildSwapPreview({
+    action: { type: "swap_dish", args: { fromDish: "paneer", toDish: "egg curry", day: "tomorrow", mealType: null } },
+    plansByDate: twoMealsPlan,
+    menu,
+    todayKey,
+    tomorrowKey,
+    diet: "nonveg",
+    overrideMealType: "dinner"
+  });
+  assert.equal(resolvedPreview.status, "ok");
+  assert.equal(resolvedPreview.mealType, "dinner");
+
+  // Missing across ALL meals of tomorrow (and today) -> lists dishes from all meals
+  const noPaneerTomorrow = {
+    [tomorrowKey]: {
+      dateKey: tomorrowKey,
+      meals: {
+        breakfast: [{ dish: "Poha", quantity: 1, unit: "katori", grams: 150 }],
+        lunch: [{ dish: "Yellow Dal", quantity: 1, unit: "katori", grams: 150 }],
+        snacks: [{ dish: "Banana", quantity: 1, unit: "pieces", grams: 110 }],
+        dinner: [{ dish: "Rajma", quantity: 1, unit: "katori", grams: 150 }]
+      }
+    }
+  };
+  const missTomorrow = buildSwapPreview({
+    action: { type: "swap_dish", args: { fromDish: "paneer", toDish: "egg curry", day: "tomorrow", mealType: null } },
+    plansByDate: noPaneerTomorrow,
+    menu,
+    todayKey,
+    tomorrowKey,
+    diet: "nonveg"
+  });
+  assert.equal(missTomorrow.status, "missing_from");
+  assert.equal(missTomorrow.canConfirm, false);
+  assert.equal(missTomorrow.title, "Paneer isn\u2019t on tomorrow\u2019s plan.");
+  assert.deepEqual(
+    missTomorrow.options.map((o) => o.dish),
+    ["Poha", "Yellow Dal", "Banana", "Rajma"]
+  );
+
+  const missToday = buildSwapPreview({
+    action: { type: "swap_dish", args: { fromDish: "paneer", toDish: "egg curry", day: "today", mealType: null } },
+    plansByDate: { [todayKey]: { ...noPaneerTomorrow[tomorrowKey], dateKey: todayKey } },
+    menu,
+    todayKey,
+    tomorrowKey,
+    diet: "nonveg"
+  });
+  assert.equal(missToday.status, "missing_from");
+  assert.equal(missToday.canConfirm, false);
+  assert.equal(missToday.title, "Paneer isn\u2019t on today\u2019s plan.");
+  assert.deepEqual(
+    missToday.options.map((o) => o.dish),
+    ["Poha", "Yellow Dal", "Banana", "Rajma"]
+  );
+
+  // agentHandlers.swap_dish must NOT fall back to activeMealType ("lunch") when mealType is omitted
+  const h = createHarness({
+    plansByDate: structuredClone(singlePlan),
+    menu
+  });
+  // Set activeMealType in harness to lunch via an empty swap? Create custom activeMealType by calling handler directly:
+  const swapRes = await h.makeHandlers().swap_dish({
+    id: "sw-h1",
+    type: "swap_dish",
+    transcript: "swap paneer for egg curry tomorrow",
+    args: { fromDish: "paneer", toDish: "egg curry", day: "tomorrow", mealType: null }
+  });
+  assert.equal(swapRes.ok, true);
+  assert.equal(swapRes.swap.mealType, "dinner");
+  assert.equal(h.stateRef.current.plansByDate[tomorrowKey].meals.dinner[0].dish, "Egg curry");
+  assert.equal(h.stateRef.current.plansByDate[tomorrowKey].meals.lunch[0].dish, "Yellow Dal");
+});
+
+test("Fault 2: 'make that 3 roti' uses most recent meal today (or latest with dish), matches chapati, and reports unchanged amount", async () => {
+  // Scenario A (exact bug): activeMealType is snacks, no snacks logged, dinner with 3 chapati logged minutes earlier
+  for (const chapatiGrams of [120, 105]) {
+    const h = createHarness({
+      meals: [
+        {
+          id: "d-3",
+          dayKey: "2026-12-28",
+          mealType: "dinner",
+          timestamp: new Date(2026, 11, 28, 20, 5).getTime(),
+          items: [
+            {
+              item: "Chapati",
+              count: 3,
+              quantity: 3,
+              unit: "pieces",
+              grams: chapatiGrams,
+              kcal: Math.round((chapatiGrams * 300) / 100),
+              protein: Math.round((chapatiGrams * 10) / 10) / 10,
+              per100g: { kcal: 300, protein: 10, carbs: 53.3, fat: 4.4 }
+            }
+          ]
+        }
+      ]
+    });
+    const outcome = await executeAgentActions(
+      [{ id: "ea-1", type: "edit_logged_item", tier: "do", args: { item: "roti", count: 3, mealType: "snacks" } }],
+      h.makeHandlers(),
+      { lock: createActionLock(), batchKey: `ea-${chapatiGrams}`, stateContext: { todayKey: "2026-12-28", activeMealType: "snacks", transcript: "make that 3 roti" } }
+    );
+    const screen = resolveAgentOutcomeScreen(outcome);
+    assert.equal(outcome.doneActions.length, 0);
+    assert.equal(outcome.rejectedActions[0].result.ok, false);
+    assert.equal(outcome.rejectedActions[0].result.showLogged, false);
+    assert.equal(screen.mode, "advice");
+    assert.equal(screen.answerData.heading.includes("No snacks logged today"), false);
+    assert.equal(screen.answerData.heading, "Chapati is already 3.");
+    assert.equal(screen.answerData.copy, "Nothing changed.");
+  }
+
+  // Scenario B: lunch (13:00) has 2 chapati, snacks (17:30, most recent) has tea & banana -> edits lunch
+  const hB = createHarness({
+    meals: [
+      {
+        id: "l-2",
+        dayKey: "2026-12-28",
+        mealType: "lunch",
+        timestamp: new Date(2026, 11, 28, 13, 0).getTime(),
+        items: [{ item: "Chapati", count: 2, quantity: 2, unit: "pieces", grams: 80, kcal: 240, protein: 8 }]
+      },
+      {
+        id: "s-1",
+        dayKey: "2026-12-28",
+        mealType: "snacks",
+        timestamp: new Date(2026, 11, 28, 17, 30).getTime(),
+        items: [
+          { item: "Tea", quantity: 1, unit: "cup", grams: 150, kcal: 83, protein: 2.7 },
+          { item: "Banana", count: 1, quantity: 1, unit: "pieces", grams: 110, kcal: 99, protein: 1.2 }
+        ]
+      }
+    ]
+  });
+  const outcomeB = await executeAgentActions(
+    [{ id: "eb-1", type: "edit_logged_item", tier: "do", args: { item: "roti", count: 3, mealType: "snacks" } }],
+    hB.makeHandlers(),
+    { lock: createActionLock(), batchKey: "eb-1", stateContext: { todayKey: "2026-12-28", activeMealType: "snacks", transcript: "make that 3 roti" } }
+  );
+  const screenB = resolveAgentOutcomeScreen(outcomeB);
+  assert.equal(screenB.mode, "logged");
+  assert.equal(outcomeB.doneActions[0].result.title, "Lunch changed");
+  const lunchAfter = hB.stateRef.current.meals.find((m) => m.id === "l-2");
+  assert.equal(lunchAfter.items[0].quantity, 3);
+  assert.equal(lunchAfter.items[0].grams, 120);
+
+  // Scenario C: lunch (13:00, 2 chapati) and dinner (20:00, 2 chapati) -> edits dinner, leaves lunch untouched
+  const hC = createHarness({
+    meals: [
+      {
+        id: "l-c",
+        dayKey: "2026-12-28",
+        mealType: "lunch",
+        timestamp: new Date(2026, 11, 28, 13, 0).getTime(),
+        items: [{ item: "Chapati", count: 2, quantity: 2, unit: "pieces", grams: 80, kcal: 240, protein: 8 }]
+      },
+      {
+        id: "d-c",
+        dayKey: "2026-12-28",
+        mealType: "dinner",
+        timestamp: new Date(2026, 11, 28, 20, 0).getTime(),
+        items: [{ item: "Chapati", count: 2, quantity: 2, unit: "pieces", grams: 80, kcal: 240, protein: 8 }]
+      }
+    ]
+  });
+  const outcomeC = await executeAgentActions(
+    [{ id: "ec-1", type: "edit_logged_item", tier: "do", args: { item: "roti", count: 3 } }],
+    hC.makeHandlers(),
+    { lock: createActionLock(), batchKey: "ec-1", stateContext: { todayKey: "2026-12-28", activeMealType: "snacks", transcript: "make that 3 roti" } }
+  );
+  const screenC = resolveAgentOutcomeScreen(outcomeC);
+  assert.equal(screenC.mode, "logged");
+  assert.equal(outcomeC.doneActions[0].result.title, "Dinner changed");
+  assert.equal(hC.stateRef.current.meals.find((m) => m.id === "d-c").items[0].quantity, 3);
+  assert.equal(hC.stateRef.current.meals.find((m) => m.id === "l-c").items[0].quantity, 2);
+});
+
+test("Fault 3: no-favourites copy reads grammatically for all four meal types", async () => {
+  for (const mealType of ["breakfast", "lunch", "snacks", "dinner"]) {
+    const h = createHarness({ meals: [], favourites: [] });
+    const outcome = await executeAgentActions(
+      [{ id: `nf-${mealType}`, type: "log_favourite", tier: "do", args: { name: "usual", mealType } }],
+      h.makeHandlers(),
+      { lock: createActionLock(), batchKey: `nf-${mealType}`, stateContext: { todayKey: "2026-12-28", activeMealType: mealType } }
+    );
+    const screen = resolveAgentOutcomeScreen(outcome);
+    assert.equal(screen.mode, "advice");
+    assert.equal(screen.answerData.heading, "You have no favourites yet.");
+    assert.equal(
+      screen.answerData.copy,
+      "Save a meal as a favourite after logging it, and this logs it in one tap."
+    );
+    assert.equal(screen.answerData.copy.includes("Save a snacks"), false);
+    assert.equal(screen.answerData.copy.includes("Save a breakfast"), false);
+  }
+});

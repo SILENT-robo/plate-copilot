@@ -84,7 +84,8 @@ export function buildSwapPreview({
   allergies = [],
   dislikes = [],
   overrideFromDish = null,
-  overrideToDish = null
+  overrideToDish = null,
+  overrideMealType = null
 } = {}) {
   const args = action?.args || {};
   const meta = action?.preview || {};
@@ -96,7 +97,7 @@ export function buildSwapPreview({
       : dayToken === "yesterday"
         ? "yesterday\u2019s"
         : "today\u2019s";
-  const mealType = args.mealType || meta.mealType || null;
+  const mealType = overrideMealType || args.mealType || meta.mealType || null;
   const mealLabel = mealType ? getMealLabel(mealType).toLowerCase() : "plan";
   const fromDish = overrideFromDish || meta.oldDish || args.fromDish || "";
   const toDish = overrideToDish || meta.newDish || args.toDish || "";
@@ -213,8 +214,70 @@ export function buildSwapPreview({
       };
     }
 
+    if (swap.ambiguous === "mealType") {
+      const matchingMeals = Array.isArray(swap.matchingMeals) ? swap.matchingMeals : [];
+      const mealNames = matchingMeals.map((m) => getMealLabel(m.mealType).toLowerCase());
+      const joinedMeals =
+        mealNames.length <= 2
+          ? mealNames.join(" and ")
+          : `${mealNames.slice(0, -1).join(", ")} and ${mealNames[mealNames.length - 1]}`;
+      return {
+        status: "ambiguous_meal",
+        canConfirm: false,
+        title: `Which meal on ${dayLabelPossessive} plan?`,
+        oldLabel: "",
+        newLabel: "",
+        copy: `${oldFormatted} is in ${joinedMeals}. Tap the meal to swap:`,
+        options: matchingMeals.map((m) => ({
+          dish: m.dish,
+          mealType: m.mealType,
+          label: `${getMealLabel(m.mealType)} \u2014 ${formatDishName(m.dish)}`,
+          field: "mealType"
+        })),
+        trayItems: [],
+        cta: null
+      };
+    }
+
     if (swap.missing === "fromDish") {
       const planDishes = Array.isArray(swap.planDishes) ? swap.planDishes : [];
+      if (!swap.mealType) {
+        const entries =
+          Array.isArray(swap.planDishEntries) && swap.planDishEntries.length > 0
+            ? swap.planDishEntries
+            : planDishes.map((d) => ({ dish: d, mealType: null }));
+        const nameCounts = new Map();
+        for (const entry of entries) {
+          const formatted = formatDishName(entry.dish);
+          nameCounts.set(formatted, (nameCounts.get(formatted) || 0) + 1);
+        }
+        return {
+          status: "missing_from",
+          canConfirm: false,
+          title: `${oldFormatted} isn\u2019t on ${dayLabelPossessive} plan.`,
+          oldLabel: "",
+          newLabel: "",
+          copy:
+            entries.length > 0
+              ? `Tap a dish from ${dayLabelPossessive} plan to swap out:`
+              : swap.reason,
+          options: entries.map((entry) => {
+            const formatted = formatDishName(entry.dish);
+            const label =
+              entry.mealType && (nameCounts.get(formatted) || 0) > 1
+                ? `${formatted} (${getMealLabel(entry.mealType).toLowerCase()})`
+                : formatted;
+            return {
+              dish: entry.dish,
+              mealType: entry.mealType || null,
+              label,
+              field: "fromDish"
+            };
+          }),
+          trayItems: [],
+          cta: null
+        };
+      }
       return {
         status: "missing_from",
         canConfirm: false,

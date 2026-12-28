@@ -313,10 +313,11 @@ export function validateProposedAction(action, stateContext = {}) {
     case "edit_logged_item": {
       const dish = cleanText(args.dish || args.item || "", 80);
       if (!dish) return { ok: false, reason: "Missing dish for edit_logged_item." };
-      const mealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
-      if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
+      const rawMealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
+      if (rawMealType && !VALID_MEAL_TYPES.has(rawMealType)) {
         return { ok: false, reason: "Invalid mealType for edit_logged_item." };
       }
+      const mealType = transcript && !mealExplicitInText ? null : rawMealType;
       const rawQty = args.quantity ?? args.count;
       let qty = rawQty !== undefined ? Number(rawQty) : undefined;
       let grams = args.grams !== undefined ? Number(args.grams) : undefined;
@@ -424,10 +425,11 @@ export function validateProposedAction(action, stateContext = {}) {
       if (!fromDish || !toDish) {
         return { ok: false, reason: "swap_dish requires both fromDish and toDish." };
       }
-      const mealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
-      if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
+      const rawMealType = args.mealType ? cleanText(String(args.mealType), 20).toLowerCase() : null;
+      if (rawMealType && !VALID_MEAL_TYPES.has(rawMealType)) {
         return { ok: false, reason: "Invalid mealType for swap_dish." };
       }
+      const mealType = transcript && !mealExplicitInText ? null : rawMealType;
       const dayToken = args.day || "today";
       const resolvedDayKey = resolveDayToken(dayToken, todayKey);
       if (!resolvedDayKey) return { ok: false, reason: "Invalid day for swap_dish." };

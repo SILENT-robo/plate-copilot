@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  dishMatchesNeedle,
   findMealsToDelete,
   findMealToDelete,
   formatCleanPortion,
@@ -314,4 +315,159 @@ test("Round 3 (A2): resolvePlanSwap returns missing: 'plan' when tomorrow has no
   assert.equal(res.ok, false);
   assert.equal(res.missing, "plan");
   assert.equal(res.targetDayKey, "2026-12-29");
+});
+
+test("Fault 1: dishMatchesNeedle and resolvePlanSwap search every meal when no meal is named", () => {
+  assert.equal(dishMatchesNeedle("Paneer curry", "paneer"), true);
+  assert.equal(dishMatchesNeedle("Paneer Butter Masala", "paneer"), true);
+  assert.equal(dishMatchesNeedle("Chapati", "roti"), true);
+  assert.equal(dishMatchesNeedle("Roti", "chapati"), true);
+  assert.equal(dishMatchesNeedle("Chapati", "rotis"), true);
+
+  const todayKey = "2026-12-28";
+  const tomorrowKey = "2026-12-29";
+  const singleMatchPlan = {
+    dateKey: tomorrowKey,
+    meals: {
+      breakfast: [{ dish: "Poha", quantity: 1, unit: "katori", grams: 150, kcal: 210, protein: 4.5, carbs: 37.5, fat: 4.8 }],
+      lunch: [{ dish: "Yellow Dal", quantity: 1, unit: "katori", grams: 150, kcal: 165, protein: 9, carbs: 22.5, fat: 4.5 }],
+      snacks: [{ dish: "Banana", quantity: 1, unit: "pieces", grams: 110, kcal: 99, protein: 1.2, carbs: 25.1, fat: 0.3 }],
+      dinner: [{ dish: "Paneer curry", quantity: 1, unit: "katori", grams: 150, kcal: 323, protein: 11.3, carbs: 12.3, fat: 25.5 }]
+    }
+  };
+  const todaySinglePlan = {
+    ...singleMatchPlan,
+    dateKey: todayKey
+  };
+
+  // Tomorrow: "paneer" finds "Paneer curry" in dinner even though lunch has no paneer
+  const okTomorrow = resolvePlanSwap({
+    plansByDate: { [tomorrowKey]: singleMatchPlan },
+    todayKey,
+    tomorrowKey,
+    diet: "nonveg",
+    fromDish: "paneer",
+    toDish: "Egg Curry",
+    day: "tomorrow",
+    mealType: null,
+    requireMenuMatch: false
+  });
+  assert.equal(okTomorrow.ok, true);
+  assert.equal(okTomorrow.mealType, "dinner");
+  assert.equal(okTomorrow.oldItem.dish, "Paneer curry");
+
+  // Today: same rule
+  const okToday = resolvePlanSwap({
+    plansByDate: { [todayKey]: todaySinglePlan },
+    todayKey,
+    tomorrowKey,
+    diet: "nonveg",
+    fromDish: "paneer",
+    toDish: "Egg Curry",
+    day: "today",
+    mealType: null,
+    requireMenuMatch: false
+  });
+  assert.equal(okToday.ok, true);
+  assert.equal(okToday.mealType, "dinner");
+  assert.equal(okToday.oldItem.dish, "Paneer curry");
+
+  // Two meals have paneer -> ask which
+  const twoMealsPlan = {
+    dateKey: tomorrowKey,
+    meals: {
+      breakfast: [{ dish: "Poha", quantity: 1, unit: "katori", grams: 150 }],
+      lunch: [{ dish: "Paneer tikka", quantity: 1, unit: "katori", grams: 150 }],
+      snacks: [],
+      dinner: [{ dish: "Paneer curry", quantity: 1, unit: "katori", grams: 150 }]
+    }
+  };
+  const ambigTomorrow = resolvePlanSwap({
+    plansByDate: { [tomorrowKey]: twoMealsPlan },
+    todayKey,
+    tomorrowKey,
+    diet: "nonveg",
+    fromDish: "paneer",
+    toDish: "Egg Curry",
+    day: "tomorrow",
+    mealType: null,
+    requireMenuMatch: false
+  });
+  assert.equal(ambigTomorrow.ok, false);
+  assert.equal(ambigTomorrow.ambiguous, "mealType");
+  assert.deepEqual(
+    ambigTomorrow.matchingMeals.map((m) => m.mealType),
+    ["lunch", "dinner"]
+  );
+
+  const ambigToday = resolvePlanSwap({
+    plansByDate: { [todayKey]: { ...twoMealsPlan, dateKey: todayKey } },
+    todayKey,
+    tomorrowKey,
+    diet: "nonveg",
+    fromDish: "paneer",
+    toDish: "Egg Curry",
+    day: "today",
+    mealType: null,
+    requireMenuMatch: false
+  });
+  assert.equal(ambigToday.ok, false);
+  assert.equal(ambigToday.ambiguous, "mealType");
+  assert.deepEqual(
+    ambigToday.matchingMeals.map((m) => m.mealType),
+    ["lunch", "dinner"]
+  );
+
+  // None has paneer -> say "Paneer isn't on tomorrow's plan." and list dishes from ALL meals
+  const noPaneerPlan = {
+    dateKey: tomorrowKey,
+    meals: {
+      breakfast: [{ dish: "Poha", quantity: 1, unit: "katori", grams: 150 }],
+      lunch: [{ dish: "Yellow Dal", quantity: 1, unit: "katori", grams: 150 }],
+      snacks: [{ dish: "Banana", quantity: 1, unit: "pieces", grams: 110 }],
+      dinner: [{ dish: "Rajma", quantity: 1, unit: "katori", grams: 150 }]
+    }
+  };
+  const missTomorrow = resolvePlanSwap({
+    plansByDate: { [tomorrowKey]: noPaneerPlan },
+    todayKey,
+    tomorrowKey,
+    diet: "nonveg",
+    fromDish: "paneer",
+    toDish: "Egg Curry",
+    day: "tomorrow",
+    mealType: null,
+    requireMenuMatch: false
+  });
+  assert.equal(missTomorrow.ok, false);
+  assert.equal(missTomorrow.missing, "fromDish");
+  assert.equal(missTomorrow.mealType, null);
+  assert.equal(missTomorrow.reason, "Paneer isn't on tomorrow's plan.");
+  assert.deepEqual(missTomorrow.planDishes, ["Poha", "Yellow Dal", "Banana", "Rajma"]);
+  assert.deepEqual(
+    missTomorrow.planDishEntries,
+    [
+      { dish: "Poha", mealType: "breakfast" },
+      { dish: "Yellow Dal", mealType: "lunch" },
+      { dish: "Banana", mealType: "snacks" },
+      { dish: "Rajma", mealType: "dinner" }
+    ]
+  );
+
+  const missToday = resolvePlanSwap({
+    plansByDate: { [todayKey]: { ...noPaneerPlan, dateKey: todayKey } },
+    todayKey,
+    tomorrowKey,
+    diet: "nonveg",
+    fromDish: "paneer",
+    toDish: "Egg Curry",
+    day: "today",
+    mealType: null,
+    requireMenuMatch: false
+  });
+  assert.equal(missToday.ok, false);
+  assert.equal(missToday.missing, "fromDish");
+  assert.equal(missToday.mealType, null);
+  assert.equal(missToday.reason, "Paneer isn't on today's plan.");
+  assert.deepEqual(missToday.planDishes, ["Poha", "Yellow Dal", "Banana", "Rajma"]);
 });

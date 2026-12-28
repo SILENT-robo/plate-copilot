@@ -942,3 +942,67 @@ test('Round 3 (A1 & A3): log_favourite allows empty name ("log my usual") and ed
   assert.equal(editHalf.args.quantity, 0.5);
   assert.equal(editHalf.args.grams, 75);
 });
+
+test('Fault 1 & Fault 2: server strips guessed mealType for swap_dish and edit_logged_item when no meal is named', () => {
+  const dishCatalog = getDefaultDishCatalog();
+
+  // Fault 1: swap_dish with no meal named strips guessed mealType
+  const swapNoMeal = buildCommandResponse({
+    transcript: 'swap paneer for egg curry tomorrow',
+    dishCatalog,
+    activeMealType: 'lunch',
+    functionCalls: [
+      {
+        name: 'swap_dish',
+        args: { fromDish: 'paneer', toDish: 'egg curry', day: 'tomorrow', mealType: 'lunch' },
+      },
+    ],
+  });
+  assert.equal(swapNoMeal.actions[0].args.mealType, undefined);
+  assert.equal(swapNoMeal.mealType, null);
+
+  // Fault 1: swap_dish WITH explicit meal keeps mealType
+  const swapExplicitMeal = buildCommandResponse({
+    transcript: "swap paneer for egg curry in tomorrow's lunch",
+    dishCatalog,
+    activeMealType: 'dinner',
+    functionCalls: [
+      {
+        name: 'swap_dish',
+        args: { fromDish: 'paneer', toDish: 'egg curry', day: 'tomorrow', mealType: 'lunch' },
+      },
+    ],
+  });
+  assert.equal(swapExplicitMeal.actions[0].args.mealType, 'lunch');
+  assert.equal(swapExplicitMeal.mealType, 'lunch');
+
+  // Fault 2: edit_logged_item with no meal named strips guessed mealType
+  const editNoMeal = buildCommandResponse({
+    transcript: 'make that 3 roti',
+    dishCatalog,
+    activeMealType: 'snacks',
+    functionCalls: [
+      {
+        name: 'edit_logged_item',
+        args: { item: 'roti', count: 3, mealType: 'snacks' },
+      },
+    ],
+  });
+  assert.equal(editNoMeal.actions[0].args.mealType, undefined);
+  assert.equal(editNoMeal.mealType, null);
+
+  // Fault 2: edit_logged_item WITH explicit meal keeps mealType
+  const editExplicitMeal = buildCommandResponse({
+    transcript: 'make dinner 3 roti',
+    dishCatalog,
+    activeMealType: 'snacks',
+    functionCalls: [
+      {
+        name: 'edit_logged_item',
+        args: { item: 'roti', count: 3, mealType: 'dinner' },
+      },
+    ],
+  });
+  assert.equal(editExplicitMeal.actions[0].args.mealType, 'dinner');
+  assert.equal(editExplicitMeal.mealType, 'dinner');
+});

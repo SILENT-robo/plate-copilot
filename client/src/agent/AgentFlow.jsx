@@ -103,7 +103,8 @@ function buildChangeCopy(action, appContext = null, swapOverrides = null) {
       allergies: appContext?.preferences?.allergies || appContext?.allergies || [],
       dislikes: appContext?.preferences?.dislikes || appContext?.dislikes || [],
       overrideFromDish: swapOverrides?.fromDish || null,
-      overrideToDish: swapOverrides?.toDish || null
+      overrideToDish: swapOverrides?.toDish || null,
+      overrideMealType: swapOverrides?.mealType || null
     });
     const resolvedAction =
       swapPreview.status === "ok"
@@ -942,14 +943,15 @@ export function AgentFlow({
             <div className="pc-agent-list-plain">
               {missingOptions.map((opt) => (
                 <button
-                  key={`${opt.field}-${opt.dish}`}
+                  key={`${opt.field}-${opt.mealType || ""}-${opt.dish || ""}`}
                   type="button"
                   className="pc-agent-choice-row"
                   disabled={isBusy}
                   onClick={() =>
                     setSwapOverrides((prev) => ({
                       ...(prev || {}),
-                      [opt.field]: opt.dish
+                      [opt.field]: opt.field === "mealType" ? opt.mealType : opt.dish,
+                      ...(opt.field === "fromDish" && opt.mealType ? { mealType: opt.mealType } : {})
                     }))
                   }
                 >

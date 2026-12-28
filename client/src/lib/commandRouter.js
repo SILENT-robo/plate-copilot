@@ -137,6 +137,64 @@ export function hasExplicitMealType(text) {
   return Boolean(detectMealType(String(text || "")));
 }
 
+function stripPluralSuffix(s) {
+  return s.length > 3 && s.endsWith("s") && !s.endsWith("ss") ? s.slice(0, -1) : s;
+}
+
+function buildForms(cleaned) {
+  const singular = stripPluralSuffix(cleaned);
+  return singular !== cleaned ? [cleaned, singular] : [cleaned];
+}
+
+function specTermsMatchForms(spec, forms) {
+  if (!spec) return false;
+  const terms = [spec.dish, ...(spec.otherNames || [])]
+    .map((t) => cleanDishName(t))
+    .filter(Boolean);
+  for (const term of terms) {
+    for (const f of forms) {
+      if (term === f || (term.length >= 3 && f.includes(term)) || (f.length >= 3 && term.includes(f))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Shared dish matching used by plan swaps and logged-meal edits.
+ * Matches cleaned names, simple plurals, substrings, and dishesTable aliases
+ * (e.g. "paneer" -> "Paneer curry", "roti"/"rotis" -> "Chapati").
+ * @param {string} itemName
+ * @param {string} needle
+ * @returns {boolean}
+ */
+export function dishMatchesNeedle(itemName, needle) {
+  const cleanItem = cleanDishName(String(itemName || ""));
+  const cleanNeedle = cleanDishName(String(needle || ""));
+  if (!cleanItem || !cleanNeedle) return false;
+
+  const itemForms = buildForms(cleanItem);
+  const needleForms = buildForms(cleanNeedle);
+
+  for (const it of itemForms) {
+    for (const nd of needleForms) {
+      if (it === nd || it.includes(nd) || (nd.length >= 3 && nd.includes(it))) {
+        return true;
+      }
+    }
+  }
+
+  const needleSpec = findDishSpec(cleanNeedle) || findDishSpec(stripPluralSuffix(cleanNeedle));
+  const itemSpec = findDishSpec(cleanItem) || findDishSpec(stripPluralSuffix(cleanItem));
+  if (needleSpec && itemSpec && cleanDishName(needleSpec.dish) === cleanDishName(itemSpec.dish)) {
+    return true;
+  }
+  if (specTermsMatchForms(needleSpec, itemForms)) return true;
+  if (specTermsMatchForms(itemSpec, needleForms)) return true;
+  return false;
+}
+
 function getSearchTermsForDish(itemName) {
   const lower = String(itemName || "").toLowerCase().trim();
   const terms = new Set();
@@ -780,49 +838,89 @@ export function resolvePlanSwap({
     return { ok: false, reason: `Couldn't understand "${safeFrom}".` };
   }
 
-  const slotsOrder =
-    mealType && MEAL_TYPES.includes(mealType)
-      ? [mealType, ...MEAL_TYPES.filter((s) => s !== mealType)]
-      : [...MEAL_TYPES];
-
-  let foundSlot = null;
-  let foundIndex = -1;
-
-  for (const slot of slotsOrder) {
-    const list = Array.isArray(plan.meals[slot]) ? plan.meals[slot] : [];
+  const findMatchIndex = (list) => {
     const exactIdx = list.findIndex((item) => {
       const name = cleanDishName(item?.dish || item?.name || "");
       return name === cleanedFrom;
     });
-    if (exactIdx !== -1) {
-      foundSlot = slot;
-      foundIndex = exactIdx;
-      break;
-    }
-    const partialIdx = list.findIndex((item) => {
-      const name = cleanDishName(item?.dish || item?.name || "");
-      if (!name) return false;
-      return name.includes(cleanedFrom) || (name.length >= 3 && cleanedFrom.includes(name));
-    });
-    if (partialIdx !== -1) {
-      foundSlot = slot;
-      foundIndex = partialIdx;
-      break;
-    }
-  }
+    if (exactIdx !== -1) return exactIdx;
+    return list.findIndex((item) => dishMatchesNeedle(item?.dish || item?.name || "", safeFrom));
+  };
 
-  if (!foundSlot || foundIndex === -1) {
-    const fallbackSlot = mealType && MEAL_TYPES.includes(mealType) ? mealType : slotsOrder[0];
-    const planDishes = (Array.isArray(plan.meals[fallbackSlot]) ? plan.meals[fallbackSlot] : [])
-      .map((it) => String(it?.dish || it?.name || "").trim())
-      .filter(Boolean);
-    return {
-      ok: false,
-      missing: "fromDish",
-      mealType: fallbackSlot,
-      planDishes,
-      reason: `Couldn't find "${formatDishName(safeFrom)}" in ${dayLabel} ${fallbackSlot} plan.`
-    };
+  let foundSlot = null;
+  let foundIndex = -1;
+
+  if (mealType && MEAL_TYPES.includes(mealType)) {
+    const list = Array.isArray(plan.meals[mealType]) ? plan.meals[mealType] : [];
+    const idx = findMatchIndex(list);
+    if (idx !== -1) {
+      foundSlot = mealType;
+      foundIndex = idx;
+    } else {
+      const planDishes = list
+        .map((it) => String(it?.dish || it?.name || "").trim())
+        .filter(Boolean);
+      return {
+        ok: false,
+        missing: "fromDish",
+        mealType,
+        planDishes,
+        reason: `${formatDishName(safeFrom)} isn't in ${dayLabel} ${mealType} plan.`
+      };
+    }
+  } else {
+    const matches = [];
+    for (const slot of MEAL_TYPES) {
+      const list = Array.isArray(plan.meals[slot]) ? plan.meals[slot] : [];
+      const idx = findMatchIndex(list);
+      if (idx !== -1) {
+        matches.push({ slot, index: idx, item: list[idx] });
+      }
+    }
+
+    if (matches.length === 1) {
+      foundSlot = matches[0].slot;
+      foundIndex = matches[0].index;
+    } else if (matches.length >= 2) {
+      return {
+        ok: false,
+        ambiguous: "mealType",
+        targetDayKey,
+        dayLabel,
+        matchingMeals: matches.map((m) => ({
+          mealType: m.slot,
+          dish: String(m.item?.dish || m.item?.name || "").trim()
+        })),
+        reason: `${formatDishName(safeFrom)} is in more than one meal on ${dayLabel} plan. Which meal?`
+      };
+    } else {
+      const planDishEntries = [];
+      const planDishes = [];
+      const seen = new Set();
+      for (const slot of MEAL_TYPES) {
+        const list = Array.isArray(plan.meals[slot]) ? plan.meals[slot] : [];
+        for (const it of list) {
+          const dish = String(it?.dish || it?.name || "").trim();
+          if (!dish) continue;
+          planDishEntries.push({ dish, mealType: slot });
+          const key = cleanDishName(dish);
+          if (key && !seen.has(key)) {
+            seen.add(key);
+            planDishes.push(dish);
+          }
+        }
+      }
+      return {
+        ok: false,
+        missing: "fromDish",
+        mealType: null,
+        targetDayKey,
+        dayLabel,
+        planDishes,
+        planDishEntries,
+        reason: `${formatDishName(safeFrom)} isn't on ${dayLabel} plan.`
+      };
+    }
   }
 
   // Enforce day menu membership when menu is provided and has dishes for that day
@@ -830,20 +928,9 @@ export function resolvePlanSwap({
   if (requireMenuMatch && menu) {
     const dayMenu = getMenuDishesForDayKey(menu, targetDayKey, { diet, allergies, dislikes, canteen });
     if (dayMenu) {
-      const cleanedTo = cleanDishName(candidateName);
-      const cleanedRawTo = cleanDishName(safeTo);
-      const onMenu = dayMenu.allDishes.some((dishName) => {
-        const cleanedMenuDish = cleanDishName(dishName);
-        if (!cleanedMenuDish) return false;
-        return (
-          cleanedMenuDish === cleanedTo ||
-          cleanedMenuDish === cleanedRawTo ||
-          cleanedMenuDish.includes(cleanedTo) ||
-          (cleanedMenuDish.length >= 3 && cleanedTo.includes(cleanedMenuDish)) ||
-          cleanedMenuDish.includes(cleanedRawTo) ||
-          (cleanedMenuDish.length >= 3 && cleanedRawTo.includes(cleanedMenuDish))
-        );
-      });
+      const onMenu = dayMenu.allDishes.some(
+        (dishName) => dishMatchesNeedle(dishName, candidateName) || dishMatchesNeedle(dishName, safeTo)
+      );
       if (!onMenu) {
         return {
           ok: false,

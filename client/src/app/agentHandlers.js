@@ -1,4 +1,3 @@
-import { findDishSpec } from "../../../data/dishesTable.js";
 import { buildCommandContext } from "../agent/privacyGuard.js";
 import { normalizeAllergies, normalizeDislikes } from "../lib/allergens.js";
 import {
@@ -6,8 +5,10 @@ import {
   getWorkoutsForDay
 } from "../lib/calorieBalance.js";
 import {
+  dishMatchesNeedle,
   findMealsToDelete,
   formatCleanPortion,
+  hasExplicitMealType,
   isGenericUsualName,
   normalizeUnquantifiedMealItems,
   resolveCanonicalPage,
@@ -73,29 +74,6 @@ function getDayWord(dayKey, todayKey, tomorrowKey) {
   if (dayKey === tomorrowKey) return "tomorrow";
   if (dayKey === shiftDayKey(todayKey, -1)) return "yesterday";
   return dayKey;
-}
-
-function dishMatchesNeedle(itemName, needle) {
-  const cleanItem = String(itemName || "").toLowerCase().trim();
-  const cleanNeedle = String(needle || "").toLowerCase().trim();
-  if (!cleanItem || !cleanNeedle) return false;
-  if (cleanItem === cleanNeedle || cleanItem.includes(cleanNeedle)) return true;
-  if (cleanNeedle.length >= 3 && cleanNeedle.includes(cleanItem)) return true;
-
-  const needleSpec = findDishSpec(cleanNeedle);
-  const itemSpec = findDishSpec(cleanItem);
-  if (needleSpec && itemSpec && needleSpec.dish.toLowerCase() === itemSpec.dish.toLowerCase()) {
-    return true;
-  }
-  if (needleSpec && cleanItem.includes(needleSpec.dish.toLowerCase())) {
-    return true;
-  }
-  if (itemSpec) {
-    if (itemSpec.otherNames.some((alias) => alias.toLowerCase() === cleanNeedle || alias.toLowerCase().includes(cleanNeedle))) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /**
@@ -298,7 +276,7 @@ export function createAgentHandlers({
           heading: "You have no favourites yet.",
           reason: lastMeal
             ? `Log your last ${mealLabel} instead?`
-            : `Save a ${mealLabel} after logging it to use this in one tap.`,
+            : "Save a meal as a favourite after logging it, and this logs it in one tap.",
           fallbackMeal: lastMeal || null,
           clarify: lastMeal
             ? {
@@ -495,7 +473,10 @@ export function createAgentHandlers({
       }
 
       const dishArg = String(action.args?.dish || action.args?.item || "").trim();
-      const explicitMealType = action.args?.mealType || null;
+      const explicitMealType =
+        action.transcript && !hasExplicitMealType(action.transcript)
+          ? null
+          : action.args?.mealType || null;
       const pool = explicitMealType
         ? dayMeals.filter((m) => m.mealType === explicitMealType)
         : dayMeals;
@@ -550,6 +531,8 @@ export function createAgentHandlers({
         if (Number.isFinite(gramsArg) && gramsArg > 0) {
           const per100g = it.per100g || lookupDishPortion(itemName)?.per100g;
           const factor = per100g ? gramsArg / 100 : gramsArg / (Number(it.grams) || gramsArg);
+          const resolvedUnit = unitArg || it.unit || lookupDishPortion(itemName)?.unit;
+          const isCountable = resolvedUnit === "pieces" || resolvedUnit === "slice";
           nextItem = {
             ...it,
             grams: Math.round(gramsArg),
@@ -558,6 +541,11 @@ export function createAgentHandlers({
             carbs: per100g ? Math.round(factor * (per100g.carbs || 0) * 10) / 10 : Math.round((Number(it.carbs) || 0) * factor * 10) / 10,
             fat: per100g ? Math.round(factor * (per100g.fat || 0) * 10) / 10 : Math.round((Number(it.fat) || 0) * factor * 10) / 10
           };
+          if (Number.isFinite(qty) && qty > 0) {
+            nextItem.quantity = qty;
+            nextItem.unit = resolvedUnit;
+            if (isCountable) nextItem.count = qty < 1 ? 1 : Math.round(qty);
+          }
         } else {
           const computed = computeDishNutrition(
             itemName,
@@ -579,11 +567,16 @@ export function createAgentHandlers({
           };
         }
         const newAmount = formatCleanPortion(nextItem);
+        const sameGrams = Math.round(Number(it.grams) || 0) === Math.round(Number(nextItem.grams) || 0);
+        const unchanged =
+          Number.isFinite(gramsArg) && gramsArg > 0
+            ? sameGrams
+            : oldAmount === newAmount || sameGrams;
         changes.push({
           item: formatDishName(itemName),
           oldAmount,
           newAmount,
-          unchanged: Math.round(Number(it.grams) || 0) === Math.round(Number(nextItem.grams) || 0)
+          unchanged
         });
         return nextItem;
       });
@@ -846,7 +839,10 @@ export function createAgentHandlers({
         fromDish: action.args?.fromDish,
         toDish: action.args?.toDish,
         day: action.args?.day || "today",
-        mealType: action.args?.mealType || activeMealType,
+        mealType:
+          action.transcript && !hasExplicitMealType(action.transcript)
+            ? null
+            : action.args?.mealType || null,
         requireMenuMatch: Boolean(latest.menu)
       });
       if (!swap?.ok || !swap.updatedPlan) {
