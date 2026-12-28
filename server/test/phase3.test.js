@@ -188,6 +188,7 @@ test('POST /api/foods/resolve resolves dishes.csv in plain code without Gemini, 
     defaultGrams: 40,
     nutritionSource: 'typical-value',
     allergens: ['wheat'],
+    allergensKnown: true,
   });
 
   assert.deepEqual(body.items[1], {
@@ -199,6 +200,7 @@ test('POST /api/foods/resolve resolves dishes.csv in plain code without Gemini, 
     defaultGrams: 150,
     nutritionSource: 'typical-value',
     allergens: [],
+    allergensKnown: true,
   });
 
   assert.deepEqual(body.items[2], {
@@ -210,6 +212,7 @@ test('POST /api/foods/resolve resolves dishes.csv in plain code without Gemini, 
     defaultGrams: 150,
     nutritionSource: null,
     allergens: [],
+    allergensKnown: false,
   });
 });
 

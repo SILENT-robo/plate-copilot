@@ -107,6 +107,7 @@ export function isExcludedProteinSuggestion(dishName) {
 export function lookupTypicalDish(dishName) {
   const spec = findDishSpec(dishName);
   if (!spec) return null;
+  const allergensKnown = spec.allergensKnown !== false;
   return {
     dish: spec.dish,
     cleanedDish: cleanDishName(spec.dish),
@@ -116,7 +117,11 @@ export function lookupTypicalDish(dishName) {
     maxPerMeal: spec.maxPerMeal,
     defaultUnit: spec.unit,
     defaultGrams: spec.gramsPerUnit,
-    nutritionSource: "typical-value"
+    nutritionSource: "typical-value",
+    allergens: allergensKnown ? [...spec.allergens] : [],
+    allergensKnown,
+    couldBeMeatOrEgg: Boolean(spec.couldBeMeatOrEgg),
+    couldBeEgg: Boolean(spec.couldBeEgg)
   };
 }
 

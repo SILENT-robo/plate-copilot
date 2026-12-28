@@ -143,11 +143,15 @@ export function buildDraftItemFromActionItem(rawItem, { id = generateUuidV4(), t
             carbs: computed.carbs,
             fat: computed.fat
           };
+      const allergensKnown = spec.allergensKnown !== false;
+      const itemDisplayName = allergensKnown
+        ? spec.dish
+        : formatDishName(rawName) || rawName || spec.dish;
       const isCountable = computed.unit === "pieces" || computed.unit === "slice";
       return normalizeAnalyzedItem(
         stripLookupMeta({
           ...safeRaw,
-          item: spec.dish,
+          item: itemDisplayName,
           quantity: computed.quantity,
           unit: computed.unit,
           count: isCountable ? (computed.quantity < 1 ? 1 : Math.max(1, Math.round(computed.quantity))) : 1,
@@ -158,8 +162,8 @@ export function buildDraftItemFromActionItem(rawItem, { id = generateUuidV4(), t
           carbs: macros.carbs,
           fat: macros.fat,
           per100g: { ...spec.per100g },
-          allergens: [...(spec.allergens || [])],
-          allergensKnown: true,
+          allergens: allergensKnown ? [...(spec.allergens || [])] : [],
+          allergensKnown,
           ...(sourceTranscript ? { sourceTranscript } : {}),
           nutritionSource: "typical-value",
           confidence: "high"

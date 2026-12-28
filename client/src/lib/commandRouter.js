@@ -1,6 +1,7 @@
 import {
   cleanDishName,
   getDishAllergenInfo,
+  isDishAllowedForPreferences,
   matchesUserAllergyOrDislike,
   matchesUserDislike
 } from "./allergens.js";
@@ -1129,9 +1130,10 @@ function getMenuDishesForDayKey(menu, dayKey, { diet = "nonveg", allergies = [],
         seenAll.add(clean);
         allDishes.push(rawName.trim());
       }
+      const entryType = typeof entry === "object" && entry ? entry.type : null;
       if (
         !seenAllowed.has(clean) &&
-        !matchesUserAllergyOrDislike(rawName, allergies, dislikes) &&
+        isDishAllowedForPreferences(rawName, { diet, allergies, dislikes, dishType: entryType }) &&
         isDishAllowedForDiet(rawName, diet, { menu, canteen })
       ) {
         seenAllowed.add(clean);
@@ -1286,7 +1288,8 @@ export function resolvePlanSwap({
   }
 
   // Enforce day menu membership when menu is provided and has dishes for that day
-  const candidateName = resolvedFood?.dish || safeTo;
+  const resolvedIsVague = resolvedFood?.allergensKnown === false;
+  const candidateName = resolvedIsVague ? safeTo : (resolvedFood?.dish || safeTo);
   if (requireMenuMatch && menu) {
     const dayMenu = getMenuDishesForDayKey(menu, targetDayKey, { diet, allergies, dislikes, canteen });
     if (dayMenu) {
@@ -1305,16 +1308,23 @@ export function resolvePlanSwap({
     }
   }
 
-  // Enforce dislikes and allergies
+  // Enforce dislikes and allergies (check both safeTo and candidateName so vagueness is never erased)
   if (matchesUserDislike(candidateName, dislikes) || matchesUserDislike(safeTo, dislikes)) {
-    return { ok: false, reason: `${capitalizeDishLabel(candidateName)} is on your dislike list.` };
+    return { ok: false, reason: `${capitalizeDishLabel(safeTo)} is on your dislike list.` };
   }
 
-  const allergenInfo = getDishAllergenInfo(candidateName, allergies);
+  const rawAllergenInfo = getDishAllergenInfo(safeTo, allergies);
+  const candidateAllergenInfo = getDishAllergenInfo(candidateName, allergies);
+  const hasAllergies = Array.isArray(allergies) && allergies.length > 0;
+  const allergenInfo =
+    rawAllergenInfo.matchedAllergens.length > 0 || rawAllergenInfo.isUnknownIngredients
+      ? rawAllergenInfo
+      : candidateAllergenInfo;
   if (
+    matchesUserAllergyOrDislike(safeTo, allergies, dislikes) ||
     matchesUserAllergyOrDislike(candidateName, allergies, dislikes) ||
-    (Array.isArray(allergies) &&
-      allergies.length > 0 &&
+    (hasAllergies && resolvedIsVague) ||
+    (hasAllergies &&
       Array.isArray(resolvedFood?.allergens) &&
       resolvedFood.allergens.some((a) => allergies.includes(a)))
   ) {
@@ -1322,17 +1332,22 @@ export function resolvePlanSwap({
     const reason = matched
       ? `${formatAllergenDishesLabel(matched)} are on your allergy list.`
       : allergenInfo.badgeText
-        ? `${capitalizeDishLabel(candidateName)}: ${allergenInfo.badgeText}.`
-        : `${capitalizeDishLabel(candidateName)} conflicts with your saved allergies.`;
+        ? `${capitalizeDishLabel(safeTo)}: ${allergenInfo.badgeText}.`
+        : hasAllergies && resolvedIsVague
+          ? `${capitalizeDishLabel(safeTo)}: Ingredients not known.`
+          : `${capitalizeDishLabel(safeTo)} conflicts with your saved allergies.`;
     return { ok: false, reason };
   }
 
-  // Enforce diet (veg rejects meat/fish/egg; egg rejects meat/fish)
-  if (!isDishAllowedForDiet(candidateName, diet, { menu, canteen })) {
+  // Enforce diet (veg rejects meat/fish/egg and vague meat/egg names; egg rejects meat/fish and vague meat/egg names)
+  if (
+    !isDishAllowedForDiet(safeTo, diet, { menu, canteen }) ||
+    !isDishAllowedForDiet(candidateName, diet, { menu, canteen })
+  ) {
     const dietLabel = diet === "veg" ? "vegetarian" : diet === "egg" ? "eggetarian" : diet;
     return {
       ok: false,
-      reason: `${capitalizeDishLabel(candidateName)} does not fit your ${dietLabel} diet.`
+      reason: `${capitalizeDishLabel(safeTo)} does not fit your ${dietLabel} diet.`
     };
   }
 
@@ -1360,8 +1375,11 @@ export function resolvePlanSwap({
       : computed.grams || (unit === "katori" ? round1(quantity * KATORI_GRAMS) : KATORI_GRAMS);
 
   const per100g = fallbackPer100g || computed.per100g || null;
+  const specIsVague = spec?.allergensKnown === false || localFallback?.allergensKnown === false;
   const displayName = capitalizeDishLabel(
-    resolvedFood?.dish || spec?.dish || localFallback?.dish || safeTo
+    resolvedIsVague || specIsVague
+      ? safeTo
+      : (resolvedFood?.dish || spec?.dish || localFallback?.dish || safeTo)
   );
 
   const newItem = {

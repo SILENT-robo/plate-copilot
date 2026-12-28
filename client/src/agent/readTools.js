@@ -186,7 +186,7 @@ export function filterFoodItemsForUser(items = [], appState = {}, extraExcludes 
       }
       if (info.isUnknownIngredients) {
         const spec = findDishSpec(rawName);
-        if (!spec) {
+        if (!spec || spec.allergensKnown === false) {
           filteredOutCount += 1;
           continue;
         }
@@ -615,19 +615,21 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
       };
     }
 
+    const allergensKnown = portionSpec.allergensKnown !== false;
+    const displayDish = allergensKnown ? (portionSpec.dish || rawName) : rawName;
     const computed = computeDishNutrition(portionSpec.dish || rawName, qty, unit, portionSpec.per100g || null);
     const { allergies, dislikes, diet } = getPrefsFromState(appState);
-    const allowedForDiet = isDishAllowedForPreferences(portionSpec.dish || rawName, {
+    const allowedForDiet = isDishAllowedForPreferences(rawName, {
       diet,
       allergies: [],
       dislikes: []
     });
-    const allergenInfo = getDishAllergenInfo(portionSpec.dish || rawName, allergies);
-    const disliked = matchesUserDislike(portionSpec.dish || rawName, dislikes);
+    const allergenInfo = getDishAllergenInfo(rawName, allergies);
+    const disliked = matchesUserDislike(rawName, dislikes);
 
     return {
       found: true,
-      dish: formatDishName(portionSpec.dish || rawName),
+      dish: formatDishName(displayDish),
       quantity: qty,
       unit,
       grams: Math.round(computed.grams || portionSpec.gramsPerUnit || 150),
@@ -636,8 +638,14 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
       carbs: round1(computed.carbs || 0),
       fat: round1(computed.fat || 0),
       per100g: portionSpec.per100g ? { ...portionSpec.per100g } : null,
+      allergens: allergensKnown ? [...(portionSpec.allergens || [])] : [],
+      allergensKnown,
       allowedForDiet,
-      conflictsWithPreferences: !allowedForDiet || disliked || allergenInfo.matchedAllergens.length > 0,
+      conflictsWithPreferences:
+        !allowedForDiet ||
+        disliked ||
+        allergenInfo.matchedAllergens.length > 0 ||
+        allergenInfo.isUnknownIngredients,
       isEstimate: true
     };
   },

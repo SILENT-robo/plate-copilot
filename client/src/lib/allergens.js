@@ -1,3 +1,6 @@
+import { DISH_ROWS } from "../../../data/dishesTable.js";
+import { isDietUnknownForVagueDish, isVagueDishName } from "../../../data/dishMatch.js";
+
 /**
  * Client-side allergen awareness and filtering.
  * User allergy and dislike lists stay strictly in the browser and are never sent to the server or Gemini.
@@ -63,202 +66,22 @@ export function getAllergenLabel(id) {
 }
 
 /**
- * Synced with data/dishes.csv rows and other_names.
- * Format: [dish, other_names, allergens[]]
+ * Derived directly from data/dishesTable.js (synced with data/dishes.csv),
+ * excluding all vague / allergen-hiding names from data/dishMatch.js.
  */
-const DISH_ALLERGEN_ROWS = [
-  ["Chapati", "roti|phulka|fulka|tawa roti", ["wheat"]],
-  ["Butter Chapati", "butter roti|ghee roti|ghee chapati", ["milk", "wheat"]],
-  ["Tandoori Roti", "tandoori chapati", ["wheat"]],
-  ["Plain Naan", "naan", ["milk", "wheat"]],
-  ["Butter Naan", "garlic naan|garlic butter naan", ["milk", "wheat"]],
-  ["Plain Paratha", "paratha|tawa paratha|triangle paratha", ["wheat"]],
-  ["Aloo Paratha", "alu paratha|potato paratha", ["wheat"]],
-  ["Paneer Paratha", "cottage cheese paratha", ["milk", "wheat"]],
-  ["Gobi Paratha", "gobhi paratha|cauliflower paratha", ["wheat"]],
-  ["Onion Paratha", "pyaz paratha|pyaaz paratha", ["wheat"]],
-  ["Methi Paratha", "thepla|fenugreek paratha", ["wheat"]],
-  ["Laccha Paratha", "lachha paratha|layered paratha", ["wheat"]],
-  ["Puri", "poori|wheat poori", ["wheat"]],
-  ["Bhatura", "bhature|bhatoora", ["milk", "wheat"]],
-  ["Kulcha", "plain kulcha|aloo kulcha", ["milk", "wheat"]],
-  ["Missi Roti", "besan roti", ["wheat"]],
-  ["Bhakri", "jowar bhakri|bajra roti", []],
-  ["Bread Slice", "white bread|brown bread|toast|bread", ["wheat"]],
-  ["Butter Toast", "bread butter|toast with butter", ["milk", "wheat"]],
-  ["Jam Toast", "bread jam|toast with jam", ["wheat"]],
-  ["Steamed Rice", "plain rice|boiled rice|chawal|rice|white rice", []],
-  ["Jeera Rice", "cumin rice", []],
-  ["Veg Pulao", "vegetable pulao|veg pulav|pulao", []],
-  ["Peas Pulao", "matar pulao|mattar pulao", []],
-  ["Veg Biryani", "biryani|vegetable biryani", ["milk"]],
-  ["Chicken Biryani", "murgh biryani", ["milk"]],
-  ["Egg Biryani", "anda biryani", ["egg", "milk"]],
-  ["Curd Rice", "dahi chawal|thayir sadam", ["milk", "mustard"]],
-  ["Lemon Rice", "chitranna|nimbu chawal", ["peanut", "mustard"]],
-  ["Tamarind Rice", "puliyogare|pulihora", ["peanut", "sesame", "mustard"]],
-  ["Tomato Rice", "tamatar chawal", ["mustard"]],
-  ["Khichdi", "dal khichdi|moong dal khichdi|masala khichdi", []],
-  ["Veg Fried Rice", "fried rice|chinese fried rice", ["soya"]],
-  ["Egg Fried Rice", "anda fried rice", ["egg", "soya"]],
-  ["Schezwan Fried Rice", "schezwan rice", ["soya"]],
-  ["Yellow Dal", "dal tadka|dal fry|arhar dal|toor dal|moong dal|dal", []],
-  ["Dal Makhani", "kaali dal|black dal|urad dal makhani", ["milk"]],
-  ["Masoor Dal", "red lentil dal", []],
-  ["Chana Dal", "bengal gram dal", []],
-  ["Dal Palak", "spinach dal", []],
-  ["Rajma", "rajma masala|rajma curry|kidney beans curry", []],
-  ["Chole", "chana masala|chhole|chickpea curry|kabuli chana", []],
-  ["Kala Chana", "black chana curry|desi chana", []],
-  ["Sambar", "sambhar|south indian sambar", ["mustard"]],
-  ["Rasam", "tomato rasam", ["mustard"]],
-  ["Kadhi Pakora", "kadhi|punjabi kadhi|besan kadhi", ["milk", "mustard"]],
-  ["Kootu", "vegetable kootu", ["mustard"]],
-  ["Aloo Gobi", "aloo gobhi|potato cauliflower", []],
-  ["Aloo Matar", "aloo mutter|potato peas curry", []],
-  ["Aloo Jeera", "jeera aloo|cumin potatoes", []],
-  ["Dum Aloo", "kashmiri dum aloo|aloo dum", ["milk"]],
-  ["Aloo Palak", "spinach potato", []],
-  ["Bhindi Masala", "aloo bhindi|bhindi do pyaza|okra fry", []],
-  ["Mix Veg", "sabzi|curry|mixed vegetable curry|mix veg sabzi|veg jalfrezi", []],
-  ["Baingan Bharta", "brinjal bharta|roasted eggplant", []],
-  ["Aloo Baingan", "potato brinjal curry", []],
-  ["Cabbage Sabzi", "patta gobhi|cabbage poriyal|cabbage peas", ["mustard"]],
-  ["Lauki Sabzi", "ghiya|bottle gourd curry|lauki chana", []],
-  ["Turai Sabzi", "tori|ridge gourd curry", []],
-  ["Tinda Masala", "apple gourd curry", []],
-  ["Karela Sabzi", "bharwa karela|bitter gourd fry", []],
-  ["Matar Mushroom", "mushroom masala|mushroom mutter", []],
-  ["Soya Chunks Curry", "nutrela|soybean curry|soya keema", ["soya"]],
-  ["Veg Kofta", "malai kofta|lauki kofta", ["milk", "tree_nuts"]],
-  ["Veg Korma", "vegetable kurma|navratan korma", ["milk", "tree_nuts"]],
-  ["Sukha Chana", "chana masala dry", []],
-  ["Methi Aloo", "fenugreek potato", []],
-  ["Shimla Mirch Aloo", "capsicum potato", []],
-  ["Kathal Sabzi", "jackfruit curry", []],
-  ["Gatte Ki Sabzi", "besan gatta", ["milk"]],
-  ["Veg Manchurian", "gobi manchurian|manchurian gravy", ["wheat", "soya"]],
-  ["Chole Bhature", "chhole bhature", ["milk", "wheat"]],
-  ["Paneer Butter Masala", "paneer makhani|shahi paneer", ["milk", "tree_nuts"]],
-  ["Kadai Paneer", "karahi paneer", ["milk"]],
-  ["Matar Paneer", "mutter paneer", ["milk"]],
-  ["Palak Paneer", "saag paneer", ["milk"]],
-  ["Paneer Bhurji", "scrambled paneer", ["milk"]],
-  ["Chilli Paneer", "chilli paneer dry|chilli paneer gravy", ["milk", "wheat", "soya"]],
-  ["Paneer Tikka", "tandoori paneer", ["milk"]],
-  ["Paneer Do Pyaza", "paneer pyaaza", ["milk"]],
-  ["Paneer Tikka Roll", "roll|veg roll|kathi roll|paneer kathi roll|paneer wrap", ["milk", "wheat"]],
-  ["Plain Paneer", "raw paneer|cottage cheese", ["milk"]],
-  ["Boiled Egg", "anda|egg boiled", ["egg"]],
-  ["Egg Curry", "anda curry", ["egg"]],
-  ["Egg Bhurji", "anda bhurji|scrambled eggs", ["egg"]],
-  ["Plain Omelette", "omelette|egg omelette|masala omelette", ["egg"]],
-  ["Bread Omelette", "egg sandwich|omelette bread", ["egg", "wheat"]],
-  ["Chicken Curry", "murgh curry|home style chicken curry", ["milk"]],
-  ["Butter Chicken", "murgh makhani", ["milk", "tree_nuts"]],
-  ["Kadai Chicken", "karahi chicken", []],
-  ["Chicken Tikka", "tandoori chicken", ["milk"]],
-  ["Chilli Chicken", "chicken manchurian", ["wheat", "soya"]],
-  ["Chicken Roll", "chicken kathi roll|chicken wrap", ["wheat"]],
-  ["Egg Roll", "anda roll|egg kathi roll", ["egg", "wheat"]],
-  ["Fish Curry", "machli curry", ["fish", "mustard"]],
-  ["Fish Fry", "fried fish", ["fish", "wheat"]],
-  ["Poha", "kanda poha|aloo poha|flattened rice", ["peanut", "mustard"]],
-  ["Upma", "suji upma|rava upma", ["wheat", "mustard"]],
-  ["Idli", "plain idli|steamed idli|rava idli", []],
-  ["Medu Vada", "vada|uzhunnu vada|sambar vada", []],
-  ["Plain Dosa", "dosa|sada dosa", []],
-  ["Masala Dosa", "aloo masala dosa", ["mustard"]],
-  ["Uttapam", "onion uttapam|veg uttapam|uthappam", []],
-  ["Besan Chilla", "besan cheela|gram flour pancake", []],
-  ["Moong Dal Chilla", "moong chilla", []],
-  ["Semiya Upma", "vermicelli upma|sevai", ["wheat", "mustard"]],
-  ["Pongal", "ven pongal|khara pongal", ["milk", "tree_nuts"]],
-  ["Daliya", "dalia|broken wheat porridge|sweet daliya", ["wheat"]],
-  ["Oats Porridge", "masala oats|milk oats", ["milk"]],
-  ["Cornflakes with Milk", "cornflakes", ["milk"]],
-  ["Sprouts Salad", "moong sprouts|kala chana sprouts", []],
-  ["Pav Bhaji", "pao bhaji", ["milk", "wheat"]],
-  ["Misal Pav", "usal pav", ["wheat"]],
-  ["Aloo Sabzi", "puri bhaji|aloo rasedar", []],
-  ["Samosa", "aloo samosa|punjabi samosa", ["wheat"]],
-  ["Kachori", "dal kachori|pyaz kachori", ["wheat"]],
-  ["Bread Pakora", "bread pakoda", ["wheat"]],
-  ["Onion Pakora", "pyaz pakoda|bhajiya|kanda bhaji", []],
-  ["Aloo Bonda", "batata vada|aloo vada", ["mustard"]],
-  ["Veg Cutlet", "vegetable cutlet|aloo tikki", ["wheat"]],
-  ["Veg Sandwich", "sandwich|grilled veg sandwich|club sandwich", ["wheat"]],
-  ["Cheese Sandwich", "grilled cheese sandwich", ["milk", "wheat"]],
-  ["Paneer Sandwich", "grilled paneer sandwich", ["milk", "wheat"]],
-  ["Veg Burger", "burger|aloo tikki burger", ["wheat", "sesame"]],
-  ["Veg Chowmein", "hakka noodles|veg noodles|chowmein", ["wheat", "soya"]],
-  ["Egg Noodles", "egg chowmein", ["egg", "wheat", "soya"]],
-  ["Masala Maggi", "maggi|instant noodles", ["wheat"]],
-  ["White Sauce Pasta", "pasta|macaroni", ["milk", "wheat"]],
-  ["Red Sauce Pasta", "masala pasta", ["wheat"]],
-  ["Veg Momos", "steamed momos", ["wheat"]],
-  ["French Fries", "finger chips", []],
-  ["Dhokla", "khaman dhokla", ["sesame", "mustard"]],
-  ["Bhel Puri", "bhelpuri|jhalmuri", ["peanut", "wheat"]],
-  ["Roasted Peanuts", "singdana|moongfali", ["peanut"]],
-  ["Curd", "dahi|plain yogurt|yogurt", ["milk"]],
-  ["Boondi Raita", "raita|veg raita|cucumber raita", ["milk"]],
-  ["Papad", "roasted papad", []],
-  ["Fried Papad", "tala papad", []],
-  ["Green Salad", "salad|kachumber|cucumber tomato salad", []],
-  ["Coconut Chutney", "nariyal chutney", ["mustard"]],
-  ["Green Chutney", "chutney|mint chutney|pudina chutney|dhaniya chutney", []],
-  ["Tamarind Chutney", "imli chutney|meethi chutney", []],
-  ["Tomato Ketchup", "ketchup|tomato sauce", []],
-  ["Butter", "table butter|amul butter|salted butter", ["milk"]],
-  ["Fruit Jam", "jam|mixed fruit jam", []],
-  ["Peanut Butter", "creamy peanut butter|crunchy peanut butter", ["peanut"]],
-  ["Mango Pickle", "achar|achaar|pickle|mixed pickle", ["mustard"]],
-  ["Milk", "boiled milk|toned milk|warm milk", ["milk"]],
-  ["Cheese Slice", "processed cheese|cheese cube", ["milk"]],
-  ["Tea", "chai|masala chai|milk tea", ["milk"]],
-  ["Coffee", "milk coffee|hot coffee|filter coffee", ["milk"]],
-  ["Black Tea", "lemon tea", []],
-  ["Black Coffee", "americano", []],
-  ["Cold Coffee", "iced coffee", ["milk"]],
-  ["Buttermilk", "chaas|chaach|mattha", ["milk"]],
-  ["Sweet Lassi", "lassi", ["milk"]],
-  ["Banana Shake", "shake|milkshake|banana milkshake", ["milk"]],
-  ["Mango Shake", "mango milkshake", ["milk"]],
-  ["Nimbu Pani", "lemonade|shikanji", []],
-  ["Banana", "ripe banana|kela", []],
-  ["Apple", "seb", []],
-  ["Gulab Jamun", "gulab jamoon", ["milk", "wheat"]],
-  ["Rasgulla", "rosogolla", ["milk"]],
-  ["Rice Kheer", "kheer|payasam", ["milk", "tree_nuts"]],
-  ["Suji Halwa", "halwa|sheera|rava kesari", ["milk", "tree_nuts", "wheat"]],
-  ["Gajar Halwa", "carrot halwa", ["milk", "tree_nuts"]],
-  ["Jalebi", "crispy jalebi", ["wheat"]],
-  ["Besan Laddu", "besan ladoo", ["milk"]],
-  ["Boondi Laddu", "motichoor laddu", ["milk", "tree_nuts"]],
-  ["Vermicelli Kheer", "seviyan kheer|semiya payasam", ["milk", "tree_nuts", "wheat"]],
-  ["Custard", "fruit custard", ["milk"]],
-  ["Ice Cream", "vanilla ice cream", ["milk"]],
-  ["Fryums", "fryum|papad pieces|papad curls|farfar|kachri|wheel fryums", []],
-  ["Fruit Juice", "juice|mixed fruit juice|orange juice|mango juice", []],
-  ["Veg Soup", "soup|tomato soup|sweet corn soup|manchow soup", []],
-  ["Cake Slice", "cake|pastry|sponge cake|fruit cake", ["egg", "milk", "wheat"]],
-  ["Ghee", "desi ghee|clarified butter", ["milk"]],
-  ["Sugar", "white sugar|brown sugar|cheeni|chini", []]
-];
-
 export const DISH_ALLERGEN_MAP = (() => {
   const map = Object.create(null);
-  for (const [dish, otherNames, allergens] of DISH_ALLERGEN_ROWS) {
-    const cleanMain = cleanDishName(dish);
-    const list = Object.freeze(normalizeAllergies(allergens));
-    if (cleanMain && !(cleanMain in map)) {
+  for (const row of DISH_ROWS) {
+    if (!row || typeof row !== "object") continue;
+    const list = Object.freeze(normalizeAllergies(row.allergens));
+    const cleanMain = cleanDishName(row.dish);
+    if (cleanMain && !isVagueDishName(row.dish) && !(cleanMain in map)) {
       map[cleanMain] = list;
     }
-    if (otherNames) {
-      for (const rawAlias of otherNames.split(/[|;]/)) {
+    if (Array.isArray(row.otherNames)) {
+      for (const rawAlias of row.otherNames) {
         const cleanAlias = cleanDishName(rawAlias);
-        if (cleanAlias && !(cleanAlias in map)) {
+        if (cleanAlias && !isVagueDishName(rawAlias) && !(cleanAlias in map)) {
           map[cleanAlias] = list;
         }
       }
@@ -362,7 +185,7 @@ export function getDishAllergenInfo(dishName, userAllergies = []) {
   const hasAnyAllergy = normalizedUser.length > 0;
   const userSet = new Set(normalizedUser);
 
-  if (Object.prototype.hasOwnProperty.call(DISH_ALLERGEN_MAP, cleaned)) {
+  if (!isVagueDishName(dishName) && Object.prototype.hasOwnProperty.call(DISH_ALLERGEN_MAP, cleaned)) {
     const tableAllergens = DISH_ALLERGEN_MAP[cleaned];
     const matchedAllergens = hasAnyAllergy
       ? tableAllergens.filter((id) => userSet.has(id))
@@ -605,6 +428,9 @@ export function isDishAllowedForPreferences(
       return false;
     }
     if (normalizedDiet === "veg" && isEggDishName(name)) {
+      return false;
+    }
+    if (isDietUnknownForVagueDish(name, normalizedDiet)) {
       return false;
     }
   }

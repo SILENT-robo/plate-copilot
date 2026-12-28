@@ -140,6 +140,9 @@ function getAllergenInfoForDishName(dishName, userAllergies, extraAllergens = []
     const labels = matched.map((id) => getAllergenLabel(id).toLowerCase());
     return { matchedAllergens: matched, allergenNote: `contains ${labels.join(", ")}` };
   }
+  if (baseInfo.isUnknownIngredients) {
+    return { matchedAllergens: [], allergenNote: "ingredients not known" };
+  }
   return { matchedAllergens: [], allergenNote: "" };
 }
 

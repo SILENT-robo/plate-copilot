@@ -4,7 +4,7 @@
  * and typical nutrition values shared by server and client.
  */
 
-import { matchDish } from './dishMatch.js';
+import { getVagueDishInfo, matchDish } from './dishMatch.js';
 
 export const KATORI_GRAMS = 150;
 export const CUP_GRAMS = 150;
@@ -272,11 +272,16 @@ export function findDishSpec(name) {
   if (!hit) {
     return null;
   }
+  const vagueInfo = getVagueDishInfo(name);
+  const allergensKnown = !vagueInfo;
   return {
     dish: hit.dish,
     otherNames: [...hit.otherNames],
     per100g: { ...hit.per100g },
-    allergens: [...hit.allergens],
+    allergens: allergensKnown ? [...hit.allergens] : [],
+    allergensKnown,
+    couldBeMeatOrEgg: Boolean(vagueInfo?.couldBeMeatOrEgg),
+    couldBeEgg: Boolean(vagueInfo?.couldBeEgg),
     unit: hit.unit,
     gramsPerUnit: hit.gramsPerUnit,
     maxPerMeal: hit.maxPerMeal,

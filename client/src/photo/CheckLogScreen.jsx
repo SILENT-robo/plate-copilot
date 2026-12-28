@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { findDishSpec } from "../../../data/dishesTable.js";
+import { getDishAllergenInfo } from "../lib/allergens.js";
 import { formatDishName, formatItemDisplayName } from "../lib/dishFormat.js";
 import { calculateMealTotals, formatPacketMissingMacroNote } from "../lib/nutrition.js";
 import { isAtMaxItemGrams } from "../lib/portions.js";
@@ -839,7 +840,8 @@ export function CheckLogScreen({
     onRecordOutsideFood?.(label);
     const spec = findDishSpec(label);
     if (spec) {
-      handlePickKnownAdd({ dish: spec.dish, displayName: label, spec });
+      const entryDish = spec.allergensKnown === false ? label : spec.dish;
+      handlePickKnownAdd({ dish: entryDish, displayName: label, spec });
       return;
     }
     const warning = getAllergenAddWarning(label, allergies);
@@ -1321,9 +1323,18 @@ export function CheckLogScreen({
               ["open-food-facts", "from-packet", "gemini-estimate"].includes(
                 item.nutritionSource
               );
+            const isPackagedRow =
+              item.brandResolved ||
+              Boolean(item.productId) ||
+              ["open-food-facts", "from-packet"].includes(item.nutritionSource);
             const rowAllergenInfo =
-              allergies.length > 0 && shouldShowProductAllergen
-                ? getProductAllergenInfo(item, allergies)
+              allergies.length > 0
+                ? isPackagedRow ||
+                  (shouldShowProductAllergen &&
+                    item.nutritionSource !== "typical-value" &&
+                    item.allergensKnown === false)
+                  ? getProductAllergenInfo(item, allergies)
+                  : getDishAllergenInfo(item.item || displayName, allergies)
                 : null;
             const isTypingBrand = typingBrandIndex === idx;
 

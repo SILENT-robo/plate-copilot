@@ -1,4 +1,4 @@
-import { getDishAllergenInfo, matchesUserDislike } from "../lib/allergens.js";
+import { getDishAllergenInfo, isDishAllowedForPreferences, matchesUserDislike } from "../lib/allergens.js";
 import { getLogicalDayKey, getMealLabel, getWeekdayName, MEAL_TYPES, resolveDayFromUserText, shiftDayKey } from "../lib/dayBoundary.js";
 import { isDishAllowedForDiet } from "../lib/dietFilter.js";
 import { formatDishName, formatItemDisplayName, formatNumberUnit } from "../lib/dishFormat.js";
@@ -128,12 +128,10 @@ function getItemName(item) {
   return formatItemDisplayName(item);
 }
 
-function isAllowedFood(name, { diet, allergies, dislikes, menu, canteen }) {
+function isAllowedFood(name, { diet, allergies, dislikes, dishType = null, menu, canteen }) {
   if (!name) return false;
-  if (matchesUserDislike(name, dislikes)) return false;
-  if (Array.isArray(allergies) && allergies.length > 0) {
-    const info = getDishAllergenInfo(name, allergies);
-    if (info.matchedAllergens.length > 0) return false;
+  if (!isDishAllowedForPreferences(name, { diet: diet || "nonveg", allergies, dislikes, dishType })) {
+    return false;
   }
   if (!isDishAllowedForDiet(name, diet || "nonveg", { menu, canteen })) return false;
   return true;
@@ -555,7 +553,7 @@ export function buildCodeAnswer(action, appContext = {}) {
       const name = String(item?.name || item?.dish || "").trim();
       const price = typeof item?.priceRupees === "number" ? item.priceRupees : null;
       if (!name || price === null || !Number.isFinite(price) || price > budget) return false;
-      return isAllowedFood(name, { diet, allergies, dislikes, menu, canteen: canteenItems });
+      return isAllowedFood(name, { diet, allergies, dislikes, dishType: item?.type || null, menu, canteen: canteenItems });
     });
 
     allowed.sort((a, b) => (a.priceRupees || 0) - (b.priceRupees || 0));
@@ -709,11 +707,19 @@ export function buildCodeAnswer(action, appContext = {}) {
       };
     }
     const qtyText = args.quantity && args.quantity !== 1 ? `${args.quantity} ` : "";
+    const allergenNote =
+      info.allergensKnown === false
+        ? "Ingredients not known."
+        : Array.isArray(info.allergens) && info.allergens.length > 0
+          ? `Contains: ${info.allergens.join(", ")}.`
+          : "";
+    const copyParts = ["Typical value from Plate Copilot\u2019s dish table.", allergenNote].filter(Boolean);
     return {
       type,
       kind: "data",
       nutritionSource: "typical-value",
       trustLabel: "Typical value",
+      allergenNote,
       isEstimate: true,
       heading: `${formatNumberUnit(formatNumber(info.kcal), "kcal")} in ${qtyText}${info.dish}.`,
       sections: [
@@ -727,7 +733,7 @@ export function buildCodeAnswer(action, appContext = {}) {
           ]
         }
       ],
-      copy: "Typical value from Plate Copilot\u2019s dish table.",
+      copy: copyParts.join(" "),
       primaryButton: null,
       secondaryButton: { label: "Back" }
     };
@@ -994,21 +1000,44 @@ export function buildCodeAnswer(action, appContext = {}) {
   );
   const eventMinutes = parseWorkoutTimeMinutes(args, appContext.transcript || "", safeNow);
 
-  const snacksPlan = Array.isArray(activePlan?.meals?.snacks) ? activePlan.meals.snacks : [];
-  const dinnerPlan = Array.isArray(activePlan?.meals?.dinner) ? activePlan.meals.dinner : [];
-  const lunchPlan = Array.isArray(activePlan?.meals?.lunch) ? activePlan.meals.lunch : [];
+  const isPlanItemAllowed = (item) => {
+    const name = String(item?.dish || item?.name || item?.item || "").trim();
+    return isAllowedFood(name, {
+      diet,
+      allergies,
+      dislikes,
+      dishType: item?.type || item?.dishType || null,
+      menu,
+      canteen: canteenItems
+    });
+  };
+  const snacksPlan = (Array.isArray(activePlan?.meals?.snacks) ? activePlan.meals.snacks : []).filter(isPlanItemAllowed);
+  const dinnerPlan = (Array.isArray(activePlan?.meals?.dinner) ? activePlan.meals.dinner : []).filter(isPlanItemAllowed);
+  const lunchPlan = (Array.isArray(activePlan?.meals?.lunch) ? activePlan.meals.lunch : []).filter(isPlanItemAllowed);
   const menuSnacks = (Array.isArray(menuDay?.meals?.snacks) ? menuDay.meals.snacks : [])
-    .map((entry) => (typeof entry === "string" ? entry : entry?.dish || entry?.name || ""))
-    .filter((name) => isAllowedFood(name, { diet, allergies, dislikes, menu, canteen: canteenItems }));
+    .filter((entry) => {
+      const name = typeof entry === "string" ? entry : entry?.dish || entry?.name || "";
+      const dishType = typeof entry === "object" && entry ? entry.type : null;
+      return isAllowedFood(name, { diet, allergies, dislikes, dishType, menu, canteen: canteenItems });
+    })
+    .map((entry) => (typeof entry === "string" ? entry : entry?.dish || entry?.name || ""));
   const menuDinner = (Array.isArray(menuDay?.meals?.dinner) ? menuDay.meals.dinner : [])
-    .map((entry) => (typeof entry === "string" ? entry : entry?.dish || entry?.name || ""))
-    .filter((name) => isAllowedFood(name, { diet, allergies, dislikes, menu, canteen: canteenItems }));
+    .filter((entry) => {
+      const name = typeof entry === "string" ? entry : entry?.dish || entry?.name || "";
+      const dishType = typeof entry === "object" && entry ? entry.type : null;
+      return isAllowedFood(name, { diet, allergies, dislikes, dishType, menu, canteen: canteenItems });
+    })
+    .map((entry) => (typeof entry === "string" ? entry : entry?.dish || entry?.name || ""));
   const menuLunch = (Array.isArray(menuDay?.meals?.lunch) ? menuDay.meals.lunch : [])
-    .map((entry) => (typeof entry === "string" ? entry : entry?.dish || entry?.name || ""))
-    .filter((name) => isAllowedFood(name, { diet, allergies, dislikes, menu, canteen: canteenItems }));
+    .filter((entry) => {
+      const name = typeof entry === "string" ? entry : entry?.dish || entry?.name || "";
+      const dishType = typeof entry === "object" && entry ? entry.type : null;
+      return isAllowedFood(name, { diet, allergies, dislikes, dishType, menu, canteen: canteenItems });
+    })
+    .map((entry) => (typeof entry === "string" ? entry : entry?.dish || entry?.name || ""));
 
   const requestedSlot = args.mealType || "dinner";
-  const slotPlan = Array.isArray(activePlan?.meals?.[requestedSlot]) ? activePlan.meals[requestedSlot] : [];
+  const slotPlan = (Array.isArray(activePlan?.meals?.[requestedSlot]) ? activePlan.meals[requestedSlot] : []).filter(isPlanItemAllowed);
 
   if (isGymQuery) {
     const workoutHasPassed =
@@ -1179,8 +1208,12 @@ export function buildCodeAnswer(action, appContext = {}) {
   if (styleConstraint === "high_carb" || styleConstraint === "low_fat") {
     const slotMenuRaw = Array.isArray(menuDay?.meals?.[requestedSlot]) ? menuDay.meals[requestedSlot] : [];
     const allowedMenuNames = slotMenuRaw
-      .map((entry) => (typeof entry === "string" ? entry : entry?.dish || entry?.name || ""))
-      .filter((name) => isAllowedFood(name, { diet, allergies, dislikes, menu, canteen: canteenItems }));
+      .filter((entry) => {
+        const name = typeof entry === "string" ? entry : entry?.dish || entry?.name || "";
+        const dishType = typeof entry === "object" && entry ? entry.type : null;
+        return isAllowedFood(name, { diet, allergies, dislikes, dishType, menu, canteen: canteenItems });
+      })
+      .map((entry) => (typeof entry === "string" ? entry : entry?.dish || entry?.name || ""));
     const scored = allowedMenuNames.map((name) => {
       const spec = findDishSpec(name);
       const carbs = Number(spec?.per100g?.carbs) || 0;
@@ -1244,8 +1277,12 @@ export function buildCodeAnswer(action, appContext = {}) {
   // Fallback to menu items for that meal slot if no plan exists yet
   const menuList = Array.isArray(menuDay?.meals?.[requestedSlot]) ? menuDay.meals[requestedSlot] : [];
   const filteredMenu = menuList
-    .map((entry) => (typeof entry === "string" ? entry : entry?.dish || entry?.name || ""))
-    .filter((name) => isAllowedFood(name, { diet, allergies, dislikes, menu, canteen: canteenItems }));
+    .filter((entry) => {
+      const name = typeof entry === "string" ? entry : entry?.dish || entry?.name || "";
+      const dishType = typeof entry === "object" && entry ? entry.type : null;
+      return isAllowedFood(name, { diet, allergies, dislikes, dishType, menu, canteen: canteenItems });
+    })
+    .map((entry) => (typeof entry === "string" ? entry : entry?.dish || entry?.name || ""));
 
   if (filteredMenu.length > 0) {
     return {

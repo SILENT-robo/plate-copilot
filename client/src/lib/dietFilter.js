@@ -1,3 +1,4 @@
+import { isDietUnknownForVagueDish } from "../../../data/dishMatch.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
 import {
   cleanDishName,
@@ -123,16 +124,18 @@ export function filterMenuForDiet(
       const dish = typeof entry.dish === "string" ? entry.dish.trim() : "";
       if (!dish) continue;
 
-      const type = normalizeType(entry.type);
       const nameViolatesDiet =
         strictUnknownExclusion &&
         (isNonVegDishName(dish) || (normalizedDiet === "veg" && isEggDishName(dish)));
+      const vagueDietUnknown =
+        strictUnknownExclusion && isDietUnknownForVagueDish(dish, normalizedDiet);
+      const effectiveType = vagueDietUnknown ? "unknown" : normalizeType(entry.type);
 
-      if (allowedTypes.has(type) && !nameViolatesDiet) {
+      if (allowedTypes.has(effectiveType) && !nameViolatesDiet) {
         if (!shouldExcludeName(dish)) {
           meals[mealKey].push(dish);
         }
-      } else if (strictUnknownExclusion && type === "unknown" && !nameViolatesDiet) {
+      } else if (strictUnknownExclusion && effectiveType === "unknown" && !nameViolatesDiet) {
         excludedUnknownCount += 1;
       }
     }
@@ -145,12 +148,14 @@ export function filterMenuForDiet(
     const name = typeof item.name === "string" ? item.name.trim() : "";
     if (!name) continue;
 
-    const type = normalizeType(item.type);
     const nameViolatesDiet =
       strictUnknownExclusion &&
       (isNonVegDishName(name) || (normalizedDiet === "veg" && isEggDishName(name)));
+    const vagueDietUnknown =
+      strictUnknownExclusion && isDietUnknownForVagueDish(name, normalizedDiet);
+    const effectiveType = vagueDietUnknown ? "unknown" : normalizeType(item.type);
 
-    if (allowedTypes.has(type) && !nameViolatesDiet) {
+    if (allowedTypes.has(effectiveType) && !nameViolatesDiet) {
       if (!shouldExcludeName(name)) {
         const price =
           typeof item.priceRupees === "number" && Number.isFinite(item.priceRupees) && item.priceRupees >= 0
@@ -159,10 +164,10 @@ export function filterMenuForDiet(
         filteredCanteen.push({
           name,
           priceRupees: price,
-          type
+          type: effectiveType
         });
       }
-    } else if (strictUnknownExclusion && type === "unknown" && !nameViolatesDiet) {
+    } else if (strictUnknownExclusion && effectiveType === "unknown" && !nameViolatesDiet) {
       excludedUnknownCount += 1;
     }
   }
@@ -268,6 +273,9 @@ export function isDishAllowedForDiet(dishName, diet = "nonveg", sources = {}) {
     return false;
   }
   if (normalizedDiet === "veg" && isEggDishName(cleaned)) {
+    return false;
+  }
+  if (isDietUnknownForVagueDish(dishName, normalizedDiet)) {
     return false;
   }
 

@@ -883,9 +883,21 @@ async function resolveSingleFoodItemWithProduct({
     };
   }
   if (!productResolver || !shouldResolveWithProducts(withHandmade, dishCatalog)) {
+    const rawFallbackName = String(withHandmade.item || withHandmade.dish || '').trim();
+    const catalogMatch = rawFallbackName && dishCatalog ? dishCatalog.findExact(rawFallbackName) : null;
+    const allergensKnown = catalogMatch
+      ? catalogMatch.allergensKnown !== false
+      : typeof withHandmade.allergensKnown === 'boolean'
+        ? withHandmade.allergensKnown
+        : false;
+    const allergens = allergensKnown
+      ? [...(catalogMatch?.allergens || withHandmade.allergens || [])]
+      : [];
     return {
       ...withHandmade,
       nutritionSource: withHandmade.nutritionSource || 'typical-value',
+      allergens,
+      allergensKnown,
       needsBrandChoice: false,
       brandCandidates: [],
       ...(sourceTranscript ? { sourceTranscript } : {}),

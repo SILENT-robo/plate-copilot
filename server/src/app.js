@@ -293,6 +293,7 @@ export function createApp(options = {}) {
       const items = names.map((name) => {
         const match = dishCatalog.findExact(name);
         if (match) {
+          const allergensKnown = match.allergensKnown !== false;
           return {
             name,
             matched: true,
@@ -301,7 +302,8 @@ export function createApp(options = {}) {
             defaultUnit: match.defaultUnit,
             defaultGrams: match.defaultGrams,
             nutritionSource: 'typical-value',
-            allergens: [...(match.allergens ?? [])],
+            allergens: allergensKnown ? [...(match.allergens ?? [])] : [],
+            allergensKnown,
           };
         }
         return {
@@ -313,6 +315,7 @@ export function createApp(options = {}) {
           defaultGrams: 150,
           nutritionSource: null,
           allergens: [],
+          allergensKnown: false,
         };
       });
       res.status(200).json({ items });

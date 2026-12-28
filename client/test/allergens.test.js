@@ -4,6 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { isVagueDishName } from "../../data/dishMatch.js";
+import { findDishSpec } from "../../data/dishesTable.js";
 import {
   ALLERGEN_OPTIONS,
   ALLERGY_BANNER_TEXT,
@@ -73,7 +75,7 @@ test("ALLERGEN_OPTIONS exposes all 10 canonical allergens and ALLERGY_BANNER_TEX
   );
 });
 
-test("DISH_ALLERGEN_MAP stays synced 1-to-1 with every row and alias in data/dishes.csv", () => {
+test("DISH_ALLERGEN_MAP stays synced 1-to-1 with non-vague rows/aliases in data/dishes.csv and excludes vague names", () => {
   const csvText = fs.readFileSync(DISHES_CSV_PATH, "utf8");
   const rows = parseDishesCsvWithAllergens(csvText);
   assert.ok(rows.length >= 150);
@@ -81,21 +83,37 @@ test("DISH_ALLERGEN_MAP stays synced 1-to-1 with every row and alias in data/dis
   for (const row of rows) {
     const expected = [...new Set(row.allergens)].sort();
     const mainKey = cleanDishName(row.dish);
-    assert.ok(mainKey in DISH_ALLERGEN_MAP, `Missing dish in DISH_ALLERGEN_MAP: ${row.dish}`);
-    assert.deepEqual(
-      [...DISH_ALLERGEN_MAP[mainKey]].sort(),
-      expected,
-      `Allergen mismatch for dish ${row.dish}`
-    );
+    const mainSpec = findDishSpec(row.dish);
+    if (isVagueDishName(row.dish)) {
+      assert.equal(mainKey in DISH_ALLERGEN_MAP, false, `Vague dish must not be in DISH_ALLERGEN_MAP: ${row.dish}`);
+      assert.equal(mainSpec.allergensKnown, false, `Vague dish must have allergensKnown: false: ${row.dish}`);
+      assert.deepEqual(mainSpec.allergens, [], `Vague dish must not return allergens: ${row.dish}`);
+    } else {
+      assert.ok(mainKey in DISH_ALLERGEN_MAP, `Missing dish in DISH_ALLERGEN_MAP: ${row.dish}`);
+      assert.deepEqual(
+        [...DISH_ALLERGEN_MAP[mainKey]].sort(),
+        expected,
+        `Allergen mismatch for dish ${row.dish}`
+      );
+      assert.equal(mainSpec.allergensKnown, true, `Precise dish must have allergensKnown: true: ${row.dish}`);
+    }
 
     for (const alias of row.otherNames) {
       const aliasKey = cleanDishName(alias);
-      assert.ok(aliasKey in DISH_ALLERGEN_MAP, `Missing alias in DISH_ALLERGEN_MAP: ${alias}`);
-      assert.deepEqual(
-        [...DISH_ALLERGEN_MAP[aliasKey]].sort(),
-        expected,
-        `Allergen mismatch for alias ${alias} of ${row.dish}`
-      );
+      const aliasSpec = findDishSpec(alias);
+      if (isVagueDishName(alias)) {
+        assert.equal(aliasKey in DISH_ALLERGEN_MAP, false, `Vague alias must not be in DISH_ALLERGEN_MAP: ${alias}`);
+        assert.equal(aliasSpec.allergensKnown, false, `Vague alias must have allergensKnown: false: ${alias}`);
+        assert.deepEqual(aliasSpec.allergens, [], `Vague alias must not return allergens: ${alias}`);
+      } else {
+        assert.ok(aliasKey in DISH_ALLERGEN_MAP, `Missing alias in DISH_ALLERGEN_MAP: ${alias}`);
+        assert.deepEqual(
+          [...DISH_ALLERGEN_MAP[aliasKey]].sort(),
+          expected,
+          `Allergen mismatch for alias ${alias} of ${row.dish}`
+        );
+        assert.equal(aliasSpec.allergensKnown, true, `Precise alias must have allergensKnown: true: ${alias}`);
+      }
     }
   }
 });
@@ -118,7 +136,7 @@ test("every one of the 10 canonical allergens works against real data/dishes.csv
   };
 
   for (const opt of ALLERGEN_OPTIONS) {
-    const matchingRows = rows.filter((r) => r.allergens.includes(opt.id));
+    const matchingRows = rows.filter((r) => r.allergens.includes(opt.id) && !isVagueDishName(r.dish));
     if (matchingRows.length > 0) {
       const sample = matchingRows[0];
       const info = getDishAllergenInfo(sample.dish, [opt.id]);
@@ -127,9 +145,10 @@ test("every one of the 10 canonical allergens works against real data/dishes.csv
       assert.deepEqual(info.matchedAllergens, [opt.id]);
       assert.equal(info.badgeText, `Contains ${getAllergenLabel(opt.id)}`);
 
-      if (sample.otherNames.length > 0) {
-        const aliasInfo = getDishAllergenInfo(sample.otherNames[0], [opt.id]);
-        assert.equal(aliasInfo.inTable, true);
+      const preciseAlias = matchingRows.flatMap((r) => r.otherNames).find((a) => !isVagueDishName(a));
+      if (preciseAlias) {
+        const aliasInfo = getDishAllergenInfo(preciseAlias, [opt.id]);
+        assert.equal(aliasInfo.inTable, true, `${preciseAlias} should be in table for ${opt.id}`);
         assert.equal(aliasInfo.badgeText, `Contains ${getAllergenLabel(opt.id)}`);
       }
     }

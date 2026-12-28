@@ -145,16 +145,25 @@ export function getAllergenAddWarning(dishOrProduct, allergies = []) {
     };
   }
   const info = getDishAllergenInfo(dishOrProduct, normalizedAllergies);
-  if (info.matchedAllergens.length === 0) {
-    return { warn: false, isUnknown: false, matchedLabels: [], message: "" };
+  if (info.matchedAllergens.length > 0) {
+    const labels = info.matchedAllergens.map((id) => getAllergenLabel(id).toLowerCase());
+    const verb = info.inTable ? "Contains" : "May contain";
+    return {
+      warn: true,
+      isUnknown: !info.inTable,
+      matchedLabels: labels,
+      message: `${verb} ${labels.join(", ")}. Add anyway?`
+    };
   }
-  const labels = info.matchedAllergens.map((id) => getAllergenLabel(id).toLowerCase());
-  return {
-    warn: true,
-    isUnknown: false,
-    matchedLabels: labels,
-    message: `Contains ${labels.join(", ")}. Add anyway?`
-  };
+  if (info.isUnknownIngredients) {
+    return {
+      warn: true,
+      isUnknown: true,
+      matchedLabels: [],
+      message: "Ingredients not known. Add anyway?"
+    };
+  }
+  return { warn: false, isUnknown: false, matchedLabels: [], message: "" };
 }
 
 /**
@@ -736,9 +745,11 @@ function mapSpecUnitToPortionType(unit, dishName) {
  * @returns {object}
  */
 export function createItemFromCatalogEntry(entry, id = generateUuidV4()) {
-  const rawDish = entry?.spec?.dish || entry?.dish || "Item";
+  const entryLabel = String(entry?.displayName || entry?.dish || entry?.spec?.dish || "Item").trim();
+  const spec = entry?.spec || findDishSpec(entryLabel);
+  const allergensKnown = spec ? spec.allergensKnown !== false : false;
+  const rawDish = spec && allergensKnown ? spec.dish : entryLabel || spec?.dish || "Item";
   const dishName = formatDishName(rawDish) || rawDish;
-  const spec = entry?.spec || findDishSpec(rawDish);
 
   if (spec) {
     const isChutney = /\bchutne(?:y|ys|ies)\b|चटनी/i.test(spec.dish || rawDish);
@@ -772,6 +783,8 @@ export function createItemFromCatalogEntry(entry, id = generateUuidV4()) {
       carbs: macros.carbs,
       fat: macros.fat,
       per100g,
+      allergens: allergensKnown ? [...(spec.allergens || [])] : [],
+      allergensKnown,
       confidence: "high",
       nutritionSource: "typical-value",
       portionType,
@@ -814,14 +827,18 @@ export function renameItemToCatalogEntry(existingItem, entry) {
   if (!existingItem || typeof existingItem !== "object") {
     return createItemFromCatalogEntry(entry);
   }
-  const rawDish = entry?.spec?.dish || entry?.dish || existingItem.item || "Item";
+  const entryLabel = String(entry?.displayName || entry?.dish || entry?.spec?.dish || existingItem.item || "Item").trim();
+  const spec = entry?.spec || findDishSpec(entryLabel);
+  const allergensKnown = spec ? spec.allergensKnown !== false : false;
+  const rawDish = spec && allergensKnown ? spec.dish : entryLabel || spec?.dish || existingItem.item || "Item";
   const dishName = formatDishName(rawDish) || rawDish;
-  const spec = entry?.spec || findDishSpec(rawDish);
 
   if (!spec) {
     return normalizePhotoItemForDisplay({
       ...existingItem,
       item: dishName,
+      allergens: [],
+      allergensKnown: false,
       confidence: "high"
     });
   }
@@ -864,6 +881,8 @@ export function renameItemToCatalogEntry(existingItem, entry) {
     baseLow: nextGrams,
     baseHigh: nextGrams,
     per100g,
+    allergens: allergensKnown ? [...(spec.allergens || [])] : [],
+    allergensKnown,
     gramsPerPiece,
     nutritionSource: "typical-value",
     confidence: "high"
@@ -937,8 +956,9 @@ export async function resolveUnknownDishAddition({
 
   const exactSpec = findDishSpec(trimmed);
   if (exactSpec) {
+    const entryDish = exactSpec.allergensKnown === false ? trimmed : exactSpec.dish;
     return {
-      items: [createItemFromCatalogEntry({ dish: exactSpec.dish, spec: exactSpec })],
+      items: [createItemFromCatalogEntry({ dish: entryDish, displayName: trimmed, spec: exactSpec })],
       usedModel: false,
       offlineFallback: false
     };

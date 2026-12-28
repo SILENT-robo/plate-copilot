@@ -13,7 +13,7 @@ import {
   findDishSpec,
   KATORI_GRAMS,
 } from '../../data/dishesTable.js';
-import { matchDish } from '../../data/dishMatch.js';
+import { getVagueDishInfo, matchDish } from '../../data/dishMatch.js';
 
 export { cleanDishName };
 
@@ -259,6 +259,8 @@ export function createDishCatalog(options = {}) {
     if (!hit) {
       return null;
     }
+    const vagueInfo = getVagueDishInfo(name);
+    const allergensKnown = !vagueInfo;
     return {
       dish: hit.dish,
       per100g: { ...hit.per100g },
@@ -268,7 +270,10 @@ export function createDishCatalog(options = {}) {
       defaultUnit: hit.defaultUnit,
       defaultGrams: hit.defaultGrams,
       nutritionSource: 'typical-value',
-      allergens: [...hit.allergens],
+      allergens: allergensKnown ? [...hit.allergens] : [],
+      allergensKnown,
+      couldBeMeatOrEgg: Boolean(vagueInfo?.couldBeMeatOrEgg),
+      couldBeEgg: Boolean(vagueInfo?.couldBeEgg),
     };
   }
 
@@ -333,18 +338,25 @@ export function createDishCatalog(options = {}) {
       return a.entry.dish.localeCompare(b.entry.dish);
     });
 
-    return scored.slice(0, limit).map(({ entry }) => ({
-      dish: entry.dish,
-      otherNames: [...entry.otherNames],
-      per100g: { ...entry.per100g },
-      unit: entry.unit,
-      gramsPerUnit: entry.gramsPerUnit,
-      maxPerMeal: entry.maxPerMeal,
-      defaultUnit: entry.defaultUnit,
-      defaultGrams: entry.defaultGrams,
-      nutritionSource: 'typical-value',
-      allergens: [...entry.allergens],
-    }));
+    return scored.slice(0, limit).map(({ entry }) => {
+      const vagueInfo = getVagueDishInfo(entry.dish);
+      const allergensKnown = !vagueInfo;
+      return {
+        dish: entry.dish,
+        otherNames: [...entry.otherNames],
+        per100g: { ...entry.per100g },
+        unit: entry.unit,
+        gramsPerUnit: entry.gramsPerUnit,
+        maxPerMeal: entry.maxPerMeal,
+        defaultUnit: entry.defaultUnit,
+        defaultGrams: entry.defaultGrams,
+        nutritionSource: 'typical-value',
+        allergens: allergensKnown ? [...entry.allergens] : [],
+        allergensKnown,
+        couldBeMeatOrEgg: Boolean(vagueInfo?.couldBeMeatOrEgg),
+        couldBeEgg: Boolean(vagueInfo?.couldBeEgg),
+      };
+    });
   }
 
   return {

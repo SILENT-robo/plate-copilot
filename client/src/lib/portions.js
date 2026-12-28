@@ -201,13 +201,17 @@ function unitToPortionType(unit) {
 export function lookupDishPortion(name) {
   const spec = lookupSpec(name);
   if (!spec) return null;
+  const allergensKnown = spec.allergensKnown !== false;
   return {
     dish: spec.dish,
     unit: spec.unit,
     gramsPerUnit: spec.gramsPerUnit,
     maxPerMeal: spec.maxPerMeal,
     per100g: { ...spec.per100g },
-    allergens: [...spec.allergens]
+    allergens: allergensKnown ? [...spec.allergens] : [],
+    allergensKnown,
+    couldBeMeatOrEgg: Boolean(spec.couldBeMeatOrEgg),
+    couldBeEgg: Boolean(spec.couldBeEgg)
   };
 }
 

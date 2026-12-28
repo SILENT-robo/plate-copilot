@@ -6,6 +6,216 @@
 
 import { DISH_ROWS, cleanDishName } from './dishesTable.js';
 
+function createVagueEntry(name, { couldBeMeatOrEgg = false, couldBeEgg = false } = {}) {
+  return Object.freeze({
+    name,
+    allergensKnown: false,
+    couldBeMeatOrEgg: Boolean(couldBeMeatOrEgg),
+    couldBeEgg: Boolean(couldBeMeatOrEgg || couldBeEgg),
+  });
+}
+
+/**
+ * Single source of truth for vague and allergen-hiding dish names/aliases.
+ * These names may use a data/dishes.csv row for weight, unit, and typical nutrition,
+ * NEVER for allergens or (for ambiguous meat/egg names) diet safety.
+ */
+export const VAGUE_DISH_NAMES = Object.freeze([
+  // Could be meat or egg (diet unknown for both veg and veg+egg)
+  createVagueEntry('curry', { couldBeMeatOrEgg: true }),
+  createVagueEntry('gravy', { couldBeMeatOrEgg: true }),
+  createVagueEntry('biryani', { couldBeMeatOrEgg: true }),
+  createVagueEntry('pulao', { couldBeMeatOrEgg: true }),
+  createVagueEntry('fried rice', { couldBeMeatOrEgg: true }),
+  createVagueEntry('chinese fried rice', { couldBeMeatOrEgg: true }),
+  createVagueEntry('schezwan rice', { couldBeMeatOrEgg: true }),
+  createVagueEntry('roll', { couldBeMeatOrEgg: true }),
+  createVagueEntry('kathi roll', { couldBeMeatOrEgg: true }),
+  createVagueEntry('sandwich', { couldBeMeatOrEgg: true }),
+  createVagueEntry('club sandwich', { couldBeMeatOrEgg: true }),
+  createVagueEntry('burger', { couldBeMeatOrEgg: true }),
+  createVagueEntry('soup', { couldBeMeatOrEgg: true }),
+  createVagueEntry('sweet corn soup', { couldBeMeatOrEgg: true }),
+  createVagueEntry('manchow soup', { couldBeMeatOrEgg: true }),
+  createVagueEntry('noodles', { couldBeMeatOrEgg: true }),
+  createVagueEntry('hakka noodles', { couldBeMeatOrEgg: true }),
+  createVagueEntry('chowmein', { couldBeMeatOrEgg: true }),
+  createVagueEntry('instant noodles', { couldBeMeatOrEgg: true }),
+  createVagueEntry('momos', { couldBeMeatOrEgg: true }),
+  createVagueEntry('momo', { couldBeMeatOrEgg: true }),
+  createVagueEntry('steamed momos', { couldBeMeatOrEgg: true }),
+  createVagueEntry('cutlet', { couldBeMeatOrEgg: true }),
+  createVagueEntry('manchurian gravy', { couldBeMeatOrEgg: true }),
+
+  // Could be egg (diet unknown for veg; allowed for egg & nonveg if no allergies)
+  createVagueEntry('cake', { couldBeEgg: true }),
+  createVagueEntry('cake slice', { couldBeEgg: true }),
+  createVagueEntry('pastry', { couldBeEgg: true }),
+  createVagueEntry('sponge cake', { couldBeEgg: true }),
+  createVagueEntry('fruit cake', { couldBeEgg: true }),
+
+  // Vague / hidden-allergen names (veg-compatible diet, allergens unknown)
+  createVagueEntry('sabzi'),
+  createVagueEntry('salad'),
+  createVagueEntry('chutney'),
+  createVagueEntry('shake'),
+  createVagueEntry('milkshake'),
+  createVagueEntry('halwa'),
+  createVagueEntry('juice'),
+  createVagueEntry('fruit juice'),
+  createVagueEntry('mixed fruit juice'),
+  createVagueEntry('dosa'),
+  createVagueEntry('veg roll'),
+  createVagueEntry('veg soup'),
+  createVagueEntry('tomato soup'),
+  createVagueEntry('mint chutney'),
+  createVagueEntry('pudina chutney'),
+  createVagueEntry('dhaniya chutney'),
+  createVagueEntry('meethi chutney'),
+  createVagueEntry('rava idli'),
+  createVagueEntry('vada'),
+  createVagueEntry('sambar vada'),
+  createVagueEntry('puri bhaji'),
+  createVagueEntry('kheer'),
+  createVagueEntry('payasam'),
+  createVagueEntry('sevai'),
+  createVagueEntry('sweet daliya'),
+  createVagueEntry('masala oats'),
+  createVagueEntry('mushroom masala'),
+  createVagueEntry('egg sandwich'),
+  createVagueEntry('grilled veg sandwich'),
+  createVagueEntry('aloo tikki burger'),
+  createVagueEntry('bhajiya'),
+  createVagueEntry('pasta'),
+  createVagueEntry('macaroni'),
+  createVagueEntry('masala pasta'),
+  createVagueEntry('jhalmuri'),
+  createVagueEntry('raita'),
+  createVagueEntry('pickle'),
+  createVagueEntry('achar'),
+  createVagueEntry('achaar'),
+  createVagueEntry('mixed pickle'),
+  createVagueEntry('paratha'),
+  createVagueEntry('bread'),
+  createVagueEntry('toast'),
+  createVagueEntry('dal'),
+]);
+
+// Built lazily to avoid circular ESM TDZ with data/dishesTable.js
+let vagueDishIndexCache = null;
+
+function getVagueDishIndex() {
+  if (vagueDishIndexCache) {
+    return vagueDishIndexCache;
+  }
+  const exactMap = new Map();
+  const phoneticMap = new Map();
+  for (const entry of VAGUE_DISH_NAMES) {
+    const cleaned = cleanDishName(entry.name);
+    if (cleaned && !exactMap.has(cleaned)) {
+      exactMap.set(cleaned, entry);
+    }
+    const phonetic = normalizeDishPhoneticKey(entry.name);
+    if (phonetic && !phoneticMap.has(phonetic)) {
+      phoneticMap.set(phonetic, entry);
+    }
+  }
+  vagueDishIndexCache = { exactMap, phoneticMap };
+  return vagueDishIndexCache;
+}
+
+/**
+ * Returns the vague-dish metadata entry if `rawName` is a vague or allergen-hiding
+ * name/alias (including plurals and Indian-English spellings), or `null` otherwise.
+ * @param {unknown} rawName
+ * @returns {{ name: string, allergensKnown: false, couldBeMeatOrEgg: boolean, couldBeEgg: boolean } | null}
+ */
+export function getVagueDishInfo(rawName) {
+  if (typeof rawName !== 'string') {
+    return null;
+  }
+  const cleaned = cleanDishName(rawName);
+  if (!cleaned) {
+    return null;
+  }
+  const index = getVagueDishIndex();
+  const exactHit = index.exactMap.get(cleaned);
+  if (exactHit) {
+    return exactHit;
+  }
+  const phonetic = normalizeDishPhoneticKey(rawName);
+  if (phonetic) {
+    const phoneticHit = index.phoneticMap.get(phonetic);
+    if (phoneticHit) {
+      return phoneticHit;
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns true if `rawName` is on the vague / allergen-hiding list.
+ * @param {unknown} rawName
+ * @returns {boolean}
+ */
+export function isVagueDishName(rawName) {
+  return Boolean(getVagueDishInfo(rawName));
+}
+
+/**
+ * Returns true if `rawName` is a vague name that could contain meat or egg.
+ * @param {unknown} rawName
+ * @returns {boolean}
+ */
+export function isVagueMeatOrEggDishName(rawName) {
+  return Boolean(getVagueDishInfo(rawName)?.couldBeMeatOrEgg);
+}
+
+/**
+ * Returns true when `rawName` is a vague name whose diet safety is unknown for `diet`.
+ * - For "veg": excludes names that could be meat or egg (including cake/pastry).
+ * - For "egg" ("veg and egg"): excludes names that could be meat or egg (keeps cake/pastry).
+ * - For "nonveg": returns false.
+ * @param {unknown} rawName
+ * @param {unknown} diet
+ * @returns {boolean}
+ */
+export function isDietUnknownForVagueDish(rawName, diet) {
+  const rawDiet = cleanDishName(typeof diet === 'string' ? diet : '');
+  const normalizedDiet =
+    rawDiet === 'veg' || rawDiet === 'vegetarian'
+      ? 'veg'
+      : rawDiet === 'egg' || rawDiet === 'eggetarian' || rawDiet === 'veg and egg' || rawDiet === 'veg egg'
+        ? 'egg'
+        : 'nonveg';
+  if (normalizedDiet === 'nonveg') {
+    return false;
+  }
+  const info = getVagueDishInfo(rawName);
+  if (!info) {
+    return false;
+  }
+  if (normalizedDiet === 'veg') {
+    return Boolean(info.couldBeMeatOrEgg || info.couldBeEgg);
+  }
+  return Boolean(info.couldBeMeatOrEgg);
+}
+
+function decorateMatchedRow(row, rawName) {
+  if (!row) {
+    return null;
+  }
+  const vagueInfo = getVagueDishInfo(rawName);
+  const allergensKnown = !vagueInfo;
+  return {
+    ...row,
+    allergens: allergensKnown ? [...(row.allergens || [])] : [],
+    allergensKnown,
+    couldBeMeatOrEgg: Boolean(vagueInfo?.couldBeMeatOrEgg),
+    couldBeEgg: Boolean(vagueInfo?.couldBeEgg),
+  };
+}
+
 const TOKEN_SYNONYMS = Object.freeze({
   // Breads
   chapati: 'roti',
@@ -659,7 +869,7 @@ export function matchDish(rawName, rows = DISH_ROWS) {
   // Tier 0: exact cleaned-name match
   const exactHit = index.exactMap.get(cleaned);
   if (exactHit) {
-    return exactHit;
+    return decorateMatchedRow(exactHit, rawName);
   }
 
   const phonetic = normalizeDishPhoneticKey(rawName);
@@ -670,7 +880,7 @@ export function matchDish(rawName, rows = DISH_ROWS) {
   // Tier 1: exact phonetic-key match
   const phoneticHit = index.phoneticMap.get(phonetic);
   if (phoneticHit) {
-    return phoneticHit;
+    return decorateMatchedRow(phoneticHit, rawName);
   }
 
   // Tier 1b: space-collapsed exact phonetic match (e.g. "alooparatha", "bhelpuri", "daltadka")
@@ -678,7 +888,7 @@ export function matchDish(rawName, rows = DISH_ROWS) {
   if (collapsed.length >= 5) {
     const collapsedHit = index.collapsedMap.get(collapsed);
     if (collapsedHit) {
-      return collapsedHit;
+      return decorateMatchedRow(collapsedHit, rawName);
     }
   }
 
@@ -689,7 +899,7 @@ export function matchDish(rawName, rows = DISH_ROWS) {
       qTokens[0] <= qTokens[1] ? `${qTokens[0]} ${qTokens[1]}` : `${qTokens[1]} ${qTokens[0]}`;
     const swappedHit = index.sortedTwoTokenMap.get(sortedKey);
     if (swappedHit) {
-      return swappedHit;
+      return decorateMatchedRow(swappedHit, rawName);
     }
   }
 
@@ -748,7 +958,7 @@ export function matchDish(rawName, rows = DISH_ROWS) {
     }
   }
 
-  return bestRow;
+  return decorateMatchedRow(bestRow, rawName);
 }
 
 const CONDIMENT_EXCLUSION_RE =

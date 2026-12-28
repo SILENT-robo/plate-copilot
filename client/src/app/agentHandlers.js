@@ -2046,6 +2046,9 @@ export function createAgentHandlers({
       const dayKey = resolveActionDay(action.args);
       const mealType = action.args?.mealType || activeMealType;
       const qty = Number(action.args?.quantity) || 1;
+      const portion = lookupDishPortion(dishName);
+      const allergensKnown = portion ? portion.allergensKnown !== false : false;
+      const allergens = allergensKnown ? [...(portion?.allergens || [])] : [];
       const computed = computeDishNutrition(dishName, qty, action.args?.unit);
       const existing = Array.isArray(latest.plansByDate?.[dayKey]?.meals?.[mealType])
         ? latest.plansByDate[dayKey].meals[mealType]
@@ -2059,7 +2062,9 @@ export function createAgentHandlers({
         protein: computed.protein,
         carbs: computed.carbs,
         fat: computed.fat,
-        per100g: computed.per100g
+        per100g: computed.per100g,
+        allergens,
+        allergensKnown
       };
       handleUpdatePlanMealItems(dayKey, mealType, [...existing, newItem]);
       setSelectedDayKey(dayKey);

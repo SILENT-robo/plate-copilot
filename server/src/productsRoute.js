@@ -307,12 +307,17 @@ function lookupUsualChoicesFromDb(usualDef, { productsDb, form, category }) {
   return results;
 }
 
-function dishCatalogMatchToProduct(match) {
+function dishCatalogMatchToProduct(match, rawName = '') {
+  const allergensKnown = match.allergensKnown !== false;
+  const formattedRaw = String(rawName || '').trim()
+    ? String(rawName).trim().charAt(0).toUpperCase() + String(rawName).trim().slice(1)
+    : match.dish;
+  const displayName = allergensKnown ? match.dish : formattedRaw;
   return {
-    id: `typical:${match.dish.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
-    name: match.dish,
+    id: `typical:${displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+    name: displayName,
     brand: '',
-    displayName: match.dish,
+    displayName,
     india: true,
     per100g: { ...match.per100g },
     unit: match.unit === 'glass' || match.unit === 'tablespoon' || match.unit === 'handful'
@@ -321,12 +326,12 @@ function dishCatalogMatchToProduct(match) {
     gramsPerUnit: match.gramsPerUnit,
     packGrams: null,
     packSizesG: [],
-    allergens: [...(match.allergens ?? [])],
-    allergensKnown: true,
+    allergens: allergensKnown ? [...(match.allergens ?? [])] : [],
+    allergensKnown,
     nutritionSource: 'typical-value',
     category: 'mess-dish',
     barcode: null,
-    shapeRecipe: findHandmadeShapeRecipe(match.dish) || null,
+    shapeRecipe: findHandmadeShapeRecipe(displayName) || findHandmadeShapeRecipe(match.dish) || null,
   };
 }
 
@@ -650,7 +655,7 @@ export function createProductResolver({
       if (!isRestaurantBrand && dishCatalog) {
         const messMatch = dishCatalog.findExact(coreQuery);
         if (messMatch) {
-          let product = dishCatalogMatchToProduct(messMatch);
+          let product = dishCatalogMatchToProduct(messMatch, coreQuery);
           if (effectiveForm === 'fruit') {
             product = {
               ...product,
@@ -698,8 +703,8 @@ export function createProductResolver({
               ...totals,
               per100g: product.per100g,
               nutritionSource: 'typical-value',
-              allergens: product.allergens,
-              allergensKnown: true,
+              allergens: product.allergensKnown !== false ? product.allergens : [],
+              allergensKnown: product.allergensKnown !== false,
               shapeRecipe: product.shapeRecipe,
             },
             nutritionSource: 'typical-value',
