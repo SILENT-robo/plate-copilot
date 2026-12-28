@@ -17,6 +17,11 @@ import {
   getPortionStepGrams
 } from "../lib/portions.js";
 import { isCondimentDishName } from "../../../data/dishMatch.js";
+import {
+  getCanonicalDishUnit,
+  isPlateUnitDish,
+  normalizeItemUnitAndAmount
+} from "../../../data/portionLimits.js";
 
 export const LABEL_MIN_PCT = 5;
 export const LABEL_MAX_PCT = 95;
@@ -116,6 +121,10 @@ export function resolvePhotoPortionType(item) {
     return "tbsp";
   }
   const explicitUnit = String(item.unit || "").trim().toLowerCase();
+  if (explicitUnit === "plate" && !isPlateUnitDish(name)) {
+    const normalized = normalizeItemUnitAndAmount(item, { isMealItem: true }).item;
+    return classifyPortionType(normalized);
+  }
   if (
     EXPLICIT_NON_KATORI_UNIT_SET.has(explicitUnit) ||
     item.isPackaged === true ||
@@ -159,6 +168,9 @@ export function normalizePhotoItemForDisplay(item) {
     };
   }
   const explicitUnit = String(item.unit || "").trim().toLowerCase();
+  if (explicitUnit === "plate" && !isPlateUnitDish(name)) {
+    return normalizeItemUnitAndAmount(item, { isMealItem: true }).item;
+  }
   if (
     EXPLICIT_NON_KATORI_UNIT_SET.has(explicitUnit) ||
     item.isPackaged === true ||

@@ -15,6 +15,7 @@ import {
   WEIGHT_MIN_KG,
 } from '../../data/limits.js';
 import { isCondimentDishName, splitMultiDishLine } from '../../data/dishMatch.js';
+import { getCanonicalDishUnit, isPlateUnitDish } from '../../data/portionLimits.js';
 import { AppError } from './errors.js';
 
 export {
@@ -135,7 +136,7 @@ export function isKatoriDishName(name) {
  * @param {unknown} [rawUnit]
  * @returns {string | null}
  */
-export function normalizePhotoUnit(itemName, rawUnit = null) {
+export function normalizePhotoUnit(itemName, rawUnit = null, dishCatalog = null) {
   if (isCondimentDishName(itemName)) {
     return 'tablespoon';
   }
@@ -145,10 +146,14 @@ export function normalizePhotoUnit(itemName, rawUnit = null) {
   if (isKatoriDishName(itemName)) {
     return 'katori';
   }
+  const spec = dishCatalog?.findExact?.(itemName) ?? findDishSpec(itemName);
+  if (spec?.unit) {
+    return spec.unit;
+  }
   if (typeof rawUnit === 'string') {
     const trimmed = rawUnit.trim().toLowerCase();
     if (trimmed) {
-      return trimmed;
+      return getCanonicalDishUnit(itemName, trimmed, { allowUserUnit: false, dishCatalog });
     }
   }
   return null;
@@ -758,6 +763,12 @@ export function validatePortionOutput(parsed) {
       fatPer100g: raw.fatPer100g,
       confidence: finalConfidence,
     };
+    if (typeof raw.unit === 'string' && raw.unit.trim()) {
+      const normalizedUnit = normalizePhotoUnit(item, raw.unit);
+      if (normalizedUnit) {
+        portionEntry.unit = normalizedUnit;
+      }
+    }
     if (menuMatch) {
       portionEntry.menuMatch = menuMatch;
     }

@@ -3,7 +3,9 @@ import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import { calculateMealTotals } from "../lib/nutrition.js";
 import {
   clampItemToMealLimit,
+  getCanonicalDishUnit,
   getMaxMealGrams,
+  normalizeItemUnitAndAmount,
   repairImpossibleItemAmount,
   resolveItemGrams
 } from "../../../data/portionLimits.js";
@@ -86,7 +88,8 @@ export function rebalanceMealWithAddedDish({
   const oldQuantities = {};
   const working = safeCurrent.map((rawItem) => {
     const repaired = repairImpossibleItemAmount(rawItem).item;
-    const clamped = clampItemToMealLimit(repaired).item;
+    const unitNorm = normalizeItemUnitAndAmount(repaired, { isMealItem: false, onlyIfHasUnit: true }).item;
+    const clamped = clampItemToMealLimit(unitNorm).item;
     const name = getDishName(clamped);
     const clean = cleanDishName(name);
     const rawQty = getNumericQuantity(repaired);
@@ -114,7 +117,7 @@ export function rebalanceMealWithAddedDish({
     working[existingIdx] = addedItem;
   } else {
     const spec = lookupDishPortion(addedName);
-    addedUnit = normalizeUnit(spec?.unit || "katori");
+    addedUnit = normalizeUnit(getCanonicalDishUnit(addedName, spec?.unit || ""));
     const defaultStartQty = addedUnit === "grams" || addedUnit === "ml" ? 150 : addedUnit === "katori" ? 0.5 : 1;
     const computed = computeDishNutrition(addedName, defaultStartQty, addedUnit);
     addedItem = clampItemToMealLimit({

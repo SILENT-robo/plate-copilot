@@ -35,6 +35,12 @@ import {
   reapplyAmountFromTranscript,
 } from '../../data/amountParser.js';
 import { findDishSpec } from '../../data/dishesTable.js';
+import {
+  convertGramsToUnitQty,
+  getCanonicalDishUnit,
+  isPlateUnitDish,
+  isWholeStepUnit,
+} from '../../data/portionLimits.js';
 import { findUsualWeight } from '../../data/usualWeights.js';
 import { calculateMealNutrition } from './calculate.js';
 import {
@@ -1061,22 +1067,33 @@ async function resolveSingleFoodItemWithProduct({
       : (hasPostExplicit ? Number(postApplied.parsed.amount) : quantity);
   const preserveParsedAmount =
     effectiveParsedExplicit || finalRequestedUnit === 'grams' || finalRequestedUnit === 'ml';
-  const effectiveUnit = preserveParsedAmount
+  let effectiveUnit = preserveParsedAmount
     ? (isMomosItem && finalRequestedUnit === 'plate' ? 'pieces' : (finalRequestedUnit || resolved.item?.unit || product.unit || 'pieces'))
     : (resolved.item?.unit || finalRequestedUnit || product.unit || 'pieces');
-  const effectiveQty = preserveParsedAmount
+  let effectiveQty = preserveParsedAmount
     ? (isMomosItem && finalRequestedUnit === 'plate' ? Math.round(finalRequestedQty * 6) : finalRequestedQty)
     : (Number.isFinite(resolved.item?.quantity) && resolved.item.quantity > 0
         ? resolved.item.quantity
         : finalRequestedQty);
   const per100g = product.per100g || withHandmade.per100g;
-  const grams = preserveParsedAmount
+  let grams = preserveParsedAmount
     ? (finalRequestedUnit === 'grams' || finalRequestedUnit === 'ml'
         ? Math.max(1, Math.min(2000, Math.round(finalRequestedQty)))
         : determineResolvedGrams({ item: withHandmade, product, unit: effectiveUnit, quantity: effectiveQty }))
     : (Number.isFinite(resolved.item?.grams) && resolved.item.grams > 0
         ? resolved.item.grams
         : determineResolvedGrams({ item: withHandmade, product, unit: effectiveUnit, quantity: effectiveQty }));
+  const targetDishName = product.displayName || product.name || rawName;
+  if (effectiveUnit === 'plate' && !isPlateUnitDish(targetDishName, dishCatalog)) {
+    const targetUnit = getCanonicalDishUnit(targetDishName, 'plate', {
+      allowUserUnit: false,
+      dishCatalog,
+    });
+    const converted = convertGramsToUnitQty(targetDishName, grams, targetUnit, product);
+    effectiveUnit = targetUnit;
+    effectiveQty = converted.quantity;
+    grams = converted.grams;
+  }
   // Plain-code math ONLY: recompute ALL kcal/protein/carbs/fat strictly from per100g and grams!
   const computed = per100g ? computeItemFromPer100g(per100g, grams) : null;
   const shapeRecipe =

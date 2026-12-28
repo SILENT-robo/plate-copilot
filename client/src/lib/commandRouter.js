@@ -41,6 +41,15 @@ import {
   parseAmountsFromText,
 } from "../../../data/amountParser.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
+import {
+  clampItemToMealLimit,
+  convertGramsToUnitQty,
+  getCanonicalDishUnit,
+  getGramsPerUnit,
+  isPlateUnitDish,
+  normalizeItemUnitAndAmount,
+  normalizePortionUnit
+} from "../../../data/portionLimits.js";
 
 export const CANONICAL_PAGE_IDS = Object.freeze([
   "home",
@@ -373,7 +382,7 @@ export function normalizeUnquantifiedMealItems(items, transcript = "") {
 
     const rawUnit = typeof raw.unit === "string" ? raw.unit.toLowerCase().trim() : "";
     const isProtectedNatural =
-      PRESERVED_NATURAL_UNITS.has(rawUnit) ||
+      (PRESERVED_NATURAL_UNITS.has(rawUnit) && (rawUnit !== "plate" || isPlateUnitDish(name))) ||
       (rawUnit === "pieces" && (raw.isPackaged || raw.form === "fruit" || raw.form === "packaged" || raw.form === "restaurant_dish"));
     if (isProtectedNatural) {
       const out = { ...raw };
@@ -382,6 +391,11 @@ export function normalizeUnquantifiedMealItems(items, transcript = "") {
         out.quantity = 1;
         out.count = 1;
       }
+      return out;
+    }
+    if (rawUnit === "plate" && !isPlateUnitDish(name)) {
+      const out = { ...normalizeItemUnitAndAmount(raw, { isMealItem: true }).item };
+      delete out.explicitAmount;
       return out;
     }
     const spec = lookupDishPortion(name);
@@ -528,7 +542,7 @@ export function formatCleanPortion(item) {
   const prefix = isSuggestion ? "take " : "";
   const unit = typeof item.unit === "string" ? item.unit.toLowerCase() : "";
   const shouldUseNatural =
-    PRESERVED_NATURAL_UNITS.has(unit) ||
+    (PRESERVED_NATURAL_UNITS.has(unit) && (unit !== "plate" || isPlateUnitDish(name))) ||
     item.isPackaged === true ||
     item.form === "packaged" ||
     item.form === "drink" ||
@@ -1352,11 +1366,11 @@ export function resolvePlanSwap({
   }
 
   const oldItem = plan.meals[foundSlot][foundIndex];
-  const quantity =
+  const oldUnit = normalizePortionUnit(oldItem.unit || "");
+  const oldQty =
     typeof oldItem.quantity === "number" && Number.isFinite(oldItem.quantity) && oldItem.quantity > 0
       ? oldItem.quantity
       : 1;
-  const unit = typeof oldItem.unit === "string" && oldItem.unit ? oldItem.unit : "katori";
   const spec = lookupDishPortion(candidateName) || lookupDishPortion(safeTo);
   const localFallback = lookupTypicalDish(candidateName) || lookupTypicalDish(safeTo);
   const fallbackPer100g =
@@ -1368,13 +1382,27 @@ export function resolvePlanSwap({
           ? { ...localFallback.per100g }
           : null;
 
-  const computed = computeDishNutrition(candidateName, quantity, unit, fallbackPer100g);
-  const grams =
-    typeof oldItem.grams === "number" && Number.isFinite(oldItem.grams) && oldItem.grams > 0
-      ? oldItem.grams
-      : computed.grams || (unit === "katori" ? round1(quantity * KATORI_GRAMS) : KATORI_GRAMS);
+  const unit = getCanonicalDishUnit(candidateName, oldUnit, { allowUserUnit: false });
+  let quantity;
+  let grams;
+  if (unit !== oldUnit) {
+    const sourceGrams =
+      typeof oldItem.grams === "number" && Number.isFinite(oldItem.grams) && oldItem.grams > 0
+        ? oldItem.grams
+        : Math.round(oldQty * getGramsPerUnit(oldItem.dish || "", oldUnit || "katori"));
+    const converted = convertGramsToUnitQty(candidateName, sourceGrams, unit);
+    quantity = converted.quantity;
+    grams = converted.grams;
+  } else {
+    quantity = oldQty;
+    const computed = computeDishNutrition(candidateName, quantity, unit, fallbackPer100g);
+    grams =
+      typeof oldItem.grams === "number" && Number.isFinite(oldItem.grams) && oldItem.grams > 0
+        ? oldItem.grams
+        : computed.grams || (unit === "katori" ? round1(quantity * KATORI_GRAMS) : KATORI_GRAMS);
+  }
 
-  const per100g = fallbackPer100g || computed.per100g || null;
+  const per100g = fallbackPer100g || computeDishNutrition(candidateName, quantity, unit, fallbackPer100g).per100g || null;
   const specIsVague = spec?.allergensKnown === false || localFallback?.allergensKnown === false;
   const displayName = capitalizeDishLabel(
     resolvedIsVague || specIsVague
@@ -1382,7 +1410,7 @@ export function resolvePlanSwap({
       : (resolvedFood?.dish || spec?.dish || localFallback?.dish || safeTo)
   );
 
-  const newItem = {
+  let newItem = {
     ...oldItem,
     dish: displayName,
     name: oldItem.name !== undefined ? displayName : undefined,
@@ -1400,6 +1428,10 @@ export function resolvePlanSwap({
         ? "typical-value"
         : "unknown"
   };
+
+  if (unit !== oldUnit) {
+    newItem = clampItemToMealLimit(newItem, { isMealItem: false }).item;
+  }
 
   if (newItem.name === undefined) {
     delete newItem.name;

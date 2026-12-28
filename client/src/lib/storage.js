@@ -8,6 +8,9 @@ import {
 } from "../../../data/limits.js";
 import { getLogicalDayKey, MEAL_TYPES } from "./dayBoundary.js";
 import {
+  isPlateUnitDish,
+  normalizeItemUnitAndAmount,
+  normalizePortionUnit,
   repairImpossibleItemAmount,
   repairMealImpossibleAmounts,
   repairPlanImpossibleAmounts
@@ -251,7 +254,16 @@ function sanitizeFavourites(favourites) {
     if (!rawName || containsForbiddenUri(rawName)) continue;
     const mealType = MEAL_TYPES.includes(fav.mealType) ? fav.mealType : "lunch";
     const items = Array.isArray(fav.items)
-      ? fav.items.map(sanitizeItem).filter(Boolean).map((it) => repairImpossibleItemAmount(it, { isMealItem: true }).item)
+      ? fav.items
+          .map(sanitizeItem)
+          .filter(Boolean)
+          .map((it) => {
+            const repaired = repairImpossibleItemAmount(it, { isMealItem: true }).item;
+            if (normalizePortionUnit(repaired.unit) === "plate" && !isPlateUnitDish(repaired.item)) {
+              return normalizeItemUnitAndAmount(repaired, { isMealItem: true }).item;
+            }
+            return repaired;
+          })
       : [];
     if (items.length === 0) continue;
     const createdAt =
@@ -277,7 +289,13 @@ function sanitizeMealDraft(draft) {
     .slice(0, MAX_DRAFT_ITEMS)
     .map(sanitizeItem)
     .filter((it) => it && !(typeof it.grams === "number" && it.grams <= 0))
-    .map((it) => repairImpossibleItemAmount(it, { isMealItem: true }).item);
+    .map((it) => {
+      const repaired = repairImpossibleItemAmount(it, { isMealItem: true }).item;
+      if (normalizePortionUnit(repaired.unit) === "plate" && !isPlateUnitDish(repaired.item)) {
+        return normalizeItemUnitAndAmount(repaired, { isMealItem: true }).item;
+      }
+      return repaired;
+    });
   if (items.length === 0) return null;
 
   const createdAt =

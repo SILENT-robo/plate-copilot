@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import { cleanDishName, findDishSpec } from '../../data/dishesTable.js';
 import { isCondimentDishName, matchDish, normalizeDishPhoneticKey } from '../../data/dishMatch.js';
+import { getCanonicalDishUnit, isWholeStepUnit, normalizePortionUnit } from '../../data/portionLimits.js';
 import { calculateMealNutrition, dedupeFindItems, round1 } from './calculate.js';
 import { resolvePhotoItemNames } from './photoNameMatch.js';
 import {
@@ -412,6 +413,27 @@ function mergeDisagreementsFromFast(carefulItems, fastItems, dishCatalog) {
   });
 }
 
+function photoUnitToPortionType(unit) {
+  switch (normalizePortionUnit(unit)) {
+    case 'katori':
+      return 'katori';
+    case 'cup':
+      return 'cup';
+    case 'glass':
+      return 'glass';
+    case 'tablespoon':
+      return 'tbsp';
+    case 'teaspoon':
+      return 'tsp';
+    case 'handful':
+      return 'handful';
+    case 'plate':
+      return 'plate';
+    default:
+      return undefined;
+  }
+}
+
 function normalizePhotoOutputItems(items, dishCatalog) {
   return items.map((entry) => {
     if (isCondimentDishName(entry.item)) {
@@ -431,15 +453,34 @@ function normalizePhotoOutputItems(items, dishCatalog) {
         portionType: 'handful',
       };
     }
-    if (!isKatoriDishName(entry.item)) {
-      return entry;
+    if (spec) {
+      const unit = normalizePortionUnit(spec.unit) || 'katori';
+      const isCountable = unit === 'pieces' || unit === 'slice';
+      const portionType = photoUnitToPortionType(unit);
+      return {
+        ...entry,
+        count: isCountable ? entry.count : 1,
+        unit,
+        ...(portionType ? { portionType } : {}),
+      };
     }
-    return {
-      ...entry,
-      count: 1,
-      unit: normalizePhotoUnit(entry.item, entry.unit),
-      portionType: 'katori',
-    };
+    if (isKatoriDishName(entry.item)) {
+      return {
+        ...entry,
+        count: 1,
+        unit: 'katori',
+        portionType: 'katori',
+      };
+    }
+    if (entry.unit) {
+      const unit = getCanonicalDishUnit(entry.item, entry.unit, { allowUserUnit: false, dishCatalog });
+      return {
+        ...entry,
+        count: isWholeStepUnit(unit) ? entry.count : 1,
+        unit,
+      };
+    }
+    return entry;
   });
 }
 

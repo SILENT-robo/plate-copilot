@@ -1,5 +1,10 @@
 import { matchesUserAllergyOrDislike } from "./allergens.js";
 import {
+  isPlateUnitDish,
+  normalizeItemUnitAndAmount,
+  normalizePortionUnit
+} from "../../../data/portionLimits.js";
+import {
   getDefaultMealType,
   getLogicalDayKey,
   getMealLabel,
@@ -226,17 +231,20 @@ function formatPortionText(quantity, unit, grams) {
 }
 
 export function mapPlanEntryToItem(entry, id = generateUuidV4()) {
-  const name = typeof entry?.dish === "string" ? entry.dish : typeof entry?.name === "string" ? entry.name : typeof entry?.item === "string" ? entry.item : "";
+  const safeEntry = entry?.unit
+    ? normalizeItemUnitAndAmount(entry, { isMealItem: false, onlyIfHasUnit: true }).item
+    : entry;
+  const name = typeof safeEntry?.dish === "string" ? safeEntry.dish : typeof safeEntry?.name === "string" ? safeEntry.name : typeof safeEntry?.item === "string" ? safeEntry.item : "";
   if (!name.trim()) return null;
-  const grams = typeof entry.grams === "number" && Number.isFinite(entry.grams) ? entry.grams : 0;
-  const rawUnit = typeof entry.unit === "string" && entry.unit.trim() ? entry.unit.trim().toLowerCase() : null;
-  const rawQty = typeof entry.quantity === "number" && Number.isFinite(entry.quantity) && entry.quantity > 0 ? entry.quantity : null;
+  const grams = typeof safeEntry.grams === "number" && Number.isFinite(safeEntry.grams) ? safeEntry.grams : 0;
+  const rawUnit = typeof safeEntry.unit === "string" && safeEntry.unit.trim() ? safeEntry.unit.trim().toLowerCase() : null;
+  const rawQty = typeof safeEntry.quantity === "number" && Number.isFinite(safeEntry.quantity) && safeEntry.quantity > 0 ? safeEntry.quantity : null;
   const quantity = rawQty !== null ? rawQty : (rawUnit === "grams" || rawUnit === "ml") && grams > 0 ? grams : null;
   const isPieceUnit = rawUnit === "pieces" || rawUnit === "slice";
-  const count = isPieceUnit && quantity !== null ? quantity : (rawUnit === null && typeof entry.count === "number" && Number.isFinite(entry.count) && entry.count > 0 ? entry.count : 1);
+  const count = isPieceUnit && quantity !== null ? quantity : (rawUnit === null && typeof safeEntry.count === "number" && Number.isFinite(safeEntry.count) && safeEntry.count > 0 ? safeEntry.count : 1);
   return normalizeAnalyzedItem(
     {
-      ...entry,
+      ...safeEntry,
       item: name.trim(),
       count,
       ...(rawUnit ? { unit: rawUnit } : {}),
@@ -244,13 +252,13 @@ export function mapPlanEntryToItem(entry, id = generateUuidV4()) {
       grams,
       low: grams,
       high: grams,
-      kcal: typeof entry.kcal === "number" && Number.isFinite(entry.kcal) ? entry.kcal : null,
-      protein: typeof entry.protein === "number" && Number.isFinite(entry.protein) ? entry.protein : null,
-      carbs: typeof entry.carbs === "number" && Number.isFinite(entry.carbs) ? entry.carbs : null,
-      fat: typeof entry.fat === "number" && Number.isFinite(entry.fat) ? entry.fat : null,
-      per100g: entry.per100g ? { ...entry.per100g } : null,
+      kcal: typeof safeEntry.kcal === "number" && Number.isFinite(safeEntry.kcal) ? safeEntry.kcal : null,
+      protein: typeof safeEntry.protein === "number" && Number.isFinite(safeEntry.protein) ? safeEntry.protein : null,
+      carbs: typeof safeEntry.carbs === "number" && Number.isFinite(safeEntry.carbs) ? safeEntry.carbs : null,
+      fat: typeof safeEntry.fat === "number" && Number.isFinite(safeEntry.fat) ? safeEntry.fat : null,
+      per100g: safeEntry.per100g ? { ...safeEntry.per100g } : null,
       confidence: "high",
-      nutritionSource: entry.nutritionSource || "typical-value"
+      nutritionSource: safeEntry.nutritionSource || "typical-value"
     },
     id
   );
@@ -733,11 +741,20 @@ export function cloneMealForDay(sourceMeal, mealType, now = new Date()) {
   const timestamp = now instanceof Date ? now.getTime() : Number.isFinite(now) ? now : Date.now();
   const clonedItems = sourceMeal.items
     .filter((it) => it && typeof it === "object")
-    .map((it) => ({
-      ...it,
-      per100g: it.per100g ? { ...it.per100g } : null,
-      id: generateUuidV4()
-    }));
+    .map((it) => {
+      const cloned = {
+        ...it,
+        per100g: it.per100g ? { ...it.per100g } : null,
+        id: generateUuidV4()
+      };
+      if (
+        normalizePortionUnit(cloned.unit) === "plate" &&
+        !isPlateUnitDish(cloned.item || cloned.dish || cloned.name)
+      ) {
+        return normalizeItemUnitAndAmount(cloned, { isMealItem: true }).item;
+      }
+      return cloned;
+    });
 
   if (clonedItems.length === 0) return null;
 

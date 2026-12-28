@@ -13,6 +13,12 @@ import {
   validateShapeRecipe,
 } from '../../data/foodShapeRecipes.js';
 import { fixBrandMisspellingsAndCase, titleCaseProductName } from '../../data/indianBrands.js';
+import { findDishSpec } from '../../data/dishesTable.js';
+import {
+  getCanonicalDishUnit,
+  getGramsPerUnit,
+  isPlateUnitDish,
+} from '../../data/portionLimits.js';
 import { DEFAULT_TEXT_MODEL } from './config.js';
 import { CANONICAL_ALLERGENS } from './dishes.js';
 import { AppError, getUpstreamStatus } from './errors.js';
@@ -205,7 +211,7 @@ const ESTIMATE_SYSTEM_INSTRUCTION = [
   '   - samosa: unit="pieces", ~100 g each.',
   '   - burger / zinger: unit="pieces", ~200 g each.',
   '   - egg roll / kathi roll: unit="pieces", ~180 g each.',
-  '   - chole kulche: unit="plate", ~300 g.',
+  '   - chole kulche: unit="plate", ~300 g. Use "plate" ONLY for plate dishes (Chole Bhature, French Fries, Chole Kulche); rice/dal/curry/sabzi/curd use "katori", breads use "pieces", drinks use "glass" or "cup".',
   '   - bhelpuri: unit="bowl", ~150 g.',
   '   - biscuit / cookie: unit="pieces", 5 to 12 g each.',
   '   - whey / protein powder: unit="scoop", 30 g.',
@@ -586,6 +592,23 @@ export async function estimateProductAndShape({
   // Keep fruits strictly as pieces (or slice for watermelon/pineapple)
   if (form === 'fruit' && !['pieces', 'slice', 'bowl'].includes(candidate.unit)) {
     candidate = { ...candidate, unit: 'pieces' };
+  }
+  // Never leave "plate" on non-plate dishes, and honor table row units when matched
+  if (
+    (candidate.unit === 'plate' && !isPlateUnitDish(candidate.name)) ||
+    findDishSpec(candidate.name)
+  ) {
+    const oldUnit = candidate.unit;
+    const canonicalUnit = getCanonicalDishUnit(candidate.name, oldUnit, { allowUserUnit: false });
+    if (canonicalUnit !== oldUnit) {
+      candidate = {
+        ...candidate,
+        unit: canonicalUnit,
+        ...(oldUnit === 'plate'
+          ? { gramsPerUnit: getGramsPerUnit(candidate.name, canonicalUnit) }
+          : {}),
+      };
+    }
   }
 
   const slug = candidate.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'item';

@@ -116,6 +116,20 @@ const WHOLE_STEP_UNITS = new Set([
 
 const WEIGHT_VOLUME_UNITS = new Set(['grams', 'ml']);
 
+export const PACKAGED_KEEP_UNITS = new Set([
+  'packet',
+  'small_packet',
+  'bottle',
+  'can',
+  'bar',
+  'scoop',
+]);
+
+const HOT_CUP_DRINK_RE =
+  /\b(tea|chai|coffee|milk|doodh|cocoa|bournvita|horlicks)\b/i;
+const COLD_GLASS_DRINK_EXCLUDE_RE =
+  /\b(cold\s*coffee|iced\s*coffee|shake|milkshake|smoothie|buttermilk|lassi|badam\s*milk)\b/i;
+
 const PLAIN_BUTTER_RE =
   /^(?:(?:table|amul|salted|unsalted|white|peanut|creamy peanut|crunchy peanut|almond)\s+)?butter$/;
 const PLAIN_JAM_RE =
@@ -147,11 +161,13 @@ const SWEETS_KIND_RE =
   /\b(gulab\s*jamun|rasgulla|ras\s*malai|rasmalai|laddu|ladoo|barfi|burfi|peda|pedha|jalebi|kaju\s*katli|kalakand|mysore\s*pak|sandesh|modak|thekua|malpua|balushahi|imarti|gujiya|ghevar|chikki|halwa|kheer|payasam|custard|rabri|shrikhand|shahi\s*tukda|brownie|pastry|cake|donut|doughnut|muffin|cupcake|mithai|sweets?|ice\s*cream)\b/i;
 
 const DRINKS_KIND_RE =
-  /\b(tea|chai|coffee|milk|lassi|buttermilk|chaas|chhaas|juice|shake|smoothie|nimbu\s*pani|shikanji|sherbet|sharbat|rooh\s*afza|cocoa|bournvita|horlicks|cold\s*drink|soda|cola|sprite|thums\s*up|pepsi|coke|fanta|limca|maaza|frooti|jaljeera|aam\s*panna|coconut\s*water|nariyal\s*pani|badam\s*milk|soup|drink|beverage)\b/i;
+  /\b(tea|chai|coffee|milk|lassi|buttermilk|chaas|chhaas|juice|shake|smoothie|nimbu\s*pani|shikanji|sherbet|sharbat|rooh\s*afza|cocoa|bournvita|horlicks|cold\s*drink|soda|cola|sprite|thums\s*up|pepsi|coke|fanta|limca|maaza|frooti|jaljeera|aam\s*panna|coconut\s*water|nariyal\s*pani|badam\s*milk|soup|drink|cooler|beverage)\b/i;
 const DRINKS_EXCLUDE_RE = /\b(milk\s*cake|milk\s*barfi|milk\s*burfi|milk\s*bread|coconut\s*chutney|coconut\s*rice|tea\s*biscuit|coffee\s*cake|ice\s*cream|milk\s*maid|milk\s*powder)\b/i;
 
 const CURRY_DAL_KIND_RE =
-  /\b(dal|daal|dhal|curry|gravy|sab[zj]i|sub[zj]i|bhaji|paneer|rajma|rajmah|chole|chhole|kadhi|sambh?ar|rasam|kofta|korma|kurma|masala|makhani|bhurji|palak|saag|matar|mutter|chana|lobia|soya|kootu|avial|stew|handi|kadai|do\s*pyaza|mushroom|bhindi|baingan|dum\s*aloo|aloo\s*(?:gobi|gobhi|jeera|matar|palak|methi|tamatar|beans|shimla)|gobi|gobhi|lauki|turai|tori|tinda|karela|mix(?:ed)?\s*veg|veg\s*kolhapuri|veg\s*jaipur|veg\s*jafr|navratan|chana\s*masala)\b/i;
+  /\b(dal|daal|dhal|curry|gravy|sab[zj]i|sub[zj]i|bhaji|paneer|rajma|rajmah|chole|chhole|kadhi|sambh?ar|rasam|kofta|korma|kurma|masala|makhani|bhurji|palak|saag|matar|mutter|chana|lobia|soya|kootu|avial|stew|handi|kadai|do\s*pyaza|mushroom|bhindi|baingan|dum\s*aloo|aloo\s*(?:gobi|gobhi|jeera|matar|palak|methi|tamatar|beans|shimla)|gobi|gobhi|lauki|turai|tori|tinda|karela|mix(?:ed)?\s*veg|veg\s*kolhapuri|veg\s*jaipur|veg\s*jafr|navratan|chana\s*masala|curd|dahi|raita|yogh?urt)\b/i;
+const CURRY_DAL_EXCLUDE_RE =
+  /\b(chole\s*kulche|chhole\s*kulche|pakor[ae]|pakod[ae]|parath?a|parotta|roll|wrap|sandwich|burger|cutlet|tikki|kachori|samosa|vada|wada|bhalla|naan|kulcha|dosa|idli|uttapam|uthappam|chilla|cheela|pattice|patties|patty|momo|momos|puff|toast|slice|bread|roti|chapati|phulka|puri|poori|bhatur[ae]|dhokla|bhakri|thepla|biscuit|cookie|papad|papadum|fryums?|tikka)\b/i;
 
 function round1(value) {
   return Math.round(value * 10) / 10;
@@ -262,6 +278,16 @@ export function classifyDishKind(name) {
   }
 
   if (SWEETS_KIND_RE.test(cleaned)) {
+    if (/\b(halwa|kheer|payasam|custard|rabri|shrikhand|ice\s*cream)\b/i.test(cleaned)) {
+      return {
+        kind: 'sweets',
+        maxGrams: 200,
+        maxQty: 2,
+        defaultUnit: 'katori',
+        defaultServingGrams: 100,
+        fallbackPer100g: { kcal: 180, protein: 3.5, carbs: 26, fat: 7 },
+      };
+    }
     const usual = findUsualWeight(raw);
     const unitGrams = usual?.typical || 45;
     return {
@@ -275,6 +301,16 @@ export function classifyDishKind(name) {
   }
 
   if (DRINKS_KIND_RE.test(cleaned) && !DRINKS_EXCLUDE_RE.test(cleaned)) {
+    if (HOT_CUP_DRINK_RE.test(cleaned) && !COLD_GLASS_DRINK_EXCLUDE_RE.test(cleaned)) {
+      return {
+        kind: 'drinks',
+        maxGrams: 200,
+        maxQty: 1,
+        defaultUnit: 'cup',
+        defaultServingGrams: 150,
+        fallbackPer100g: { kcal: 60, protein: 2, carbs: 8, fat: 2 },
+      };
+    }
     return {
       kind: 'drinks',
       maxGrams: 200,
@@ -298,7 +334,7 @@ export function classifyDishKind(name) {
     };
   }
 
-  if (CURRY_DAL_KIND_RE.test(cleaned)) {
+  if (CURRY_DAL_KIND_RE.test(cleaned) && !CURRY_DAL_EXCLUDE_RE.test(cleaned)) {
     return {
       kind: 'curry_dal',
       maxGrams: 225,
@@ -338,6 +374,269 @@ export function classifyDishKind(name) {
     defaultServingGrams: 150,
     fallbackPer100g: { kcal: 150, protein: 5, carbs: 20, fat: 5 },
   };
+}
+
+/**
+ * True only when a dish's canonical unit is "plate" (table rows like Chole Bhature
+ * and French Fries, or usual-weight plate dishes like Chole Kulche).
+ */
+export function isPlateUnitDish(name, dishCatalog = null) {
+  const dishName = getEntryName(name);
+  if (!dishName) return false;
+  const spec = dishCatalog?.findExact?.(dishName) ?? findDishSpec(dishName);
+  if (spec) {
+    return normalizePortionUnit(spec.unit) === 'plate';
+  }
+  const usual = findUsualWeight(dishName);
+  return Boolean(usual && normalizePortionUnit(usual.unit) === 'plate');
+}
+
+/**
+ * True when a POST /api/plan request contains at least one dish whose table row
+ * unit is "plate" (e.g., Chole Bhature or French Fries).
+ */
+export function hasPlateUnitDishInPlanInput(planInput, dishCatalog = null) {
+  if (!planInput || typeof planInput !== 'object') return false;
+  const names = [];
+  if (planInput.meals && typeof planInput.meals === 'object') {
+    for (const slot of ['breakfast', 'lunch', 'snacks', 'dinner']) {
+      if (Array.isArray(planInput.meals[slot])) {
+        for (const d of planInput.meals[slot]) {
+          names.push(typeof d === 'string' ? d : d?.dish || d?.name || '');
+        }
+      }
+    }
+  }
+  if (Array.isArray(planInput.canteenItems)) {
+    for (const it of planInput.canteenItems) {
+      names.push(typeof it === 'string' ? it : it?.name || it?.dish || '');
+    }
+  }
+  for (const name of names) {
+    const clean = getEntryName(name);
+    if (!clean) continue;
+    const spec = dishCatalog?.findExact?.(clean) ?? findDishSpec(clean);
+    if (spec && normalizePortionUnit(spec.unit) === 'plate') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolve the canonical unit for a dish. Table dishes ALWAYS use their row's unit
+ * (with teaspoon preserved on condiments, and grams/ml/packaged units kept).
+ * Dishes without a row use their kind's unit. "plate" is allowed only for plate-unit dishes.
+ */
+export function getCanonicalDishUnit(
+  itemOrName,
+  rawUnit = '',
+  { allowUserUnit = false, dishCatalog = null } = {}
+) {
+  const name = getEntryName(itemOrName);
+  const unit = normalizePortionUnit(
+    rawUnit || (typeof itemOrName === 'object' ? itemOrName?.unit : '')
+  );
+
+  if (unit === 'grams' || unit === 'ml' || PACKAGED_KEEP_UNITS.has(unit)) {
+    return unit;
+  }
+
+  const spec = name ? dishCatalog?.findExact?.(name) ?? findDishSpec(name) : null;
+  if (spec) {
+    const specUnit = normalizePortionUnit(spec.unit) || 'katori';
+    if (specUnit === 'tablespoon' && unit === 'teaspoon') {
+      return 'teaspoon';
+    }
+    if (allowUserUnit && unit && unit !== 'plate' && unit !== 'serving') {
+      return unit;
+    }
+    return specUnit;
+  }
+
+  const kindInfo = classifyDishKind(name);
+  if (kindInfo.kind === 'condiment') {
+    return unit === 'teaspoon' ? 'teaspoon' : 'tablespoon';
+  }
+  if (kindInfo.kind === 'rice' || kindInfo.kind === 'curry_dal') {
+    if (allowUserUnit && unit && unit !== 'plate' && unit !== 'serving') {
+      return unit;
+    }
+    return 'katori';
+  }
+  if (kindInfo.kind === 'bread') {
+    if (unit === 'slice' && /\b(bread|toast)\b/i.test(name)) {
+      return 'slice';
+    }
+    if (allowUserUnit && unit && unit !== 'plate' && unit !== 'serving') {
+      return unit;
+    }
+    return 'pieces';
+  }
+  if (kindInfo.kind === 'drinks') {
+    if (unit === 'cup' || unit === 'glass') {
+      return unit;
+    }
+    return kindInfo.defaultUnit;
+  }
+  if (kindInfo.kind === 'sweets') {
+    if (allowUserUnit && unit && unit !== 'plate' && unit !== 'serving') {
+      return unit;
+    }
+    return kindInfo.defaultUnit;
+  }
+
+  const usual = name ? findUsualWeight(name) : null;
+  if (unit === 'plate') {
+    if (usual && normalizePortionUnit(usual.unit) === 'plate') {
+      return 'plate';
+    }
+    return normalizePortionUnit(usual?.unit) || kindInfo.defaultUnit || 'katori';
+  }
+  if (unit && unit !== 'serving') {
+    return unit;
+  }
+  return normalizePortionUnit(usual?.unit) || kindInfo.defaultUnit || 'katori';
+}
+
+/**
+ * Convert a gram weight into the stepped quantity and snapped grams for `targetUnit`.
+ * Half-step for katori/cup/glass/tablespoon/teaspoon/plate/bowl; whole step for pieces/slice/etc.
+ */
+export function convertGramsToUnitQty(name, grams, targetUnit, itemHint = null) {
+  const safeGrams = typeof grams === 'number' && Number.isFinite(grams) && grams > 0 ? grams : 0;
+  const unit = normalizePortionUnit(targetUnit);
+  if (unit === 'grams' || unit === 'ml') {
+    const rounded = Math.max(1, Math.round(safeGrams));
+    return { quantity: rounded, grams: rounded };
+  }
+  const unitGrams = getGramsPerUnit(name, unit, itemHint);
+  const safeUnitGrams = unitGrams > 0 ? unitGrams : KATORI_GRAMS;
+  if (isWholeStepUnit(unit)) {
+    const qty = Math.max(1, Math.round(safeGrams / safeUnitGrams));
+    return { quantity: qty, grams: Math.round(qty * safeUnitGrams) };
+  }
+  const qty = Math.max(0.5, Math.round((safeGrams / safeUnitGrams) * 2) / 2);
+  return { quantity: qty, grams: Math.round(qty * safeUnitGrams) };
+}
+
+function unitToPortionTypeLocal(unit) {
+  switch (normalizePortionUnit(unit)) {
+    case 'pieces':
+    case 'slice':
+      return 'countable';
+    case 'katori':
+      return 'katori';
+    case 'cup':
+      return 'cup';
+    case 'glass':
+      return 'glass';
+    case 'tablespoon':
+      return 'tbsp';
+    case 'teaspoon':
+      return 'tsp';
+    case 'plate':
+      return 'plate';
+    case 'bowl':
+      return 'bowl';
+    case 'handful':
+      return 'handful';
+    case 'grams':
+      return 'grams';
+    case 'ml':
+      return 'ml';
+    default:
+      return unit;
+  }
+}
+
+/**
+ * Normalize an item to its canonical unit, keeping grams (snapped to the target unit's
+ * step) and recomputing all four nutrition values from per100g.
+ */
+export function normalizeItemUnitAndAmount(
+  item,
+  {
+    isMealItem = false,
+    allowUserUnit = false,
+    dishCatalog = null,
+    forceFromGrams = false,
+    onlyIfHasUnit = false,
+  } = {}
+) {
+  if (!item || typeof item !== 'object') return { item, changed: false };
+  const name = getEntryName(item);
+  if (!name) return { item, changed: false };
+
+  const rawUnit = normalizePortionUnit(item.unit || '');
+  if (onlyIfHasUnit && !rawUnit) {
+    return { item, changed: false };
+  }
+
+  const targetUnit = getCanonicalDishUnit(item, rawUnit, { allowUserUnit, dishCatalog });
+  if (rawUnit === targetUnit && !forceFromGrams) {
+    return { item, changed: false };
+  }
+
+  let sourceGrams = 0;
+  if (typeof item.grams === 'number' && Number.isFinite(item.grams) && item.grams > 0) {
+    sourceGrams = item.grams;
+  } else {
+    const qty =
+      typeof item.quantity === 'number' && Number.isFinite(item.quantity) && item.quantity > 0
+        ? item.quantity
+        : typeof item.count === 'number' && Number.isFinite(item.count) && item.count > 0
+          ? item.count
+          : 0;
+    if (qty > 0) {
+      sourceGrams = qty * getGramsPerUnit(name, rawUnit || targetUnit, item);
+    } else {
+      sourceGrams = getGramsPerUnit(name, targetUnit, item);
+    }
+  }
+
+  const { quantity: nextQty, grams: nextGrams } = convertGramsToUnitQty(
+    name,
+    sourceGrams,
+    targetUnit,
+    item
+  );
+  const macros = computeMacrosForGrams(item, nextGrams);
+
+  const nextItem = {
+    ...item,
+    unit: targetUnit,
+    quantity: nextQty,
+    grams: nextGrams,
+    kcal: macros.kcal,
+    protein: macros.protein,
+    carbs: macros.carbs,
+    fat: macros.fat,
+    per100g: isValidPer100g(item.per100g) ? { ...item.per100g } : macros.per100g,
+  };
+
+  if (isMealItem) {
+    nextItem.count = isWholeStepUnit(targetUnit) ? Math.max(1, Math.round(nextQty)) : 1;
+    if (item.portionType !== undefined) {
+      nextItem.portionType = unitToPortionTypeLocal(targetUnit);
+    }
+    if (item.gramsPerPiece !== undefined) {
+      nextItem.gramsPerPiece = isWholeStepUnit(targetUnit)
+        ? getGramsPerUnit(name, targetUnit, item)
+        : null;
+    }
+    if (typeof item.low === 'number' && Number.isFinite(item.low)) {
+      nextItem.low = Math.round(nextGrams * 0.85);
+    }
+    if (typeof item.high === 'number' && Number.isFinite(item.high)) {
+      nextItem.high = Math.round(nextGrams * 1.15);
+    }
+    if (typeof item.baseGrams === 'number' && Number.isFinite(item.baseGrams)) {
+      nextItem.baseGrams = nextGrams;
+    }
+  }
+
+  return { item: nextItem, changed: true };
 }
 
 /**
@@ -735,9 +1034,23 @@ export function repairPlanImpossibleAmounts(plan) {
       if (!list) continue;
       let mealChanged = false;
       const repairedList = list.map((it) => {
-        const res = repairImpossibleItemAmount(it, { isMealItem: false });
-        if (res.repaired) mealChanged = true;
-        return res.item;
+        const impRes = repairImpossibleItemAmount(it, { isMealItem: false });
+        let current = impRes.item;
+        let itemChanged = impRes.repaired;
+        const unitRes = normalizeItemUnitAndAmount(current, {
+          isMealItem: false,
+          onlyIfHasUnit: true,
+        });
+        if (unitRes.changed) {
+          current = unitRes.item;
+          itemChanged = true;
+          const clampedRes = clampItemToMealLimit(current, { isMealItem: false });
+          if (clampedRes.changed) {
+            current = clampedRes.item;
+          }
+        }
+        if (itemChanged) mealChanged = true;
+        return current;
       });
       if (mealChanged) {
         anyRepaired = true;
@@ -751,9 +1064,23 @@ export function repairPlanImpossibleAmounts(plan) {
   if (Array.isArray(plan.canteenAddOns)) {
     let addOnChanged = false;
     const repairedAddOns = plan.canteenAddOns.map((it) => {
-      const res = repairImpossibleItemAmount(it, { isMealItem: false });
-      if (res.repaired) addOnChanged = true;
-      return res.item;
+      const impRes = repairImpossibleItemAmount(it, { isMealItem: false });
+      let current = impRes.item;
+      let itemChanged = impRes.repaired;
+      const unitRes = normalizeItemUnitAndAmount(current, {
+        isMealItem: false,
+        onlyIfHasUnit: true,
+      });
+      if (unitRes.changed) {
+        current = unitRes.item;
+        itemChanged = true;
+        const clampedRes = clampItemToMealLimit(current, { isMealItem: false });
+        if (clampedRes.changed) {
+          current = clampedRes.item;
+        }
+      }
+      if (itemChanged) addOnChanged = true;
+      return current;
     });
     if (addOnChanged) {
       anyRepaired = true;
@@ -784,9 +1111,23 @@ export function repairMealImpossibleAmounts(meal) {
   if (!meal || typeof meal !== 'object' || !Array.isArray(meal.items)) return meal;
   let anyRepaired = false;
   const items = meal.items.map((it) => {
-    const res = repairImpossibleItemAmount(it, { isMealItem: true });
-    if (res.repaired) anyRepaired = true;
-    return res.item;
+    const impRes = repairImpossibleItemAmount(it, { isMealItem: true });
+    let current = impRes.item;
+    let changed = impRes.repaired;
+    if (
+      current &&
+      typeof current === 'object' &&
+      normalizePortionUnit(current.unit) === 'plate' &&
+      !isPlateUnitDish(getEntryName(current))
+    ) {
+      const unitRes = normalizeItemUnitAndAmount(current, { isMealItem: true });
+      if (unitRes.changed) {
+        current = unitRes.item;
+        changed = true;
+      }
+    }
+    if (changed) anyRepaired = true;
+    return current;
   });
   return anyRepaired ? { ...meal, items } : meal;
 }

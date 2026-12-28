@@ -46,6 +46,7 @@ import {
   getUnitStep,
   isSmallAmountAllowedDish,
   isWholeStepUnit,
+  normalizeItemUnitAndAmount,
   normalizePortionUnit,
   repairImpossibleItemAmount
 } from "../../../data/portionLimits.js";
@@ -288,6 +289,15 @@ export function enforcePlanLimits(plan, dailyTargetKcal = 0) {
       let item = repairRes.item;
       if (repairRes.repaired) {
         changed = true;
+      }
+
+      const unitRes = normalizeItemUnitAndAmount(item, {
+        isMealItem: false,
+        onlyIfHasUnit: true
+      });
+      if (unitRes.changed) {
+        changed = true;
+        item = unitRes.item;
       }
 
       const rawUnit = normalizeUnit(item.unit || lookupDishPortion(name)?.unit);

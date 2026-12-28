@@ -7,6 +7,7 @@ import {
   getMinUnitQty,
   getUnitStep,
   isWholeStepUnit,
+  normalizeItemUnitAndAmount,
   normalizePortionUnit,
   repairImpossibleItemAmount,
   resolveItemGrams
@@ -516,10 +517,14 @@ export function adjustRemainingPlan(plan, todayMeals, now = new Date(), filterOp
     const mealItems = nextMeals[type];
     const combined = mealItems.map((item, idx) => ({ idx, item }));
 
-    // Repair impossible < 5 g amounts, normalize canonical countable dishes,
+    // Repair impossible < 5 g amounts, normalize canonical units,
     // and clamp any dish exceeding its gram-based per-meal limit.
     for (const entry of combined) {
       entry.item = repairImpossibleItemAmount(entry.item).item;
+      entry.item = normalizeItemUnitAndAmount(entry.item, {
+        isMealItem: false,
+        onlyIfHasUnit: true
+      }).item;
       const clamped = clampItemToMealLimit(entry.item);
       if (clamped.changed) {
         entry.item = clamped.item;

@@ -13,9 +13,13 @@ import {
 import { isCondimentDishName, matchDish } from "../../../data/dishMatch.js";
 import { findUsualWeight } from "../../../data/usualWeights.js";
 import {
+  classifyDishKind,
+  convertGramsToUnitQty,
+  getCanonicalDishUnit,
   getGramsPerUnit,
   getMaxMealGrams,
   getMaxQtyInUnit,
+  isPlateUnitDish,
   normalizePortionUnit
 } from "../../../data/portionLimits.js";
 
@@ -308,14 +312,22 @@ export function computeDishNutrition(name, quantity = 1, unit = undefined, fallb
   const spec = lookupSpec(name);
   const safeQty = typeof quantity === "number" && Number.isFinite(quantity) && quantity >= 0 ? quantity : 1;
   const requestedUnit = normalizeUnitString(unit);
-  const resolvedUnit =
+  let resolvedUnit =
     isCondimentDishName(name) && requestedUnit !== "teaspoon" && requestedUnit !== "grams"
       ? "tablespoon"
-      : requestedUnit || spec?.unit || findUsualWeight(name)?.unit || "katori";
+      : requestedUnit || spec?.unit || findUsualWeight(name)?.unit || classifyDishKind(name).defaultUnit || "katori";
 
   let grams = 0;
+  let finalQty = round1(safeQty);
   const normUnit = normalizePortionUnit(resolvedUnit);
-  if (normUnit === "grams" || normUnit === "ml") {
+  if (normUnit === "plate" && !isPlateUnitDish(name)) {
+    const plateGrams = round1(safeQty * PLATE_GRAMS);
+    const targetUnit = getCanonicalDishUnit(name, "plate");
+    const converted = convertGramsToUnitQty(name, plateGrams, targetUnit);
+    resolvedUnit = targetUnit;
+    finalQty = converted.quantity;
+    grams = converted.grams;
+  } else if (normUnit === "grams" || normUnit === "ml") {
     grams = round1(safeQty);
   } else if (normUnit === "katori") {
     const perUnit = requestedUnit ? KATORI_GRAMS : spec?.gramsPerUnit ?? KATORI_GRAMS;
@@ -350,7 +362,7 @@ export function computeDishNutrition(name, quantity = 1, unit = undefined, fallb
   return {
     grams,
     unit: resolvedUnit,
-    quantity: round1(safeQty),
+    quantity: finalQty,
     per100g,
     kcal: macros.kcal,
     protein: macros.protein,
@@ -387,7 +399,9 @@ export function classifyPortionType(item) {
   // Respect explicit natural non-katori units from products/resolver/check screen
   // BEFORE falling back to mess dish table or regexes!
   if (explicitUnit && NATURAL_NON_KATORI_UNITS.has(explicitUnit)) {
-    return explicitUnit;
+    if (explicitUnit !== "plate" || isPlateUnitDish(name)) {
+      return explicitUnit;
+    }
   }
   if (explicitUnit === "pieces") {
     return "countable";
@@ -744,7 +758,7 @@ export function formatNaturalPortion(item, { nbsp = false } = {}) {
       ? `${count}${sp}${count === 1 ? "slice" : "slices"}`
       : String(count);
   }
-  if (type === "plate" || unit === "plate" || type === "bowl" || unit === "bowl") {
+  if (type === "plate" || (unit === "plate" && isPlateUnitDish(name)) || type === "bowl" || unit === "bowl") {
     const clamped = Math.max(0.5, qty);
     const w = type === "bowl" || unit === "bowl" ? "bowl" : "plate";
     return `${formatFractionNumber(clamped)}${sp}${clamped <= 1 ? w : `${w}s`}`;

@@ -79,7 +79,7 @@ export const USUAL_UNIT_WEIGHTS = Object.freeze([
 ]);
 
 const FRUIT_START_INDEX = USUAL_UNIT_WEIGHTS.findIndex((r) => /dragon/.test(r.re.source));
-const NON_FRUIT_MOD_RE = /\b(chips|crisps|juice|shake|smoothie|drink|ice\s*cream|cake|jam|flavour|flavor|pastry)\b/i;
+const NON_FRUIT_MOD_RE = /\b(chips|crisps|juice|shake|smoothie|drink|cooler|ice\s*cream|cake|jam|flavour|flavor|pastry)\b/i;
 const NON_BISCUIT_MOD_RE = /\b(chips|crisps|cake|ice\s*cream|shake|milk|packet)\b/i;
 
 /**

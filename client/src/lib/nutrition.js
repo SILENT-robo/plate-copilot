@@ -1,5 +1,10 @@
 import { findDishSpec } from "../../../data/dishesTable.js";
 import {
+  getCanonicalDishUnit,
+  isPlateUnitDish,
+  normalizeItemUnitAndAmount
+} from "../../../data/portionLimits.js";
+import {
   CUP_GRAMS,
   GLASS_GRAMS,
   HANDFUL_GRAMS,
@@ -107,32 +112,40 @@ export function formatNutritionSource(nutritionSource) {
 export function normalizeAnalyzedItem(rawItem, id) {
   const isPendingLookup = rawItem.lookupStatus === "loading" || rawItem.lookupStatus === "failed";
   const normalizedName = capitalizeFoodName(rawItem.item || "Food item");
-  const normalizedInput = { ...rawItem, item: normalizedName };
-  const explicitUnit = normalizeUnitString(rawItem.unit);
+  let workingItem = { ...rawItem, item: normalizedName };
+  if (
+    !isPendingLookup &&
+    normalizeUnitString(workingItem.unit) === "plate" &&
+    !isPlateUnitDish(normalizedName)
+  ) {
+    workingItem = normalizeItemUnitAndAmount(workingItem, { isMealItem: true }).item;
+  }
+  const normalizedInput = workingItem;
+  const explicitUnit = normalizeUnitString(workingItem.unit);
   const portionType = classifyPortionType({ ...normalizedInput, unit: explicitUnit || undefined });
   const spec = lookupDishPortion(normalizedName);
   // Preserve explicit unit (e.g. packet, bottle, ml, slice, pieces) instead of letting mess spec overwrite it!
   const resolvedUnit =
     explicitUnit || spec?.unit || portionTypeToUnit(portionType) || undefined;
-  const grams = typeof rawItem.grams === "number" && Number.isFinite(rawItem.grams) ? rawItem.grams : isPendingLookup ? null : 0;
-  const rawCount = typeof rawItem.count === "number" && Number.isFinite(rawItem.count) ? rawItem.count : 1;
+  const grams = typeof workingItem.grams === "number" && Number.isFinite(workingItem.grams) ? workingItem.grams : isPendingLookup ? null : 0;
+  const rawCount = typeof workingItem.count === "number" && Number.isFinite(workingItem.count) ? workingItem.count : 1;
   const isPieceResolved = resolvedUnit === "pieces" || resolvedUnit === "slice";
   const count = isPieceResolved || !resolvedUnit ? rawCount : 1;
   const quantity =
     (resolvedUnit === "grams" || resolvedUnit === "ml") && grams > 0
       ? round1(grams)
-      : typeof rawItem.quantity === "number" && Number.isFinite(rawItem.quantity) && rawItem.quantity > 0
-        ? rawItem.quantity
+      : typeof workingItem.quantity === "number" && Number.isFinite(workingItem.quantity) && workingItem.quantity > 0
+        ? workingItem.quantity
         : undefined;
   const isStepUnit = ["countable", "packet", "small_packet", "bottle", "can", "bar", "scoop", "slice"].includes(portionType);
   const unitCount = quantity !== undefined ? quantity : count;
   const gramsPerPiece = isStepUnit
-    ? typeof rawItem.gramsPerPiece === "number" && rawItem.gramsPerPiece > 0
-      ? rawItem.gramsPerPiece
-      : typeof rawItem.packGrams === "number" && rawItem.packGrams > 0 && ["packet", "small_packet", "bottle", "can", "bar"].includes(portionType)
-        ? rawItem.packGrams
-        : typeof rawItem.gramsPerUnit === "number" && rawItem.gramsPerUnit > 0
-          ? rawItem.gramsPerUnit
+    ? typeof workingItem.gramsPerPiece === "number" && workingItem.gramsPerPiece > 0
+      ? workingItem.gramsPerPiece
+      : typeof workingItem.packGrams === "number" && workingItem.packGrams > 0 && ["packet", "small_packet", "bottle", "can", "bar"].includes(portionType)
+        ? workingItem.packGrams
+        : typeof workingItem.gramsPerUnit === "number" && workingItem.gramsPerUnit > 0
+          ? workingItem.gramsPerUnit
           : unitCount > 0 && grams > 0
             ? round1(grams / unitCount)
             : 30
@@ -140,58 +153,58 @@ export function normalizeAnalyzedItem(rawItem, id) {
 
   const followUp = {};
   for (const k of ["twoCallsDisagree", "menuDisagrees", "notSure", "dishQuestionResolved", "prepResolved", "prepUnspecified", "prepUnresolved", "fromPhoto"]) {
-    if (typeof rawItem[k] === "boolean") followUp[k] = rawItem[k];
+    if (typeof workingItem[k] === "boolean") followUp[k] = workingItem[k];
   }
   for (const k of ["appearance", "otherCallName", "menuCandidate", "prepGroup", "prepChoiceId"]) {
-    if (typeof rawItem[k] === "string" && rawItem[k].trim()) followUp[k] = rawItem[k].trim();
+    if (typeof workingItem[k] === "string" && workingItem[k].trim()) followUp[k] = workingItem[k].trim();
   }
 
   return {
-    id: id || rawItem.id,
+    id: id || workingItem.id,
     item: normalizedName,
     count,
     ...(resolvedUnit ? { unit: resolvedUnit } : {}),
     ...(quantity !== undefined ? { quantity } : {}),
     grams,
-    low: typeof rawItem.low === "number" ? rawItem.low : grams,
-    high: typeof rawItem.high === "number" ? rawItem.high : grams,
+    low: typeof workingItem.low === "number" ? workingItem.low : grams,
+    high: typeof workingItem.high === "number" ? workingItem.high : grams,
     baseGrams: grams,
-    baseLow: typeof rawItem.low === "number" ? rawItem.low : grams,
-    baseHigh: typeof rawItem.high === "number" ? rawItem.high : grams,
-    kcal: typeof rawItem.kcal === "number" ? rawItem.kcal : null,
-    protein: typeof rawItem.protein === "number" ? rawItem.protein : null,
-    carbs: typeof rawItem.carbs === "number" ? rawItem.carbs : null,
-    fat: typeof rawItem.fat === "number" ? rawItem.fat : null,
-    per100g: rawItem.per100g ? { ...rawItem.per100g } : null,
-    confidence: rawItem.confidence || "medium",
-    nutritionSource: rawItem.nutritionSource || (isPendingLookup ? null : "gemini-estimate"),
+    baseLow: typeof workingItem.low === "number" ? workingItem.low : grams,
+    baseHigh: typeof workingItem.high === "number" ? workingItem.high : grams,
+    kcal: typeof workingItem.kcal === "number" ? workingItem.kcal : null,
+    protein: typeof workingItem.protein === "number" ? workingItem.protein : null,
+    carbs: typeof workingItem.carbs === "number" ? workingItem.carbs : null,
+    fat: typeof workingItem.fat === "number" ? workingItem.fat : null,
+    per100g: workingItem.per100g ? { ...workingItem.per100g } : null,
+    confidence: workingItem.confidence || "medium",
+    nutritionSource: workingItem.nutritionSource || (isPendingLookup ? null : "gemini-estimate"),
     portionType,
     gramsPerPiece,
-    ...(isPendingLookup ? { lookupStatus: rawItem.lookupStatus } : {}),
-    ...(typeof rawItem.lookupError === "string" && rawItem.lookupError ? { lookupError: rawItem.lookupError } : {}),
-    ...(typeof rawItem.lookupQuery === "string" && rawItem.lookupQuery ? { lookupQuery: rawItem.lookupQuery } : {}),
-    ...(typeof rawItem.lookupQuantity === "number" && Number.isFinite(rawItem.lookupQuantity) ? { lookupQuantity: rawItem.lookupQuantity } : {}),
-    ...(typeof rawItem.lookupUnit === "string" && rawItem.lookupUnit ? { lookupUnit: rawItem.lookupUnit } : {}),
-    ...(typeof rawItem.sourceTranscript === "string" && rawItem.sourceTranscript.trim() ? { sourceTranscript: rawItem.sourceTranscript.trim().slice(0, 240) } : {}),
-    ...(rawItem.productId ? { productId: rawItem.productId } : {}),
-    ...(rawItem.brand ? { brand: rawItem.brand } : {}),
-    ...(rawItem.form ? { form: rawItem.form } : {}),
-    ...(rawItem.displayName ? { displayName: rawItem.displayName } : {}),
-    ...(rawItem.category ? { category: rawItem.category } : {}),
-    ...(rawItem.barcode ? { barcode: rawItem.barcode } : {}),
-    ...(typeof rawItem.gramsPerUnit === "number" && Number.isFinite(rawItem.gramsPerUnit) ? { gramsPerUnit: rawItem.gramsPerUnit } : {}),
-    ...(typeof rawItem.packGrams === "number" && Number.isFinite(rawItem.packGrams) ? { packGrams: rawItem.packGrams } : {}),
-    ...(Array.isArray(rawItem.packSizesG) ? { packSizesG: [...rawItem.packSizesG] } : {}),
-    ...(Array.isArray(rawItem.allergens) ? { allergens: [...rawItem.allergens] } : {}),
-    ...(typeof rawItem.allergensKnown === "boolean" ? { allergensKnown: rawItem.allergensKnown } : {}),
-    ...(Array.isArray(rawItem.missingMacros) ? { missingMacros: rawItem.missingMacros.filter((m) => ["kcal", "protein", "carbs", "fat"].includes(m)) } : {}),
-    ...(typeof rawItem.isPackaged === "boolean" ? { isPackaged: rawItem.isPackaged } : {}),
-    ...(typeof rawItem.needsBrandChoice === "boolean" ? { needsBrandChoice: rawItem.needsBrandChoice } : {}),
-    ...(typeof rawItem.brandResolved === "boolean" ? { brandResolved: rawItem.brandResolved } : {}),
-    ...(Array.isArray(rawItem.brandCandidates) ? { brandCandidates: rawItem.brandCandidates } : {}),
-    ...(Array.isArray(rawItem.alternatives) && rawItem.alternatives.length > 0 ? { alternatives: rawItem.alternatives.slice(0, 3) } : {}),
+    ...(isPendingLookup ? { lookupStatus: workingItem.lookupStatus } : {}),
+    ...(typeof workingItem.lookupError === "string" && workingItem.lookupError ? { lookupError: workingItem.lookupError } : {}),
+    ...(typeof workingItem.lookupQuery === "string" && workingItem.lookupQuery ? { lookupQuery: workingItem.lookupQuery } : {}),
+    ...(typeof workingItem.lookupQuantity === "number" && Number.isFinite(workingItem.lookupQuantity) ? { lookupQuantity: workingItem.lookupQuantity } : {}),
+    ...(typeof workingItem.lookupUnit === "string" && workingItem.lookupUnit ? { lookupUnit: workingItem.lookupUnit } : {}),
+    ...(typeof workingItem.sourceTranscript === "string" && workingItem.sourceTranscript.trim() ? { sourceTranscript: workingItem.sourceTranscript.trim().slice(0, 240) } : {}),
+    ...(workingItem.productId ? { productId: workingItem.productId } : {}),
+    ...(workingItem.brand ? { brand: workingItem.brand } : {}),
+    ...(workingItem.form ? { form: workingItem.form } : {}),
+    ...(workingItem.displayName ? { displayName: workingItem.displayName } : {}),
+    ...(workingItem.category ? { category: workingItem.category } : {}),
+    ...(workingItem.barcode ? { barcode: workingItem.barcode } : {}),
+    ...(typeof workingItem.gramsPerUnit === "number" && Number.isFinite(workingItem.gramsPerUnit) ? { gramsPerUnit: workingItem.gramsPerUnit } : {}),
+    ...(typeof workingItem.packGrams === "number" && Number.isFinite(workingItem.packGrams) ? { packGrams: workingItem.packGrams } : {}),
+    ...(Array.isArray(workingItem.packSizesG) ? { packSizesG: [...workingItem.packSizesG] } : {}),
+    ...(Array.isArray(workingItem.allergens) ? { allergens: [...workingItem.allergens] } : {}),
+    ...(typeof workingItem.allergensKnown === "boolean" ? { allergensKnown: workingItem.allergensKnown } : {}),
+    ...(Array.isArray(workingItem.missingMacros) ? { missingMacros: workingItem.missingMacros.filter((m) => ["kcal", "protein", "carbs", "fat"].includes(m)) } : {}),
+    ...(typeof workingItem.isPackaged === "boolean" ? { isPackaged: workingItem.isPackaged } : {}),
+    ...(typeof workingItem.needsBrandChoice === "boolean" ? { needsBrandChoice: workingItem.needsBrandChoice } : {}),
+    ...(typeof workingItem.brandResolved === "boolean" ? { brandResolved: workingItem.brandResolved } : {}),
+    ...(Array.isArray(workingItem.brandCandidates) ? { brandCandidates: workingItem.brandCandidates } : {}),
+    ...(Array.isArray(workingItem.alternatives) && workingItem.alternatives.length > 0 ? { alternatives: workingItem.alternatives.slice(0, 3) } : {}),
     ...followUp,
-    ...(rawItem.shapeRecipe && typeof rawItem.shapeRecipe === "object" ? { shapeRecipe: rawItem.shapeRecipe } : {})
+    ...(workingItem.shapeRecipe && typeof workingItem.shapeRecipe === "object" ? { shapeRecipe: workingItem.shapeRecipe } : {})
   };
 }
 

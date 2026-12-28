@@ -5,6 +5,12 @@ import {
 import { APP_ACTIONS } from "../../../data/actionRegistry.js";
 import { MAX_ITEM_GRAMS } from "../../../data/limits.js";
 import {
+  convertGramsToUnitQty,
+  getCanonicalDishUnit,
+  getGramsPerUnit,
+  isWholeStepUnit
+} from "../../../data/portionLimits.js";
+import {
   hasExplicitMealType,
   hasHalfServingForItem,
   inferContextualMealType,
@@ -410,6 +416,18 @@ export function validateProposedAction(action, stateContext = {}) {
             delete normalizedArgs.grams;
           }
         }
+      } else if (normalizedArgs.unit) {
+        const canonical = getCanonicalDishUnit(dish, normalizedArgs.unit, { allowUserUnit: false });
+        if (canonical !== normalizedArgs.unit) {
+          const srcGrams =
+            normalizedArgs.grams ??
+            (normalizedArgs.quantity ?? normalizedArgs.count ?? 1) * getGramsPerUnit(dish, normalizedArgs.unit);
+          const conv = convertGramsToUnitQty(dish, srcGrams, canonical);
+          normalizedArgs.unit = canonical;
+          normalizedArgs.quantity = conv.quantity;
+          if (normalizedArgs.grams !== undefined) normalizedArgs.grams = conv.grams;
+          if (isWholeStepUnit(canonical)) normalizedArgs.count = Math.max(1, Math.round(conv.quantity));
+        }
       }
       break;
     }
@@ -441,6 +459,18 @@ export function validateProposedAction(action, stateContext = {}) {
         normalizedArgs.quantity = applied.quantity;
         normalizedArgs.count = applied.count;
         normalizedArgs.grams = applied.grams;
+      } else if (normalizedArgs.unit) {
+        const canonical = getCanonicalDishUnit(dish, normalizedArgs.unit, { allowUserUnit: false });
+        if (canonical !== normalizedArgs.unit) {
+          const srcGrams =
+            normalizedArgs.grams ??
+            (normalizedArgs.quantity ?? normalizedArgs.count ?? 1) * getGramsPerUnit(dish, normalizedArgs.unit);
+          const conv = convertGramsToUnitQty(dish, srcGrams, canonical);
+          normalizedArgs.unit = canonical;
+          normalizedArgs.quantity = conv.quantity;
+          normalizedArgs.grams = conv.grams;
+          normalizedArgs.count = isWholeStepUnit(canonical) ? Math.max(1, Math.round(conv.quantity)) : 1;
+        }
       }
       break;
     }
@@ -641,6 +671,16 @@ export function validateProposedAction(action, stateContext = {}) {
         qty = 0.5;
         grams = undefined;
       }
+      if (unitAlias) {
+        const canonical = getCanonicalDishUnit(dish, unitAlias, { allowUserUnit: false });
+        if (canonical !== unitAlias) {
+          const srcGrams = grams ?? (qty ?? 1) * getGramsPerUnit(dish, unitAlias);
+          const conv = convertGramsToUnitQty(dish, srcGrams, canonical);
+          unitAlias = canonical;
+          qty = conv.quantity;
+          if (grams !== undefined) grams = conv.grams;
+        }
+      }
       const maxEditQty = unitAlias === "grams" || unitAlias === "ml" ? 2000 : 50;
       if (qty !== undefined && !isFiniteInRange(qty, 0, maxEditQty)) {
         return { ok: false, reason: "Choose an amount between 1 and 50." };
@@ -705,6 +745,18 @@ export function validateProposedAction(action, stateContext = {}) {
         normalizedArgs.quantity = applied.quantity;
         normalizedArgs.count = applied.count;
         normalizedArgs.grams = applied.grams;
+      } else if (normalizedArgs.unit) {
+        const canonical = getCanonicalDishUnit(dish, normalizedArgs.unit, { allowUserUnit: false });
+        if (canonical !== normalizedArgs.unit) {
+          const srcGrams =
+            normalizedArgs.grams ??
+            (normalizedArgs.quantity ?? normalizedArgs.count ?? 1) * getGramsPerUnit(dish, normalizedArgs.unit);
+          const conv = convertGramsToUnitQty(dish, srcGrams, canonical);
+          normalizedArgs.unit = canonical;
+          normalizedArgs.quantity = conv.quantity;
+          normalizedArgs.grams = conv.grams;
+          normalizedArgs.count = isWholeStepUnit(canonical) ? Math.max(1, Math.round(conv.quantity)) : 1;
+        }
       }
       const allowLateNightOverride = !activeMealType || activeMealType === "snacks" || activeMealType === "dinner";
       if (!mealExplicitInText && transcript && allowLateNightOverride) {
@@ -940,16 +992,37 @@ export function validateProposedAction(action, stateContext = {}) {
       normalizedArgs.resolvedDayKey = dayRes.dayKey;
       if (type === "add_dish_to_plan") {
         const spec = lookupDishPortion(dish);
+        const rawUnit = args.unit ? cleanText(String(args.unit), 20).toLowerCase() : spec?.unit || "katori";
+        const maxQty = rawUnit === "grams" || rawUnit === "ml" ? MAX_ITEM_GRAMS : 20;
         if (args.quantity !== undefined) {
           const q = Number(args.quantity);
-          if (!isFiniteInRange(q, 0.5, 20)) {
+          if (!isFiniteInRange(q, 0.5, maxQty)) {
             return { ok: false, reason: "Choose an amount between ½ and 20." };
           }
           normalizedArgs.quantity = q;
         } else {
           normalizedArgs.quantity = 1;
         }
-        normalizedArgs.unit = args.unit ? cleanText(String(args.unit), 20).toLowerCase() : spec?.unit || "katori";
+        normalizedArgs.unit = rawUnit;
+        if (useUserTextDay) {
+          const parsed = parseAmountForFood(transcript, dish);
+          if (parsed.explicit) {
+            const applied = applyParsedAmountToItem(
+              { item: dish, unit: normalizedArgs.unit },
+              parsed,
+              { transcript }
+            );
+            normalizedArgs.unit = applied.unit;
+            normalizedArgs.quantity = applied.quantity;
+          }
+        }
+        const canonical = getCanonicalDishUnit(dish, normalizedArgs.unit, { allowUserUnit: false });
+        if (canonical !== normalizedArgs.unit) {
+          const srcGrams = normalizedArgs.quantity * getGramsPerUnit(dish, normalizedArgs.unit);
+          const conv = convertGramsToUnitQty(dish, srcGrams, canonical);
+          normalizedArgs.unit = canonical;
+          normalizedArgs.quantity = conv.quantity;
+        }
       }
       break;
     }

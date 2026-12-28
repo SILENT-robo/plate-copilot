@@ -20,6 +20,12 @@ import {
 } from './dishesTable.js';
 import { isCondimentDishName, matchDish } from './dishMatch.js';
 import { INDIAN_BRANDS } from './indianBrands.js';
+import {
+  convertGramsToUnitQty,
+  getCanonicalDishUnit,
+  isPlateUnitDish,
+  isWholeStepUnit,
+} from './portionLimits.js';
 import { findUsualWeight } from './usualWeights.js';
 
 export const DEFAULT_UNIT_GRAMS = Object.freeze({
@@ -1349,7 +1355,12 @@ function getDefaultSingleUnit(item, spec) {
   }
   if (spec?.unit) return spec.unit;
   const u = normalizeUnitToken(item.unit);
-  if (u && u !== 'kg' && u !== 'litre') return u;
+  if (u && u !== 'kg' && u !== 'litre') {
+    if (u === 'plate' && !isPlateUnitDish(name)) {
+      return getCanonicalDishUnit(item, u, { allowUserUnit: false });
+    }
+    return u;
+  }
   const usual = findUsualWeight(name);
   if (usual?.unit) return usual.unit;
   const lower = name.toLowerCase();
@@ -1519,6 +1530,21 @@ export function applyParsedAmountToItem(item, parsed, { dishCatalog = null, tran
     const unit = isPriceSmallPack
       ? 'small_packet'
       : parsed.unit || getDefaultSingleUnit(out, spec);
+    if (unit === 'plate' && !isPlateUnitDish(itemName, dishCatalog)) {
+      const plateGrams = Math.max(1, Math.round(qty * PLATE_GRAMS));
+      const targetUnit = getCanonicalDishUnit(itemName, 'plate', {
+        allowUserUnit: false,
+        dishCatalog,
+      });
+      const converted = convertGramsToUnitQty(itemName, plateGrams, targetUnit, out);
+      out.unit = targetUnit;
+      out.quantity = converted.quantity;
+      out.count = isWholeStepUnit(targetUnit) ? Math.max(1, Math.round(converted.quantity)) : 1;
+      out.grams = converted.grams;
+      out.low = Math.min(converted.grams, Math.max(0, Math.round(converted.grams * 0.85)));
+      out.high = Math.max(converted.grams, Math.round(converted.grams * 1.15));
+      return out;
+    }
     const grams = computeGramsForUnit(unit, qty, spec, itemName, brand, existingPerUnitGrams);
     const isCountable = unit === 'pieces' || unit === 'slice';
 

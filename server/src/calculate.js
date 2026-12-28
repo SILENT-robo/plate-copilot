@@ -12,6 +12,8 @@ import {
 import { isCondimentDishName, matchDish } from '../../data/dishMatch.js';
 import {
   clampItemToMealLimit,
+  convertGramsToUnitQty,
+  getCanonicalDishUnit,
   getGramsPerUnit,
   getMaxMealGrams,
   getMinUnitQty,
@@ -803,19 +805,32 @@ export function calculateDayPlan(validatedPlan, requestPayload, options = {}) {
       const { per100g, nutritionSource } = resolvePer100g(rawItem, dishCatalog);
       const spec = lookupDishPortionSpec(rawItem.dish, dishCatalog);
       const rawUnit = normalizePortionUnit(rawItem.unit || spec?.unit || 'katori');
-      const isWeightUnit = rawUnit === 'grams' || rawUnit === 'ml';
-      const unit = isCondimentDishName(rawItem.dish) && !isWeightUnit ? 'tablespoon' : rawUnit;
+      const unit = getCanonicalDishUnit(rawItem.dish, rawUnit, { allowUserUnit: false, dishCatalog });
+      const isWeightUnit = unit === 'grams' || unit === 'ml';
       const minQty = getMinQuantity(unit);
-      const quantity = Math.max(minQty, rawItem.quantity);
+      let quantity;
       let grams;
       if (isWeightUnit) {
         grams = Math.max(minQty, Math.round(rawItem.grams > 0 ? rawItem.grams : rawItem.quantity));
-      } else if (unit !== rawUnit && unit === 'tablespoon') {
-        grams = Math.max(Math.round(minQty * TBSP_GRAMS), Math.min(MAX_SPREAD_GRAMS, Math.round(quantity * TBSP_GRAMS)));
-      } else if (spec && (isSharedWholeStepUnit(spec.unit) || spec.unit === 'plate') && unit === spec.unit) {
-        grams = Math.round(quantity * spec.gramsPerUnit);
+        quantity = grams;
+      } else if (unit !== rawUnit) {
+        const sourceGrams =
+          rawItem.grams > 0
+            ? rawItem.grams
+            : Math.round(rawItem.quantity * getGramsPerUnit(rawItem.dish, rawUnit));
+        const cappedSource = isCappedSpreadOrPickle(rawItem.dish)
+          ? Math.min(MAX_SPREAD_GRAMS, sourceGrams)
+          : sourceGrams;
+        const converted = convertGramsToUnitQty(rawItem.dish, cappedSource, unit);
+        quantity = converted.quantity;
+        grams = converted.grams;
       } else {
-        grams = Math.round(rawItem.grams > 0 ? rawItem.grams : quantity * getGramsPerUnit(rawItem.dish, unit));
+        quantity = Math.max(minQty, rawItem.quantity);
+        if (spec && (isSharedWholeStepUnit(spec.unit) || spec.unit === 'plate') && unit === spec.unit) {
+          grams = Math.round(quantity * spec.gramsPerUnit);
+        } else {
+          grams = Math.round(rawItem.grams > 0 ? rawItem.grams : quantity * getGramsPerUnit(rawItem.dish, unit));
+        }
       }
 
       const clamped = clampItemToMealLimit({
@@ -839,15 +854,33 @@ export function calculateDayPlan(validatedPlan, requestPayload, options = {}) {
   const canteenAddOns = validatedPlan.canteenAddOns.map((rawAddon) => {
     const { per100g, nutritionSource } = resolvePer100g(rawAddon, dishCatalog);
     const spec = lookupDishPortionSpec(rawAddon.name, dishCatalog);
-    const unit = normalizePortionUnit(rawAddon.unit || spec?.unit || 'katori');
+    const rawUnit = normalizePortionUnit(rawAddon.unit || spec?.unit || 'katori');
+    const unit = getCanonicalDishUnit(rawAddon.name, rawUnit, { allowUserUnit: false, dishCatalog });
     const isWeightUnit = unit === 'grams' || unit === 'ml';
-    const grams = isWeightUnit
-      ? Math.round(rawAddon.grams > 0 ? rawAddon.grams : rawAddon.quantity)
-      : Math.round(rawAddon.quantity * getGramsPerUnit(rawAddon.name, unit));
+    let quantity;
+    let grams;
+    if (isWeightUnit) {
+      grams = Math.round(rawAddon.grams > 0 ? rawAddon.grams : rawAddon.quantity);
+      quantity = grams;
+    } else if (unit !== rawUnit) {
+      const sourceGrams =
+        rawAddon.grams > 0
+          ? rawAddon.grams
+          : Math.round(rawAddon.quantity * getGramsPerUnit(rawAddon.name, rawUnit));
+      const cappedSource = isCappedSpreadOrPickle(rawAddon.name)
+        ? Math.min(MAX_SPREAD_GRAMS, sourceGrams)
+        : sourceGrams;
+      const converted = convertGramsToUnitQty(rawAddon.name, cappedSource, unit);
+      quantity = converted.quantity;
+      grams = converted.grams;
+    } else {
+      quantity = rawAddon.quantity;
+      grams = Math.round(rawAddon.quantity * getGramsPerUnit(rawAddon.name, unit));
+    }
     const entry = {
       name: rawAddon.name,
       meal: rawAddon.meal,
-      quantity: isWeightUnit ? grams : rawAddon.quantity,
+      quantity: isWeightUnit ? grams : quantity,
       unit,
       grams,
       kcal: 0,

@@ -7,7 +7,14 @@
  */
 
 import { findDishSpec } from '../../data/dishesTable.js';
-import { getMaxMealGrams } from '../../data/portionLimits.js';
+import {
+  convertGramsToUnitQty,
+  getCanonicalDishUnit,
+  getGramsPerUnit,
+  getMaxMealGrams,
+  isWholeStepUnit,
+  normalizeItemUnitAndAmount,
+} from '../../data/portionLimits.js';
 import {
   applyParsedAmountToItem,
   parseAmountForFood,
@@ -905,6 +912,15 @@ function normalizeDefaultSingleServing(entry, { transcript, dishCatalog, parsedA
     entry.quantity = entry.unit === 'pieces' || entry.unit === 'slice' ? entry.count : 1;
   }
 
+  const normalizedUnitRes = normalizeItemUnitAndAmount(entry, {
+    isMealItem: true,
+    dishCatalog,
+    onlyIfHasUnit: true,
+  });
+  if (normalizedUnitRes.changed) {
+    Object.assign(entry, normalizedUnitRes.item);
+  }
+
   return entry;
 }
 
@@ -1099,10 +1115,19 @@ export function validateReadToolCall(name, rawArgs, id = '') {
       const dish = cleanStr(argsIn.dish ?? argsIn.item);
       if (!dish) return null;
       args.dish = dish;
-      const unit = normalizeNaturalUnit(argsIn.unit);
+      const rawUnit = normalizeNaturalUnit(argsIn.unit);
+      const unit = rawUnit ? getCanonicalDishUnit(dish, rawUnit, { allowUserUnit: false }) : null;
       const maxQty = unit === 'grams' || unit === 'ml' ? 2000 : 20;
-      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, maxQty, 2));
-      assignIfPresent(args, 'unit', unit);
+      const qty = cleanNumInRange(argsIn.quantity, 0.1, maxQty, 2);
+      if (rawUnit && unit && unit !== rawUnit) {
+        const srcGrams = (qty ?? 1) * getGramsPerUnit(dish, rawUnit);
+        const conv = convertGramsToUnitQty(dish, srcGrams, unit);
+        assignIfPresent(args, 'quantity', conv.quantity);
+        assignIfPresent(args, 'unit', unit);
+      } else {
+        assignIfPresent(args, 'quantity', qty);
+        assignIfPresent(args, 'unit', unit);
+      }
       break;
     }
     case 'get_saved_products': {
@@ -1177,6 +1202,17 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
           args.grams = applied.grams;
         }
       }
+      if (args.unit) {
+        const canonical = getCanonicalDishUnit(item, args.unit, { allowUserUnit: false, dishCatalog });
+        if (canonical !== args.unit) {
+          const srcGrams = args.grams ?? (args.quantity ?? args.count ?? 1) * getGramsPerUnit(item, args.unit);
+          const conv = convertGramsToUnitQty(item, srcGrams, canonical);
+          args.unit = canonical;
+          args.quantity = conv.quantity;
+          if (args.grams !== undefined) args.grams = conv.grams;
+          if (isWholeStepUnit(canonical)) args.count = Math.max(1, Math.round(conv.quantity));
+        }
+      }
       if (!args.op && args.quantity === undefined && args.count === undefined && args.grams === undefined) {
         return null;
       }
@@ -1209,6 +1245,16 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
         args.count = applied.count;
         args.grams = applied.grams;
         if (parsed.explicit) args._parsedExplicit = true;
+      } else if (args.unit) {
+        const canonical = getCanonicalDishUnit(item, args.unit, { allowUserUnit: false, dishCatalog });
+        if (canonical !== args.unit) {
+          const srcGrams = args.grams ?? (args.quantity ?? args.count ?? 1) * getGramsPerUnit(item, args.unit);
+          const conv = convertGramsToUnitQty(item, srcGrams, canonical);
+          args.unit = canonical;
+          args.quantity = conv.quantity;
+          args.grams = conv.grams;
+          args.count = isWholeStepUnit(canonical) ? Math.max(1, Math.round(conv.quantity)) : 1;
+        }
       }
       return { type: name, tier, args };
     }
@@ -1374,6 +1420,21 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
           args._parsedExplicit = true;
         }
       }
+      if (args.unit) {
+        const canonical = getCanonicalDishUnit(item, args.unit, { allowUserUnit: false, dishCatalog });
+        if (canonical !== args.unit) {
+          const srcGrams = args.grams ?? (args.quantity ?? args.count ?? 1) * getGramsPerUnit(item, args.unit);
+          const conv = convertGramsToUnitQty(item, srcGrams, canonical);
+          args.unit = canonical;
+          args.quantity = conv.quantity;
+          if (args.grams !== undefined) args.grams = conv.grams;
+          if (isWholeStepUnit(canonical)) {
+            args.count = Math.max(1, Math.round(conv.quantity));
+          } else {
+            delete args.count;
+          }
+        }
+      }
       if (
         args.count === undefined &&
         args.quantity === undefined &&
@@ -1404,6 +1465,16 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
         args.count = applied.count;
         args.grams = applied.grams;
         if (parsed.explicit) args._parsedExplicit = true;
+      } else if (args.unit) {
+        const canonical = getCanonicalDishUnit(item, args.unit, { allowUserUnit: false, dishCatalog });
+        if (canonical !== args.unit) {
+          const srcGrams = args.grams ?? (args.quantity ?? args.count ?? 1) * getGramsPerUnit(item, args.unit);
+          const conv = convertGramsToUnitQty(item, srcGrams, canonical);
+          args.unit = canonical;
+          args.quantity = conv.quantity;
+          args.grams = conv.grams;
+          args.count = isWholeStepUnit(canonical) ? Math.max(1, Math.round(conv.quantity)) : 1;
+        }
       }
       if (argsIn.targetLastMeal === true) {
         args.targetLastMeal = true;
@@ -1545,6 +1616,15 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
           const applied = applyParsedAmountToItem({ item: dish, unit: args.unit }, parsed, { dishCatalog, transcript });
           args.quantity = applied.quantity;
           args.unit = applied.unit;
+        }
+      }
+      if (args.unit) {
+        const canonical = getCanonicalDishUnit(dish, args.unit, { allowUserUnit: false, dishCatalog });
+        if (canonical !== args.unit) {
+          const srcGrams = args.quantity * getGramsPerUnit(dish, args.unit);
+          const conv = convertGramsToUnitQty(dish, srcGrams, canonical);
+          args.unit = canonical;
+          args.quantity = conv.quantity;
         }
       }
       return { type: name, tier, args };
@@ -1772,6 +1852,15 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
           const applied = applyParsedAmountToItem({ item: dish, unit: args.unit }, parsed, { dishCatalog, transcript });
           args.quantity = applied.quantity;
           args.unit = applied.unit;
+        }
+      }
+      if (args.unit) {
+        const canonical = getCanonicalDishUnit(dish, args.unit, { allowUserUnit: false, dishCatalog });
+        if (canonical !== args.unit) {
+          const srcGrams = (args.quantity ?? 1) * getGramsPerUnit(dish, args.unit);
+          const conv = convertGramsToUnitQty(dish, srcGrams, canonical);
+          args.unit = canonical;
+          args.quantity = conv.quantity;
         }
       }
       return { type: name, tier: 'answer', args };

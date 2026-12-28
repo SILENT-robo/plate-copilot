@@ -19,6 +19,12 @@ import {
   hasKnownBrand,
   shortenChoiceLabel,
 } from '../../data/indianBrands.js';
+import {
+  convertGramsToUnitQty,
+  getCanonicalDishUnit,
+  isPlateUnitDish,
+  isWholeStepUnit,
+} from '../../data/portionLimits.js';
 import { round1 } from './calculate.js';
 import { DEFAULT_TEXT_MODEL } from './config.js';
 import { AppError, formatErrorBody, isAbortError, mapToAppError } from './errors.js';
@@ -1110,10 +1116,25 @@ export function createProductResolver({
         effectiveUnit = 'ml';
       }
     }
-    const grams = gramsForQuantityAndUnit(product, effectiveQty, effectiveUnit, {
+    let grams = gramsForQuantityAndUnit(product, effectiveQty, effectiveUnit, {
       form: effectiveForm,
       priceHint,
     });
+    if (effectiveUnit === 'plate' && !isPlateUnitDish(product.displayName || product.name, dishCatalog)) {
+      const targetUnit = getCanonicalDishUnit(product.displayName || product.name, 'plate', {
+        allowUserUnit: false,
+        dishCatalog,
+      });
+      const converted = convertGramsToUnitQty(
+        product.displayName || product.name,
+        grams,
+        targetUnit,
+        product
+      );
+      effectiveUnit = targetUnit;
+      effectiveQty = converted.quantity;
+      grams = converted.grams;
+    }
     const totals = computeTotalsFromPer100g(product.per100g, grams);
 
     const needsBrandChoice =
