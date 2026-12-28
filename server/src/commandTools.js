@@ -25,6 +25,13 @@ export const MEAL_TYPE_ENUM = ['breakfast', 'lunch', 'snacks', 'dinner'];
 export const DIET_ENUM = ['veg', 'egg', 'nonveg'];
 export const MENU_ITEM_TYPE_ENUM = ['veg', 'egg', 'nonveg', 'unknown'];
 export const ACTIVITY_ENUM = ['sedentary', 'light', 'moderate', 'active', 'very_active'];
+export const FOOD_FORM_ENUM = [
+  'fresh_dish',
+  'restaurant_dish',
+  'fruit',
+  'packaged',
+  'drink',
+];
 export const UNIT_ENUM = [
   'pieces',
   'packet',
@@ -37,6 +44,7 @@ export const UNIT_ENUM = [
   'cup',
   'glass',
   'bowl',
+  'plate',
   'katori',
   'tablespoon',
   'handful',
@@ -222,7 +230,7 @@ const CANT_DO_CATEGORY_SET = new Set(CANT_DO_CATEGORY_ENUM);
 
 export function inferCantDoCategory(rawText = '') {
   const s = String(rawText || '').toLowerCase();
-  if (/\b(order|pizza|burger|swiggy|zomato|ubereats|deliver|delivery|book\s+food|buy\s+food|mangwa|mangwao)\b/.test(s)) {
+  if (/\b(order\s+(?:a\s+|some\s+)?(?:food|pizza|burger|biryani|dinner|lunch|breakfast|snacks?|meal)|swiggy|zomato|ubereats|deliver|delivery|book\s+food|buy\s+food|mangwa|mangwao)\b/.test(s)) {
     return 'order_food';
   }
   if (/\b(diagnos|doctor|medical|medicine|tablet|pill|prescription|disease|illness|symptom|diabetes|thyroid|injury|fever|cure|treat|sick)\b/.test(s)) {
@@ -340,7 +348,17 @@ const LOG_ITEM_SCHEMA = {
     },
     isPackaged: {
       type: Type.BOOLEAN,
-      description: 'True for packaged, branded, bottled, canned, bar, scoop, or outside fast/street foods.',
+      description: 'True ONLY for packaged foods (biscuits, chips, Maggi, chocolate, namkeen, protein bar, etc.) and packaged drinks (Coca-Cola, Thums Up, Amul Kool, Red Bull, etc.). False for fresh dishes, restaurant dishes, fruit, and fresh drinks.',
+    },
+    form: {
+      type: Type.STRING,
+      format: 'enum',
+      enum: FOOD_FORM_ENUM,
+      description: 'Kind of food: "fresh_dish" (mess, homemade, street food like momos/egg roll/bhelpuri/chole kulche/samosa), "restaurant_dish" (Domino\'s pizza, KFC zinger, burger), "fruit" (whole or cut fresh fruit like dragonfruit/apple/banana — NOT banana chips or fruit juice), "packaged" (biscuits, chips, Maggi, chocolate, namkeen, bread, protein bar, whey, peanut butter, candy), or "drink" (any beverage: cola, Thums Up, Amul Kool, milk, lassi, chai, coffee, juice, energy drink).',
+    },
+    category: {
+      type: Type.STRING,
+      description: 'Short food category word: pizza, burger, roll, momo, samosa, pani_puri, bhelpuri, chole_kulche, biscuit, chips, noodles, chocolate, candy, namkeen, bread, milk, curd, ice_cream, cake, protein_bar, whey, peanut_butter, cereal, energy_drink, cold_drink, juice, rusk, wafers, popcorn, fruit, dish.',
     },
     count: {
       type: Type.INTEGER,
@@ -396,6 +414,8 @@ const LOG_ITEM_SCHEMA = {
   },
   required: [
     'item',
+    'form',
+    'category',
     'count',
     'grams',
     'low',
@@ -563,6 +583,8 @@ export const FUNCTION_DECLARATIONS = [
         item: { type: Type.STRING, description: 'English dish or product name to add to the draft.' },
         brand: { type: Type.STRING, description: 'Brand name ONLY if explicitly stated by the user.' },
         isPackaged: { type: Type.BOOLEAN },
+        form: { type: Type.STRING, format: 'enum', enum: FOOD_FORM_ENUM },
+        category: { type: Type.STRING },
         quantity: { type: Type.NUMBER },
         count: { type: Type.INTEGER },
         unit: { type: Type.STRING, format: 'enum', enum: UNIT_ENUM },
@@ -693,6 +715,8 @@ export const FUNCTION_DECLARATIONS = [
         item: { type: Type.STRING, description: 'Dish or product name to edit.' },
         brand: { type: Type.STRING, description: 'Brand name ONLY if explicitly stated.' },
         isPackaged: { type: Type.BOOLEAN },
+        form: { type: Type.STRING, format: 'enum', enum: FOOD_FORM_ENUM },
+        category: { type: Type.STRING },
         count: { type: Type.INTEGER, description: 'New piece count if countable.' },
         quantity: { type: Type.NUMBER, description: 'New quantity in the given unit.' },
         unit: { type: Type.STRING, format: 'enum', enum: UNIT_ENUM },
@@ -1196,6 +1220,8 @@ export const FUNCTION_DECLARATIONS = [
       properties: {
         dish: { type: Type.STRING },
         brand: { type: Type.STRING, description: 'Brand name if stated (e.g. "Oreo", "Parle-G", "Maggi").' },
+        form: { type: Type.STRING, format: 'enum', enum: FOOD_FORM_ENUM },
+        category: { type: Type.STRING },
         quantity: { type: Type.NUMBER },
         unit: { type: Type.STRING, format: 'enum', enum: UNIT_ENUM },
       },
@@ -1617,9 +1643,17 @@ export function buildCommandSystemInstruction() {
     '   - "compare with last week" -> get_week_totals(includePreviousWeek=true) or compare_weeks().',
     '   - "calories in 2 samosa" -> get_dish_nutrition(dish="Samosa", quantity=2) or dish_nutrition(dish="Samosa", quantity=2).',
     '   - "calories in 3 Oreo" -> dish_nutrition(dish="Oreo", brand="Oreo", quantity=3, unit="pieces") so the server resolves the product and computes calories in plain code.',
-    '   - "ate 3 biscuits" / "had chips" / "ate chocolate" (generic packaged food with NO brand) -> log_meal keeping the item generic (e.g. item="Biscuits", brand omitted, isPackaged=true, unit="pieces", count=3) so the app can ask "Which ones?". Never invent a brand when the user did not say one.',
-    '   - "3 Parle-G" / "ek Maggi" / "2 Good Day" / "a packet of Maggi" (explicit brand) -> log_meal WITH brand set (e.g. brand="Maggi", item="Maggi", unit="packet", quantity=1, grams=70, isPackaged=true). "a packet of Maggi" is 70 g dry.',
-    '   - Natural units supported: pieces, packet, small_packet, bottle, can, scoop, slice, bar, cup, glass, bowl, katori, tablespoon, handful, grams, ml. Always pick the most natural unit.',
+    '   - "ate 3 biscuits" / "ate a packet of chips" / "a protein bar" / "ate chocolate" (generic packaged food with NO brand) -> log_meal keeping the item generic (e.g. item="Biscuits" / "Chips" / "Protein bar", brand omitted, form="packaged", category="biscuits" / "chips" / "protein_bar", isPackaged=true) so the app can ask "Which ones?". Never invent a brand when the user did not say one.',
+    '   - "3 Parle-G" / "ek Maggi" / "2 Good Day" / "a packet of Maggi" (explicit brand) -> log_meal WITH brand set (e.g. brand="Maggi", item="Maggi", form="packaged", category="noodles", unit="packet", quantity=1, grams=70, isPackaged=true). "a packet of Maggi" is 70 g dry.',
+    '   - "haldiram aloo bhujia 10 rupay wala" -> form="packaged", category="namkeen", brand="Haldiram\'s", item="Haldiram\'s Aloo Bhujia", unit="small_packet", quantity=1, isPackaged=true.',
+    '   - "half pizza from dominos" -> form="restaurant_dish", category="pizza", item="Domino\'s Pizza", unit="slice", quantity=4, count=4, grams=400, isPackaged=false. A medium pizza has 8 slices (~100 g each).',
+    '   - "KFC zinger" -> form="restaurant_dish", category="burger", item="KFC Zinger", unit="pieces", quantity=1, count=1, grams=200, isPackaged=false.',
+    '   - "momos" / "1 plate momos" -> form="fresh_dish", category="momo", item="Veg Momos", unit="pieces", quantity=6, count=6, grams=150, isPackaged=false. A plate is 6 pieces (~25 g each).',
+    '   - "Dragonfruit" -> form="fruit", category="fruit", item="Dragonfruit", unit="pieces", quantity=1, count=1, grams=250, isPackaged=false. Fruit is ALWAYS form="fruit" and unit="pieces" (NEVER a drink or katori). Note "banana chips" IS form="packaged", category="chips", unit="packet".',
+    '   - "Thums Up" / "Coca-Cola" / "Amul Kool" -> form="drink", isPackaged=true, unit="bottle" (or "can" or "ml" or "glass"), NEVER grams or katori.',
+    '   - BARE FOOD NAMES: When the user says just a food or drink name with no verb (e.g. "Amul Kool", "Coca-Cola", "bhelpuri", "banana chips", "Amul vanilla ice cream cup", "Dragonfruit", "Thums Up"), treat it as logging that food and ALWAYS call log_meal (NOT dish_nutrition or general_food_answer).',
+    '   - ALWAYS set `form` (fresh_dish, restaurant_dish, fruit, packaged, drink) and `category` on every log_meal item.',
+    '   - Natural units supported: pieces, packet, small_packet, bottle, can, scoop, slice, bar, cup, glass, bowl, plate, katori, tablespoon, handful, grams, ml. Packets, biscuits, bottles, and fruit are NEVER in katori.',
     '   - Use get_saved_products if you need to check remembered packaged products on the phone before disambiguating.',
     '   - "undo that" -> undo_last_action().',
     '   - "gym at 6, what should I eat?" -> suggest_meal(constraint="before gym at 6").',

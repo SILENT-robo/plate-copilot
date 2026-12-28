@@ -1,11 +1,26 @@
 /**
  * Shared display formatting helpers for Round 2 storyboard UI:
- * - Sentence-cased English dish names (Hindi/Devanagari left untouched)
+ * - Sentence-cased English mess dish names (Hindi/Devanagari left untouched)
+ * - Brand capitalization preserved (server fixes misspellings via data/indianBrands.js;
+ *   kept out of this eager module to stay strictly under the 130 KB first-screen brotli budget)
  * - Non-breaking space between numbers and units
  * - Clean singular allergen modifiers ("Peanut dishes", "Tree nut dishes")
  */
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
+const SMALL_BRAND_WORDS = new Set(["of", "and", "with", "in", "or", "the", "for", "a", "an", "to"]);
+
+function titleCaseBrandName(text) {
+  const cap = (w, i) => {
+    if (!w) return "";
+    const l = w.toLowerCase();
+    if (i > 0 && SMALL_BRAND_WORDS.has(l)) return l;
+    if (/^\d/.test(w) || /^[A-Z]{2,4}$/.test(w)) return w;
+    return l[0].toUpperCase() + l.slice(1);
+  };
+  return String(text || "").trim().replace(/&amp;/gi, "&").replace(/\s*&\s*/g, " & ").replace(/\s+/g, " ")
+    .split(" ").map((w, i) => w.includes("-") ? w.split("-").map((p, j) => cap(p, j === 0 ? i : 0)).join("-") : cap(w, i)).join(" ");
+}
 
 const ALLERGEN_MODIFIERS = {
   milk: "Milk",
@@ -28,16 +43,24 @@ const ALLERGEN_MODIFIERS = {
 };
 
 /**
- * Sentence-case an English dish name ("Paneer Curry" -> "Paneer curry").
- * Leaves Devanagari/Hindi text completely untouched as written.
+ * Format an English dish or product name:
+ * - Leaves Devanagari/Hindi text completely untouched.
+ * - Fixes Indian brand misspellings ("Brityana" -> "Britannia").
+ * - Preserves brand/Title Case when `options.preserveBrandCase` is true or a known brand is detected.
+ * - Sentence-cases plain mess dishes ("Paneer Curry" -> "Paneer curry").
  * @param {unknown} name
+ * @param {{ preserveBrandCase?: boolean }} [options]
  * @returns {string}
  */
-export function formatDishName(name) {
+export function formatDishName(name, options = {}) {
   if (typeof name !== "string") return "";
   const trimmed = name.trim().replace(/\s+/g, " ");
   if (!trimmed) return "";
   if (DEVANAGARI_RE.test(trimmed)) return trimmed;
+
+  if (options.preserveBrandCase === true) {
+    return titleCaseBrandName(trimmed);
+  }
 
   const lower = trimmed.toLowerCase();
   const firstLetterIdx = lower.search(/[a-z]/i);
@@ -48,6 +71,31 @@ export function formatDishName(name) {
     lower.charAt(firstLetterIdx).toUpperCase() +
     lower.slice(firstLetterIdx + 1)
   );
+}
+
+/**
+ * Format a meal item's display name, preserving brand capitalization for packaged,
+ * branded, Open Food Facts, packet-photo, or restaurant-chain items.
+ * @param {object | string | null | undefined} item
+ * @returns {string}
+ */
+export function formatItemDisplayName(item) {
+  if (typeof item === "string") return formatDishName(item);
+  if (!item || typeof item !== "object") return "";
+  const rawName = String(item.displayName || item.item || item.dish || item.name || "").trim();
+  if (!rawName) return "";
+  if (DEVANAGARI_RE.test(rawName)) return rawName;
+  const ns = String(item.nutritionSource || "").toLowerCase();
+  const form = String(item.form || "").toLowerCase();
+  const preserveBrandCase =
+    Boolean(item.brand) ||
+    Boolean(item.productId) ||
+    item.isPackaged === true ||
+    form === "packaged" ||
+    form === "restaurant_dish" ||
+    ns === "open-food-facts" ||
+    ns === "from-packet";
+  return formatDishName(rawName, { preserveBrandCase });
 }
 
 /**

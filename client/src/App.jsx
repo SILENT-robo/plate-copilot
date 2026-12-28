@@ -73,7 +73,9 @@ import {
   setWaterForDay,
   undoWaterFromDate
 } from "./lib/water.js";
-import { FirstTimeFlow } from "./onboarding/FirstTimeFlow.jsx";
+const FirstTimeFlow = lazyWithReload(() =>
+  import("./onboarding/FirstTimeFlow.jsx").then((m) => ({ default: m.FirstTimeFlow }))
+);
 import { getMealMenuDishesForSlot, isFavouriteDuplicate, isWrongFileError } from "./photo/photoMeta.js";
 
 const PhotoFlow = lazyWithReload(() =>
@@ -2255,28 +2257,30 @@ export function App() {
   if (onboardingActive) {
     return (
       <div className="pc-app-root">
-        <FirstTimeFlow
-          initialStep={onboardingInitialStep}
-          initialProfile={appState.profile}
-          initialPreferences={safePreferences}
-          initialMenu={appState.menu}
-          deviceId={appState.deviceId}
-          onConfirmAdult={() => persistState((prev) => ({ ...prev, ageConfirmed: true }))}
-          onMenuSaved={handleUpdateMenu}
-          onComplete={({ profile, preferences, menu }) => {
-            if (menu) handleUpdateMenu(menu);
-            applyProfileAndPrefsUpdate({ nextProfile: profile || null, nextPrefs: preferences || safePreferences, extraState: { ageConfirmed: true, setupDismissed: true } });
-            setOnboardingActive(false);
-            setScreenStack([{ page: "home" }]);
-          }}
-          onSkipMenu={() => {}}
-          onSkipAll={({ preferences, menu }) => {
-            if (menu) handleUpdateMenu(menu);
-            persistState((prev) => ({ ...prev, ageConfirmed: true, setupDismissed: true, preferences: preferences || prev.preferences || { allergies: [], dislikes: [] } }));
-            setOnboardingActive(false);
-            setScreenStack([{ page: "home" }]);
-          }}
-        />
+        <Suspense fallback={<OverlayLoadingFallback />}>
+          <FirstTimeFlow
+            initialStep={onboardingInitialStep}
+            initialProfile={appState.profile}
+            initialPreferences={safePreferences}
+            initialMenu={appState.menu}
+            deviceId={appState.deviceId}
+            onConfirmAdult={() => persistState((prev) => ({ ...prev, ageConfirmed: true }))}
+            onMenuSaved={handleUpdateMenu}
+            onComplete={({ profile, preferences, menu }) => {
+              if (menu) handleUpdateMenu(menu);
+              applyProfileAndPrefsUpdate({ nextProfile: profile || null, nextPrefs: preferences || safePreferences, extraState: { ageConfirmed: true, setupDismissed: true } });
+              setOnboardingActive(false);
+              setScreenStack([{ page: "home" }]);
+            }}
+            onSkipMenu={() => {}}
+            onSkipAll={({ preferences, menu }) => {
+              if (menu) handleUpdateMenu(menu);
+              persistState((prev) => ({ ...prev, ageConfirmed: true, setupDismissed: true, preferences: preferences || prev.preferences || { allergies: [], dislikes: [] } }));
+              setOnboardingActive(false);
+              setScreenStack([{ page: "home" }]);
+            }}
+          />
+        </Suspense>
       </div>
     );
   }

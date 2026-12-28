@@ -380,6 +380,13 @@ const FALLBACK_DEFS = Object.freeze({
     surface: 'smooth',
     toppings: [{ kind: 'sugar', color: '#F7F4EC', amount: 'light' }],
   },
+  fruit: {
+    baseShape: 'slice',
+    sizeCm: { width: 9.5, height: 2.2, depth: 9.5 },
+    colors: ['#D93878', '#F5F2EB'],
+    surface: 'smooth',
+    toppings: [{ kind: 'seeds', color: '#26201E', amount: 'light' }],
+  },
   neutral: {
     baseShape: 'lump',
     sizeCm: { width: 6.5, height: 3.8, depth: 6.0 },
@@ -433,7 +440,9 @@ export function getFallbackShapeRecipe(name = '', category = '') {
     def = FALLBACK_DEFS.sweet;
   } else if (/\b(rice|biryani|pulao|grain|grains|oats|cereal|muesli|cornflakes|poha|upma|quinoa)\b/.test(combined)) {
     def = FALLBACK_DEFS.grains;
-  } else if (/\b(salad|greens|leaf|leafy|lettuce|spinach|sprouts|veggie|vegetable|fruit|fruits|apple|banana|mango)\b/.test(combined)) {
+  } else if (/\b(dragon\s*fruit|dragonfruit|pitaya|pitahaya|kiwi|pomegranate|anar|papaya|watermelon|muskmelon|pineapple|guava|orange|mango|apple|banana|grapes?|strawberry|chikoo|lychee|peach|plum|pear|avocado|fruit|fruits)\b/.test(combined)) {
+    def = FALLBACK_DEFS.fruit;
+  } else if (/\b(salad|greens|leaf|leafy|lettuce|spinach|sprouts|veggie|vegetable)\b/.test(combined)) {
     def = FALLBACK_DEFS.salad;
   } else if (/\b(curd|dahi|yogurt|raita|soup|porridge|kheer|bowl|dal|curry|gravy)\b/.test(combined)) {
     def = FALLBACK_DEFS.bowl_light;

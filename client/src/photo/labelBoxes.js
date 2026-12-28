@@ -13,6 +13,7 @@ import {
   TBSP_GRAMS,
   classifyPortionType,
   formatFractionNumber,
+  formatNaturalPortion,
   getPortionStepGrams
 } from "../lib/portions.js";
 import { isCondimentDishName } from "../../../data/dishMatch.js";
@@ -29,10 +30,26 @@ export const LABEL_DEFAULT_HEIGHT_PX = 26;
 export const LABEL_MAX_WIDTH_PX = 156;
 
 const NON_KATORI_WRAPPER_RE =
-  /\b(pakor[ae]|pakod[ae]|parath?a|parotta|roll|wrap|sandwich|burger|cutlet|tikki|kachori|samosa|vada|wada|bhalla|naan|kulcha|dosa|idli|uttapam|uthappam|chilla|cheela|pattice|patties|momo|momos|puff|toast|slice|bread|roti|chapati|phulka|puri|poori|bhakri|thepla|biscuit|cookie|papad|papadum|fryums?)\b/i;
+  /\b(pakor[ae]|pakod[ae]|parath?a|parotta|roll|wrap|sandwich|burger|cutlet|tikki|kachori|samosa|vada|wada|bhalla|naan|kulcha|dosa|idli|uttapam|uthappam|chilla|cheela|pattice|patties|momo|momos|puff|toast|slice|bread|roti|chapati|phulka|puri|poori|bhakri|thepla|biscuit|cookie|papad|papadum|fryums?|maggi|maggie|yippee|noodles?|ramen|chips?|crisps?|kurkure|rings?|bhujia|namkeen|mixture|sev|popcorn|wafer|rusk|chocolate|bar|candy|kinder|bottle|can|drink|cola|coke|pepsi|sprite|thums?\s*up|maaza|frooti|juice|lassi|shake|smoothie|milkshake|soda|water|pizza|fruit|dragon\s*fruit|apple|banana|mango|orange|papaya|watermelon|grape|kiwi|guava|pomegranate|strawberry|melon|pear|peach|plum|chikoo|lychee|packet|pack|scoop|whey|cake|pastry|brownie|ice\s*cream|kulfi|cone)\b/i;
 
 const KATORI_FORCE_RE =
-  /\b(kadhi|curry|gravy|sab[zj]i|bhaji|dal|daal|dhal|sambh?ar|rasam|rajma|rajmah|chole|chhole|curd|dahi|raita|rice|chawal|pulao|pulav|biryani|khichdi|masala|makhani|korma|kurma|bhurji|do\s+pyaza|kofta|palak|saag|matar|mutter|chana|lobia|yogh?urt|paneer\s+butter|kadai\s+paneer|shahi\s+paneer|chilli\s+paneer|chili\s+paneer|plain\s+paneer|mix(?:ed)?\s+veg|baingan|bhindi|gobh?i|dum\s+aloo|aloo\s+jeera|lauki|turai|tori|tinda|karela|kootu|gatte|mushroom|soya)\b/i;
+  /\b(kadhi|curry|gravy|sab[zj]i|bhaji|dal|daal|dhal|sambh?ar|rasam|rajma|rajmah|chole|chhole|curd|dahi|raita|rice|chawal|pulao|pulav|biryani|khichdi|makhani|korma|kurma|bhurji|do\s+pyaza|kofta|palak|saag|matar|mutter|chana|lobia|yogh?urt|paneer\s+butter|kadai\s+paneer|shahi\s+paneer|chilli\s+paneer|chili\s+paneer|plain\s+paneer|mix(?:ed)?\s+veg|baingan|bhindi|gobh?i|dum\s+aloo|aloo\s+jeera|lauki|turai|tori|tinda|karela|kootu|gatte|mushroom|soya|(?:paneer|chicken|egg|chana|rajma|bhindi|tinda|mushroom|mutton|fish|aloo)\s+masala)\b/i;
+
+const EXPLICIT_NON_KATORI_UNIT_SET = new Set([
+  "packet",
+  "small_packet",
+  "full_packet",
+  "bottle",
+  "can",
+  "bar",
+  "scoop",
+  "slice",
+  "ml",
+  "plate",
+  "bowl",
+  "glass",
+  "cup",
+]);
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
 
@@ -89,6 +106,17 @@ export function resolvePhotoPortionType(item) {
   if (isCondimentDishName(name)) {
     return "tbsp";
   }
+  const explicitUnit = String(item.unit || "").trim().toLowerCase();
+  if (
+    EXPLICIT_NON_KATORI_UNIT_SET.has(explicitUnit) ||
+    item.isPackaged === true ||
+    item.form === "packaged" ||
+    item.form === "drink" ||
+    item.form === "fruit" ||
+    item.form === "restaurant_dish"
+  ) {
+    return classifyPortionType(item);
+  }
   if (/\bfryums?\b/i.test(name) || item.unit === "handful" || item.portionType === "handful") {
     return "handful";
   }
@@ -102,7 +130,7 @@ export function resolvePhotoPortionType(item) {
  * Returns a display-safe normalized item for photo screens.
  * Preserves grams, low, high, per100g, kcal, protein, carbs, and fat while
  * forcing tablespoon for condiments, handful for fryums, and katori unit/portionType
- * and count: 1 for spoonable dishes.
+ * and count: 1 for spoonable mess dishes — NEVER for packaged/drink/fruit/restaurant items!
  * @param {object} item
  * @returns {object}
  */
@@ -117,6 +145,17 @@ export function normalizePhotoItemForDisplay(item) {
       portionType: "tbsp",
       gramsPerPiece: null
     };
+  }
+  const explicitUnit = String(item.unit || "").trim().toLowerCase();
+  if (
+    EXPLICIT_NON_KATORI_UNIT_SET.has(explicitUnit) ||
+    item.isPackaged === true ||
+    item.form === "packaged" ||
+    item.form === "drink" ||
+    item.form === "fruit" ||
+    item.form === "restaurant_dish"
+  ) {
+    return item;
   }
   if (/\bfryums?\b/i.test(name) || item.unit === "handful" || item.portionType === "handful") {
     return {
@@ -180,6 +219,11 @@ export function formatPhotoPortion(item) {
 
   if (type === "custom") {
     return item.manualAmountText || "Custom";
+  }
+
+  if (item.asTake !== true && type !== "katori" && type !== "cup" && type !== "glass" && type !== "tbsp" && type !== "handful") {
+    const natural = formatNaturalPortion(item, { nbsp: true });
+    if (natural) return natural;
   }
 
   let qty =

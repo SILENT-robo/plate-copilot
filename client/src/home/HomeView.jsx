@@ -12,7 +12,7 @@ import {
   MEAL_TYPES
 } from "../lib/dayBoundary.js";
 import { formatMenuDate, isMenuStale } from "../lib/dietFilter.js";
-import { formatDishName } from "../lib/dishFormat.js";
+import { formatDishName, formatItemDisplayName } from "../lib/dishFormat.js";
 import { TrayView } from "../tray/TrayView.jsx";
 import { WaterLine } from "../water/WaterLine.jsx";
 import {
@@ -704,7 +704,7 @@ export function HomeView({
               const loggedRows = addLoggedItems.map((item, idx) => (
                 <DishRow
                   key={`add-logged-${idx}-${getEntryName(item)}`}
-                  name={formatDishName(getEntryName(item))}
+                  name={formatItemDisplayName(item)}
                   portion={formatDiffPortion(item)}
                   marked={false}
                   muted={false}
@@ -755,7 +755,7 @@ export function HomeView({
                   return (
                     <DishRow
                       key={`adj-${idx}-${name}`}
-                      name={formatDishName(name)}
+                      name={formatItemDisplayName(item)}
                       portion={formatDiffPortion(item, { oldQty: diff?.oldQuantity })}
                       marked
                       onClick={
@@ -786,7 +786,7 @@ export function HomeView({
                   return (
                     <DishRow
                       key={`swap-${idx}-${name}`}
-                      name={formatDishName(name)}
+                      name={formatItemDisplayName(item)}
                       portion={formatDiffPortion(item, { oldQty, isAdded })}
                       marked
                       onClick={
@@ -812,7 +812,7 @@ export function HomeView({
                 {activeLoggedItems.map((item, idx) => (
                   <DishRow
                     key={`logged-${idx}-${getEntryName(item)}`}
-                    name={formatDishName(getEntryName(item))}
+                    name={formatItemDisplayName(item)}
                     portion={formatDiffPortion(item)}
                     marked={false}
                     onClick={
@@ -959,7 +959,7 @@ export function HomeView({
                   return (
                     <DishRow
                       key={`plan-${idx}-${name}`}
-                      name={formatDishName(name)}
+                      name={formatItemDisplayName(item)}
                       portion={formatDiffPortion(item)}
                       marked
                       onClick={

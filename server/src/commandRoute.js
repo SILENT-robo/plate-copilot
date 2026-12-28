@@ -689,14 +689,28 @@ function preferSavedCandidates(candidates = [], savedProducts = [], query = '') 
 function determineResolvedGrams({ item, product, unit, quantity }) {
   const safeQty = typeof quantity === 'number' && Number.isFinite(quantity) && quantity > 0 ? quantity : 1;
   const itemName = `${item?.item || item?.dish || ''} ${item?.brand || ''} ${product?.name || ''} ${product?.brand || ''}`;
+  const isChips = /\b(chips|crisps|kurkure|bingo|balaji|uncle\s*chipps?|too\s*yumm|lay'?s|rings)\b/i.test(itemName);
+  const isBhujia = /\b(bhujia|namkeen|sev|mixture)\b/i.test(itemName);
+  const isPizza = /\bpizza\b/i.test(itemName);
+  const isMomos = /\bmomos?|dumplings?\b/i.test(itemName);
   if (unit === 'grams' || unit === 'ml') {
     return Math.max(1, Math.min(2000, Math.round(safeQty)));
+  }
+  if (unit === 'plate') {
+    if (isMomos) {
+      return Math.round(safeQty * 6 * (product?.gramsPerUnit >= 15 && product.gramsPerUnit <= 40 ? product.gramsPerUnit : 25));
+    }
+    return Math.round(safeQty * (product?.gramsPerUnit >= 120 ? product.gramsPerUnit : 300));
   }
   if (unit === 'packet') {
     if (/\bmaggi\b/i.test(itemName) && !(product?.packGrams > 0 && product.packGrams <= 40)) {
       return Math.round(70 * safeQty);
     }
-    if (Number.isFinite(product?.packGrams) && product.packGrams > 0) {
+    if (isChips) {
+      const chipG = product?.packGrams >= 20 && product.packGrams <= 60 ? product.packGrams : 50;
+      return Math.round(chipG * safeQty);
+    }
+    if (Number.isFinite(product?.packGrams) && product.packGrams > 0 && product.packGrams < 1000) {
       return Math.round(product.packGrams * safeQty);
     }
     if (Number.isFinite(item?.grams) && item.grams > 0) {
@@ -705,22 +719,25 @@ function determineResolvedGrams({ item, product, unit, quantity }) {
     return Math.round(70 * safeQty);
   }
   if (unit === 'small_packet') {
+    if (isBhujia) {
+      return Math.round(35 * safeQty);
+    }
     if (Array.isArray(product?.packSizesG) && product.packSizesG.length > 0) {
-      const smallest = Math.min(...product.packSizesG.filter((n) => Number.isFinite(n) && n > 0));
-      if (Number.isFinite(smallest) && smallest > 0) {
-        return Math.round(smallest * safeQty);
+      const small = product.packSizesG.find((n) => Number.isFinite(n) && n >= 15 && n <= 60);
+      if (small) {
+        return Math.round(small * safeQty);
       }
     }
     return Math.round(25 * safeQty);
   }
   if (unit === 'bottle') {
-    if (Number.isFinite(product?.packGrams) && product.packGrams > 0) {
+    if (Number.isFinite(product?.packGrams) && product.packGrams >= 100 && product.packGrams <= 750) {
       return Math.round(product.packGrams * safeQty);
     }
     return Math.round(250 * safeQty);
   }
   if (unit === 'can') {
-    if (Number.isFinite(product?.packGrams) && product.packGrams > 0) {
+    if (Number.isFinite(product?.packGrams) && product.packGrams >= 100 && product.packGrams <= 550) {
       return Math.round(product.packGrams * safeQty);
     }
     return Math.round(300 * safeQty);
@@ -731,11 +748,23 @@ function determineResolvedGrams({ item, product, unit, quantity }) {
     }
     return Math.round(30 * safeQty);
   }
-  if (unit === 'bar') {
-    if (Number.isFinite(product?.packGrams) && product.packGrams > 0) {
-      return Math.round(product.packGrams * safeQty);
+  if (unit === 'slice') {
+    if (isPizza) {
+      const sliceG = product?.gramsPerUnit >= 60 && product.gramsPerUnit <= 150 ? product.gramsPerUnit : 100;
+      return Math.round(sliceG * safeQty);
     }
     if (Number.isFinite(product?.gramsPerUnit) && product.gramsPerUnit > 0) {
+      return Math.round(product.gramsPerUnit * safeQty);
+    }
+    return Math.round(35 * safeQty);
+  }
+  if (unit === 'bar') {
+    const isChocolateBar = /\b(chocolate|dairy\s*milk|kit\s*kat|5\s*star|munch|snickers|perk|bournville|milkybar)\b/i.test(itemName);
+    const maxSingleBar = isChocolateBar ? 65 : 100;
+    if (Number.isFinite(product?.packGrams) && product.packGrams > 0 && product.packGrams <= maxSingleBar) {
+      return Math.round(product.packGrams * safeQty);
+    }
+    if (Number.isFinite(product?.gramsPerUnit) && product.gramsPerUnit > 0 && product.gramsPerUnit <= maxSingleBar) {
       return Math.round(product.gramsPerUnit * safeQty);
     }
     return Math.round(40 * safeQty);
@@ -754,6 +783,7 @@ async function resolveSingleFoodItemWithProduct({
   productResolver,
   dishCatalog,
   savedProducts,
+  transcript = '',
   signal,
 }) {
   const withHandmade = attachHandmadeShapeRecipe(item);
@@ -774,13 +804,19 @@ async function resolveSingleFoodItemWithProduct({
   const query = explicitBrand && !rawName.toLowerCase().includes(explicitBrand.toLowerCase())
     ? `${explicitBrand} ${rawName}`.trim()
     : rawName;
-  const unit = normalizeNaturalUnit(withHandmade.unit) || 'pieces';
+  const requestedUnit = normalizeNaturalUnit(withHandmade.unit) || undefined;
   const quantity =
     typeof withHandmade.quantity === 'number' && Number.isFinite(withHandmade.quantity) && withHandmade.quantity > 0
       ? withHandmade.quantity
       : typeof withHandmade.count === 'number' && Number.isFinite(withHandmade.count) && withHandmade.count > 0
         ? withHandmade.count
         : 1;
+
+  // Include ₹5/₹10 price pack hint from transcript if not already inside query
+  const priceHintMatch = /(?:₹|rs\.?)\s*(5|10)\b|\b(5|10)\s*(?:rupay|rupee|rupees)\s*(?:wala|wali|wale)?\b/i.exec(transcript);
+  const resolvedQuery = priceHintMatch && !/(?:₹|rs\.?|rupay|rupee)/i.test(query)
+    ? `${query} ${priceHintMatch[0]}`
+    : query;
 
   let resolved = null;
   try {
@@ -794,9 +830,12 @@ async function resolveSingleFoodItemWithProduct({
             : null;
     if (typeof fn === 'function') {
       resolved = await fn({
-        query,
+        query: resolvedQuery,
         quantity,
-        unit,
+        unit: requestedUnit,
+        form: withHandmade.form || undefined,
+        category: withHandmade.category || undefined,
+        isPackaged: typeof withHandmade.isPackaged === 'boolean' ? withHandmade.isPackaged : undefined,
         brand: explicitBrand,
         includeShape: !withHandmade.shapeRecipe,
         allowGemini: true,
@@ -832,18 +871,29 @@ async function resolveSingleFoodItemWithProduct({
       ? resolved.needsBrandChoice || (genericNoBrand && brandCandidates.length > 0)
       : genericNoBrand && brandCandidates.length > 0;
 
+  const effectiveUnit = resolved.item?.unit || requestedUnit || product.unit || 'pieces';
+  const effectiveQty = Number.isFinite(resolved.item?.quantity) && resolved.item.quantity > 0
+    ? resolved.item.quantity
+    : quantity;
   const per100g = product.per100g || withHandmade.per100g;
-  const grams = determineResolvedGrams({ item: withHandmade, product, unit, quantity });
+  const grams = Number.isFinite(resolved.item?.grams) && resolved.item.grams > 0
+    ? resolved.item.grams
+    : determineResolvedGrams({ item: withHandmade, product, unit: effectiveUnit, quantity: effectiveQty });
   // Plain-code math ONLY: recompute ALL kcal/protein/carbs/fat strictly from per100g and grams!
   const computed = per100g ? computeItemFromPer100g(per100g, grams) : null;
   const shapeRecipe =
     resolved.shapeRecipe || product.shapeRecipe || withHandmade.shapeRecipe || null;
+  const effectiveForm = resolved.item?.form || product.form || withHandmade.form || undefined;
+  const effectiveCategory = resolved.item?.category || product.category || withHandmade.category || undefined;
 
   const baseEnriched = {
     ...withHandmade,
-    item: explicitBrandPresent ? product.displayName || product.name || rawName : rawName,
-    unit: unit || product.unit || withHandmade.unit,
-    quantity,
+    item: needsBrandChoice ? rawName : (product.displayName || product.name || rawName),
+    unit: effectiveUnit,
+    quantity: effectiveQty,
+    count: effectiveUnit === 'pieces' || effectiveUnit === 'slice' ? Math.max(1, Math.round(effectiveQty)) : (effectiveQty || 1),
+    ...(effectiveForm ? { form: effectiveForm } : {}),
+    ...(effectiveCategory ? { category: effectiveCategory } : {}),
     grams: computed ? computed.grams : grams,
     low: computed ? Math.round(computed.grams * 0.9) : withHandmade.low,
     high: computed ? Math.round(computed.grams * 1.1) : withHandmade.high,
@@ -860,7 +910,7 @@ async function resolveSingleFoodItemWithProduct({
     productId: needsBrandChoice ? null : product.id || null,
     brand: needsBrandChoice ? '' : product.brand || explicitBrand || null,
     brandResolved: !needsBrandChoice,
-    packGrams: Number.isFinite(product.packGrams) ? product.packGrams : null,
+    packGrams: Number.isFinite(resolved.item?.packGrams) ? resolved.item.packGrams : (Number.isFinite(product.packGrams) ? product.packGrams : null),
     packSizesG: Array.isArray(product.packSizesG) ? [...product.packSizesG] : [],
     allergens: Array.isArray(product.allergens) ? [...product.allergens] : [],
     allergensKnown: typeof product.allergensKnown === 'boolean' ? product.allergensKnown : false,
@@ -876,7 +926,7 @@ async function resolveSingleFoodItemWithProduct({
  * Resolve non-mess packaged/outside foods in log_meal, draft_add_item, edit_logged_item,
  * and dish_nutrition actions using productResolver, recomputing ALL nutrition in plain code.
  */
-async function enrichPayloadWithProducts(payload, { productResolver, dishCatalog, savedProducts, signal }) {
+async function enrichPayloadWithProducts(payload, { productResolver, dishCatalog, savedProducts, transcript = '', signal }) {
   if (!payload || !Array.isArray(payload.actions) || !productResolver) {
     return payload;
   }
@@ -897,6 +947,7 @@ async function enrichPayloadWithProducts(payload, { productResolver, dishCatalog
             productResolver,
             dishCatalog,
             savedProducts,
+            transcript: transcript || payload.transcript || '',
             signal,
           })
         );
@@ -922,6 +973,8 @@ async function enrichPayloadWithProducts(payload, { productResolver, dishCatalog
         item: {
           item: act.args.item,
           brand: act.args.brand,
+          form: act.args.form,
+          category: act.args.category,
           isPackaged: act.args.isPackaged,
           unit: act.args.unit,
           quantity: act.args.quantity ?? act.args.count ?? 1,
@@ -931,6 +984,7 @@ async function enrichPayloadWithProducts(payload, { productResolver, dishCatalog
         productResolver,
         dishCatalog,
         savedProducts,
+        transcript: transcript || payload.transcript || '',
         signal,
       });
       nextActions.push({
@@ -941,6 +995,9 @@ async function enrichPayloadWithProducts(payload, { productResolver, dishCatalog
           productId: enriched.productId,
           brand: enriched.brand,
           brandResolved: enriched.brandResolved,
+          ...(enriched.form ? { form: enriched.form } : {}),
+          ...(enriched.category ? { category: enriched.category } : {}),
+          ...(enriched.unit ? { unit: enriched.unit } : {}),
           packGrams: enriched.packGrams,
           packSizesG: enriched.packSizesG,
           allergens: enriched.allergens,
@@ -961,13 +1018,16 @@ async function enrichPayloadWithProducts(payload, { productResolver, dishCatalog
         item: {
           item: act.args.dish,
           brand: act.args.brand,
-          unit: act.args.unit || 'pieces',
+          form: act.args.form,
+          category: act.args.category,
+          unit: act.args.unit || undefined,
           quantity: act.args.quantity ?? 1,
           count: act.args.quantity ?? 1,
         },
         productResolver,
         dishCatalog,
         savedProducts,
+        transcript: transcript || payload.transcript || '',
         signal,
       });
       if (enriched.per100g && Number.isFinite(enriched.kcal)) {
@@ -1385,6 +1445,7 @@ export function createCommandHandler({
           productResolver,
           dishCatalog,
           savedProducts,
+          transcript: result.transcript,
           signal: abortController.signal,
         });
       }

@@ -15,6 +15,7 @@ import {
   DIET_ENUM,
   DRAFT_STEP_OP_ENUM,
   EXPLAIN_TOPIC_ENUM,
+  FOOD_FORM_ENUM,
   getHardcodedCantDo,
   GOAL_TYPE_ENUM,
   inferCantDoCategory,
@@ -30,6 +31,12 @@ import {
   UNIT_ENUM,
   WEEK_METRIC_ENUM,
 } from './commandTools.js';
+import {
+  hasKnownBrand,
+} from '../../data/indianBrands.js';
+import {
+  inferFoodFormAndCategory,
+} from './foodCatalogRules.js';
 import {
   MAX_COMMAND_TRANSCRIPT_LENGTH,
   MAX_GRAMS,
@@ -350,6 +357,7 @@ const DIET_SET = new Set(DIET_ENUM);
 const MENU_ITEM_TYPE_SET = new Set(MENU_ITEM_TYPE_ENUM);
 const ACTIVITY_SET = new Set(ACTIVITY_ENUM);
 const UNIT_SET = new Set(UNIT_ENUM);
+const FOOD_FORM_SET = new Set(FOOD_FORM_ENUM);
 const CONFIDENCE_SET = new Set(['high', 'medium', 'low']);
 const GOAL_TYPE_SET = new Set(GOAL_TYPE_ENUM);
 const PLAN_STYLE_SET = new Set(PLAN_STYLE_ENUM);
@@ -381,7 +389,7 @@ const EXPLICIT_AMOUNT_TOKEN_RE =
 const DEFAULT_UNIT_GRAMS = Object.freeze({
   pieces: 40,
   packet: 70,
-  small_packet: 25,
+  small_packet: 35,
   bottle: 250,
   can: 300,
   scoop: 30,
@@ -390,6 +398,7 @@ const DEFAULT_UNIT_GRAMS = Object.freeze({
   cup: 150,
   glass: 200,
   bowl: 200,
+  plate: 250,
   katori: 150,
   tablespoon: 15,
   handful: 30,
@@ -401,13 +410,15 @@ const DEFAULT_UNIT_GRAMS = Object.freeze({
 const PACKAGED_UNITS = new Set(['packet', 'small_packet', 'bottle', 'can', 'scoop', 'bar']);
 
 const GENERIC_PACKAGED_RE =
-  /\b(biscuits?|cookies?|cream\s+biscuits?|chips|potato\s+chips|wafers?|chocolates?|chocolate\s+bars?|namkeen|bhujia|mixture|cup\s+noodles|instant\s+noodles|cold\s+drinks?|soft\s+drinks?|sodas?|protein\s+bars?|whey(?:\s+shake|\s+protein)?|rusks?|cakes?|cake\s+slices?|ice\s+cream\s+(?:cup|cone)|chikki|energy\s+drinks?|packaged\s+milk|packet\s+milk|tetra\s+pack\s+milk)\b/i;
+  /\b(biscuits?|cookies?|cream\s+biscuits?|potato\s+chips|chips|crisps|wafers?|chocolates?|chocolate\s+bars?|namkeen|bhujia|mixture|cup\s+noodles|instant\s+noodles|cold\s+drinks?|soft\s+drinks?|sodas?|protein\s+bars?|whey(?:\s+shake|\s+protein)?|rusks?|cakes?|cake\s+slices?|ice\s+cream(?:\s+cup|\s+cone)?|chikki|energy\s+drinks?|packaged\s+milk|packet\s+milk|tetra\s+pack\s+milk|peanut\s+butter|cereal|cornflakes|muesli|oats|popcorn|candy|candies|juice|yogurt|yoghurt|bread)\b/i;
 
 const EXPLICIT_BRAND_RE =
-  /\b(parle[\s-]*g|parle|marie\s*gold|marie|good\s*day|oreo|bourbon|hide\s*(?:&|and)\s*seek|britannia|sunfeast|dark\s*fantasy|jim\s*jam|monaco|krackjack|50[\s-]*50|tiger\s*biscuit|maggi|yippee|top\s*ramen|knorr|nissin|lay'?s|kurkure|bingo|haldiram'?s?|bikano|balaji|uncle\s*chipps|pringles|doritos|dairy\s*milk|cadbury|kit\s*kat|snickers|5\s*star|five\s*star|perk|munch|milkybar|ferrero|amul|mother\s*dairy|coca[\s-]*cola|coke|pepsi|sprite|thum(?:s|bs)\s*up|fanta|mirinda|limca|maaza|frooti|tropicana|paper\s*boat|sting|red\s*bull|monster|muscleblaze|optimum\s*nutrition|myprotein|yogabar|ritebite|max\s*protein|whole\s*truth|nescafe|bru|bournvita|horlicks|complan|milo|tang)\b/i;
+  /\b(parle[\s-]*g|parle|marie\s*gold|marie|good\s*day|oreo|bourbon|hide\s*(?:&|and)\s*seek|britannia|sunfeast|dark\s*fantasy|jim\s*jam|monaco|krackjack|50[\s-]*50|tiger\s*biscuit|maggi|yippee|top\s*ramen|knorr|nissin|wai\s*wai|ching'?s|lay'?s|kurkure|bingo|haldiram'?s?|bikano|bikaji|balaji|uncle\s*chipps?|too\s*yumm|pringles|doritos|cruncho|dairy\s*milk|cadbury|kit\s*kat|kitkat|snickers|5\s*star|five\s*star|perk|munch|milkybar|ferrero|kinder\s*joy|kinder|amul|mother\s*dairy|nandini|epigamia|milky\s*mist|coca[\s-]*cola|coke|pepsi|sprite|thum(?:s|bs)\s*up|fanta|mirinda|limca|maaza|frooti|tropicana|paper\s*boat|b\s*natural|minute\s*maid|appy\s*fizz|campa|sting|red\s*bull|monster|gatorade|muscleblaze|optimum\s*nutrition|myprotein|as[- ]it[- ]is|avvatar|nakpro|yogabar|yoga\s*bar|ritebite|max\s*protein|whole\s*truth|pintola|myfitness|alpino|sundrop|kissan|disano|kellogg'?s?|quaker|saffola|bagrry'?s?|act\s*ii|4700\s*bc|nescafe|bru|bournvita|horlicks|complan|milo|tang|gone\s*mad)\b/i;
 
 const PACKAGED_ONLY_DISH_RE =
-  /\b(biscuits?|cookies?|chips|kurkure|maggi|noodles|cup\s+noodles|chocolate|dairy\s*milk|oreo|parle[\s-]*g|good\s*day|bourbon|bhujia|namkeen|rusk|cold\s+drink|coke|pepsi|sprite|protein\s+bar|whey|chikki)\b/i;
+  /\b(biscuits?|cookies?|chips|kurkure|maggi|noodles|cup\s+noodles|chocolate|dairy\s*milk|oreo|parle[\s-]*g|good\s*day|bourbon|bhujia|namkeen|rusk|cold\s+drink|coke|pepsi|sprite|thum(?:s|bs)\s*up|protein\s+bar|whey|chikki|kinder\s*joy|amul\s*kool|peanut\s+butter|popcorn)\b/i;
+
+const PRICE_SMALL_PACK_RE = /(?:₹|rs\.?)\s*(?:5|10)\b|\b(?:5|10)\s*(?:rupay|rupee|rupees)\b/i;
 
 /**
  * Normalize unit aliases to canonical UNIT_ENUM tokens.
@@ -428,7 +439,8 @@ export function normalizeNaturalUnit(rawUnit) {
   if (u === 'bars') return 'bar';
   if (u === 'cups') return 'cup';
   if (u === 'glasses') return 'glass';
-  if (u === 'bowls' || u === 'plate') return 'bowl';
+  if (u === 'bowls') return 'bowl';
+  if (u === 'plates') return 'plate';
   if (u === 'tbsp' || u === 'tablespoons') return 'tablespoon';
   if (u === 'handfuls') return 'handful';
   if (u === 'g' || u === 'gram') return 'grams';
@@ -462,7 +474,7 @@ export function isGenericPackagedFood(name, brand = null) {
   if (brand && String(brand).trim().length > 0) return false;
   const text = String(name || '').trim();
   if (!text) return false;
-  if (EXPLICIT_BRAND_RE.test(text)) return false;
+  if (EXPLICIT_BRAND_RE.test(text) || hasKnownBrand(text)) return false;
   return GENERIC_PACKAGED_RE.test(text);
 }
 
@@ -473,12 +485,13 @@ export function isGenericPackagedFood(name, brand = null) {
  */
 export function hasExplicitBrand(name, brand = null) {
   if (brand && String(brand).trim().length > 0) return true;
-  return EXPLICIT_BRAND_RE.test(String(name || ''));
+  return EXPLICIT_BRAND_RE.test(String(name || '')) || hasKnownBrand(String(name || ''));
 }
 
 /**
  * Decide whether a food item should be resolved through productResolver
- * (packaged foods, branded items, natural packaged units, or items missing from mess catalog).
+ * (packaged foods, branded items, drinks, fruits not in mess catalog, restaurant
+ * dishes, or items missing from mess catalog).
  * Genuine mess dishes with no brand and no packaged unit stay on the fast mess table.
  * @param {object} item
  * @param {object} [dishCatalog]
@@ -489,16 +502,32 @@ export function shouldResolveWithProducts(item, dishCatalog = null) {
   if (!name) return false;
   const brand = typeof item.brand === 'string' && item.brand.trim() ? item.brand.trim() : null;
   const unit = normalizeNaturalUnit(item.unit);
-
-  if (item.isPackaged === true) return true;
-  if (brand) return true;
-  if (unit && PACKAGED_UNITS.has(unit)) return true;
-  if (EXPLICIT_BRAND_RE.test(name)) return true;
-  if (GENERIC_PACKAGED_RE.test(name)) return true;
-  if (PACKAGED_ONLY_DISH_RE.test(name)) return true;
+  const form = String(item.form || '').toLowerCase();
 
   const catalogMatch = dishCatalog?.findExact?.(name);
   const specMatch = findDishSpec(name);
+
+  if (
+    item.isPackaged !== true &&
+    unit === 'tablespoon' &&
+    !brand &&
+    !hasKnownBrand(name) &&
+    (catalogMatch || specMatch)
+  ) {
+    return false;
+  }
+
+  if (item.isPackaged === true) return true;
+  if (form === 'packaged' || form === 'restaurant_dish') return true;
+  if (brand) return true;
+  if (unit && PACKAGED_UNITS.has(unit)) return true;
+  if (EXPLICIT_BRAND_RE.test(name) || hasKnownBrand(name)) return true;
+  if (GENERIC_PACKAGED_RE.test(name)) return true;
+  if (PACKAGED_ONLY_DISH_RE.test(name)) return true;
+  if (/\b(pizza|domino'?s?|kfc|zinger|whopper|burger\s*king|mcdonald'?s?|momos?|chole\s*kulche|pani\s*puri|dragon\s*fruit)\b/i.test(name)) {
+    return true;
+  }
+
   if (catalogMatch || specMatch) {
     return false;
   }
@@ -633,14 +662,121 @@ function normalizeDefaultSingleServing(entry, { transcript, dishCatalog }) {
     entry.unit = normalizedUnit;
   }
 
+  const cls = inferFoodFormAndCategory({
+    query: entry.item || '',
+    brand: entry.brand || '',
+    unit: entry.unit || '',
+    form: entry.form || '',
+    category: entry.category || '',
+    isPackaged: entry.isPackaged,
+  });
+  entry.form = cls.form;
+  entry.category = cls.category;
+  const isUnbrandedMessTbsp =
+    entry.isPackaged !== true &&
+    entry.unit === 'tablespoon' &&
+    !entry.brand &&
+    !hasKnownBrand(entry.item || '') &&
+    Boolean(dishCatalog?.findExact?.(entry.item) ?? findDishSpec(entry.item));
+  if (cls.isPackaged && !isUnbrandedMessTbsp) entry.isPackaged = true;
+
+  const tLower = String(transcript || '').toLowerCase();
+
+  // Pizza: 8 slices to a medium pizza (~100 g per slice)
+  if (entry.category === 'pizza' || /\bpizza\b/i.test(entry.item || '')) {
+    const isHalf = /\b(half|aadha|aadhi|adha|adhi|1\s*\/\s*2|½)\b/i.test(tLower);
+    const hasExplicitSlices = /\b(\d+|one|two|three|four|five|six|seven|eight|ek|do|teen|char)\s+slices?\b/i.test(tLower);
+    if (isHalf && !hasExplicitSlices) {
+      entry.unit = 'slice';
+      entry.quantity = 4;
+      entry.count = 4;
+      entry.grams = 400;
+      entry.low = 360;
+      entry.high = 440;
+    } else if (!hasExplicitSlices && entry.unit !== 'slice') {
+      const qty = typeof entry.quantity === 'number' && entry.quantity > 0 ? entry.quantity : 1;
+      entry.unit = 'slice';
+      entry.quantity = Math.round(qty * 8);
+      entry.count = entry.quantity;
+      entry.grams = entry.quantity * 100;
+      entry.low = Math.round(entry.grams * 0.9);
+      entry.high = Math.round(entry.grams * 1.1);
+    } else if (entry.unit !== 'slice') {
+      entry.unit = 'slice';
+    }
+    delete entry._explicitAmount;
+    return entry;
+  }
+
+  // Momos: a plate is 6 pieces (~25 g each)
+  if (entry.category === 'momo' || /\bmomos?|dumplings?\b/i.test(entry.item || '')) {
+    const explicitPieceCount = /\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|ek|do|teen|char|paanch)\s+(?:veg\s+|chicken\s+|paneer\s+|steamed\s+|fried\s+)?(?:momos?|dumplings?|pieces?|pcs?)\b/i.test(tLower);
+    const isHalfPlate = /\bhalf\s+plate\b/i.test(tLower);
+    if (isHalfPlate) {
+      entry.unit = 'pieces';
+      entry.quantity = 3;
+      entry.count = 3;
+      entry.grams = 75;
+      entry.low = 65;
+      entry.high = 85;
+    } else if (entry.unit === 'plate' || !explicitPieceCount) {
+      const plates = entry.unit === 'plate' && typeof entry.quantity === 'number' && entry.quantity > 0 ? entry.quantity : 1;
+      entry.unit = 'pieces';
+      entry.quantity = Math.round(plates * 6);
+      entry.count = entry.quantity;
+      entry.grams = entry.quantity * 25;
+      entry.low = Math.round(entry.grams * 0.85);
+      entry.high = Math.round(entry.grams * 1.15);
+    }
+    delete entry._explicitAmount;
+    return entry;
+  }
+
+  // Fruits: ALWAYS pieces (or slice for watermelon/pineapple), never katori
+  if (entry.form === 'fruit') {
+    if (!entry.unit || entry.unit === 'katori' || entry.unit === 'grams') {
+      entry.unit = 'pieces';
+    }
+    if (entry.quantity === undefined) {
+      entry.quantity = entry.count || 1;
+    }
+    delete entry._explicitAmount;
+    return entry;
+  }
+
+  // Drinks: ALWAYS bottle/can/glass/cup/ml, never katori or grams
+  if (entry.form === 'drink') {
+    if (entry.isPackaged === true) {
+      if (entry.unit === 'katori' || entry.unit === 'grams') {
+        entry.unit = 'bottle';
+      }
+      if (entry.quantity === undefined) {
+        entry.quantity = 1;
+      }
+      delete entry._explicitAmount;
+      return entry;
+    }
+    const spec = dishCatalog?.findExact?.(entry.item) ?? findDishSpec(entry.item);
+    if (!entry.unit || entry.unit === 'katori' || entry.unit === 'grams') {
+      entry.unit = spec?.unit || 'cup';
+    }
+    // Fall through so fresh drinks (e.g. "thodi chai") respect half-serving logic.
+  }
+
   // Packaged units / brands must NOT be coerced into mess-table katori servings.
   if (
+    entry.form === 'packaged' ||
+    entry.form === 'restaurant_dish' ||
     entry.isPackaged === true ||
     entry.brand ||
-    (normalizedUnit && (PACKAGED_UNITS.has(normalizedUnit) || normalizedUnit === 'grams' || normalizedUnit === 'ml')) ||
+    (normalizedUnit && (PACKAGED_UNITS.has(normalizedUnit) || normalizedUnit === 'grams' || normalizedUnit === 'ml' || normalizedUnit === 'plate')) ||
     EXPLICIT_BRAND_RE.test(entry.item || '') ||
     GENERIC_PACKAGED_RE.test(entry.item || '')
   ) {
+    if (PRICE_SMALL_PACK_RE.test(tLower) && (entry.unit === 'packet' || !entry.unit || entry.unit === 'pieces')) {
+      entry.unit = 'small_packet';
+      entry.quantity = 1;
+    }
     if (normalizedUnit === 'packet' && /\bmaggi\b/i.test(`${entry.item || ''} ${entry.brand || ''}`)) {
       const qty = typeof entry.quantity === 'number' && entry.quantity > 0 ? entry.quantity : 1;
       const maggiGrams = Math.round(70 * qty);
@@ -839,6 +975,10 @@ function validateLogItems(rawItems) {
     if (quantity !== null) entry.quantity = quantity;
     const brand = cleanStr(raw.brand, 60);
     if (brand) entry.brand = brand;
+    const form = cleanEnum(raw.form, FOOD_FORM_SET);
+    if (form) entry.form = form;
+    const category = cleanStr(raw.category, 40);
+    if (category) entry.category = category.toLowerCase().replace(/[\s-]+/g, '_');
     if (typeof raw.isPackaged === 'boolean') entry.isPackaged = raw.isPackaged;
     if (typeof raw.explicitAmount === 'boolean') {
       entry._explicitAmount = raw.explicitAmount;
@@ -967,6 +1107,8 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       const maxQty = unit === 'grams' || unit === 'ml' ? 2000 : 20;
       const args = { item };
       assignIfPresent(args, 'brand', cleanStr(argsIn.brand, 60));
+      assignIfPresent(args, 'form', cleanEnum(argsIn.form, FOOD_FORM_SET));
+      assignIfPresent(args, 'category', cleanStr(argsIn.category, 40)?.toLowerCase().replace(/[\s-]+/g, '_'));
       if (typeof argsIn.isPackaged === 'boolean') args.isPackaged = argsIn.isPackaged;
       assignIfPresent(args, 'count', cleanIntInRange(argsIn.count, 1, 50));
       assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, maxQty, 2));
@@ -1017,6 +1159,8 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
         if (src?.unit) out.unit = src.unit;
         if (typeof src?.quantity === 'number') out.quantity = src.quantity;
         if (src?.brand) out.brand = src.brand;
+        if (src?.form) out.form = src.form;
+        if (src?.category) out.category = src.category;
         if (typeof src?.isPackaged === 'boolean') out.isPackaged = src.isPackaged;
         if (src?.quantity === 0.5 && typeof src.grams === 'number' && src.grams > 0 && out.grams !== src.grams) {
           const factor = src.grams / 100;
@@ -1086,6 +1230,8 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       const maxQty = unit === 'grams' || unit === 'ml' ? 2000 : 20;
       const args = { item };
       assignIfPresent(args, 'brand', cleanStr(argsIn.brand, 60));
+      assignIfPresent(args, 'form', cleanEnum(argsIn.form, FOOD_FORM_SET));
+      assignIfPresent(args, 'category', cleanStr(argsIn.category, 40)?.toLowerCase().replace(/[\s-]+/g, '_'));
       if (typeof argsIn.isPackaged === 'boolean') args.isPackaged = argsIn.isPackaged;
       assignIfPresent(args, 'count', cleanIntInRange(argsIn.count, 1, 50));
       assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, maxQty, 2));
@@ -1424,6 +1570,8 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       const maxQty = unit === 'grams' || unit === 'ml' ? 2000 : 20;
       const args = { dish };
       assignIfPresent(args, 'brand', cleanStr(argsIn.brand, 60));
+      assignIfPresent(args, 'form', cleanEnum(argsIn.form, FOOD_FORM_SET));
+      assignIfPresent(args, 'category', cleanStr(argsIn.category, 40)?.toLowerCase().replace(/[\s-]+/g, '_'));
       assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, maxQty, 2));
       assignIfPresent(args, 'unit', unit);
       return { type: name, tier: 'answer', args };

@@ -13,6 +13,7 @@ import {
   computeDishNutrition,
   CUP_GRAMS,
   formatFractionNumber,
+  formatNaturalPortion,
   formatPortionAmount,
   getHalfServingGrams,
   GLASS_GRAMS,
@@ -268,18 +269,44 @@ export function hasExplicitAmountForItem(itemName, transcript) {
   return res ? res.explicit : null;
 }
 
+const PRESERVED_NATURAL_UNITS = new Set([
+  "packet",
+  "small_packet",
+  "bottle",
+  "can",
+  "ml",
+  "slice",
+  "bar",
+  "scoop",
+  "plate",
+  "bowl"
+]);
+
 /**
  * Enforce portion rules:
  * - "thoda", "thoda sa", "thodi", "a little", "half", "aadha" -> 0.5 serving (e.g. thoda dahi = ½ katori, 75 g).
  * - Any food mentioned without an explicit amount defaults to exactly 1 normal serving in its table unit.
+ * - NEVER overwrite explicit natural non-katori units (packet, bottle, ml, slice, bar, scoop, plate, etc.) with katori.
  */
 export function normalizeUnquantifiedMealItems(items, transcript = "") {
   if (!Array.isArray(items)) return [];
   return items.map((raw) => {
     if (!raw || typeof raw !== "object") return raw;
     const name = String(raw.item || raw.dish || raw.name || "").trim();
+    const rawUnit = typeof raw.unit === "string" ? raw.unit.toLowerCase().trim() : "";
+    const isProtectedNatural =
+      PRESERVED_NATURAL_UNITS.has(rawUnit) ||
+      (rawUnit === "pieces" && (raw.isPackaged || raw.form === "fruit" || raw.form === "packaged" || raw.form === "restaurant_dish"));
+    if (isProtectedNatural) {
+      const out = { ...raw };
+      if (out.quantity === undefined && out.count === undefined) {
+        out.quantity = 1;
+        out.count = 1;
+      }
+      return out;
+    }
     const spec = lookupDishPortion(name);
-    const resolvedUnit = spec?.unit || (typeof raw.unit === "string" ? raw.unit.toLowerCase() : "") || "katori";
+    const resolvedUnit = spec?.unit || rawUnit || "katori";
     const isCountable = resolvedUnit === "pieces" || resolvedUnit === "slice";
     const amountInfo = getClauseAmountMatch(name, transcript);
     const isHalf = Boolean(amountInfo?.isHalf) || isHalfServingPhrase(raw.amountText || "");
@@ -447,6 +474,19 @@ export function formatCleanPortion(item) {
   const isSuggestion = Boolean(item.isSuggestion);
   const prefix = isSuggestion ? "take " : "";
   const unit = typeof item.unit === "string" ? item.unit.toLowerCase() : "";
+  const shouldUseNatural =
+    PRESERVED_NATURAL_UNITS.has(unit) ||
+    item.isPackaged === true ||
+    item.form === "packaged" ||
+    item.form === "drink" ||
+    item.form === "fruit" ||
+    item.form === "restaurant_dish" ||
+    item.category === "pizza" ||
+    item.category === "momo";
+  if (!isSuggestion && shouldUseNatural) {
+    const natural = formatNaturalPortion(item, { nbsp: true });
+    if (natural) return natural;
+  }
   const qty =
     typeof item.quantity === "number" && Number.isFinite(item.quantity) && item.quantity > 0
       ? item.quantity

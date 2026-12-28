@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { getMealLabel } from "../lib/dayBoundary.js";
 import { formatCleanPortion } from "../lib/commandRouter.js";
-import { formatAllergenDishesLabel, formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
+import { formatAllergenDishesLabel, formatDishName, formatItemDisplayName, formatNumberUnit } from "../lib/dishFormat.js";
 import { calculateMealTotals, formatNumber } from "../lib/nutrition.js";
+import { formatNaturalPortion } from "../lib/portions.js";
 import { TrayView } from "../tray/TrayView.jsx";
 import { buildTimeAwareSuggestions } from "./suggestions.js";
 import {
@@ -31,20 +32,14 @@ function formatQuote(text) {
 }
 
 function getDisplayDishName(item) {
-  return formatDishName(String(item?.item || item?.dish || item?.name || "").trim());
+  return formatItemDisplayName(item);
 }
 
 function getSafePortion(item) {
   if (!item || typeof item !== "object") return "";
   if (typeof item.portion === "string" && item.portion.trim()) return item.portion.trim();
-  const unit = String(item.unit || "").toLowerCase();
-  const qty = typeof item.quantity === "number" && Number.isFinite(item.quantity) ? item.quantity : null;
-  if (qty !== null && ["packet", "small_packet", "bottle", "can", "scoop", "bar", "bowl", "handful", "grams", "ml"].includes(unit)) {
-    if (unit === "grams") return `${Math.round(qty)} g`;
-    if (unit === "ml") return `${Math.round(qty)} ml`;
-    const label = unit === "small_packet" ? "small packet" : unit;
-    return `${qty} ${label}${qty > 1 ? "s" : ""}`;
-  }
+  const natural = formatNaturalPortion(item, { nbsp: true });
+  if (natural) return natural;
   return formatCleanPortion(item);
 }
 

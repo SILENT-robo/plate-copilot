@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { findDishSpec } from "../../../data/dishesTable.js";
-import { formatDishName } from "../lib/dishFormat.js";
+import { formatDishName, formatItemDisplayName } from "../lib/dishFormat.js";
 import { calculateMealTotals } from "../lib/nutrition.js";
 import { generateUuidV4 } from "../lib/uuid.js";
 import {
@@ -31,6 +31,7 @@ import {
   createItemFromProduct,
   filterCatalogForPreferences,
   findCloseDishMatches,
+  findExistingLineToReplaceForPacket,
   formatCheckLogPortion,
   formatLogButtonLabel,
   formatMealHeaderLabel,
@@ -588,10 +589,18 @@ export function CheckLogScreen({
         return;
       }
 
+      // Brief Point 5: photographing a packet for a line that is already there
+      // replaces that line and keeps its amount (never adds a second duplicate line).
+      const resolvedTargetIndex = findExistingLineToReplaceForPacket(
+        draftItems,
+        product,
+        targetIndex
+      );
+
       if (packetRes?.needsConfirm) {
         setPacketStatus("");
         setPendingPacketConfirm({
-          targetIndex,
+          targetIndex: resolvedTargetIndex >= 0 ? resolvedTargetIndex : null,
           product,
           warning:
             packetRes.plausibilityWarning ||
@@ -601,8 +610,11 @@ export function CheckLogScreen({
       }
 
       setPacketStatus("");
-      if (typeof targetIndex === "number" && existingItem) {
-        handleChooseBrand(targetIndex, product);
+      setAddOpen(false);
+      setAddQuery("");
+      setLocalProductResults([]);
+      if (resolvedTargetIndex >= 0 && draftItems[resolvedTargetIndex]) {
+        handleChooseBrand(resolvedTargetIndex, product);
       } else {
         commitProductAdd(product);
       }
@@ -1029,8 +1041,7 @@ export function CheckLogScreen({
 
         <div className="pc-check-list">
           {draftItems.map((item, idx) => {
-            const displayName =
-              formatDishName(item.item || item.dish || item.name || "Item") || "Item";
+            const displayName = formatItemDisplayName(item) || "Item";
             const portionText = formatCheckLogPortion(item);
             const isLow = item.confidence === "low";
             const isRenaming = renamingIndex === idx;
@@ -1275,6 +1286,15 @@ export function CheckLogScreen({
                           ) : null}
                         </button>
                       ))}
+                      <button
+                        type="button"
+                        className="pc-check-add-packet-btn"
+                        disabled={isResolvingBrand}
+                        onClick={() => triggerPacketPhotoPicker(idx)}
+                      >
+                        <span>Photograph the packet</span>
+                        <span className="pc-check-match-tag">Replace line</span>
+                      </button>
                       {showCustomRenameOption ? (
                         <button
                           type="button"
@@ -1303,6 +1323,24 @@ export function CheckLogScreen({
           >
             + Add an item
           </button>
+          {canSaveFavourite && onSaveFavourite && draftItems.length > 0 ? (
+            <button
+              type="button"
+              className="pc-check-save-fav-link"
+              disabled={alreadySavedFav || isResolvingAdd}
+              onClick={() => {
+                if (alreadySavedFav) return;
+                setJustSavedFav(true);
+                onSaveFavourite({
+                  ...(loggedMeal || null),
+                  mealType: draftMealType,
+                  items: sanitizeCheckLogItems(draftItems)
+                });
+              }}
+            >
+              {alreadySavedFav ? "Saved" : "Save favourite"}
+            </button>
+          ) : null}
 
           {addOpen ? (
             <div className="pc-check-inline-panel" role="region" aria-label="Add an item">
@@ -1505,23 +1543,6 @@ export function CheckLogScreen({
               disclaimer={false}
             />
           </>
-        ) : null}
-        {canSaveFavourite && onSaveFavourite && draftItems.length > 0 ? (
-          <Button
-            variant="secondary"
-            disabled={alreadySavedFav || isResolvingAdd}
-            onClick={() => {
-              if (alreadySavedFav) return;
-              setJustSavedFav(true);
-              onSaveFavourite({
-                ...(loggedMeal || null),
-                mealType: draftMealType,
-                items: sanitizeCheckLogItems(draftItems)
-              });
-            }}
-          >
-            {alreadySavedFav ? "Saved" : "Save favourite"}
-          </Button>
         ) : null}
         <ButtonRow>
           <Button

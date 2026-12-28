@@ -188,17 +188,24 @@ test("getPackSizeChoices formats multiple pack sizes cleanly", () => {
   assert.deepEqual(getPackSizeChoices({ packSizesG: [70] }), []);
   assert.deepEqual(getPackSizeChoices({ packSizesG: [] }), []);
 
-  const biscuitPacks = getPackSizeChoices({ category: "biscuits", unit: "packet", packSizesG: [250, 35, 70] });
+  const biscuitPacks = getPackSizeChoices({ category: "biscuits", unit: "packet", packSizesG: [250, 35, 70, 1000] });
   assert.deepEqual(biscuitPacks, [
-    { grams: 35, label: "Small (35\u00A0g)" },
-    { grams: 70, label: "Regular (70\u00A0g)" },
-    { grams: 250, label: "Family (250\u00A0g)" }
+    { grams: 35, label: "35\u00A0g" },
+    { grams: 70, label: "70\u00A0g" },
+    { grams: 250, label: "250\u00A0g" }
   ]);
 
-  const drinkPacks = getPackSizeChoices({ category: "cold drink", unit: "bottle", packSizesG: [250, 750] });
+  const maggiPacks = getPackSizeChoices({ category: "noodles", unit: "packet", packGrams: 70, packSizesG: [70, 280, 560, 1000] });
+  assert.deepEqual(maggiPacks, [
+    { grams: 70, label: "70\u00A0g" },
+    { grams: 280, label: "4-pack, 280\u00A0g" },
+    { grams: 560, label: "8-pack, 560\u00A0g" }
+  ]);
+
+  const drinkPacks = getPackSizeChoices({ category: "cold drink", unit: "bottle", packSizesG: [250, 750, 1250] });
   assert.deepEqual(drinkPacks, [
-    { grams: 250, label: "Small (250\u00A0ml)" },
-    { grams: 750, label: "Regular (750\u00A0ml)" }
+    { grams: 250, label: "250\u00A0ml" },
+    { grams: 750, label: "750\u00A0ml" }
   ]);
 });
 

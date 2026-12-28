@@ -25,6 +25,7 @@ import {
   KATORI_GRAMS,
   lookupDishPortion,
   MEAL_MAX_SHARE,
+  normalizeUnitString,
   round1,
   TBSP_GRAMS
 } from "../lib/portions.js";
@@ -89,7 +90,7 @@ const DEVANAGARI_RE = /[\u0900-\u097F]/;
 function applyNbspToUnits(text) {
   if (typeof text !== "string" || !text) return "";
   return text.replace(
-    /(\d|[½¼¾])\s+(katori|cups?|glass(?:es)?|tbsp|tablespoons?|handfuls?|g|kcal|litres?|ml|pieces?|slices?)\b/gi,
+    /(\d|[½¼¾])\s+(katori|cups?|glass(?:es)?|tbsp|tablespoons?|handfuls?|packets?|small\s+packets?|bottles?|cans?|bars?|scoops?|plates?|bowls?|g|kcal|litres?|ml|pieces?|slices?)\b/gi,
     "$1\u00A0$2"
   );
 }
@@ -106,41 +107,40 @@ function getNumericQuantity(item) {
     return item.quantity;
   }
   const unit = normalizeUnit(item.unit || lookupDishPortion(getDishName(item))?.unit);
-  if ((unit === "pieces" || unit === "slice") && typeof item.count === "number" && Number.isFinite(item.count)) {
+  if (isWholeUnit(unit) && typeof item.count === "number" && Number.isFinite(item.count)) {
     return item.count;
   }
   if (typeof item.grams === "number" && Number.isFinite(item.grams)) {
     const spec = lookupDishPortion(getDishName(item));
     const denom =
-      unit === "katori"
-        ? KATORI_GRAMS
-        : unit === "cup"
-          ? CUP_GRAMS
-          : unit === "glass"
-            ? GLASS_GRAMS
-            : unit === "tablespoon"
-              ? TBSP_GRAMS
-              : unit === "handful"
-                ? HANDFUL_GRAMS
-                : spec?.gramsPerUnit || KATORI_GRAMS;
+      unit === "packet" || unit === "small_packet" || unit === "bottle" || unit === "can" || unit === "bar" || unit === "scoop"
+        ? (Number(item.packGrams) > 0 ? Number(item.packGrams) : Number(item.gramsPerPiece) > 0 ? Number(item.gramsPerPiece) : Number(item.gramsPerUnit) > 0 ? Number(item.gramsPerUnit) : 0)
+        : unit === "ml"
+          ? 1
+          : unit === "katori"
+            ? KATORI_GRAMS
+            : unit === "cup"
+              ? CUP_GRAMS
+              : unit === "glass"
+                ? GLASS_GRAMS
+                : unit === "tablespoon"
+                  ? TBSP_GRAMS
+                  : unit === "handful"
+                    ? HANDFUL_GRAMS
+                    : spec?.gramsPerUnit || KATORI_GRAMS;
     if (denom > 0) return round1(item.grams / denom);
   }
   return typeof item.count === "number" && Number.isFinite(item.count) ? item.count : 1;
 }
 
+const WHOLE_UNITS = new Set(["pieces", "slice", "handful", "packet", "small_packet", "bottle", "can", "bar", "scoop"]);
+
 function normalizeUnit(rawUnit) {
-  const u = String(rawUnit || "").trim().toLowerCase();
-  if (u === "piece") return "pieces";
-  if (u === "slices") return "slice";
-  if (u === "cups") return "cup";
-  if (u === "glasses") return "glass";
-  if (u === "tbsp" || u === "tablespoons") return "tablespoon";
-  if (u === "handfuls") return "handful";
-  return u || "katori";
+  return normalizeUnitString(rawUnit) || "katori";
 }
 
 function isWholeUnit(unit) {
-  return unit === "pieces" || unit === "slice" || unit === "handful";
+  return WHOLE_UNITS.has(unit);
 }
 
 function getMinUnit(unit) {

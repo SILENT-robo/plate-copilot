@@ -11,9 +11,20 @@ import {
   findHandmadeShapeRecipe,
   getFallbackShapeRecipe,
 } from '../../data/foodShapeRecipes.js';
+import {
+  hasKnownBrand,
+  shortenChoiceLabel,
+} from '../../data/indianBrands.js';
 import { round1 } from './calculate.js';
 import { DEFAULT_TEXT_MODEL } from './config.js';
 import { AppError, formatErrorBody, isAbortError, mapToAppError } from './errors.js';
+import {
+  canUseProductDatabase,
+  inferFoodFormAndCategory,
+  isProductCompatibleWithQuery,
+  matchUsualCategory,
+  USUAL_UNIT_WEIGHTS,
+} from './foodCatalogRules.js';
 import { detectImageMimeType } from './imageValidation.js';
 import {
   buildShortDisplayName,
@@ -92,40 +103,106 @@ function computeTotalsFromPer100g(per100g, grams) {
   };
 }
 
-function gramsForQuantityAndUnit(product, quantity, requestedUnit) {
+const PRICE_PACK_RE = /(?:₹|rs\.?)\s*(\d+)|\b(\d+)\s*(?:rupay|rupee|rupees)\s*(?:wala|wali|wale)?\b/i;
+
+const RESTAURANT_BRAND_QUERY_RE =
+  /\b(domino'?s?|pizza\s*hut|kfc|zinger|mcdonald'?s?|mc\s*veggie|mc\s*aloo|burger\s*king|whopper|subway|starbucks|wow!?\s*momo)\b/i;
+
+function parsePricePackHint(rawQuery) {
+  const m = PRICE_PACK_RE.exec(String(rawQuery || ''));
+  if (!m) return null;
+  const price = Number(m[1] || m[2]);
+  if (!Number.isFinite(price) || price <= 0) return null;
+  return price;
+}
+
+function stripPricePhrase(rawQuery) {
+  return String(rawQuery || '')
+    .replace(/(?:₹|rs\.?)\s*\d+(?:\.\d+)?/gi, ' ')
+    .replace(/\b\d+\s*(?:rupay|rupee|rupees)\s*(?:wala|wali|wale)?\b/gi, ' ')
+    .replace(/\bfrom\s+(?:domino'?s?|kfc|mcdonald'?s?|burger\s*king|pizza\s*hut|subway)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function gramsForQuantityAndUnit(product, quantity, requestedUnit, { form = '', priceHint = null } = {}) {
   const qty = Number.isFinite(Number(quantity)) && Number(quantity) > 0 ? Number(quantity) : 1;
-  const unit = typeof requestedUnit === 'string' && requestedUnit.trim()
+  const rawUnit = typeof requestedUnit === 'string' && requestedUnit.trim()
     ? requestedUnit.trim().toLowerCase()
     : product.unit;
+  const unit = form === 'drink' && (rawUnit === 'g' || rawUnit === 'grams' || rawUnit === 'katori')
+    ? 'ml'
+    : rawUnit;
 
-  const isMaggi = /\bmaggi\b/i.test(`${product.name || ''} ${product.brand || ''}`);
+  const text = `${product.name || ''} ${product.brand || ''} ${product.category || ''}`.toLowerCase();
+  const isMaggi = /\bmaggi\b/.test(text);
+  const isChips = /\b(chips|crisps|kurkure|bingo|balaji|uncle\s*chipps?|too\s*yumm|lay'?s|rings)\b/.test(text);
+  const isBhujia = /\b(bhujia|namkeen|sev|mixture)\b/.test(text);
+  const isPizza = /\bpizza\b/.test(text);
+  const isMomos = /\bmomos?|dumplings?\b/.test(text);
 
   if (unit === 'g' || unit === 'gm' || unit === 'gms' || unit === 'gram' || unit === 'grams' || unit === 'ml') {
     return Math.round(qty);
+  }
+  if (unit === 'plate') {
+    if (isMomos) {
+      return Math.round(qty * 6 * (product.gramsPerUnit >= 15 && product.gramsPerUnit <= 40 ? product.gramsPerUnit : 25));
+    }
+    return Math.round(qty * (product.gramsPerUnit >= 120 ? product.gramsPerUnit : 300));
   }
   if (unit === 'packet' || unit === 'pack' || unit === 'full_packet') {
     if (isMaggi) {
       return Math.round(qty * (product.packGrams >= 35 && product.packGrams <= 140 ? product.packGrams : 70));
     }
-    const perPack = product.packGrams || (product.unit === 'packet' ? product.gramsPerUnit : product.gramsPerUnit);
-    return Math.round(qty * (perPack || 30));
+    if (isChips) {
+      const chipG = product.packGrams >= 20 && product.packGrams <= 60 ? product.packGrams : 50;
+      return Math.round(qty * chipG);
+    }
+    if (isBhujia && priceHint === 10) {
+      return Math.round(qty * 35);
+    }
+    if (isBhujia && priceHint === 5) {
+      return Math.round(qty * 18);
+    }
+    const perPack = product.packGrams && product.packGrams < 1000
+      ? product.packGrams
+      : product.gramsPerUnit || 50;
+    return Math.round(qty * perPack);
   }
   if (unit === 'small_packet') {
-    if (Array.isArray(product.packSizesG) && product.packSizesG.length > 0) {
-      return Math.round(qty * product.packSizesG[0]);
+    if (priceHint === 5) return Math.round(qty * 18);
+    if (priceHint === 10) {
+      return Math.round(qty * (isBhujia ? 35 : isChips ? 25 : 30));
     }
-    return Math.round(qty * Math.min(product.packGrams || product.gramsPerUnit || 30, 50));
+    if (Array.isArray(product.packSizesG) && product.packSizesG.length > 0) {
+      const small = product.packSizesG.find((g) => g >= 15 && g <= 60);
+      if (small) return Math.round(qty * small);
+    }
+    return Math.round(qty * Math.min(product.packGrams || product.gramsPerUnit || 30, 45));
   }
   if (unit === 'bottle' || unit === 'can') {
-    return Math.round(qty * (product.packGrams || product.gramsPerUnit || 250));
+    const ml = product.packGrams && product.packGrams >= 100 && product.packGrams <= 750
+      ? product.packGrams
+      : product.gramsPerUnit && product.gramsPerUnit >= 100 && product.gramsPerUnit <= 750
+        ? product.gramsPerUnit
+        : 250;
+    return Math.round(qty * ml);
   }
   if (unit === 'scoop') {
     return Math.round(qty * (product.unit === 'scoop' ? product.gramsPerUnit : 30));
   }
   if (unit === 'bar') {
-    return Math.round(qty * (product.unit === 'bar' ? product.gramsPerUnit : product.packGrams || 40));
+    const isChocolateBar = /\b(chocolate|dairy\s*milk|kit\s*kat|5\s*star|munch|snickers|perk|bournville|milkybar)\b/i.test(text);
+    const maxSingleBar = isChocolateBar ? 65 : 100;
+    const rawBar = product.unit === 'bar' ? product.gramsPerUnit : product.packGrams;
+    const barG = Number.isFinite(rawBar) && rawBar > 0 && rawBar <= maxSingleBar ? rawBar : 40;
+    return Math.round(qty * barG);
   }
   if (unit === 'slice') {
+    if (isPizza) {
+      const sliceG = product.gramsPerUnit >= 60 && product.gramsPerUnit <= 150 ? product.gramsPerUnit : 100;
+      return Math.round(qty * sliceG);
+    }
     return Math.round(qty * (product.unit === 'slice' ? product.gramsPerUnit : 35));
   }
   if (unit === 'cup') {
@@ -135,7 +212,7 @@ function gramsForQuantityAndUnit(product, quantity, requestedUnit) {
     return Math.round(qty * (product.unit === 'bottle' ? Math.min(product.packGrams || 200, 250) : 200));
   }
   if (unit === 'bowl' || unit === 'katori') {
-    return Math.round(qty * 150);
+    return Math.round(qty * (product.unit === 'bowl' ? product.gramsPerUnit : 150));
   }
   if (unit === 'tablespoon') {
     return Math.round(qty * 15);
@@ -164,8 +241,48 @@ function hasHighCalorieSpread(candidates) {
 function isGenericPackagedQuery(rawQuery) {
   const core = stripUnitAndQuantityPrefix(rawQuery).replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!core) return false;
-  if (KNOWN_BRAND_TOKENS_RE.test(core)) return false;
-  return GENERIC_PACKAGED_TERMS.has(core);
+  if (KNOWN_BRAND_TOKENS_RE.test(core) || hasKnownBrand(core)) return false;
+  return Boolean(matchUsualCategory(core)) || GENERIC_PACKAGED_TERMS.has(core);
+}
+
+function getFruitTypicalGrams(query) {
+  const lower = String(query || '').toLowerCase();
+  for (const rule of USUAL_UNIT_WEIGHTS) {
+    if (rule.re.test(lower)) return rule.typical;
+  }
+  return null;
+}
+
+function lookupUsualChoicesFromDb(usualDef, { productsDb, form, category }) {
+  if (!usualDef || !productsDb?.available) return [];
+  const results = [];
+  const seenIds = new Set();
+
+  for (const choice of usualDef.choices) {
+    const hits = productsDb.searchProducts(choice.search, {
+      limit: 3,
+      form,
+      category,
+    });
+    const best = hits.find((h) =>
+      isProductCompatibleWithQuery({
+        query: choice.search,
+        product: h,
+        form,
+        category,
+      })
+    ) || hits[0];
+    if (best && !seenIds.has(best.id)) {
+      seenIds.add(best.id);
+      const shortLabel = choice.label || shortenChoiceLabel(best, usualDef.key);
+      results.push({
+        ...best,
+        displayName: shortLabel,
+        choiceLabel: shortLabel,
+      });
+    }
+  }
+  return results;
 }
 
 function dishCatalogMatchToProduct(match) {
@@ -369,14 +486,22 @@ export function createProductResolver({
   }
 
   /**
-   * Full resolution chain: mess dish (unless packaged/Maggi dry packet) -> local SQLite
-   * -> remote OFF search -> single combined Gemini estimate+shape call.
-   * Always computes meal item totals strictly in plain code.
+   * Full resolution chain (Brief Point 1, 2, 3, 10):
+   * - First classify `form` (fresh_dish, restaurant_dish, fruit, packaged, drink) and `category`.
+   * - Product file & Open Food Facts are ONLY used for packaged foods and packaged drinks,
+   *   and ONLY when the product's own category fits and every food-naming word matches as the food
+   *   (never merely as a flavour like "pizza flavour").
+   * - Fresh dishes, restaurant dishes, fruit, and fresh drinks use dishCatalog, then Gemini estimate.
+   * - Plain-code nutrition math always computes totals from per100g * grams / 100.
    */
   async function resolveProduct({
     query: rawQuery,
     quantity = 1,
     unit = undefined,
+    form = undefined,
+    category = undefined,
+    isPackaged = undefined,
+    brand = undefined,
     includeShape = true,
     allowGemini = true,
     savedProducts = [],
@@ -395,52 +520,231 @@ export function createProductResolver({
       };
     }
 
-    const coreQuery = stripUnitAndQuantityPrefix(query) || query;
-    const isMaggiQuery = /\bmaggi\b/i.test(coreQuery);
-    const mentionsPackaged = PACKAGED_HINT_RE.test(query) || unit === 'packet' || unit === 'small_packet' || unit === 'bottle' || unit === 'can' || unit === 'bar' || unit === 'scoop';
-    const mentionsBrand = KNOWN_BRAND_TOKENS_RE.test(coreQuery);
-    const isGeneric = isGenericPackagedQuery(query);
+    const priceHint = parsePricePackHint(query);
+    const coreQueryRaw = stripUnitAndQuantityPrefix(query) || query;
+    const coreQuery = stripPricePhrase(coreQueryRaw) || coreQueryRaw;
+    const classification = inferFoodFormAndCategory({
+      query: coreQuery,
+      brand,
+      unit,
+      form,
+      category,
+      isPackaged,
+    });
+    const effectiveForm = classification.form;
+    const effectiveCategory = classification.category;
+    const effectivePackaged = classification.isPackaged;
+    const allowDb = canUseProductDatabase({ form: effectiveForm, isPackaged: effectivePackaged });
 
-    // 1. Check mess dish catalog first ONLY when query is NOT explicitly branded/packaged/dry-Maggi.
-    if (!mentionsBrand && !mentionsPackaged && !isGeneric && !isMaggiQuery && dishCatalog) {
-      const messMatch = dishCatalog.findExact(coreQuery);
-      if (messMatch) {
-        const product = attachShapeRecipe(dishCatalogMatchToProduct(messMatch), includeShape);
-        const grams = gramsForQuantityAndUnit(product, quantity, unit);
-        const totals = computeTotalsFromPer100g(product.per100g, grams);
-        return {
-          product,
-          item: {
-            item: product.displayName,
-            count: Number(quantity) > 0 ? Number(quantity) : 1,
-            unit: unit || product.unit,
-            ...totals,
-            per100g: product.per100g,
+    const isMaggiQuery = /\bmaggi\b/i.test(coreQuery);
+    const isPizzaQuery = /\bpizza\b/i.test(coreQuery) || effectiveCategory === 'pizza';
+    const isMomosQuery = /\bmomos?|dumplings?\b/i.test(coreQuery) || effectiveCategory === 'momo';
+    const isChipsQuery = effectiveCategory === 'chips';
+    const mentionsBrand =
+      Boolean(brand && String(brand).trim()) ||
+      KNOWN_BRAND_TOKENS_RE.test(coreQuery) ||
+      hasKnownBrand(coreQuery);
+    const isRestaurantBrand = RESTAURANT_BRAND_QUERY_RE.test(query);
+
+    // ── BRANCH A: Non-packaged (fresh_dish, restaurant_dish, fruit, fresh drink) ──
+    // NEVER touch products.sqlite.gz or Open Food Facts!
+    if (!allowDb) {
+      // A1. Check dish catalog first (skip for restaurant chain branded items like "Domino's pizza" or "KFC zinger")
+      if (!isRestaurantBrand && dishCatalog) {
+        const messMatch = dishCatalog.findExact(coreQuery);
+        if (messMatch) {
+          let product = dishCatalogMatchToProduct(messMatch);
+          if (effectiveForm === 'fruit') {
+            product = {
+              ...product,
+              form: 'fruit',
+              category: 'fruit',
+              unit: 'pieces',
+              gramsPerUnit: getFruitTypicalGrams(coreQuery) || product.gramsPerUnit,
+            };
+          } else if (isMomosQuery) {
+            product = {
+              ...product,
+              form: 'fresh_dish',
+              category: 'momo',
+              unit: 'pieces',
+              gramsPerUnit: 25,
+            };
+          } else {
+            product = {
+              ...product,
+              form: effectiveForm,
+              category: effectiveCategory,
+            };
+          }
+          product = attachShapeRecipe(product, includeShape);
+          let effectiveUnit = unit || product.unit;
+          let effectiveQty = Number(quantity) > 0 ? Number(quantity) : 1;
+          if (isMomosQuery && effectiveUnit === 'plate') {
+            effectiveUnit = 'pieces';
+            effectiveQty = effectiveQty * 6;
+          }
+          const grams = gramsForQuantityAndUnit(product, effectiveQty, effectiveUnit, {
+            form: effectiveForm,
+            priceHint,
+          });
+          const totals = computeTotalsFromPer100g(product.per100g, grams);
+          return {
+            product,
+            item: {
+              item: product.displayName,
+              count: effectiveQty,
+              quantity: effectiveQty,
+              unit: effectiveUnit,
+              form: effectiveForm,
+              category: effectiveCategory,
+              ...totals,
+              per100g: product.per100g,
+              nutritionSource: 'typical-value',
+              allergens: product.allergens,
+              allergensKnown: true,
+              shapeRecipe: product.shapeRecipe,
+            },
             nutritionSource: 'typical-value',
-            allergens: product.allergens,
-            allergensKnown: true,
+            candidates: [],
+            needsBrandChoice: false,
             shapeRecipe: product.shapeRecipe,
-          },
-          nutritionSource: 'typical-value',
-          candidates: [],
-          needsBrandChoice: false,
-          shapeRecipe: product.shapeRecipe,
-        };
+          };
+        }
       }
+
+      // A2. Gemini estimate per piece/slice/plate/bowl (with weight check + 1 retry)
+      if (allowGemini && aiClient) {
+        if (typeof onBeforeGemini === 'function') {
+          onBeforeGemini();
+        }
+        const preferredUnit =
+          unit ||
+          (effectiveForm === 'fruit'
+            ? 'pieces'
+            : isPizzaQuery
+              ? 'slice'
+              : isMomosQuery
+                ? 'pieces'
+                : effectiveForm === 'drink'
+                  ? 'glass'
+                  : '');
+        const estimated = await estimateProductAndShape({
+          aiClient,
+          model,
+          query: query,
+          form: effectiveForm,
+          category: effectiveCategory,
+          requestedUnit: preferredUnit,
+          includeShape,
+          signal,
+        });
+        if (estimated) {
+          const product = attachShapeRecipe(
+            { ...estimated, form: effectiveForm, category: effectiveCategory },
+            includeShape
+          );
+          let effectiveUnit = unit || product.unit;
+          let effectiveQty = Number(quantity) > 0 ? Number(quantity) : 1;
+          if (effectiveForm === 'fruit' && !['pieces', 'slice', 'bowl'].includes(effectiveUnit)) {
+            effectiveUnit = 'pieces';
+          }
+          if (isPizzaQuery && effectiveUnit !== 'slice') {
+            effectiveUnit = 'slice';
+          }
+          if (isMomosQuery && effectiveUnit === 'plate') {
+            effectiveUnit = 'pieces';
+            effectiveQty = effectiveQty * 6;
+          }
+          if (effectiveForm === 'drink' && (effectiveUnit === 'katori' || effectiveUnit === 'grams' || effectiveUnit === 'g')) {
+            effectiveUnit = 'ml';
+          }
+          const grams = gramsForQuantityAndUnit(product, effectiveQty, effectiveUnit, {
+            form: effectiveForm,
+            priceHint,
+          });
+          const totals = computeTotalsFromPer100g(product.per100g, grams);
+          return {
+            product,
+            item: {
+              item: product.displayName,
+              count: effectiveQty,
+              quantity: effectiveQty,
+              unit: effectiveUnit,
+              form: effectiveForm,
+              category: effectiveCategory,
+              ...totals,
+              per100g: product.per100g,
+              nutritionSource: 'gemini-estimate',
+              allergens: [],
+              allergensKnown: false,
+              productId: product.id,
+              brand: product.brand || '',
+              brandResolved: true,
+              needsBrandChoice: false,
+              packGrams: product.packGrams,
+              packSizesG: product.packSizesG,
+              shapeRecipe: product.shapeRecipe,
+            },
+            nutritionSource: 'gemini-estimate',
+            candidates: [product],
+            needsBrandChoice: false,
+            shapeRecipe: product.shapeRecipe,
+          };
+        }
+      }
+
+      return {
+        product: null,
+        item: null,
+        nutritionSource: null,
+        candidates: [],
+        needsBrandChoice: false,
+        shapeRecipe: null,
+      };
     }
 
-    // 2. Local SQLite FTS5 search.
-    const localSearchQuery = isMaggiQuery && !/\bnoodles\b/i.test(coreQuery) ? `${coreQuery} noodles` : coreQuery;
-    let candidates = productsDb?.available
-      ? productsDb.searchProducts(coreQuery, { limit: 12 })
-      : [];
-    if (candidates.length === 0 && localSearchQuery !== coreQuery && productsDb?.available) {
-      candidates = productsDb.searchProducts(localSearchQuery, { limit: 12 });
+    // ── BRANCH B: Packaged foods & packaged drinks ──
+    const usualDef = !mentionsBrand ? matchUsualCategory(coreQuery, effectiveCategory) : null;
+    const isGeneric = Boolean(usualDef) || isGenericPackagedQuery(query);
+    let candidates = [];
+
+    // B1. If generic packaged category (all 20 categories), fetch real nutrition for usual first choices
+    if (usualDef && productsDb?.available) {
+      candidates = lookupUsualChoicesFromDb(usualDef, {
+        productsDb,
+        form: effectiveForm,
+        category: effectiveCategory,
+      });
+    }
+
+    // B2. Local SQLite FTS5 search (filtered by form/category & flavour-only guard)
+    const searchQuery = isMaggiQuery && !/\bnoodles\b/i.test(coreQuery) ? `${coreQuery} noodles` : coreQuery;
+    if (productsDb?.available && candidates.length < 6) {
+      let localHits = productsDb.searchProducts(coreQuery, {
+        limit: 12,
+        form: effectiveForm,
+        category: effectiveCategory,
+      });
+      if (localHits.length === 0 && searchQuery !== coreQuery) {
+        localHits = productsDb.searchProducts(searchQuery, {
+          limit: 12,
+          form: effectiveForm,
+          category: effectiveCategory,
+        });
+      }
+      const seenIds = new Set(candidates.map((c) => c.id));
+      for (const hit of localHits) {
+        if (!seenIds.has(hit.id)) {
+          seenIds.add(hit.id);
+          candidates.push(hit);
+        }
+      }
     }
 
     candidates = prioritizeSavedProducts(candidates, savedProducts);
 
-    // Special rule (brief item 8): "a packet of Maggi" is 70 g dry.
+    // Special rule: "a packet of Maggi" is 70 g dry.
     if (isMaggiQuery && candidates.length > 0 && !/\b(cup|cuppa)\b/i.test(coreQuery)) {
       candidates = candidates.map((c) => {
         if (/\bmaggi\b/i.test(`${c.name} ${c.brand}`) && c.unit === 'packet') {
@@ -451,18 +755,40 @@ export function createProductResolver({
       });
     }
 
-    let chosen = isGoodLocalHit(coreQuery, candidates) ? candidates[0] : null;
+    // Strict compatibility gate (Point 1)
+    const compatibleCandidates = candidates.filter((c) =>
+      usualDef
+        ? true
+        : isProductCompatibleWithQuery({
+            query: coreQuery,
+            product: c,
+            form: effectiveForm,
+            category: effectiveCategory,
+          })
+    );
 
-    // 3. Remote Open Food Facts fallback if nothing good in local DB.
+    let chosen = compatibleCandidates.length > 0 && (usualDef || isGoodLocalHit(coreQuery, compatibleCandidates))
+      ? compatibleCandidates[0]
+      : null;
+
+    // B3. Remote Open Food Facts fallback (with exact same strict compatibility gate!)
     if (!chosen && offClient) {
       const remoteRes = await offClient.searchRemote(coreQuery, { limit: 8, signal });
-      if (remoteRes.items.length > 0) {
-        candidates = prioritizeSavedProducts(remoteRes.items, savedProducts);
+      const compatibleRemote = (remoteRes.items || []).filter((item) =>
+        isProductCompatibleWithQuery({
+          query: coreQuery,
+          product: item,
+          form: effectiveForm,
+          category: effectiveCategory,
+        })
+      );
+      if (compatibleRemote.length > 0) {
+        candidates = prioritizeSavedProducts(compatibleRemote, savedProducts);
         chosen = candidates[0];
       }
     }
 
-    // 4. Single combined Gemini fallback (`gemini-3.1-flash-lite`, NO Google Search).
+    // B4. No good match -> single combined Gemini estimate+shape call (with weight retry!)
     if (!chosen && allowGemini && aiClient) {
       if (typeof onBeforeGemini === 'function') {
         onBeforeGemini();
@@ -471,51 +797,15 @@ export function createProductResolver({
         aiClient,
         model,
         query: coreQuery,
+        form: effectiveForm,
+        category: effectiveCategory,
+        requestedUnit: unit || (effectiveForm === 'drink' ? 'bottle' : ''),
         includeShape,
         signal,
       });
       if (estimated) {
         chosen = estimated;
         candidates = [estimated];
-      }
-    }
-
-    // 5. Last resort: check dishCatalog if we skipped it earlier (e.g. "packet of poha" when not in OFF).
-    if (!chosen && dishCatalog) {
-      const messFallback = dishCatalog.findExact(coreQuery);
-      if (messFallback) {
-        let product = dishCatalogMatchToProduct(messFallback);
-        if (isMaggiQuery && (mentionsPackaged || unit === 'packet')) {
-          // Ensure dry Maggi packet isn't mis-sized as cooked katori.
-          product = {
-            ...product,
-            unit: 'packet',
-            gramsPerUnit: 70,
-            packGrams: 70,
-            packSizesG: [70],
-          };
-        }
-        product = attachShapeRecipe(product, includeShape);
-        const grams = gramsForQuantityAndUnit(product, quantity, unit);
-        const totals = computeTotalsFromPer100g(product.per100g, grams);
-        return {
-          product,
-          item: {
-            item: product.displayName,
-            count: Number(quantity) > 0 ? Number(quantity) : 1,
-            unit: unit || product.unit,
-            ...totals,
-            per100g: product.per100g,
-            nutritionSource: 'typical-value',
-            allergens: product.allergens,
-            allergensKnown: true,
-            shapeRecipe: product.shapeRecipe,
-          },
-          nutritionSource: 'typical-value',
-          candidates: [],
-          needsBrandChoice: false,
-          shapeRecipe: product.shapeRecipe,
-        };
       }
     }
 
@@ -530,28 +820,54 @@ export function createProductResolver({
       };
     }
 
-    const product = attachShapeRecipe(chosen, includeShape);
-    const effectiveUnit = unit || (isMaggiQuery && mentionsPackaged ? 'packet' : product.unit);
-    const grams = gramsForQuantityAndUnit(product, quantity, effectiveUnit);
+    const finalCandidates = compatibleCandidates.length > 0 && chosen.nutritionSource !== 'gemini-estimate'
+      ? compatibleCandidates
+      : candidates;
+
+    const product = attachShapeRecipe(
+      { ...chosen, form: effectiveForm, category: chosen.category || effectiveCategory },
+      includeShape
+    );
+    let effectiveUnit = unit || (isMaggiQuery ? 'packet' : isChipsQuery ? 'packet' : product.unit);
+    if (priceHint === 5 || priceHint === 10) {
+      effectiveUnit = 'small_packet';
+    }
+    if (effectiveForm === 'drink' && (effectiveUnit === 'katori' || effectiveUnit === 'grams' || effectiveUnit === 'g')) {
+      effectiveUnit = 'ml';
+    }
+    const grams = gramsForQuantityAndUnit(product, quantity, effectiveUnit, {
+      form: effectiveForm,
+      priceHint,
+    });
     const totals = computeTotalsFromPer100g(product.per100g, grams);
 
     const needsBrandChoice =
       isGeneric &&
       !mentionsBrand &&
-      candidates.length >= 2 &&
-      hasHighCalorieSpread(candidates);
+      finalCandidates.length >= 2 &&
+      (Boolean(usualDef) || hasHighCalorieSpread(finalCandidates));
 
-    const topCandidates = candidates.slice(0, 6).map((c) => ({
-      ...c,
-      shapeRecipe: c.shapeRecipe || null,
-    }));
+    const topCandidates = finalCandidates.slice(0, 6).map((c) => {
+      const shortLabel = usualDef
+        ? (c.choiceLabel || shortenChoiceLabel(c, usualDef.key))
+        : (c.displayName || c.name);
+      return {
+        ...c,
+        displayName: needsBrandChoice ? shortLabel : (c.displayName || c.name),
+        choiceLabel: shortLabel,
+        shapeRecipe: c.shapeRecipe || null,
+      };
+    });
 
     return {
       product,
       item: {
         item: product.displayName,
         count: Number(quantity) > 0 ? Number(quantity) : 1,
+        quantity: Number(quantity) > 0 ? Number(quantity) : 1,
         unit: effectiveUnit,
+        form: effectiveForm,
+        category: effectiveCategory,
         ...totals,
         per100g: product.per100g,
         nutritionSource: product.nutritionSource,
@@ -561,7 +877,7 @@ export function createProductResolver({
         brand: needsBrandChoice ? '' : product.brand,
         brandResolved: !needsBrandChoice,
         needsBrandChoice,
-        packGrams: product.packGrams,
+        packGrams: effectiveUnit === 'small_packet' ? grams : product.packGrams,
         packSizesG: product.packSizesG,
         shapeRecipe: product.shapeRecipe,
       },
@@ -866,6 +1182,16 @@ export function createProductsRouter({
     const unit = typeof body.unit === 'string' && body.unit.trim()
       ? body.unit.trim().toLowerCase().slice(0, 24)
       : undefined;
+    const form = typeof body.form === 'string' && body.form.trim()
+      ? body.form.trim().toLowerCase().slice(0, 24)
+      : undefined;
+    const category = typeof body.category === 'string' && body.category.trim()
+      ? body.category.trim().toLowerCase().slice(0, 40)
+      : undefined;
+    const isPackaged = typeof body.isPackaged === 'boolean' ? body.isPackaged : undefined;
+    const brand = typeof body.brand === 'string' && body.brand.trim()
+      ? body.brand.trim().slice(0, 60)
+      : undefined;
     const includeShape = body.includeShape !== false;
     const allowGemini = body.allowGemini !== false;
     const savedProducts = Array.isArray(body.savedProducts) ? body.savedProducts.slice(0, 30) : [];
@@ -883,6 +1209,10 @@ export function createProductsRouter({
         query,
         quantity,
         unit,
+        form,
+        category,
+        isPackaged,
+        brand,
         includeShape,
         allowGemini,
         savedProducts,

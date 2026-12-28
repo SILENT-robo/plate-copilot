@@ -4,9 +4,10 @@ import {
   MEAL_TYPES,
   shiftDayKey
 } from "../lib/dayBoundary.js";
-import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
+import { formatDishName, formatItemDisplayName, formatNumberUnit } from "../lib/dishFormat.js";
 import { computeMessReportCard } from "../lib/messReportCard.js";
 import { calculateMealTotals, formatNumber } from "../lib/nutrition.js";
+import { formatNaturalPortion } from "../lib/portions.js";
 import { formatSkippedMealLabel } from "../lib/quickLog.js";
 import { getWaterForDay } from "../lib/water.js";
 import { classifyFoodGroups, computeWeeklyFoodGroups } from "../lib/weekStats.js";
@@ -153,9 +154,23 @@ export function computeWeekBars(days = [], proteinTargetG = null) {
   };
 }
 
+const NATURAL_DAY_UNITS = new Set([
+  "packet",
+  "small_packet",
+  "bottle",
+  "can",
+  "bar",
+  "scoop",
+  "slice",
+  "ml",
+  "plate",
+  "bowl"
+]);
+
 /**
- * Format an individual dish label for DayScreen (e.g. "2 chapati", "Dal", "Aloo gobi").
- * Uses formatDishName so English is sentence-cased and Hindi/Devanagari stays untouched.
+ * Format an individual dish label for DayScreen (e.g. "2 chapati", "Dal", "Aloo gobi",
+ * "Thums Up (1 bottle (250 ml))", "Maggi (1 packet)", "4 slices pizza").
+ * Uses formatItemDisplayName so brand capitals stay intact and Hindi/Devanagari stays untouched.
  * @param {object} item
  * @param {number} index
  * @returns {string}
@@ -163,9 +178,33 @@ export function computeWeekBars(days = [], proteinTargetG = null) {
 export function formatDayDishLabel(item, index = 0) {
   const rawName = getItemRawName(item);
   if (!rawName) return "";
-  const displayName = formatDishName(rawName);
+  const displayName = formatItemDisplayName(item);
   const lower = displayName.toLowerCase();
   const isHindi = /[\u0900-\u097F]/.test(displayName);
+  const hasBrand =
+    Boolean(item?.brand) ||
+    Boolean(item?.productId) ||
+    item?.isPackaged === true ||
+    item?.form === "packaged" ||
+    item?.form === "restaurant_dish";
+  const rawUnit = String(item?.unit || "").trim().toLowerCase();
+
+  if (
+    NATURAL_DAY_UNITS.has(rawUnit) ||
+    item?.isPackaged === true ||
+    item?.form === "packaged" ||
+    item?.form === "drink" ||
+    item?.form === "fruit" ||
+    item?.category === "pizza" ||
+    item?.category === "momo"
+  ) {
+    const natural = formatNaturalPortion(item, { nbsp: true });
+    if (natural && !/^\d+$/.test(natural)) {
+      const label = index === 0 || hasBrand || isHindi ? displayName : lower;
+      return natural.includes("(") ? `${label}, ${natural}` : `${label} (${natural})`;
+    }
+  }
+
   const count =
     typeof item?.count === "number" && Number.isFinite(item.count) && item.count > 1
       ? Math.round(item.count)
@@ -177,10 +216,10 @@ export function formatDayDishLabel(item, index = 0) {
     /\b(egg|eggs|samosa|kachori|vada|gulab\s+jamun|rasgulla)\b/i.test(rawName);
 
   if (count && isCountable) {
-    const label = isHindi ? displayName : lower;
+    const label = isHindi || hasBrand ? displayName : lower;
     return `${count}\u00A0${label}`;
   }
-  if (index === 0) return displayName;
+  if (index === 0 || hasBrand) return displayName;
   return isHindi ? displayName : lower;
 }
 

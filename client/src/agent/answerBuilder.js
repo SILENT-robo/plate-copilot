@@ -1,9 +1,9 @@
 import { getDishAllergenInfo, matchesUserDislike } from "../lib/allergens.js";
 import { getLogicalDayKey, getMealLabel } from "../lib/dayBoundary.js";
 import { isDishAllowedForDiet } from "../lib/dietFilter.js";
-import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
+import { formatDishName, formatItemDisplayName, formatNumberUnit } from "../lib/dishFormat.js";
 import { calculateMealTotals, formatNumber } from "../lib/nutrition.js";
-import { round1 } from "../lib/portions.js";
+import { formatNaturalPortion, round1 } from "../lib/portions.js";
 import { formatWaterTotal, getWaterForDay } from "../lib/water.js";
 import { computeWeeklySummary } from "../lib/weeklySummary.js";
 import { shiftDayKey } from "../lib/dayBoundary.js";
@@ -28,6 +28,8 @@ export function formatTrustSourceLabel(nutritionSource) {
 
 function getDisplayPortion(item) {
   if (!item || typeof item !== "object") return "";
+  const natural = formatNaturalPortion(item, { nbsp: true });
+  if (natural) return natural;
   const unit = String(item.unit || "").toLowerCase();
   const qty = typeof item.quantity === "number" && Number.isFinite(item.quantity) ? item.quantity : null;
   const count = typeof item.count === "number" && Number.isFinite(item.count) ? item.count : null;
@@ -71,7 +73,7 @@ function formatHalf(num) {
 }
 
 function getItemName(item) {
-  return formatDishName(String(item?.dish || item?.item || item?.name || "").trim());
+  return formatItemDisplayName(item);
 }
 
 function isAllowedFood(name, { diet, allergies, dislikes, menu, canteen }) {

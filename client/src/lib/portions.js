@@ -13,6 +13,16 @@ export { CUP_GRAMS, GLASS_GRAMS, HANDFUL_GRAMS, KATORI_GRAMS, MEAL_MAX_SHARE, TB
 
 const VALID_PORTION_TYPES = new Set([
   "countable",
+  "packet",
+  "small_packet",
+  "bottle",
+  "can",
+  "bar",
+  "scoop",
+  "slice",
+  "ml",
+  "plate",
+  "bowl",
   "katori",
   "cup",
   "glass",
@@ -21,6 +31,14 @@ const VALID_PORTION_TYPES = new Set([
   "grams",
   "custom"
 ]);
+
+const FRUIT_PORTION_RE = /\b(dragon\s*fruit|apple|banana|mango|orange|papaya|watermelon|guava|grapes?|kiwi|pomegranate)\b/i;
+const PACKAGED_DRINK_PORTION_RE = /\b(thum(?:s|bs)\s*up|coca[\s-]*cola|coke|pepsi|sprite|maaza|frooti|amul\s*kool|cold\s*drink|soft\s*drink|energy\s*drink|soda|cola|juice)\b/i;
+const CHIPS_SNACK_RE = /\b(chips?|crisps?|kurkure|bingo|balaji|lay'?s|rings|bhujia|namkeen|popcorn|cruncho)\b/i;
+const NOODLES_PACK_RE = /\b(maggi|yippee|ramen|instant\s*noodles?)\b/i;
+const MOMOS_RE = /\b(momos?|dumplings?)\b/i;
+const PIZZA_RE = /\b(pizza|margherita|pepperoni)\b/i;
+const CAKE_RE = /\b(cake|pastry|brownie)\b/i;
 
 function lookupSpec(name) {
   return matchDish(name) ?? findDishSpec(name);
@@ -207,17 +225,42 @@ export function computeNutritionFromGrams(per100g, grams) {
   };
 }
 
-function normalizeUnitString(rawUnit) {
+const UNIT_ALIASES = {
+  piece: "pieces", pack: "packet", packs: "packet", packets: "packet", pouch: "packet", full_packet: "packet",
+  "small pack": "small_packet", "small packet": "small_packet", "mini pack": "small_packet",
+  bottles: "bottle", cans: "can", bars: "bar", scoops: "scoop", slices: "slice",
+  cups: "cup", glasses: "glass", plates: "plate", bowls: "bowl",
+  tbsp: "tablespoon", tablespoons: "tablespoon", handfuls: "handful",
+  g: "grams", gram: "grams", grams: "grams", millilitre: "ml", milliliter: "ml", mls: "ml"
+};
+
+export function normalizeUnitString(rawUnit) {
   const u = typeof rawUnit === "string" ? rawUnit.trim().toLowerCase() : "";
-  if (u === "piece") return "pieces";
-  if (u === "slices") return "slice";
-  if (u === "cups") return "cup";
-  if (u === "glasses") return "glass";
-  if (u === "tbsp" || u === "tablespoons") return "tablespoon";
-  if (u === "handfuls") return "handful";
-  if (u === "g" || u === "gram" || u === "grams") return "grams";
-  return u;
+  return UNIT_ALIASES[u] || u;
 }
+
+const DEFAULT_STEP_BY_TYPE = { packet: 50, small_packet: 35, bottle: 250, can: 330, bar: 40, scoop: 30, ml: 50, plate: 75, bowl: 75 };
+const COUNT_UNIT_LABELS = {
+  packet: ["packet", "packets"],
+  small_packet: ["small packet", "small packets"],
+  bottle: ["bottle", "bottles"],
+  can: ["can", "cans"],
+  bar: ["bar", "bars"],
+  scoop: ["scoop", "scoops"]
+};
+
+const NATURAL_NON_KATORI_UNITS = new Set([
+  "packet",
+  "small_packet",
+  "bottle",
+  "can",
+  "bar",
+  "scoop",
+  "slice",
+  "ml",
+  "plate",
+  "bowl",
+]);
 
 /**
  * Compute canonical grams and nutrition for a dish + quantity + unit across
@@ -327,10 +370,52 @@ export function classifyPortionType(item) {
     return "tbsp";
   }
 
+  // Respect explicit natural non-katori units from products/resolver/check screen
+  // BEFORE falling back to mess dish table or regexes!
+  const explicitUnit = normalizeUnitString(item.unit);
+  if (explicitUnit && NATURAL_NON_KATORI_UNITS.has(explicitUnit)) {
+    return explicitUnit;
+  }
+  if (explicitUnit === "pieces") {
+    return "countable";
+  }
+  if (explicitUnit === "cup") return "cup";
+  if (explicitUnit === "glass") return "glass";
+  if (explicitUnit === "handful") return "handful";
+  if (explicitUnit === "tablespoon") return "tbsp";
+
+  // Fruits are ALWAYS countable pieces (never katori or drink)
+  if (
+    item.form === "fruit" ||
+    item.category === "fruit" ||
+    (FRUIT_PORTION_RE.test(name) && !/\b(juice|shake|smoothie|chips?|jam|cake|ice\s*cream|custard|pickle|drink)\b/i.test(name))
+  ) {
+    return "countable";
+  }
+
+  // Packaged drinks are bottle/can/ml (never katori or grams)
+  if (item.form === "drink" || PACKAGED_DRINK_PORTION_RE.test(name)) {
+    if (/\bcan\b/i.test(name)) return "can";
+    if (item.isPackaged || PACKAGED_DRINK_PORTION_RE.test(name)) return "bottle";
+    if (CUP_DRINK_RE.test(name)) return "cup";
+    return "glass";
+  }
+
+  // Pizza is slices; momos are pieces
+  if (PIZZA_RE.test(name) || item.category === "pizza") return "slice";
+  if (MOMOS_RE.test(name) || item.category === "momo") return "countable";
+
+  // Instant noodles packet (Maggi / Yippee)
+  if (NOODLES_PACK_RE.test(name) && !/\b(cup|cuppa)\b/i.test(name)) return "packet";
+  if (CHIPS_SNACK_RE.test(name)) return "packet";
+
   if (VALID_PORTION_TYPES.has(item.portionType)) return item.portionType;
   if (item.nutritionSource === "user-entry" && typeof item.grams !== "number") {
     return "custom";
   }
+
+  // Explicit "grams" on non-drink stays grams
+  if (explicitUnit === "grams") return "grams";
 
   const spec = lookupSpec(name);
   if (spec) {
@@ -381,18 +466,42 @@ export function getPortionStepGrams(item) {
   const name = item?.item || item?.dish || item?.name || "";
   switch (type) {
     case "countable": {
+      if (typeof item?.gramsPerPiece === "number" && item.gramsPerPiece > 0) {
+        return item.gramsPerPiece;
+      }
       const spec = lookupSpec(name);
       if (spec && (spec.unit === "pieces" || spec.unit === "slice") && spec.gramsPerUnit > 0) {
         return spec.gramsPerUnit;
       }
-      if (typeof item?.gramsPerPiece === "number" && item.gramsPerPiece > 0) {
-        return item.gramsPerPiece;
+      if (typeof item?.gramsPerUnit === "number" && item.gramsPerUnit > 0) {
+        return item.gramsPerUnit;
       }
       if (typeof item?.count === "number" && item.count > 0 && typeof item?.grams === "number" && item.grams > 0) {
         return round1(item.grams / item.count);
       }
       return 40;
     }
+    case "packet":
+    case "small_packet":
+    case "bottle":
+    case "can":
+    case "bar":
+    case "scoop": {
+      if (type !== "scoop" && item?.packGrams > 0) return item.packGrams;
+      if (item?.gramsPerPiece > 0) return item.gramsPerPiece;
+      if (item?.gramsPerUnit > 0) return item.gramsPerUnit;
+      if (type === "packet" && NOODLES_PACK_RE.test(name)) return 70;
+      if (type === "packet" && item?.grams > 0 && item?.quantity > 0) return round1(item.grams / item.quantity);
+      return DEFAULT_STEP_BY_TYPE[type];
+    }
+    case "slice":
+      return (PIZZA_RE.test(name) || item?.category === "pizza")
+        ? (item?.gramsPerPiece >= 60 ? item.gramsPerPiece : 100)
+        : (item?.gramsPerPiece > 0 ? item.gramsPerPiece : 35);
+    case "ml":
+    case "plate":
+    case "bowl":
+      return DEFAULT_STEP_BY_TYPE[type];
     case "katori":
       return KATORI_STEP_GRAMS;
     case "cup":
@@ -519,8 +628,94 @@ export function formatPortionAmount(item) {
 }
 
 /**
+ * Canonical natural-unit formatter shared across Check screen, Home, Day, Progress,
+ * and the command bar so the exact same unit appears everywhere.
+ * Examples:
+ *  - Maggi: "1 packet"
+ *  - Chips: "1 packet (50 g)"
+ *  - Small pack (₹10): "1 small packet (35 g)"
+ *  - Thums Up / packaged drink: "1 bottle (250 ml)" (or "250 ml" when unit is ml)
+ *  - Pizza: "4 slices"
+ *  - Momos: "6 pieces"
+ *  - Dragonfruit: "1 piece"
+ *  - Chapati / Boiled Egg / Biscuits: "3" (bare piece count kept for compact mess rows)
+ * @param {object} item
+ * @param {{ nbsp?: boolean }} [opts]
+ * @returns {string}
+ */
+export function formatNaturalPortion(item, { nbsp = false } = {}) {
+  if (!item || typeof item !== "object") return "";
+  const sp = nbsp ? "\u00A0" : " ";
+  const name = item.dish || item.item || item.name || "";
+  const unit = normalizeUnitString(item.unit);
+  const type = classifyPortionType(item);
+  const grams = item.grams > 0 && Number.isFinite(item.grams) ? Math.round(item.grams) : null;
+  const isDrink = item.form === "drink" || PACKAGED_DRINK_PORTION_RE.test(name);
+  const isFruit =
+    item.form === "fruit" ||
+    item.category === "fruit" ||
+    (FRUIT_PORTION_RE.test(name) && !/\b(juice|shake|smoothie|chips?|jam|cake|ice\s*cream|drink)\b/i.test(name));
+  const isMomos = item.category === "momo" || MOMOS_RE.test(name);
+  const isPizza = item.category === "pizza" || PIZZA_RE.test(name);
+
+  let qty = item.quantity > 0 && Number.isFinite(item.quantity) ? item.quantity : null;
+  if (qty === null) {
+    if ((unit === "pieces" || type === "countable" || type === "slice") && item.count > 0) {
+      qty = item.count;
+    } else if (grams !== null) {
+      const step = getPortionStepGrams(item);
+      if (type === "ml") qty = grams;
+      else if (type === "katori" || type === "cup") qty = grams / KATORI_GRAMS;
+      else if (type === "glass") qty = grams / GLASS_GRAMS;
+      else if (type === "tbsp") qty = grams / TBSP_GRAMS;
+      else if (type === "handful") qty = grams / HANDFUL_GRAMS;
+      else qty = step > 0 ? Math.max(1, Math.round(grams / step)) : 1;
+    } else {
+      qty = item.count > 0 ? item.count : 1;
+    }
+  }
+
+  const key = COUNT_UNIT_LABELS[type] ? type : COUNT_UNIT_LABELS[unit] ? unit : "";
+  if (key) {
+    const count = Math.max(1, Math.round(qty));
+    const [sing, plur] = COUNT_UNIT_LABELS[key];
+    const word = count === 1 ? sing : plur;
+    if (key === "bar" || key === "scoop") return `${count}${sp}${word}`;
+    if (key === "packet" && NOODLES_PACK_RE.test(name) && !CHIPS_SNACK_RE.test(name)) return `${count}${sp}${word}`;
+    const suffix = key === "bottle" || key === "can" ? "ml" : "g";
+    const size = grams || (key !== "small_packet" && item.packGrams > 0 ? Math.round(item.packGrams * count) : null);
+    return size ? `${count}${sp}${word} (${size}${sp}${suffix})` : `${count}${sp}${word}`;
+  }
+
+  if (type === "ml" || unit === "ml") {
+    return `${Math.max(1, unit === "ml" && qty >= 10 ? Math.round(qty) : (grams || Math.round(qty)))}${sp}ml`;
+  }
+  if (type === "slice" || unit === "slice") {
+    const count = Math.max(1, Math.round(qty));
+    return isPizza || CAKE_RE.test(name) || item.category === "cake" || item.category === "pizza"
+      ? `${count}${sp}${count === 1 ? "slice" : "slices"}`
+      : String(count);
+  }
+  if (type === "plate" || unit === "plate" || type === "bowl" || unit === "bowl") {
+    const clamped = Math.max(0.5, qty);
+    const w = type === "bowl" || unit === "bowl" ? "bowl" : "plate";
+    return `${formatFractionNumber(clamped)}${sp}${clamped <= 1 ? w : `${w}s`}`;
+  }
+  if (type === "countable" || unit === "pieces") {
+    if (Math.abs(qty - 0.5) < 0.05) return isFruit || isMomos ? `½${sp}piece` : "½";
+    const count = Math.max(1, Math.round(qty));
+    return isFruit || isMomos ? `${count}${sp}${count === 1 ? "piece" : "pieces"}` : String(count);
+  }
+  if (type === "grams" || unit === "grams") {
+    return `${grams || Math.max(1, Math.round(qty))}${sp}${isDrink ? "ml" : "g"}`;
+  }
+  return "";
+}
+
+/**
  * Storyboard concise portion label:
- * "3", "1 katori", "1½ katori", "½ katori", "1 cup", "1 glass", "1 tbsp", "1 handful", "take 2"
+ * "3", "1 packet", "1 packet (50 g)", "1 bottle (250 ml)", "4 slices", "6 pieces",
+ * "1 piece", "1 katori", "1½ katori", "½ katori", "1 cup", "1 glass", "1 tbsp", "1 handful", "take 2"
  * Never formats "0 katori" — clamps to the unit's smallest step.
  * @param {object} item
  * @returns {string}
@@ -529,6 +724,11 @@ export function formatStoryPortion(item) {
   if (!item || typeof item !== "object") return "";
   const name = item.dish || item.item || item.name || "";
   const spec = lookupSpec(name);
+
+  if (item.asTake !== true && !isCondimentDishName(name)) {
+    const natural = formatNaturalPortion(item, { nbsp: false });
+    if (natural) return natural;
+  }
 
   let unit = normalizeUnitString(item.unit);
   let qty = typeof item.quantity === "number" && Number.isFinite(item.quantity) ? item.quantity : null;

@@ -10,7 +10,16 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  fixBrandMisspellingsAndCase,
+  titleCaseProductName,
+} from '../../data/indianBrands.js';
 import { CANONICAL_ALLERGENS } from './dishes.js';
+import {
+  hasUnaskedVariant,
+  isOnlyFlavourMention,
+  isProductCompatibleWithQuery,
+} from './foodCatalogRules.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_PRODUCTS_GZ_PATH = path.resolve(__dirname, '../../data/products.sqlite.gz');
@@ -169,14 +178,15 @@ function titleCaseToken(word, index) {
 }
 
 /**
- * Cleans messy shopper-typed product names such as "Parle Hide &seek 200g(30)".
+ * Cleans messy shopper-typed product names such as "Parle Hide &seek 200g(30)"
+ * and fixes Indian brand misspellings/capitalization ("Brityana" -> "Britannia").
  * @param {unknown} rawName
  * @param {unknown} [rawBrand]
  * @returns {string}
  */
 export function cleanDisplayName(rawName, rawBrand = '') {
   if (typeof rawName !== 'string') {
-    return typeof rawBrand === 'string' ? rawBrand.trim() : '';
+    return typeof rawBrand === 'string' ? cleanBrandName(rawBrand) : '';
   }
   let name = rawName
     .normalize('NFKC')
@@ -200,34 +210,25 @@ export function cleanDisplayName(rawName, rawBrand = '') {
   }
   if (!name) return '';
 
-  // Fix casing when shopper typed ALL CAPS or all lowercase.
+  // Fix casing when shopper typed ALL CAPS, all lowercase, or glued "&seek".
   const letters = name.replace(/[^a-zA-Z]/g, '');
   const isAllLower = letters.length >= 3 && letters === letters.toLowerCase();
   const isAllUpper = letters.length >= 4 && letters === letters.toUpperCase();
   if (isAllLower || isAllUpper) {
-    name = name
-      .split(' ')
-      .map((part, idx) =>
-        part
-          .split('-')
-          .map((sub, sIdx) => titleCaseToken(sub, idx === 0 && sIdx === 0 ? 0 : idx + sIdx))
-          .join('-')
-      )
-      .join(' ');
+    name = titleCaseProductName(name);
   } else {
-    // Fix glued "&seek" -> "& Seek"
     name = name.replace(/\s&\s([a-z])/g, (_, ch) => ` & ${ch.toUpperCase()}`);
-  }
-
-  for (const [pattern, replacement] of KNOWN_CASE_FIXES) {
-    name = name.replace(pattern, replacement);
+    for (const [pattern, replacement] of KNOWN_CASE_FIXES) {
+      name = name.replace(pattern, replacement);
+    }
+    name = fixBrandMisspellingsAndCase(name);
   }
 
   return name.replace(/\s+/g, ' ').trim();
 }
 
 /**
- * Cleans brand strings and removes duplicated brand lists.
+ * Cleans brand strings, removes duplicated brand lists, and fixes Indian brand misspellings.
  * @param {unknown} rawBrand
  * @returns {string}
  */
@@ -242,15 +243,14 @@ export function cleanBrandName(rawBrand) {
   if (!brand) return '';
   const letters = brand.replace(/[^a-zA-Z]/g, '');
   if (letters.length >= 3 && (letters === letters.toLowerCase() || letters === letters.toUpperCase())) {
-    brand = brand
-      .split(' ')
-      .map((part, idx) => titleCaseToken(part, idx))
-      .join(' ');
+    brand = titleCaseProductName(brand);
+  } else {
+    for (const [pattern, replacement] of KNOWN_CASE_FIXES) {
+      brand = brand.replace(pattern, replacement);
+    }
+    brand = fixBrandMisspellingsAndCase(brand);
   }
-  for (const [pattern, replacement] of KNOWN_CASE_FIXES) {
-    brand = brand.replace(pattern, replacement);
-  }
-  return brand;
+  return brand.replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -324,18 +324,26 @@ export function inferUnitAndGrams(row) {
     return { unit: 'can', gramsPerUnit: g, packGrams: packGrams ?? g };
   }
 
-  // Bottled / liquid drinks
-  if (/\b(cola|coke|pepsi|sprite|fanta|mirinda|thums up|limca|maaza|frooti|mountain dew|sting|cold drink|soft drink|soda|beverage|juice|drink|lassi|chaas|buttermilk|milkshake|shake|water|energy drink|appy fizz)\b/.test(text)
+  // Bottled / liquid drinks (Thums Up, Coca-Cola, Pepsi, Amul Kool, Red Bull, etc.)
+  if (/\b(cola|coke|pepsi|sprite|fanta|mirinda|thums\s*up|thumbs\s*up|limca|maaza|frooti|mountain\s*dew|7\s*up|sting|red\s*bull|monster|gatorade|campa|amul\s*kool|amul\s*cool|cold\s*drink|soft\s*drink|soda|beverage|juice|drink|lassi|chaas|buttermilk|milkshake|shake|water|energy\s*drink|appy\s*fizz|paper\s*boat|tropicana|b\s*natural|minute\s*maid)\b/.test(text)
     && !/\b(powder|mix|bar|biscuit|cookie|cake|candy|chocolate)\b/.test(text)) {
-    const g = packGrams && packGrams >= 100 && packGrams <= 2500 ? packGrams : 250;
-    return { unit: 'bottle', gramsPerUnit: g, packGrams: packGrams ?? g };
+    const isKool = /\bamul\s*(?:kool|cool)\b/.test(text);
+    const fallbackMl = isKool ? 180 : 250;
+    const g = packGrams && packGrams >= 100 && packGrams <= 750 ? packGrams : fallbackMl;
+    return { unit: 'bottle', gramsPerUnit: g, packGrams: packGrams && packGrams <= 750 ? packGrams : g };
   }
 
   // Milk packets / tetra packs
-  if (/\b(milk|taaza|doodh|dudh)\b/.test(text) && /\b(toned|full cream|skimmed|tetra|packet|pack|dairy|amul|nandini|mother dairy)\b/.test(text)
+  if (/\b(milk|taaza|doodh|dudh)\b/.test(text) && /\b(toned|full cream|skimmed|tetra|packet|pack|dairy|amul|nandini|mother dairy|nestle)\b/.test(text)
     && !/\b(chocolate|dairy milk|biscuit|cookie|cake|bar|powder|condensed|ice cream|milkshake|bread)\b/.test(text)) {
-    const g = packGrams && packGrams >= 100 && packGrams <= 2000 ? packGrams : 250;
-    return { unit: 'packet', gramsPerUnit: g, packGrams: packGrams ?? g };
+    const g = packGrams && packGrams >= 100 && packGrams <= 750 ? packGrams : 250;
+    return { unit: 'packet', gramsPerUnit: g, packGrams: packGrams && packGrams <= 750 ? packGrams : g };
+  }
+
+  // Kinder Joy / candy egg
+  if (/\bkinder\s*joy\b/.test(text)) {
+    const g = packGrams && packGrams >= 15 && packGrams <= 40 ? packGrams : 20;
+    return { unit: 'pieces', gramsPerUnit: g, packGrams: g };
   }
 
   // Protein powder / whey
@@ -368,10 +376,11 @@ export function inferUnitAndGrams(row) {
   // Chocolate / protein / chikki bars
   if (/\b(bar|bars|chocolate|dairy milk|kitkat|snickers|5\s*star|munch|perk|fuse|milkybar|bournville|chikki|granola bar|protein bar|energy bar)\b/.test(text)
     && !/\b(powder|spread|syrup|sauce|drink|milk|shake|ice cream|cake|cookie|biscuit)\b/.test(text)) {
-    if (pieceGrams && pieceGrams >= 8 && pieceGrams <= 120) {
+    const maxSingleBar = /\b(protein bar|energy bar)\b/.test(text) ? 80 : 65;
+    if (pieceGrams && pieceGrams >= 8 && pieceGrams <= maxSingleBar) {
       return { unit: 'bar', gramsPerUnit: pieceGrams, packGrams };
     }
-    if (packGrams && packGrams >= 10 && packGrams <= 120) {
+    if (packGrams && packGrams >= 10 && packGrams <= maxSingleBar) {
       return { unit: 'bar', gramsPerUnit: packGrams, packGrams };
     }
     return { unit: 'bar', gramsPerUnit: 40, packGrams };
@@ -387,10 +396,10 @@ export function inferUnitAndGrams(row) {
     return { unit: 'cup', gramsPerUnit: g, packGrams };
   }
 
-  // Chips / namkeen / bhujia / kurkure
-  if (/\b(chips|crisps|kurkure|bhujia|namkeen|mixture|sev|nachos|popcorn|puff|munchies|bhujia|lay'?s|bingo|haldiram|doritos|pringles)\b/.test(text)) {
-    const g = packGrams && packGrams >= 10 && packGrams <= 200 ? packGrams : 30;
-    return { unit: 'packet', gramsPerUnit: g, packGrams: packGrams ?? g };
+  // Chips / namkeen / bhujia / kurkure / banana chips
+  if (/\b(chips|crisps|kurkure|bhujia|namkeen|mixture|sev|nachos|popcorn|puff|munchies|rings|lay'?s|bingo|balaji|uncle\s*chipps?|too\s*yumm|haldiram|doritos|pringles|cruncho)\b/.test(text)) {
+    const g = packGrams && packGrams >= 15 && packGrams <= 60 ? packGrams : 50;
+    return { unit: 'packet', gramsPerUnit: g, packGrams: packGrams && packGrams <= 60 ? packGrams : g };
   }
 
   // Cake slice / pizza slice
@@ -586,10 +595,62 @@ function median(values) {
   return (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+function filterSensiblePackSizes(sizes, unit) {
+  const isDrink = unit === 'bottle' || unit === 'can' || unit === 'glass';
+  const maxG = isDrink ? 750 : 600;
+  const sorted = [...sizes]
+    .map((g) => Math.round(Number(g) * 10) / 10)
+    .filter((g) => Number.isFinite(g) && g >= 5 && g < 1000 && g <= maxG)
+    .sort((a, b) => a - b);
+  // Deduplicate sizes within 3% (e.g. 69 g & 70 g -> 70 g)
+  const deduped = [];
+  for (const g of sorted) {
+    if (deduped.length === 0) {
+      deduped.push(g);
+    } else {
+      const prev = deduped[deduped.length - 1];
+      if ((g - prev) / prev > 0.03) {
+        deduped.push(g);
+      }
+    }
+  }
+  return deduped;
+}
+
+const NAME_FILLER_WORDS = new Set([
+  'original', 'classic', 'regular', 'plain', 'pack', 'pouch', 'sachet', 'box', 'bag',
+  'biscuit', 'biscuits', 'cookie', 'cookies', 'gluco', 'glucose', 'the', 'of', 'and', 'with',
+  'india', 'indian', 'new', 'fresh',
+]);
+
+function countExtraWords(productName, queryTokens) {
+  const cleaned = String(productName || '')
+    .toLowerCase()
+    .replace(/\bparle[- ]g\b/g, 'parle g')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  const qSet = new Set(queryTokens.map((t) => t.toLowerCase()));
+  let extra = 0;
+  for (const w of words) {
+    if (NAME_FILLER_WORDS.has(w)) continue;
+    if (qSet.has(w)) continue;
+    if (queryTokens.some((qt) => qt.length >= 3 && w.startsWith(qt))) continue;
+    extra += 1;
+  }
+  return extra;
+}
+
 /**
  * Merges near-duplicate products (same brand + cleaned name) into one entry
- * with sorted distinct packSizesG and consensus median nutrition.
- * @param {Array<{ row: object, score: number }>} scored
+ * with sensible distinct packSizesG and consensus median nutrition.
+ * Sorts plain original first:
+ *   1) non-variant before unasked variants
+ *   2) all query tokens matched + India priority
+ *   3) fewest extra words
+ *   4) most scans
+ *   5) agreement with sibling entries
+ * @param {Array<{ row: object, score: number, allMatched?: boolean, hasVariant?: boolean, extraWords?: number }>} scored
  * @param {number} limit
  */
 function mergeNearDuplicates(scored, limit) {
@@ -597,17 +658,40 @@ function mergeNearDuplicates(scored, limit) {
   const order = [];
 
   for (const entry of scored) {
-    const prod = rowToProductResult(entry.row);
-    const key = normalizeMergeKey(prod);
+    const rawRow = entry.row;
+    const rawBrand = String(rawRow.brand || '').split(',')[0].toLowerCase().trim();
+    const rawNameKey = String(rawRow.name || '')
+      .toLowerCase()
+      .replace(/\s*\([^)]*\)\s*/g, ' ')
+      .replace(/\b\d+(?:[.,]\d+)?\s*(?:g|gm|gms|grams?|kg|ml|l)\b/g, ' ')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+    const key = `${rawBrand}|${rawNameKey}`;
     let group = groups.get(key);
+    const { packGrams } = inferUnitAndGrams({
+      name: rawRow.name,
+      brand: rawRow.brand,
+      category: rawRow.category,
+      pack_g: rawRow.pack_g,
+      piece_g: rawRow.piece_g,
+    });
+    const rowKcal = Math.round(Number(rawRow.kcal) || 0);
+    const rowProtein = round1(Number(rawRow.protein) || 0);
+    const rowCarbs = round1(Number(rawRow.carbs) || 0);
+    const rowFat = round1(Number(rawRow.fat) || 0);
+    const parsedAlg = parseStoredAllergens(rawRow.allergens);
     if (!group) {
       group = {
-        bestRow: entry.row,
-        bestProduct: prod,
+        bestRow: rawRow,
         bestScore: entry.score,
-        totalScans: Number(entry.row.scans) || 0,
-        anyIndia: Boolean(entry.row.india),
+        allMatched: Boolean(entry.allMatched),
+        hasVariant: Boolean(entry.hasVariant),
+        extraWords: Number.isFinite(entry.extraWords) ? entry.extraWords : 99,
+        totalScans: Number(rawRow.scans) || 0,
+        anyIndia: Boolean(rawRow.india),
         packSizes: new Set(),
+        firstPackGrams: packGrams,
+        rows: [],
         kcals: [],
         proteins: [],
         carbs: [],
@@ -618,42 +702,80 @@ function mergeNearDuplicates(scored, limit) {
       groups.set(key, group);
       order.push(key);
     } else {
-      group.totalScans += Number(entry.row.scans) || 0;
-      if (entry.row.india) group.anyIndia = true;
+      group.totalScans += Number(rawRow.scans) || 0;
+      if (rawRow.india) group.anyIndia = true;
+      if (entry.allMatched) group.allMatched = true;
+      if (!entry.hasVariant) group.hasVariant = false;
+      if (Number.isFinite(entry.extraWords) && entry.extraWords < group.extraWords) {
+        group.extraWords = entry.extraWords;
+      }
       if (entry.score > group.bestScore) {
         group.bestScore = entry.score;
-        group.bestRow = entry.row;
-        group.bestProduct = prod;
+        group.bestRow = rawRow;
+      }
+      if (!group.firstPackGrams && packGrams) {
+        group.firstPackGrams = packGrams;
       }
     }
 
-    if (prod.packGrams && prod.packGrams >= 1 && prod.packGrams <= 5000) {
-      group.packSizes.add(Math.round(prod.packGrams * 10) / 10);
+    if (packGrams && packGrams >= 1 && packGrams <= 5000) {
+      group.packSizes.add(Math.round(packGrams * 10) / 10);
     }
-    group.kcals.push(prod.per100g.kcal);
-    group.proteins.push(prod.per100g.protein);
-    group.carbs.push(prod.per100g.carbs);
-    group.fats.push(prod.per100g.fat);
-    if (prod.allergensKnown) {
+    group.rows.push({ kcal: rowKcal, protein: rowProtein, carbs: rowCarbs, fat: rowFat });
+    group.kcals.push(rowKcal);
+    group.proteins.push(rowProtein);
+    group.carbs.push(rowCarbs);
+    group.fats.push(rowFat);
+    if (parsedAlg.allergensKnown) {
       group.allergensKnown = true;
-      for (const a of prod.allergens) group.allergensSet.add(a);
-    }
-    if (!group.bestProduct.packGrams && prod.packGrams) {
-      group.bestProduct.packGrams = prod.packGrams;
+      for (const a of parsedAlg.allergens) group.allergensSet.add(a);
     }
   }
 
-  const merged = order.map((key) => {
+  const ranked = order.map((key) => {
     const g = groups.get(key);
-    const packSizesG = [...g.packSizes].sort((a, b) => a - b);
-    const best = g.bestProduct;
-    // Use consensus median nutrition when multiple entries agree (preferring cluster median).
-    const per100g = g.kcals.length >= 2
+    // Consensus median nutrition (drop >25% outlier rows when >= 3 rows exist)
+    let agreedRows = g.rows;
+    if (g.kcals.length >= 3) {
+      const med = median(g.kcals);
+      const inliers = g.rows.filter((r) => med <= 0 || Math.abs(r.kcal - med) <= 0.25 * med);
+      if (inliers.length >= 2) {
+        agreedRows = inliers;
+      }
+    }
+    return {
+      group: g,
+      agreedRows,
+      sortScore: g.bestScore,
+      allMatched: g.allMatched ? 1 : 0,
+      hasVariant: g.hasVariant ? 1 : 0,
+      extraWords: g.extraWords,
+      india: g.anyIndia ? 1 : 0,
+      scans: g.totalScans,
+      agreedCount: agreedRows.length,
+    };
+  });
+
+  // Plain original first: non-variant -> all tokens matched -> India -> fewest extra words -> scans -> agreement
+  ranked.sort((a, b) => {
+    if (a.hasVariant !== b.hasVariant) return a.hasVariant - b.hasVariant;
+    if (a.allMatched !== b.allMatched) return b.allMatched - a.allMatched;
+    if (a.india !== b.india) return b.india - a.india;
+    if (a.extraWords !== b.extraWords) return a.extraWords - b.extraWords;
+    if (a.scans !== b.scans) return b.scans - a.scans;
+    if (a.agreedCount !== b.agreedCount) return b.agreedCount - a.agreedCount;
+    return b.sortScore - a.sortScore;
+  });
+
+  return ranked.slice(0, limit).map(({ group: g, agreedRows }) => {
+    const best = rowToProductResult(g.bestRow);
+    const packSizesG = filterSensiblePackSizes([...g.packSizes], best.unit);
+    const per100g = agreedRows.length >= 2
       ? {
-          kcal: Math.round(median(g.kcals)),
-          protein: round1(median(g.proteins)),
-          carbs: round1(median(g.carbs)),
-          fat: round1(median(g.fats)),
+          kcal: Math.round(median(agreedRows.map((r) => r.kcal))),
+          protein: round1(median(agreedRows.map((r) => r.protein))),
+          carbs: round1(median(agreedRows.map((r) => r.carbs))),
+          fat: round1(median(agreedRows.map((r) => r.fat))),
         }
       : best.per100g;
 
@@ -661,38 +783,33 @@ function mergeNearDuplicates(scored, limit) {
       ? CANONICAL_ALLERGENS.filter((id) => g.allergensSet.has(id))
       : [];
 
-    const primaryPack = best.packGrams ?? (packSizesG.length > 0 ? packSizesG[0] : null);
+    const fallbackPack = best.packGrams || g.firstPackGrams;
+    const primaryPack =
+      fallbackPack && fallbackPack < 1000
+        ? fallbackPack
+        : packSizesG.length > 0
+          ? packSizesG[0]
+          : null;
+
     return {
-      product: {
-        ...best,
-        india: g.anyIndia,
-        per100g,
-        packGrams: primaryPack,
-        packSizesG,
-        allergens,
-        allergensKnown: g.allergensKnown && allergens.length > 0,
-      },
-      sortScore: g.bestScore,
-      india: g.anyIndia ? 1 : 0,
-      scans: g.totalScans,
+      ...best,
+      india: g.anyIndia,
+      per100g,
+      packGrams: primaryPack,
+      packSizesG,
+      allergens,
+      allergensKnown: g.allergensKnown && allergens.length > 0,
     };
   });
-
-  merged.sort((a, b) => {
-    if (a.sortScore !== b.sortScore) return b.sortScore - a.sortScore;
-    if (a.india !== b.india) return b.india - a.india;
-    return b.scans - a.scans;
-  });
-
-  return merged.slice(0, limit).map((m) => m.product);
 }
 
 /**
  * Scores a candidate row against query tokens using token presence (any order),
- * prefix matches, bounded Levenshtein typo tolerance, Indian priority, and popularity.
- * Returns -1 when the candidate does not match well enough.
+ * prefix matches, bounded Levenshtein typo tolerance, flavour rejection,
+ * unasked-variant penalty, extra-word count, Indian priority, and popularity.
+ * Returns null when the candidate does not match well enough.
  */
-function scoreCandidateRow(row, tokens) {
+function scoreCandidateRow(row, tokens, rawQuery = '') {
   const hayRaw = `${row.name || ''} ${row.brand || ''} ${row.category || ''}`
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -703,6 +820,7 @@ function scoreCandidateRow(row, tokens) {
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
   const nameBrandWords = nameBrandRaw.replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  const queryHasFlavour = /\b(flavo(?:u)?r|flavo(?:u)?red|taste|style|seasoning)\b/i.test(rawQuery);
 
   let matchedTokens = 0;
   let exactTokens = 0;
@@ -756,6 +874,10 @@ function scoreCandidateRow(row, tokens) {
     }
 
     if (bestForToken > 0) {
+      // Reject flavour-only matches (e.g. "pizza flavour" potato crisps)
+      if (qt.length >= 3 && isOnlyFlavourMention(row.name, qt, queryHasFlavour)) {
+        return null;
+      }
       matchedTokens += 1;
       if (bestForToken === 3) exactTokens += 1;
       if (inNameBrand) nameBrandHits += 1;
@@ -763,14 +885,17 @@ function scoreCandidateRow(row, tokens) {
   }
 
   if (matchedTokens === 0) {
-    return -1;
+    return null;
   }
 
   const allMatched = matchedTokens === tokens.length;
   // Require at least half of tokens to match for multi-word queries.
   if (tokens.length >= 2 && matchedTokens < Math.ceil(tokens.length / 2)) {
-    return -1;
+    return null;
   }
+
+  const hasVariant = hasUnaskedVariant(row.name, rawQuery);
+  const extraWords = countExtraWords(row.name, tokens);
 
   let score = 0;
   if (allMatched) score += 200;
@@ -778,13 +903,15 @@ function scoreCandidateRow(row, tokens) {
   score += exactTokens * 18;
   score += nameBrandHits * 15;
   score -= typoPenalty * 12;
+  if (hasVariant) score -= 400;
+  score -= extraWords * 14;
 
   // Prefer India and high-scan items cleanly.
   if (row.india) score += 90;
   const scans = Number(row.scans) || 0;
   score += Math.min(45, Math.round(Math.log1p(scans) * 5));
 
-  return score;
+  return { score, allMatched, hasVariant, extraWords };
 }
 
 /**
@@ -914,18 +1041,20 @@ export function openProductsDb(options = {}) {
 
   /**
    * Fast FTS5 search (< 50 ms). Handles brand+product in any order, spelling typos,
-   * Indian + popular ranking, and merges near-duplicates into packSizesG.
+   * plain-product-first ranking, Indian + popular priority, optional form/category
+   * compatibility filtering, and merges near-duplicates into sensible packSizesG.
    * @param {string} rawQuery
-   * @param {{ limit?: number }} [opts]
+   * @param {{ limit?: number, form?: string, category?: string }} [opts]
    */
-  function searchProducts(rawQuery, { limit = 12 } = {}) {
+  function searchProducts(rawQuery, { limit = 12, form = '', category = '' } = {}) {
     if (closed || typeof rawQuery !== 'string') return [];
     const safeLimit = Number.isInteger(limit) && limit >= 1 ? Math.min(30, limit) : 12;
-    const tokens = tokenizeQuery(rawQuery.trim().slice(0, 80));
+    const trimmedQuery = rawQuery.trim().slice(0, 80);
+    const tokens = tokenizeQuery(trimmedQuery);
     if (tokens.length === 0) return [];
 
     // Cap FTS5 candidates so even broad words ("milk", "biscuits") stay well under 50 ms.
-    const candidateCap = Math.min(180, Math.max(96, safeLimit * 10));
+    const candidateCap = Math.min(200, Math.max(96, safeLimit * 12));
     const collectedById = new Map();
 
     // Pass 1: all tokens AND prefix match (handles brand+product in any order).
@@ -966,10 +1095,24 @@ export function openProductsDb(options = {}) {
 
     const scored = [];
     for (const row of collectedById.values()) {
-      const score = scoreCandidateRow(row, tokens);
-      if (score >= 0) {
-        scored.push({ row, score });
+      const res = scoreCandidateRow(row, tokens, trimmedQuery);
+      if (!res) continue;
+      if (form || category) {
+        const compat = isProductCompatibleWithQuery({
+          query: trimmedQuery,
+          product: row,
+          form,
+          category,
+        });
+        if (!compat) continue;
       }
+      scored.push({
+        row,
+        score: res.score,
+        allMatched: res.allMatched,
+        hasVariant: res.hasVariant,
+        extraWords: res.extraWords,
+      });
     }
 
     if (scored.length === 0) {

@@ -410,18 +410,24 @@ export function mapDishToVisual(dishName) {
     return makeVisual({ kind: "ice_cream", color: 0xf8f2e4, accentColor: 0xe6dac0, isSweet: true, slotPriority: 14 });
   }
 
-  // 4. Fruits (check AFTER sweets & avoid matching "apple gourd" or "jackfruit")
-  if (hasAny(n, ["banana", "kela"])) {
-    return makeVisual({ kind: "banana", color: 0xf0c934, accentColor: 0x6b471e, slotPriority: 18 });
-  }
-  if (hasAny(n, ["cut fruit", "fruit salad", "sliced fruit", "mixed fruit", "watermelon", "papaya", "muskmelon", "pineapple"])) {
-    return makeVisual({ kind: "cut_fruit", color: 0xe87a24, accentColor: 0xd42c28, slotPriority: 18 });
-  }
-  if (hasAny(n, ["apple", "seb"]) && !hasAny(n, ["gourd", "tinda"])) {
-    return makeVisual({ kind: "apple", color: 0xc92c28, accentColor: 0x5c361a, slotPriority: 18 });
-  }
-  if (hasAny(n, ["orange", "santra", "mango", "guava", "pear", "whole fruit", "fruit"]) && !hasAny(n, ["jackfruit", "gourd"])) {
-    return makeVisual({ kind: "whole_fruit", color: 0xe68422, accentColor: 0x4f7c2c, slotPriority: 18 });
+  // 4. Fruits (check AFTER sweets & avoid matching "apple gourd", "jackfruit", or drinks/chips)
+  const isNotFruitProduct = hasAny(n, ["juice", "shake", "smoothie", "drink", "soda", "chips", "crisps", "cake", "custard", "jam", "pickle", "ice cream", "biscuit", "cookie", "bar", "candy", "jackfruit", "gourd", "tinda"]);
+  if (!isNotFruitProduct) {
+    if (hasAny(n, ["banana", "kela"])) {
+      return makeVisual({ kind: "banana", color: 0xf0c934, accentColor: 0x6b471e, slotPriority: 18 });
+    }
+    if (hasAny(n, ["dragon fruit", "dragonfruit", "pitaya", "pitahaya"])) {
+      return makeVisual({ kind: "cut_fruit", color: 0xd93878, accentColor: 0xf5f2eb, slotPriority: 18 });
+    }
+    if (hasAny(n, ["cut fruit", "fruit salad", "sliced fruit", "mixed fruit", "watermelon", "papaya", "papita", "muskmelon", "cantaloupe", "pineapple", "kiwi", "pomegranate", "anar"])) {
+      return makeVisual({ kind: "cut_fruit", color: 0xe87a24, accentColor: 0xd42c28, slotPriority: 18 });
+    }
+    if (hasAny(n, ["apple", "seb"])) {
+      return makeVisual({ kind: "apple", color: 0xc92c28, accentColor: 0x5c361a, slotPriority: 18 });
+    }
+    if (hasAny(n, ["orange", "santra", "mango", "aam", "guava", "amrood", "pear", "nashpati", "grapes", "angoor", "strawberry", "blueberry", "chikoo", "chickoo", "sapota", "mosambi", "kinnow", "lychee", "litchi", "custard apple", "sitaphal", "peach", "plum", "avocado", "fig", "anjeer", "jamun", "whole fruit", "fruit"])) {
+      return makeVisual({ kind: "whole_fruit", color: 0xe68422, accentColor: 0x4f7c2c, slotPriority: 18 });
+    }
   }
 
   // 5. Curd & Raita -> large round well (well 4)
@@ -925,13 +931,40 @@ function shouldUseFallbackShapeRecipe(item, name) {
 const PACKAGED_VARIANT_OVERRIDE_RE =
   /\b(packet\s+milk|milk\s+packet|tetra\s+milk|tetra\s+pack|whey|protein\s+shake|mass\s+gainer|amul\s+kool|amul\s+taaza|amul\s+gold|mother\s+dairy\s+milk|nandini\s+milk|ice\s+cream\s+cup|ice\s+cream\s+cone)\b/i;
 
+const FRUIT_ITEM_RE =
+  /\b(dragon\s*fruit|pitaya|pitahaya|apple|seb|banana|kela|mango|aam|orange|santra|papaya|papita|watermelon|muskmelon|cantaloupe|melon|pineapple|guava|amrood|pear|nashpati|pomegranate|anar|grapes?|angoor|kiwi|strawberr(?:y|ies)|blueberr(?:y|ies)|berries|chikoo|chickoo|sapota|mosambi|kinnow|custard\s+apple|sitaphal|lychee|litchi|peach|plum|apricot|cherry|avocado|fig|anjeer|jamun|ber|amla|pomelo|cut\s+fruit|fruit\s+salad|sliced\s+fruit|mixed\s+fruit|whole\s+fruit|fruit)\b/i;
+
+const NOT_FRUIT_PRODUCT_RE =
+  /\b(juice|shake|milkshake|drink|soda|water|lassi|smoothie|chips?|crisps?|cake|custard|jam|pickle|biscuit|cookie|bar|ice\s*cream|candy|jackfruit|gourd|tinda)\b/i;
+
+const BAD_FRUIT_RECIPE_SHAPES = new Set(["liquid", "bottle", "can", "leaf_pile"]);
+
+function isFruitItem(item, name) {
+  if (item?.form === "fruit" || item?.category === "fruit") return true;
+  if (!name) return false;
+  return FRUIT_ITEM_RE.test(name) && !NOT_FRUIT_PRODUCT_RE.test(name);
+}
+
 /**
  * Resolves a validated ShapeRecipe for an item when it has an explicit `shapeRecipe`,
  * matches a handmade packaged/outside recipe, or is an unknown non-mess food.
  * Returns null for recognized mess dishes (unless `item.shapeRecipe` is explicitly attached
  * or the name explicitly specifies a packaged variant like "packet milk" or "whey shake").
+ * Fruits NEVER resolve to liquid/glass/bottle/leaf_pile — they use the 3D fruit models!
  */
 export function resolveItemShapeRecipe(item, name, messVisual) {
+  const fruit = isFruitItem(item, name);
+  if (fruit) {
+    if (
+      item?.shapeRecipe &&
+      typeof item.shapeRecipe === "object" &&
+      !Array.isArray(item.shapeRecipe) &&
+      !BAD_FRUIT_RECIPE_SHAPES.has(item.shapeRecipe.baseShape)
+    ) {
+      return validateShapeRecipe(item.shapeRecipe, name, "fruit");
+    }
+    return null;
+  }
   if (item?.shapeRecipe && typeof item.shapeRecipe === "object" && !Array.isArray(item.shapeRecipe)) {
     return validateShapeRecipe(item.shapeRecipe, name, item.category || "");
   }

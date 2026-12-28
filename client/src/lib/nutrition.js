@@ -3,20 +3,9 @@ import {
   getNextSteppedGrams,
   getPortionStepGrams,
   lookupDishPortion,
+  normalizeUnitString,
   round1
 } from "./portions.js";
-
-function normalizeItemUnit(rawUnit) {
-  const u = typeof rawUnit === "string" ? rawUnit.trim().toLowerCase() : "";
-  if (u === "piece") return "pieces";
-  if (u === "slices") return "slice";
-  if (u === "cups") return "cup";
-  if (u === "glasses") return "glass";
-  if (u === "tbsp" || u === "tablespoons") return "tablespoon";
-  if (u === "handfuls") return "handful";
-  if (u === "g" || u === "gram" || u === "grams") return "grams";
-  return u || "";
-}
 
 function portionTypeToUnit(portionType) {
   switch (portionType) {
@@ -89,22 +78,31 @@ export function formatNutritionSource(nutritionSource) {
 export function normalizeAnalyzedItem(rawItem, id) {
   const normalizedName = capitalizeFoodName(rawItem.item || "Food item");
   const normalizedInput = { ...rawItem, item: normalizedName };
-  const portionType = classifyPortionType(normalizedInput);
+  const explicitUnit = normalizeUnitString(rawItem.unit);
+  const portionType = classifyPortionType({ ...normalizedInput, unit: explicitUnit || undefined });
   const spec = lookupDishPortion(normalizedName);
+  // Preserve explicit unit (e.g. packet, bottle, ml, slice, pieces) instead of letting mess spec overwrite it!
   const resolvedUnit =
-    spec?.unit || normalizeItemUnit(rawItem.unit) || portionTypeToUnit(portionType) || undefined;
+    explicitUnit || spec?.unit || portionTypeToUnit(portionType) || undefined;
   const grams = typeof rawItem.grams === "number" && Number.isFinite(rawItem.grams) ? rawItem.grams : 0;
   const count = typeof rawItem.count === "number" && Number.isFinite(rawItem.count) ? rawItem.count : 1;
   const quantity =
     typeof rawItem.quantity === "number" && Number.isFinite(rawItem.quantity) && rawItem.quantity > 0
       ? rawItem.quantity
       : undefined;
-  const gramsPerPiece =
-    portionType === "countable"
-      ? count > 0 && grams > 0
-        ? round1(grams / count)
-        : 30
-      : null;
+  const isStepUnit = ["countable", "packet", "small_packet", "bottle", "can", "bar", "scoop", "slice"].includes(portionType);
+  const unitCount = quantity !== undefined ? quantity : count;
+  const gramsPerPiece = isStepUnit
+    ? typeof rawItem.gramsPerPiece === "number" && rawItem.gramsPerPiece > 0
+      ? rawItem.gramsPerPiece
+      : typeof rawItem.packGrams === "number" && rawItem.packGrams > 0 && ["packet", "small_packet", "bottle", "can", "bar"].includes(portionType)
+        ? rawItem.packGrams
+        : typeof rawItem.gramsPerUnit === "number" && rawItem.gramsPerUnit > 0
+          ? rawItem.gramsPerUnit
+          : unitCount > 0 && grams > 0
+            ? round1(grams / unitCount)
+            : 30
+    : null;
 
   return {
     id: id || rawItem.id,
@@ -129,9 +127,11 @@ export function normalizeAnalyzedItem(rawItem, id) {
     gramsPerPiece,
     ...(rawItem.productId ? { productId: rawItem.productId } : {}),
     ...(rawItem.brand ? { brand: rawItem.brand } : {}),
+    ...(rawItem.form ? { form: rawItem.form } : {}),
     ...(rawItem.displayName ? { displayName: rawItem.displayName } : {}),
     ...(rawItem.category ? { category: rawItem.category } : {}),
     ...(rawItem.barcode ? { barcode: rawItem.barcode } : {}),
+    ...(typeof rawItem.gramsPerUnit === "number" && Number.isFinite(rawItem.gramsPerUnit) ? { gramsPerUnit: rawItem.gramsPerUnit } : {}),
     ...(typeof rawItem.packGrams === "number" && Number.isFinite(rawItem.packGrams) ? { packGrams: rawItem.packGrams } : {}),
     ...(Array.isArray(rawItem.packSizesG) ? { packSizesG: [...rawItem.packSizesG] } : {}),
     ...(Array.isArray(rawItem.allergens) ? { allergens: [...rawItem.allergens] } : {}),
@@ -256,10 +256,19 @@ export function recalculateItemFromGrams(item, nextGrams) {
   const portionType = classifyPortionType(item);
   const step = getPortionStepGrams(item);
 
+  const isWholeStepType = ["countable", "packet", "small_packet", "bottle", "can", "bar", "scoop", "slice"].includes(portionType);
   const count =
-    portionType === "countable" && step > 0
+    isWholeStepType && step > 0
       ? Math.max(0, Math.round(grams / step))
       : item.count;
+  const quantity =
+    isWholeStepType && step > 0
+      ? count
+      : portionType === "ml"
+        ? grams
+        : item.quantity !== undefined && step > 0
+          ? Math.max(0, Math.round((grams / (step * 2)) * 2) / 2)
+          : item.quantity;
 
   const baseGrams = typeof item.baseGrams === "number" && item.baseGrams > 0 ? item.baseGrams : item.grams;
   const baseLow = typeof item.baseLow === "number" ? item.baseLow : item.low;
@@ -278,13 +287,14 @@ export function recalculateItemFromGrams(item, nextGrams) {
 
   const per100g = item.per100g;
   if (!per100g) {
-    return { ...item, grams, count, low, high };
+    return { ...item, grams, count, ...(quantity !== undefined ? { quantity } : {}), low, high };
   }
 
   return {
     ...item,
     grams,
     count,
+    ...(quantity !== undefined ? { quantity } : {}),
     low,
     high,
     kcal: typeof per100g.kcal === "number" ? Math.round((grams * per100g.kcal) / 100) : item.kcal,

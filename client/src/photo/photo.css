@@ -1063,6 +1063,30 @@ button.pc-photo-label:focus-visible {
   padding-top: 2px;
 }
 
+.pc-check-save-fav-link {
+  align-self: flex-start;
+  min-height: 36px;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.pc-check-save-fav-link:active:not(:disabled) {
+  color: var(--ink);
+}
+
+.pc-check-save-fav-link:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .pc-check-add-trigger {
   align-self: flex-start;
   min-height: 44px;

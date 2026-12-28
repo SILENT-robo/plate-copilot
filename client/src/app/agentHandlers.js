@@ -252,7 +252,9 @@ export function mergeMealItems(existingItems = [], addedItems = []) {
       lookupDishPortion(incoming.item || incoming.dish || incoming.name || "");
     const exUnit = normalizeMergeUnit(existing.unit) || portionTypeToUnit(existing.portionType);
     const inUnit = normalizeMergeUnit(incoming.unit) || portionTypeToUnit(incoming.portionType);
-    const mergedUnit = spec?.unit || exUnit || inUnit || "katori";
+    const NATURAL_KEEP_UNITS = new Set(["packet", "small_packet", "bottle", "can", "bar", "scoop", "slice", "ml", "plate", "bowl"]);
+    const explicitNatural = NATURAL_KEEP_UNITS.has(inUnit) ? inUnit : NATURAL_KEEP_UNITS.has(exUnit) ? exUnit : "";
+    const mergedUnit = explicitNatural || spec?.unit || exUnit || inUnit || "katori";
     const countable = isCountableUnit(mergedUnit);
     const unitGrams = getUnitGrams(mergedUnit, spec);
     const exQty = deriveQtyInMergedUnit(existing, mergedUnit, unitGrams);

@@ -5,6 +5,7 @@
  */
 
 import { cleanDishName, getAllergenLabel, normalizeAllergies } from "./allergens.js";
+import { hasKnownBrand, shortenChoiceLabel } from "../../../data/indianBrands.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
 
 export const MAGGI_PACKET_GRAMS = 70;
@@ -352,7 +353,7 @@ const CATEGORY_PRESETS = [
   },
   {
     category: "chips",
-    matchRe: /\b(chips?|crisps?|wafer|wafers|namkeen)\b/i,
+    matchRe: /\b(chips?|crisps?|kurkure|bingo|balaji|uncle\s*chipps?|too\s*yumm)\b/i,
     typical: {
       id: "typical:chips",
       name: "Potato chips (typical)",
@@ -361,9 +362,9 @@ const CATEGORY_PRESETS = [
       india: true,
       per100g: { kcal: 536, protein: 6.5, carbs: 52, fat: 33 },
       unit: "packet",
-      gramsPerUnit: 26,
-      packGrams: 26,
-      packSizesG: [13, 26, 52, 90],
+      gramsPerUnit: 50,
+      packGrams: 50,
+      packSizesG: [25, 50, 90],
       allergens: [],
       allergensKnown: false,
       nutritionSource: "typical-value",
@@ -376,13 +377,13 @@ const CATEGORY_PRESETS = [
         id: "preset:lays-salted",
         name: "Lay's Classic Salted",
         brand: "Lay's",
-        displayName: "Lay's Classic",
+        displayName: "Lay's",
         india: true,
         per100g: { kcal: 547, protein: 6.7, carbs: 51.0, fat: 35.1 },
         unit: "packet",
-        gramsPerUnit: 26,
-        packGrams: 26,
-        packSizesG: [13, 26, 50],
+        gramsPerUnit: 50,
+        packGrams: 50,
+        packSizesG: [25, 50, 90],
         allergens: [],
         allergensKnown: false,
         nutritionSource: "open-food-facts",
@@ -398,9 +399,9 @@ const CATEGORY_PRESETS = [
         india: true,
         per100g: { kcal: 551, protein: 6.3, carbs: 56.4, fat: 33.4 },
         unit: "packet",
-        gramsPerUnit: 30,
-        packGrams: 30,
-        packSizesG: [18, 30, 75],
+        gramsPerUnit: 50,
+        packGrams: 50,
+        packSizesG: [25, 50, 75],
         allergens: [],
         allergensKnown: false,
         nutritionSource: "open-food-facts",
@@ -412,13 +413,13 @@ const CATEGORY_PRESETS = [
         id: "preset:bingo",
         name: "Bingo Mad Angles",
         brand: "Bingo",
-        displayName: "Bingo Mad Angles",
+        displayName: "Bingo",
         india: true,
         per100g: { kcal: 530, protein: 6.0, carbs: 61.0, fat: 29.0 },
         unit: "packet",
-        gramsPerUnit: 33,
-        packGrams: 33,
-        packSizesG: [18, 33, 66],
+        gramsPerUnit: 50,
+        packGrams: 50,
+        packSizesG: [25, 50, 66],
         allergens: [],
         allergensKnown: false,
         nutritionSource: "open-food-facts",
@@ -427,16 +428,52 @@ const CATEGORY_PRESETS = [
         shapeRecipe: null
       },
       {
-        id: "preset:bhujia",
-        name: "Haldiram's Aloo Bhujia",
-        brand: "Haldiram's",
-        displayName: "Aloo Bhujia",
+        id: "preset:balaji",
+        name: "Balaji Simply Salted Wafers",
+        brand: "Balaji",
+        displayName: "Balaji",
         india: true,
-        per100g: { kcal: 610, protein: 11.0, carbs: 43.0, fat: 44.0 },
+        per100g: { kcal: 540, protein: 6.5, carbs: 53.0, fat: 34.0 },
         unit: "packet",
-        gramsPerUnit: 40,
-        packGrams: 40,
-        packSizesG: [20, 40, 200],
+        gramsPerUnit: 50,
+        packGrams: 50,
+        packSizesG: [25, 50, 100],
+        allergens: [],
+        allergensKnown: false,
+        nutritionSource: "open-food-facts",
+        category: "chips",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:uncle-chipps",
+        name: "Uncle Chipps Spicy Treat",
+        brand: "Uncle Chipps",
+        displayName: "Uncle Chipps",
+        india: true,
+        per100g: { kcal: 542, protein: 6.6, carbs: 52.5, fat: 34.0 },
+        unit: "packet",
+        gramsPerUnit: 50,
+        packGrams: 50,
+        packSizesG: [25, 50, 90],
+        allergens: [],
+        allergensKnown: false,
+        nutritionSource: "open-food-facts",
+        category: "chips",
+        barcode: null,
+        shapeRecipe: null
+      },
+      {
+        id: "preset:too-yumm",
+        name: "Too Yumm Karare",
+        brand: "Too Yumm",
+        displayName: "Too Yumm",
+        india: true,
+        per100g: { kcal: 455, protein: 7.5, carbs: 68.0, fat: 17.0 },
+        unit: "packet",
+        gramsPerUnit: 50,
+        packGrams: 50,
+        packSizesG: [25, 50, 80],
         allergens: [],
         allergensKnown: false,
         nutritionSource: "open-food-facts",
@@ -938,6 +975,8 @@ export function isBrandAlreadySpecified(foodName, rememberedProducts = [], candi
   const raw = String(foodName || "").trim();
   if (!raw) return false;
 
+  if (hasKnownBrand(raw)) return true;
+
   for (const re of KNOWN_BRAND_PATTERNS) {
     if (re.test(raw)) return true;
   }
@@ -1116,7 +1155,27 @@ function getEffectiveCandidateList(foodName, rememberedProducts = [], candidates
  * }}
  */
 export function getBrandChoicesForFood(foodName, rememberedProducts = [], candidates = []) {
-  const choices = getEffectiveCandidateList(foodName, rememberedProducts, candidates).slice(0, 6);
+  const category = getCategoryForFood(foodName);
+  const rememberedKeys = new Set();
+  if (Array.isArray(rememberedProducts)) {
+    for (const prod of rememberedProducts) {
+      if (!prod || typeof prod !== "object") continue;
+      if (prod.id) rememberedKeys.add(String(prod.id));
+      const dk = cleanDishName(prod.displayName || prod.name || "");
+      if (dk) rememberedKeys.add(`name:${dk}`);
+    }
+  }
+  const rawChoices = getEffectiveCandidateList(foodName, rememberedProducts, candidates).slice(0, 6);
+  const choices = rawChoices.map((prod) => {
+    const isRemembered =
+      (prod.id && rememberedKeys.has(String(prod.id))) ||
+      rememberedKeys.has(`name:${cleanDishName(prod.displayName || prod.name || "")}`);
+    if (isRemembered) return prod;
+    const shortLabel = category ? shortenChoiceLabel(prod, category) : (prod.displayName || prod.name);
+    return shortLabel && shortLabel !== prod.displayName
+      ? { ...prod, displayName: shortLabel }
+      : prod;
+  });
   const typicalProduct = buildTypicalProductForFood(foodName);
   return {
     choices,
@@ -1143,47 +1202,62 @@ export function buildTypicalProductForFood(foodName) {
 }
 
 /**
- * Format multiple pack sizes (e.g. small / ₹5, regular / ₹10, family) when packSizesG.length > 1.
+ * Format multiple pack sizes cleanly (Brief Point 7):
+ * - Excludes bulk sizes nobody eats at once (>= 1000 g; > 750 ml drinks; > 600 g solids; < 5 g).
+ * - Deduplicates sizes within 3%.
+ * - Shows actual size and multipack count (e.g. "70 g", "4-pack, 280 g") — NEVER duplicate "Regular"!
  * @param {object | null} product
  * @returns {Array<{ grams: number, label: string }>}
  */
 export function getPackSizeChoices(product) {
   const rawSizes = Array.isArray(product?.packSizesG) ? product.packSizesG : [];
-  const distinct = Array.from(
-    new Set(
-      rawSizes
-        .map((g) => Math.round(Number(g) * 10) / 10)
-        .filter((g) => Number.isFinite(g) && g > 0)
-    )
-  ).sort((a, b) => a - b);
-
-  if (distinct.length <= 1) return [];
-
   const isLiquid =
     product?.unit === "bottle" ||
     product?.unit === "can" ||
     product?.unit === "glass" ||
     /\b(drink|cola|juice|milk|lassi)\b/i.test(product?.category || product?.name || "");
   const unitSuffix = isLiquid ? "ml" : "g";
+  const maxSingle = isLiquid ? 750 : 600;
 
-  return distinct.map((grams, idx) => {
-    const sizeText = `${Number.isInteger(grams) ? grams : grams.toFixed(1)}\u00A0${unitSuffix}`;
-    let tier = "";
-    if (distinct.length === 2) {
-      tier = idx === 0 ? "Small" : "Regular";
-    } else if (distinct.length >= 3) {
-      if (idx === 0) tier = "Small";
-      else if (idx === distinct.length - 1) tier = "Family";
-      else tier = "Regular";
+  const sorted = rawSizes
+    .map((g) => Math.round(Number(g) * 10) / 10)
+    .filter((g) => Number.isFinite(g) && g >= 5 && g < 1000 && g <= maxSingle)
+    .sort((a, b) => a - b);
+
+  // Deduplicate sizes within 3% (e.g. 69 g & 70 g -> 70 g)
+  const distinct = [];
+  for (const g of sorted) {
+    if (distinct.length === 0) {
+      distinct.push(g);
+    } else if ((g - distinct[distinct.length - 1]) / distinct[distinct.length - 1] > 0.03) {
+      distinct.push(g);
     }
-    const label = tier ? `${tier} (${sizeText})` : sizeText;
-    return { grams, label };
+  }
+
+  if (distinct.length <= 1) return [];
+
+  // Choose base single-pack size (e.g. 70 g for Maggi when sizes are [70, 280])
+  const baseSingle =
+    typeof product?.packGrams === "number" && distinct.includes(Math.round(product.packGrams * 10) / 10)
+      ? Math.round(product.packGrams * 10) / 10
+      : distinct[0];
+
+  return distinct.map((grams) => {
+    const sizeText = `${Number.isInteger(grams) ? grams : grams.toFixed(1)}\u00A0${unitSuffix}`;
+    if (!isLiquid && baseSingle >= 50 && grams >= 140 && grams > baseSingle * 1.6) {
+      const ratio = grams / baseSingle;
+      const roundedMult = Math.round(ratio);
+      if (roundedMult >= 2 && roundedMult <= 12 && Math.abs(ratio - roundedMult) <= 0.08) {
+        return { grams, label: `${roundedMult}-pack, ${sizeText}` };
+      }
+    }
+    return { grams, label: sizeText };
   });
 }
 
 /**
  * Compute plain-code nutrition for applying a chosen product to a meal item.
- * Never calls a model. Preserves id, box coordinates, and shapeRecipe.
+ * Never calls a model. Preserves id, amount, box coordinates, and shapeRecipe.
  * @param {object} item
  * @param {object} product
  * @param {{ packGrams?: number | null, unit?: string, quantity?: number }} [opts]
@@ -1195,14 +1269,25 @@ export function applyProductToItem(item, product, { packGrams = null, unit = "",
 
   const resolvedName = prod.displayName || prod.name || base.item || "Food item";
   const resolvedUnit = normalizeNaturalUnit(unit || prod.unit || base.unit || "pieces");
-  const isPackUnit = resolvedUnit === "packet" || resolvedUnit === "small_packet" || resolvedUnit === "full_packet" || resolvedUnit === "bottle" || resolvedUnit === "can" || resolvedUnit === "bar";
+  const isPackUnit =
+    resolvedUnit === "packet" ||
+    resolvedUnit === "small_packet" ||
+    resolvedUnit === "full_packet" ||
+    resolvedUnit === "bottle" ||
+    resolvedUnit === "can" ||
+    resolvedUnit === "bar";
+
+  const existingAmount =
+    typeof base.quantity === "number" && Number.isFinite(base.quantity) && base.quantity > 0
+      ? base.quantity
+      : typeof base.count === "number" && Number.isFinite(base.count) && base.count > 0
+        ? base.count
+        : 1;
 
   const countFromItem =
     typeof quantity === "number" && Number.isFinite(quantity) && quantity > 0
       ? quantity
-      : typeof base.count === "number" && Number.isFinite(base.count) && base.count > 0
-        ? base.count
-        : 1;
+      : existingAmount;
 
   let gramsPerUnit;
   if (typeof packGrams === "number" && Number.isFinite(packGrams) && packGrams > 0) {
@@ -1211,7 +1296,7 @@ export function applyProductToItem(item, product, { packGrams = null, unit = "",
     gramsPerUnit = getGramsPerNaturalUnit(prod, resolvedUnit);
   }
 
-  const nextCount = isPackUnit && !quantity ? Math.max(1, Math.round(base.count || 1)) : countFromItem;
+  const nextCount = isPackUnit && !quantity ? Math.max(1, Math.round(existingAmount)) : countFromItem;
   const nextGrams = Math.round(
     (typeof packGrams === "number" && packGrams > 0 && isPackUnit
       ? packGrams * Math.max(1, Math.round(nextCount))
@@ -1225,6 +1310,29 @@ export function applyProductToItem(item, product, { packGrams = null, unit = "",
   const carbs = per100g && typeof per100g.carbs === "number" ? Math.round(per100g.carbs * factor * 10) / 10 : base.carbs ?? null;
   const fat = per100g && typeof per100g.fat === "number" ? Math.round(per100g.fat * factor * 10) / 10 : base.fat ?? null;
 
+  const nextPortionType =
+    resolvedUnit === "katori"
+      ? "katori"
+      : resolvedUnit === "cup"
+        ? "cup"
+        : resolvedUnit === "glass"
+          ? "glass"
+          : resolvedUnit === "packet" || resolvedUnit === "small_packet" || resolvedUnit === "full_packet"
+            ? resolvedUnit === "small_packet" ? "small_packet" : "packet"
+            : resolvedUnit === "bottle"
+              ? "bottle"
+              : resolvedUnit === "can"
+                ? "can"
+                : resolvedUnit === "bar"
+                  ? "bar"
+                  : resolvedUnit === "scoop"
+                    ? "scoop"
+                    : resolvedUnit === "slice"
+                      ? "slice"
+                      : resolvedUnit === "ml"
+                        ? "ml"
+                        : "countable";
+
   return {
     ...base,
     item: resolvedName,
@@ -1232,10 +1340,11 @@ export function applyProductToItem(item, product, { packGrams = null, unit = "",
     productId: prod.id || null,
     barcode: prod.barcode || base.barcode || null,
     category: prod.category || base.category || "",
+    ...(prod.form ? { form: prod.form } : {}),
     count: nextCount,
     quantity: nextCount,
-    unit: resolvedUnit,
-    portionType: resolvedUnit === "katori" ? "katori" : resolvedUnit === "cup" ? "cup" : resolvedUnit === "glass" ? "glass" : "countable",
+    unit: resolvedUnit === "full_packet" ? "packet" : resolvedUnit,
+    portionType: nextPortionType,
     grams: nextGrams,
     low: nextGrams,
     high: nextGrams,

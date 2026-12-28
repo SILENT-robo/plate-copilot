@@ -1033,3 +1033,77 @@ export function buildPacketProductFromResponse(packetResult, existingItem = null
   }
   return null;
 }
+
+const PACKET_FAMILY_PATTERNS = [
+  /\b(chips?|crisps?|wafers?|kurkure|bingo|balaji|uncle\s*chipps?|too\s*yumm|lay'?s|rings|puffs?|nachos?|doritos|pringles|cheetos)\b/i,
+  /\b(biscuits?|cookies?|biskut|biskit|cracker|crackers)\b/i,
+  /\b(noodles?|maggi|yippee|top\s*ramen|wai\s*wai|ramen)\b/i,
+  /\b(cold\s*drink|soft\s*drink|soda|cola|coke|pepsi|thum(?:s|bs)\s*up|sprite|fanta|maaza|frooti|drink|juice)\b/i,
+  /\b(chocolate|dairy\s*milk|kitkat|5\s*star|munch|perk|snickers)\b/i,
+  /\b(namkeen|bhujia|mixture|sev|chivda|moong\s*dal|peanuts?)\b/i,
+  /\b(protein\s*bar|energy\s*bar|whey|protein)\b/i,
+  /\b(popcorn|rusk|toast|cake|wafer|bread|ice\s*cream|curd|dahi|milk|cereal|oats)\b/i
+];
+
+function getPacketFamilyIndex(text) {
+  const s = String(text || "").trim();
+  if (!s) return -1;
+  for (let i = 0; i < PACKET_FAMILY_PATTERNS.length; i += 1) {
+    if (PACKET_FAMILY_PATTERNS[i].test(s)) return i;
+  }
+  return -1;
+}
+
+/**
+ * Brief Point 5: When photographing a packet for a line already in the draft,
+ * find that existing line to replace (keeping its amount) instead of adding a duplicate.
+ * @param {Array<object>} draftItems
+ * @param {object} product
+ * @param {number | null} [explicitTargetIndex]
+ * @returns {number} index to replace, or -1 to add a new line
+ */
+export function findExistingLineToReplaceForPacket(draftItems = [], product = null, explicitTargetIndex = null) {
+  if (!Array.isArray(draftItems) || draftItems.length === 0) return -1;
+  if (
+    typeof explicitTargetIndex === "number" &&
+    explicitTargetIndex >= 0 &&
+    explicitTargetIndex < draftItems.length
+  ) {
+    return explicitTargetIndex;
+  }
+  if (!product || typeof product !== "object") return -1;
+
+  const prodText = `${product.category || ""} ${product.displayName || ""} ${product.name || ""} ${product.brand || ""}`;
+  const prodFam = getPacketFamilyIndex(prodText);
+  const prodCat = String(product.category || "").trim().toLowerCase();
+
+  // 1. Prefer an unresolved line in the same food family/category (e.g. "Chips" -> "Cruncho Masala Rings")
+  const unresolvedMatch = draftItems.findIndex((it) => {
+    if (!it || typeof it !== "object" || it.brandResolved || it.nutritionSource === "from-packet") return false;
+    const itemName = String(it.item || it.dish || it.name || "");
+    const itemCat = String(it.category || "").trim().toLowerCase();
+    if (prodCat && itemCat && prodCat === itemCat) return true;
+    const itemFam = getPacketFamilyIndex(`${itemCat} ${itemName}`);
+    return prodFam >= 0 && itemFam === prodFam;
+  });
+  if (unresolvedMatch >= 0) return unresolvedMatch;
+
+  // 2. Fallback: single line explicitly waiting for brand choice
+  const pendingBrandIndices = [];
+  for (let i = 0; i < draftItems.length; i += 1) {
+    const it = draftItems[i];
+    if (it && it.needsBrandChoice && !it.brandResolved && it.nutritionSource !== "from-packet") {
+      pendingBrandIndices.push(i);
+    }
+  }
+  if (pendingBrandIndices.length === 1) return pendingBrandIndices[0];
+
+  // 3. Fallback: non-packet-photo line in the same family
+  const anyFamilyMatch = draftItems.findIndex((it) => {
+    if (!it || typeof it !== "object" || it.nutritionSource === "from-packet") return false;
+    const itemName = String(it.item || it.dish || it.name || "");
+    const itemFam = getPacketFamilyIndex(`${it.category || ""} ${itemName}`);
+    return prodFam >= 0 && itemFam === prodFam;
+  });
+  return anyFamilyMatch;
+}
