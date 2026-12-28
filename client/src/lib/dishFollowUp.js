@@ -15,6 +15,7 @@
  */
 
 import { DISH_ROWS, cleanDishName, findDishSpec } from "../../../data/dishesTable.js";
+import { hasKnownBrand } from "../../../data/indianBrands.js";
 import { getAllergenLabel, getDishAllergenInfo, normalizeAllergies } from "./allergens.js";
 import {
   buildTypicalProductForFood,
@@ -645,8 +646,45 @@ const PREP_GROUP_DEFS = [
   }
 ];
 
+const PACKAGED_PREP_UNITS = new Set([
+  "packet",
+  "small_packet",
+  "full_packet",
+  "bottle",
+  "can",
+  "bar",
+  "scoop"
+]);
+
+const PACKAGED_PREP_NAME_RE =
+  /\b(chips?|crisps?|wafers?|biscuits?|cookies?|namkeen|bhujia|maggi|instant\s+noodles?|chocolate|cold\s+drink|soft\s+drink|soda|packet\s+milk|tetra\s+pack)\b/i;
+
+function isPackagedItemForPrep(item) {
+  if (!item || typeof item !== "object") return false;
+  if (item.isPackaged === true || item.form === "packaged") return true;
+  if (item.productId || item.barcode) return true;
+  if (item.brand && String(item.brand).trim()) return true;
+  if (item.nutritionSource === "open-food-facts" || item.nutritionSource === "from-packet") return true;
+  if (
+    item.needsBrandChoice === true ||
+    item.brandResolved === true ||
+    item.brandDismissed === true ||
+    item.brandMismatch === true
+  ) {
+    return true;
+  }
+  const unit = String(item.unit || "").trim().toLowerCase();
+  if (PACKAGED_PREP_UNITS.has(unit)) return true;
+  const name = getItemRawName(item);
+  if (name && !/\bpapad/i.test(name)) {
+    if (hasKnownBrand(name) || PACKAGED_PREP_NAME_RE.test(name)) return true;
+  }
+  return false;
+}
+
 function findPrepGroupForItem(item, rawTranscript = "") {
   if (!item || typeof item !== "object") return null;
+  if (isPackagedItemForPrep(item)) return null;
   const name = getItemRawName(item);
   if (!name) return null;
   const appearance = String(item.appearance || "").trim();
@@ -691,6 +729,7 @@ export function tagTranscriptPrepSpecificity(items = [], transcript = "") {
 
   return safe.map((item) => {
     if (!item || typeof item !== "object" || item.lookupStatus === "loading" || item.lookupStatus === "failed") return item;
+    if (isPackagedItemForPrep(item)) return item;
     const name = getItemRawName(item);
     for (const def of PREP_GROUP_DEFS) {
       if (!def.matchRe.test(name)) continue;

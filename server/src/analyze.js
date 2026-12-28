@@ -8,6 +8,7 @@ import { isCondimentDishName, matchDish, normalizeDishPhoneticKey } from '../../
 import { calculateMealNutrition, dedupeFindItems, round1 } from './calculate.js';
 import { resolvePhotoItemNames } from './photoNameMatch.js';
 import {
+  isFlatbreadForEdgesSeen,
   isKatoriDishName,
   normalizePhotoUnit,
   parseModelJson,
@@ -339,14 +340,20 @@ function mergeDisagreementsFromFast(carefulItems, fastItems, dishCatalog) {
     let nextItem = cItem;
 
     // When quick and careful disagree on a countable food's count, use the lower one
-    // unless careful has separate piece boxes for each piece it claims.
+    // unless careful has separate piece boxes (or flatbread edgesSeen) for each piece it claims.
+    // If quick saw more than careful (including by exactly 1), keep the careful one.
     if (
       isCountablePhotoEntry(nextItem, dishCatalog) &&
       isCountablePhotoEntry(bestMatch, dishCatalog) &&
       nextItem.count > bestMatch.count
     ) {
+      const hasEdgesSupport =
+        isFlatbreadForEdgesSeen(nextItem.item) &&
+        Number.isInteger(nextItem.edgesSeen) &&
+        nextItem.edgesSeen >= nextItem.count;
       const hasSeparateBoxes =
-        Number.isInteger(nextItem.pieceBoxCount) && nextItem.pieceBoxCount >= nextItem.count;
+        (Number.isInteger(nextItem.pieceBoxCount) && nextItem.pieceBoxCount >= nextItem.count) ||
+        hasEdgesSupport;
       if (!hasSeparateBoxes) {
         nextItem = rescaleItemToCount(nextItem, bestMatch.count, dishCatalog);
       }

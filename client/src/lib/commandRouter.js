@@ -8,6 +8,7 @@ import {
   getCurrentMealType,
   getLogicalDayKey,
   getWeekdayName,
+  inferLateNightFoodMealType,
   MEAL_TYPES,
   shiftDayKey
 } from "./dayBoundary.js";
@@ -33,6 +34,11 @@ import {
   round1,
   TBSP_GRAMS
 } from "./portions.js";
+import {
+  applyParsedAmountToItem,
+  parseAmountForFood,
+  parseAmountsFromText,
+} from "../../../data/amountParser.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
 
 export const CANONICAL_PAGE_IDS = Object.freeze([
@@ -263,7 +269,8 @@ function getClauseAmountMatch(itemName, transcript) {
  * ("thoda", "thoda sa", "thodi", "a little", "half", "aadha", "aadhi", etc.).
  */
 export function hasHalfServingForItem(itemName, transcript) {
-  return Boolean(getClauseAmountMatch(itemName, transcript)?.isHalf);
+  const res = parseAmountForFood(String(transcript || ""), String(itemName || ""));
+  return Boolean(res.explicit && res.amount === 0.5 && (!res.unit || res.unit !== "grams" && res.unit !== "ml"));
 }
 
 /**
@@ -272,8 +279,9 @@ export function hasHalfServingForItem(itemName, transcript) {
  * Example: in "2 roti and dal", Chapati -> true, Yellow Dal -> false.
  */
 export function hasExplicitAmountForItem(itemName, transcript) {
-  const res = getClauseAmountMatch(itemName, transcript);
-  return res ? res.explicit : null;
+  const res = parseAmountForFood(String(transcript || ""), String(itemName || ""));
+  if (!res.found && !res.explicit) return null;
+  return res.explicit;
 }
 
 const PRESERVED_NATURAL_UNITS = new Set([
@@ -290,22 +298,65 @@ const PRESERVED_NATURAL_UNITS = new Set([
 ]);
 
 /**
- * Enforce portion rules:
- * - "thoda", "thoda sa", "thodi", "a little", "half", "aadha" -> 0.5 serving (e.g. thoda dahi = ½ katori, 75 g).
- * - Any food mentioned without an explicit amount defaults to exactly 1 normal serving in its table unit.
- * - NEVER overwrite explicit natural non-katori units (packet, bottle, ml, slice, bar, scoop, plate, etc.) with katori.
+ * Enforce portion rules using the shared pure `data/amountParser.js`:
+ * - The person's typed number ALWAYS wins over model counts, quantities, grams, or category rules.
+ * - "thoda", "thoda sa", "thodi", "a little", "half", "aadha" -> 0.5 serving.
+ * - Any food mentioned without an explicit amount defaults to 1 normal serving in its table unit
+ *   (or 6 pieces for momos when name says momo/dumpling).
+ * - Model's `explicitAmount === false` is NEVER trusted to reset a typed number.
  */
 export function normalizeUnquantifiedMealItems(items, transcript = "") {
   if (!Array.isArray(items)) return [];
-  return items.map((raw) => {
+  const hasTranscript = typeof transcript === "string" && transcript.trim().length > 0;
+  const parsedList = hasTranscript
+    ? parseAmountsFromText(
+        transcript,
+        items.map((raw) => String(raw?.item || raw?.dish || raw?.name || "").trim())
+      )
+    : items.map(() => null);
+
+  return items.map((raw, idx) => {
     if (!raw || typeof raw !== "object") return raw;
     const name = String(raw.item || raw.dish || raw.name || "").trim();
+    const parsed = parsedList[idx];
+
+    if (hasTranscript && name) {
+      const applied = applyParsedAmountToItem(raw, parsed, { transcript });
+      const out = {
+        ...raw,
+        ...applied,
+        item: name,
+        dish: name,
+      };
+      delete out.explicitAmount;
+      const computeQty = out.unit === "grams" || out.unit === "ml" ? out.grams : out.quantity;
+      const computed =
+        out.unit === "grams" || out.unit === "ml"
+          ? null
+          : computeDishNutrition(name, computeQty, out.unit, raw.per100g || null);
+      if (computed?.per100g) {
+        out.kcal = computed.kcal;
+        out.protein = computed.protein;
+        out.carbs = computed.carbs;
+        out.fat = computed.fat;
+        out.per100g = computed.per100g;
+      } else if (raw.per100g && typeof raw.per100g.kcal === "number" && typeof out.grams === "number" && out.grams > 0) {
+        const factor = out.grams / 100;
+        out.kcal = Math.round(factor * (Number(raw.per100g.kcal) || 0));
+        out.protein = round1(factor * (Number(raw.per100g.protein) || 0));
+        out.carbs = round1(factor * (Number(raw.per100g.carbs) || 0));
+        out.fat = round1(factor * (Number(raw.per100g.fat) || 0));
+      }
+      return out;
+    }
+
     const rawUnit = typeof raw.unit === "string" ? raw.unit.toLowerCase().trim() : "";
     const isProtectedNatural =
       PRESERVED_NATURAL_UNITS.has(rawUnit) ||
       (rawUnit === "pieces" && (raw.isPackaged || raw.form === "fruit" || raw.form === "packaged" || raw.form === "restaurant_dish"));
     if (isProtectedNatural) {
       const out = { ...raw };
+      delete out.explicitAmount;
       if (out.quantity === undefined && out.count === undefined) {
         out.quantity = 1;
         out.count = 1;
@@ -315,8 +366,7 @@ export function normalizeUnquantifiedMealItems(items, transcript = "") {
     const spec = lookupDishPortion(name);
     const resolvedUnit = spec?.unit || rawUnit || "katori";
     const isCountable = resolvedUnit === "pieces" || resolvedUnit === "slice";
-    const amountInfo = getClauseAmountMatch(name, transcript);
-    const isHalf = Boolean(amountInfo?.isHalf) || isHalfServingPhrase(raw.amountText || "");
+    const isHalf = isHalfServingPhrase(raw.amountText || "");
 
     if (isHalf) {
       const halfGrams = getHalfServingGrams(name, resolvedUnit);
@@ -330,59 +380,7 @@ export function normalizeUnquantifiedMealItems(items, transcript = "") {
         count: 1,
         grams: Math.round(halfGrams)
       };
-      if (computed.per100g) {
-        out.kcal = computed.kcal;
-        out.protein = computed.protein;
-        out.carbs = computed.carbs;
-        out.fat = computed.fat;
-        out.per100g = computed.per100g;
-      }
-      return out;
-    }
-
-    const explicit =
-      raw.explicitAmount === false
-        ? false
-        : raw.explicitAmount === true
-          ? true
-          : amountInfo
-            ? amountInfo.explicit
-            : null;
-
-    if (explicit === false) {
-      if (!spec && !rawUnit) {
-        return {
-          ...raw,
-          item: name,
-          dish: name,
-          quantity: 1,
-          count: 1
-        };
-      }
-      if (resolvedUnit === "grams") {
-        const rawGrams = Number(raw.grams);
-        const keptGrams = Number.isFinite(rawGrams) && rawGrams > 0 ? Math.round(rawGrams) : KATORI_GRAMS;
-        return {
-          ...raw,
-          item: name,
-          dish: name,
-          unit: "grams",
-          quantity: keptGrams,
-          count: 1,
-          grams: keptGrams
-        };
-      }
-      const unitGrams = spec?.gramsPerUnit || DEFAULT_UNIT_GRAMS[resolvedUnit] || KATORI_GRAMS;
-      const computed = computeDishNutrition(name, 1, resolvedUnit, raw.per100g || null);
-      const out = {
-        ...raw,
-        item: name,
-        dish: name,
-        unit: resolvedUnit,
-        quantity: 1,
-        count: 1,
-        grams: Math.round(unitGrams)
-      };
+      delete out.explicitAmount;
       if (computed.per100g) {
         out.kcal = computed.kcal;
         out.protein = computed.protein;
@@ -394,6 +392,7 @@ export function normalizeUnquantifiedMealItems(items, transcript = "") {
     }
 
     const out = { ...raw };
+    delete out.explicitAmount;
     if (!out.unit && spec?.unit) {
       out.unit = spec.unit;
     }
@@ -645,6 +644,9 @@ const SNACK_FOOD_CUE_RE = /\b(samosa|kachori|pakor[ae]|pakoda|chai|tea|coffee|bi
 export function inferContextualMealType(text, now = new Date(), dayMeals = []) {
   const explicit = detectMealType(text);
   if (explicit) return explicit;
+
+  const lateNight = inferLateNightFoodMealType(text, now);
+  if (lateNight) return lateNight;
 
   const d = now instanceof Date ? now : new Date(now ?? Date.now());
   const hour = Number.isNaN(d.getTime()) ? 12 : d.getHours();

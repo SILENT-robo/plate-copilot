@@ -1520,7 +1520,10 @@ export function App() {
           deviceId: stateRef.current.deviceId, signal: controller.signal,
           preparePhotoForUpload, analyzePlatePhoto, normalizeAnalyzedItem, genId: generateUuidV4,
           setStageMessage, setPhotoFlow, getPhotoFlow: () => photoFlowRef.current,
-          persistMealDraft: (val) => persistState((prev) => ({ ...prev, mealDraft: typeof val === "function" ? val(prev.mealDraft) : val })),
+          persistMealDraft: (val) => {
+            if (targetDayKey !== todayKey) return;
+            persistState((prev) => ({ ...prev, mealDraft: typeof val === "function" ? val(prev.mealDraft) : val }));
+          },
           getPendingLog: () => pendingPostLogCheckRef.current,
           clearPendingLog: () => { pendingPostLogCheckRef.current = null; },
           getEdits: () => (draftEditsRef.current?.requestId === requestId ? draftEditsRef.current : null),
@@ -1587,7 +1590,8 @@ export function App() {
       const activeFlow = agentFlowRef.current;
       const resolvedMealType = mealType || activeFlow?.targetMealType || activeMealType || getDefaultMealType(new Date());
       const resolvedDayKey = dayKey || activeFlow?.targetDayKey || screenDayKey || todayKey;
-      const resolvedReturnDay = returnToDayKey || activeFlow?.returnToDayKey || null;
+      const resolvedReturnDay = returnToDayKey || activeFlow?.returnToDayKey || (resolvedDayKey !== todayKey ? resolvedDayKey : null);
+      const isTodayDraft = resolvedDayKey === todayKey;
       const draft = {
         id: draftId || generateUuidV4(),
         mealType: resolvedMealType,
@@ -1597,8 +1601,10 @@ export function App() {
         createdAt: Date.now()
       };
       setAgentFlow(null);
-      revokePhotoFlowUrl();
-      persistState((prev) => ({ ...prev, mealDraft: draft }));
+      if (isTodayDraft) {
+        revokePhotoFlowUrl();
+        persistState((prev) => ({ ...prev, mealDraft: draft }));
+      }
       pushHistoryState("check");
       setPhotoFlow({
         mode: "check",
@@ -2135,14 +2141,16 @@ export function App() {
         const activeFlow = agentFlowRef.current;
         const effectiveMealSlot = activeFlow?.targetMealType || activeMealType;
         const effectiveDayKey = activeFlow?.targetDayKey || screenDayKey;
+        const todayDraft = getActiveMealDraft(latest, todayKey);
+        const draftMatchesDay = Boolean(todayDraft && effectiveDayKey === todayKey);
         const context = rt.buildCommandContextForState({
           latestState: latest,
           todayKey,
           activeMealType: effectiveMealSlot,
           currentPage,
           selectedDayKey: effectiveDayKey,
-          hasDraft: Boolean(getActiveMealDraft(latest, todayKey)),
-          draftMealType: getActiveMealDraft(latest, todayKey)?.mealType || ""
+          hasDraft: draftMatchesDay,
+          draftMealType: draftMatchesDay ? (todayDraft?.mealType || "") : ""
         });
         const hints = getMenuDishNames(latest.menu, effectiveDayKey || todayKey, effectiveMealSlot);
         const submitRes = await rt.submitAgentCommand({
@@ -2208,14 +2216,16 @@ export function App() {
         run = rt.createCommandRunCancellation(controller);
         activeCommandRunRef.current = run;
         const latest = stateRef.current;
+        const todayDraft = getActiveMealDraft(latest, todayKey);
+        const draftMatchesDay = Boolean(todayDraft && screenDayKey === todayKey);
         const context = rt.buildCommandContextForState({
           latestState: latest,
           todayKey,
           activeMealType,
           currentPage,
           selectedDayKey: screenDayKey,
-          hasDraft: Boolean(getActiveMealDraft(latest, todayKey)),
-          draftMealType: getActiveMealDraft(latest, todayKey)?.mealType || ""
+          hasDraft: draftMatchesDay,
+          draftMealType: draftMatchesDay ? (todayDraft?.mealType || "") : ""
         });
         const hints = getMenuDishNames(latest.menu, screenDayKey || todayKey, activeMealType);
         const loopRes = await rt.runAgentLoop({
@@ -2350,7 +2360,7 @@ export function App() {
             ? { ...prev, mealType: nextSlot, items: nextItems }
             : null
         );
-        if (isDraftMode) {
+        if (isDraftMode && draftDayKey === todayKey) {
           persistState((prev) => ({
             ...prev,
             mealDraft:
@@ -2387,7 +2397,9 @@ export function App() {
           const pending = photoMergeRef.current?.makePendingPostLogCheck(pf, newMeal, draftEditsRef.current) || null;
           if (pending) pendingPostLogCheckRef.current = pending;
           appendMealWithNotice(newMeal, { offerUndo: false });
-          persistState((prev) => ({ ...prev, mealDraft: null }));
+          if (draftDayKey === todayKey) {
+            persistState((prev) => ({ ...prev, mealDraft: null }));
+          }
           setActiveMealType(nextSlot);
           showMealLoggedToast(newMeal.id, nextSlot);
           closePhotoFlow({ keepAnalysisRunning: Boolean(pending) });
@@ -2548,9 +2560,13 @@ export function App() {
           if (isDraftCheck) {
             const hasItems = Array.isArray(photoFlow.items) && photoFlow.items.length > 0;
             if (!hasItems) {
-              handleDiscardMealDraft();
+              if (flowDayKey === todayKey) {
+                handleDiscardMealDraft();
+              } else {
+                closePhotoFlow();
+              }
             } else {
-              closePhotoFlow({ keepDraftPhoto: photoFlow.source === "photo" });
+              closePhotoFlow({ keepDraftPhoto: photoFlow.source === "photo" && flowDayKey === todayKey });
             }
             return;
           }
@@ -2559,7 +2575,7 @@ export function App() {
         onChangeDraft={({ mealType: nextMealType, items: nextItems, edit }) => {
           photoMergeRef.current?.recordDraftEdit(draftEditsRef.current, photoFlow.requestId, edit);
           setPhotoFlow((prev) => (prev ? { ...prev, mealType: nextMealType, items: nextItems } : null));
-          if (isDraftCheck) {
+          if (isDraftCheck && flowDayKey === todayKey) {
             persistState((prev) => ({
               ...prev,
               mealDraft:
@@ -2612,8 +2628,11 @@ export function App() {
           const pending = photoMergeRef.current?.makePendingPostLogCheck(photoFlow, newMeal, draftEditsRef.current) || null;
           if (pending) pendingPostLogCheckRef.current = pending;
           const returnDay = photoFlow.returnToDayKey || null;
+          const isTodayFlow = (photoFlow.targetDayKey || photoFlow.dayKey || todayKey) === todayKey;
           appendMealWithNotice(newMeal, { offerUndo: false });
-          persistState((prev) => ({ ...prev, mealDraft: null }));
+          if (isTodayFlow) {
+            persistState((prev) => ({ ...prev, mealDraft: null }));
+          }
           setActiveMealType(chosenMeal);
           lastActionUndoRef.current = () => {
             persistState((prev) => ({ ...prev, meals: prev.meals.filter((m) => m.id !== newMeal.id) }));
@@ -2634,8 +2653,10 @@ export function App() {
             const retakeMealType = photoFlow.mealType || activeMealType;
             const retakeDayKey = photoFlow.targetDayKey || photoFlow.dayKey || todayKey;
             const retakeReturnDayKey = photoFlow.returnToDayKey || null;
-            persistState((prev) => ({ ...prev, mealDraft: null }));
-            revokePhotoFlowUrl();
+            if (retakeDayKey === todayKey) {
+              persistState((prev) => ({ ...prev, mealDraft: null }));
+              revokePhotoFlowUrl();
+            }
             setPhotoFlow({
               mode: "camera",
               mealType: retakeMealType,
@@ -2652,7 +2673,11 @@ export function App() {
             return;
           }
           if (isDraftCheck) {
-            handleDiscardMealDraft();
+            if (flowDayKey === todayKey) {
+              handleDiscardMealDraft();
+            } else {
+              closePhotoFlow();
+            }
             return;
           }
           closePhotoFlow();

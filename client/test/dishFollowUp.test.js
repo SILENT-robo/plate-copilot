@@ -125,10 +125,12 @@ test("Point 2: all 7 how-it-was-made groups work, change kcal >~15%, default usu
   assert.ok(cofQ);
   assert.equal(cofQ.groupId, "tea_coffee");
 
-  // Generic chips (no brand question pending)
-  const chipQ = buildHowMadeQuestion({ item: "Potato chips", count: 1, grams: 50, unit: "packet" });
-  assert.ok(chipQ);
-  assert.equal(chipQ.groupId, "chips_papad");
+  // Packaged foods (e.g. potato chips packet, branded snacks) must NOT ask "How was it made?"
+  assert.equal(buildHowMadeQuestion({ item: "Potato chips", count: 1, grams: 50, unit: "packet" }), null);
+  assert.equal(buildHowMadeQuestion({ item: "Lay's", count: 1, grams: 50, unit: "packet" }), null);
+  assert.equal(buildHowMadeQuestion({ item: "Milk", count: 1, grams: 500, isPackaged: true }), null);
+  assert.equal(buildHowMadeQuestion({ item: "Tea", count: 1, grams: 150, nutritionSource: "from-packet" }), null);
+  assert.equal(buildHowMadeQuestion({ item: "Papad", count: 1, grams: 15, nutritionSource: "open-food-facts" }), null);
 });
 
 test("Point 3: calm cap — max 1 question per line, max 2 per meal sorted by largest calorie swing, never blocks Log", () => {

@@ -303,9 +303,35 @@ function getClockMealType(input = new Date()) {
   return "dinner";
 }
 
+const LATE_NIGHT_DINNER_FOOD_RE =
+  /(?:\b(?:rotis?|chapatis?|chappatis?|chappathis?|phulkas?|fulkas?|parathas?|paranthas?|paratas?|naans?|kulchas?|puris?|pooris?|bhaturas?|bhature|bhakri|thepla|bread|rice|chawal|pulao|pulav|biryani|khichdi|dals?|daals?|dhals?|rajma|chole|chhole|sambar|sambhar|rasam|kadhi|sabzis?|sabjis?|subzis?|subjis?|bhaji|bhindi|gobi|gobhi|baingan|palak|paneer|matar|aloo|lauki|karela|curry|gravy|masala|korma|makhani)\b|रोटी|रोटियां|रोटियाँ|चपाती|फुलका|पराठा|पराठे|नान|कुलचा|पूरी|पूड़ी|ब्रेड|चावल|पुलाव|बिरयानी|खिचड़ी|दाल|राजमा|छोले|सांभर|कढ़ी|सब्जी|सब्ज़ी|भिंडी|गोभी|पनीर|करी|ग्रेवी)/i;
+
+const LATE_NIGHT_SNACK_FOOD_RE =
+  /(?:\b(?:biscuits?|cookies?|biskut|biskit|parle|oreo|marie|good\s*day|bourbon|tea|chai|coffee|maggi|maggie|yippee|noodles?|ramen|chips?|crisps?|lay'?s|kurkure|bingo|balaji|namkeen|bhujia|wafers?|fruits?|bananas?|kela|apples?|seb|mangoe?s?|aam|oranges?|santra|papaya|guava|grapes?|watermelon|pomegranate|anar|kiwi|dragon\s*fruit|pear|chikoo|samosas?|pakoras?|pakodas?|kachoris?|vada\s*pav|bhel|chaat|chocolate)\b|बिस्कुट|बिस्किट|चाय|कॉफी|मैगी|नूडल्स|चिप्स|कुरकुरे|फल|केला|केले|सेब|आम|संतरा|समोसा|पकौड़ा|कचौड़ी)/i;
+
+/**
+ * After 9 PM (21:00..23:59) and before 5 AM (00:00..04:59):
+ * bread, rice, dal, sabzi, and curry go to "dinner" of the same logical day;
+ * biscuits, tea, Maggi, chips, and fruit go to "snacks".
+ * Returns null outside late-night hours or when no food cue matches.
+ * @param {string} [text]
+ * @param {Date | number | string} [now]
+ * @returns {"dinner" | "snacks" | null}
+ */
+export function inferLateNightFoodMealType(text = "", now = new Date()) {
+  const hour = toValidDate(now).getHours();
+  if (!(hour >= 21 || hour < DAY_START_HOUR)) return null;
+  const raw = typeof text === "string" ? text.trim() : "";
+  if (!raw) return null;
+  if (LATE_NIGHT_DINNER_FOOD_RE.test(raw)) return "dinner";
+  if (LATE_NIGHT_SNACK_FOOD_RE.test(raw)) return "snacks";
+  return null;
+}
+
 /**
  * Infer meal type from explicit English/Hinglish/Hindi meal words first,
- * otherwise from local clock hour (5-10 breakfast, 11-15 lunch, 16-19 snacks, 20-4 dinner).
+ * then late-night food rules (9 PM..5 AM), then daytime snack cues,
+ * otherwise from current meal-of-day logic.
  * Never returns breakfast at 8 PM or after midnight.
  * @param {string} [text]
  * @param {Date | number | string} [now]
@@ -315,7 +341,20 @@ export function inferMealTypeFromClockAndText(text = "", now = new Date(), dayMe
   const raw = typeof text === "string" ? text.trim() : "";
   if (raw) {
     const lower = raw.toLowerCase();
-    for (const rule of MEAL_KEYWORD_RULES) {
+    // Explicit meal-slot rules (first 4 entries) always win over food cues.
+    for (let i = 0; i < 4; i += 1) {
+      const rule = MEAL_KEYWORD_RULES[i];
+      if (rule.devanagari.some((word) => lower.includes(word))) {
+        return rule.mealType;
+      }
+      if (rule.ascii.test(lower)) {
+        return rule.mealType;
+      }
+    }
+    const lateNight = inferLateNightFoodMealType(raw, now);
+    if (lateNight) return lateNight;
+    for (let i = 4; i < MEAL_KEYWORD_RULES.length; i += 1) {
+      const rule = MEAL_KEYWORD_RULES[i];
       if (rule.devanagari.some((word) => lower.includes(word))) {
         return rule.mealType;
       }

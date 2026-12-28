@@ -141,7 +141,9 @@ export function createConversationMemory({ maxTurns = MAX_HISTORY_TURNS } = {}) 
     resolveFollowUp(text, appState = {}) {
       const trimmed = String(text || "").trim();
       const draft = appState?.mealDraft;
-      const hasDraft = Boolean(draft && Array.isArray(draft.items) && draft.items.length > 0);
+      const draftMatchesScreen =
+        !appState?.screenDayKey || !draft?.dayKey || draft.dayKey === appState.screenDayKey;
+      const hasDraft = Boolean(draft && draftMatchesScreen && Array.isArray(draft.items) && draft.items.length > 0);
       if (!trimmed || (turns.length === 0 && !hasDraft)) return null;
 
       // Draft check-screen follow-ups ("no, dinner", "make it 3") even on first turn

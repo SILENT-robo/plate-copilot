@@ -93,7 +93,8 @@ export function buildDraftItemFromActionItem(rawItem, { id = generateUuidV4() } 
     if (spec) {
       const computed = computeDishNutrition(spec.dish, qty, explicitUnit || undefined);
       const rawGrams = Number(safeRaw.grams);
-      const useExplicitGrams = explicitUnit === "grams" && Number.isFinite(rawGrams) && rawGrams > 0;
+      const useExplicitGrams =
+        (explicitUnit === "grams" || explicitUnit === "ml") && Number.isFinite(rawGrams) && rawGrams > 0;
       const grams = useExplicitGrams ? Math.round(rawGrams) : computed.grams;
       const macros = useExplicitGrams
         ? computeNutritionFromGrams(spec.per100g, grams)
@@ -110,7 +111,7 @@ export function buildDraftItemFromActionItem(rawItem, { id = generateUuidV4() } 
           item: spec.dish,
           quantity: computed.quantity,
           unit: computed.unit,
-          count: isCountable ? Math.max(1, Math.round(computed.quantity)) : 1,
+          count: isCountable ? (computed.quantity < 1 ? 1 : Math.max(1, Math.round(computed.quantity))) : 1,
           grams,
           gramsPerPiece: isCountable ? (spec.unit === computed.unit ? spec.gramsPerUnit : undefined) : null,
           kcal: macros.kcal,

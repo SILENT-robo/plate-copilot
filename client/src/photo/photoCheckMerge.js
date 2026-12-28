@@ -270,6 +270,7 @@ export function mergeCarefulResultIntoDraft({
       updatedBase.count >= 1;
     const carefulHasBoxes =
       (Number.isInteger(updatedBase.pieceBoxCount) && updatedBase.pieceBoxCount >= updatedBase.count) ||
+      (Number.isInteger(updatedBase.edgesSeen) && updatedBase.edgesSeen >= updatedBase.count) ||
       updatedBase.hasSeparatePieceBoxes === true;
     if (
       currentIsCountable &&
@@ -543,6 +544,7 @@ export function normalizeRawPhotoItemWith(raw, normalizeAnalyzedItem, id) {
   if (Array.isArray(raw?.box_2d)) extra.box_2d = raw.box_2d;
   if (Array.isArray(raw?.boxes_2d)) extra.boxes_2d = raw.boxes_2d;
   if (Number.isInteger(raw?.pieceBoxCount)) extra.pieceBoxCount = raw.pieceBoxCount;
+  if (Number.isInteger(raw?.edgesSeen)) extra.edgesSeen = raw.edgesSeen;
   if (typeof raw?.hasSeparatePieceBoxes === "boolean") extra.hasSeparatePieceBoxes = raw.hasSeparatePieceBoxes;
   if (typeof raw?.stackHidesMore === "boolean") extra.stackHidesMore = raw.stackHidesMore;
   // Preserve packet handoff metadata when main camera auto-hands off to packet reader.

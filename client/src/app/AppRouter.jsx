@@ -283,7 +283,15 @@ export function AppRouter({
               setSelectedDayKey(resolvedDay);
               handleOpenCameraFlow(activeMealType, resolvedDay, { returnToDayKey: resolvedDay });
             }}
-            commandBar={globalCommandBar}
+            commandBar={
+              <CommandBar
+                onOpenAsk={() => handleOpenAsk("", { dayKey, returnToDayKey: dayKey })}
+                onMic={handleStartListening}
+                onCamera={() => handleOpenCameraFlow(activeMealType, dayKey, { returnToDayKey: dayKey })}
+                busy={isCommandBusy || isAnalyzing}
+                busyLabel={isAnalyzing ? stageMessage || "Analyzing photo..." : commandBusyLabel}
+              />
+            }
           />
         </Suspense>
       );
