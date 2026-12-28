@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import multer from 'multer';
 import { createAccountStore } from './accountStore.js';
-import { analyzeTrayPhoto } from './analyze.js';
+import { analyzeTrayPhoto, createAnalyzeResultCache } from './analyze.js';
 import {
   DUMMY_PASSWORD_HASH,
   createSessionManager,
@@ -100,6 +100,14 @@ export function createApp(options = {}) {
       planModel: config.planModel,
       textLogModel: config.textLogModel,
       baseTimeoutMs: options.baseTimeoutMs,
+      now: options.now,
+      hydrogenPortionTimeoutMs: options.hydrogenPortionTimeoutMs,
+    });
+
+  const analyzeCache =
+    options.analyzeCache ??
+    createAnalyzeResultCache({
+      now: options.now,
     });
 
   const rateLimiter =
@@ -298,7 +306,72 @@ export function createApp(options = {}) {
     };
   }
 
-  app.post('/api/analyze', rateLimitMiddleware, uploadPhotoMiddleware, async (req, res) => {
+  function getAnalyzeCacheKey(req) {
+    return analyzeCache.buildKey(
+      req.get('x-device-id'),
+      req.get('x-request-id') || req.body?.requestId
+    );
+  }
+
+  function analyzeRateLimitMiddleware(req, res, next) {
+    const cacheKey = getAnalyzeCacheKey(req);
+    if (cacheKey && analyzeCache.hasActive(cacheKey)) {
+      next();
+      return;
+    }
+    rateLimitMiddleware(req, res, next);
+  }
+
+  function sendAnalyzeResult(res, streamMode, result) {
+    if (res.writableEnded || res.destroyed) return;
+    if (streamMode) {
+      writeNdjson(res, { type: 'result', data: result });
+      res.end();
+    } else {
+      res.status(200).json(result);
+    }
+  }
+
+  app.post('/api/analyze', analyzeRateLimitMiddleware, uploadPhotoMiddleware, async (req, res) => {
+    const cacheKey = getAnalyzeCacheKey(req);
+    const streamMode = wantsNdjson(req);
+
+    const cachedResult = analyzeCache.get(cacheKey);
+    if (cachedResult) {
+      if (streamMode) {
+        res.status(200);
+        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+        res.flushHeaders?.();
+      }
+      sendAnalyzeResult(res, streamMode, cachedResult);
+      return;
+    }
+
+    const existingPromise = analyzeCache.getInFlight(cacheKey);
+    if (existingPromise) {
+      if (streamMode) {
+        res.status(200);
+        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+        res.flushHeaders?.();
+      }
+      try {
+        const result = await existingPromise;
+        sendAnalyzeResult(res, streamMode, result);
+      } catch (err) {
+        const appErr = err instanceof AppError ? err : mapToAppError(err);
+        if (streamMode) {
+          writeNdjson(res, {
+            type: 'error',
+            error: { code: appErr.code, message: appErr.message },
+          });
+          if (!res.writableEnded && !res.destroyed) res.end();
+        } else if (!res.headersSent) {
+          res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+        }
+      }
+      return;
+    }
+
     const file = req.file;
     const imgCheck =
       file && Buffer.isBuffer(file.buffer) && file.buffer.length > 0
@@ -338,8 +411,12 @@ export function createApp(options = {}) {
     }
 
     const hints = parseAnalyzeHints(req.body?.hints);
-    const streamMode = wantsNdjson(req);
-    const { abortController, cleanup } = bindAbortController(res);
+    // Keep shared streamed work running when a requestId is present so a broken
+    // mobile stream (e.g. ERR_QUIC_PROTOCOL_ERROR) still finishes into cache.
+    const detachAbort = Boolean(cacheKey && streamMode);
+    const { abortController, cleanup } = detachAbort
+      ? { abortController: new AbortController(), cleanup: () => {} }
+      : bindAbortController(res);
 
     if (streamMode) {
       res.status(200);
@@ -347,31 +424,37 @@ export function createApp(options = {}) {
       res.flushHeaders?.();
     }
 
+    const workPromise = analyzeTrayPhoto({
+      imageBuffer: file.buffer,
+      mimeType: detectedMime,
+      hints,
+      analyzer,
+      dishCatalog,
+      signal: abortController.signal,
+      onStage: streamMode
+        ? (stageEvent) => {
+            writeNdjson(res, stageEvent);
+          }
+        : undefined,
+    }).then((result) => {
+      if (cacheKey) {
+        analyzeCache.set(cacheKey, result);
+      }
+      return result;
+    });
+
+    if (cacheKey) {
+      analyzeCache.setInFlight(cacheKey, workPromise);
+    }
+
     try {
-      const result = await analyzeTrayPhoto({
-        imageBuffer: file.buffer,
-        mimeType: detectedMime,
-        hints,
-        analyzer,
-        dishCatalog,
-        signal: abortController.signal,
-        onStage: streamMode
-          ? (stageEvent) => {
-              writeNdjson(res, stageEvent);
-            }
-          : undefined,
-      });
+      const result = await workPromise;
 
       if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
         return;
       }
 
-      if (streamMode) {
-        writeNdjson(res, { type: 'result', data: result });
-        res.end();
-      } else {
-        res.status(200).json(result);
-      }
+      sendAnalyzeResult(res, streamMode, result);
     } catch (err) {
       if (abortController.signal.aborted && isAbortError(err)) {
         if (!res.writableEnded && !res.destroyed) {
@@ -397,6 +480,9 @@ export function createApp(options = {}) {
         res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
       }
     } finally {
+      if (cacheKey) {
+        analyzeCache.clearInFlight(cacheKey);
+      }
       cleanup();
     }
   });

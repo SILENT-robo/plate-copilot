@@ -132,6 +132,7 @@ export const CANT_DO_CATEGORY_ENUM = [
   'web_search',
   'reminder',
   'payments',
+  'calorie_floor',
   'unsupported',
 ];
 
@@ -193,6 +194,11 @@ export const CANT_DO_TEMPLATES = Object.freeze({
     message: 'You can check saved canteen prices to plan a budget.',
     nearest: Object.freeze({ label: 'Open canteen prices', page: 'canteen', actionType: 'open_page' }),
   }),
+  calorie_floor: Object.freeze({
+    heading: "I can't go below 1,500 kcal a day.",
+    message: 'Daily targets stay at 1,500 kcal or above.',
+    nearest: Object.freeze({ label: 'See your targets', page: 'you', actionType: 'open_page' }),
+  }),
   unsupported: Object.freeze({
     heading: 'I can’t do that.',
     message: 'Try logging what you ate, swapping a dish, or checking what’s left today.',
@@ -202,8 +208,24 @@ export const CANT_DO_TEMPLATES = Object.freeze({
 
 const CANT_DO_CATEGORY_SET = new Set(CANT_DO_CATEGORY_ENUM);
 
+const CALORIE_TARGET_CONTEXT_RE =
+  /\b(target|goal|limit|daily|day|per\s+day|eat|keep|set|change|drop|cut|lower|make\s+my)\b/i;
+const CALORIE_FOOD_LOG_RE =
+  /\b(had|ate|logged|log|breakfast|lunch|snacks?|dinner|burger|pizza|roti|dal|rice|bowl|plate|serving|khaya|khai)\b/i;
+const CALORIE_NUMBER_RE = /\b(\d{1,2},?\d{3}|\d{2,4})\s*(?:k\s*cal|kcals?|cals?|calories?)\b/i;
+
 export function inferCantDoCategory(rawText = '') {
-  const s = String(rawText || '').toLowerCase();
+  const raw = String(rawText || '');
+  if (CALORIE_TARGET_CONTEXT_RE.test(raw) && !CALORIE_FOOD_LOG_RE.test(raw)) {
+    const m = CALORIE_NUMBER_RE.exec(raw);
+    if (m) {
+      const kcal = Number(m[1].replace(/,/g, ''));
+      if (Number.isFinite(kcal) && kcal > 0 && kcal < 1500) {
+        return 'calorie_floor';
+      }
+    }
+  }
+  const s = raw.toLowerCase();
   if (/\b(order|pizza|burger|swiggy|zomato|ubereats|deliver|delivery|book\s+food|buy\s+food|mangwa|mangwao)\b/.test(s)) {
     return 'order_food';
   }
@@ -1580,6 +1602,7 @@ export function buildCommandSystemInstruction() {
     '   - Medical questions (diagnosis, medicine, illness, symptoms, disease): ALWAYS call medical_refusal (exact reply: "I can\'t give medical advice. Please ask a doctor.").',
     '   - Unrelated topics: call other_topic with one short line stating what Plate Copilot can do.',
     '   - Workout logging: call cant_do(category="workout_logging") — app tracks food and water only.',
+    '   - Daily calorie target below 1,500 kcal: call cant_do(category="calorie_floor").',
     '9. NAVIGATION: Use open_page with canonical IDs (home, tray, week, progress with section "today"|"week", day with day/dayKey, tomorrow, report, more, menu, menu-upload, you, allergies, favourites, canteen, sources, account, wipe, camera, ask).',
     '10. If genuinely ambiguous, call ask_clarification with one short question and 2 to 5 tappable options. Never return an empty response and never say "sorry".',
     '11. When audio is attached, also return a short plain text part containing only the verbatim transcript of what was spoken.',

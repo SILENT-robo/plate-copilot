@@ -17,6 +17,84 @@ import {
 
 export const HIGH_MEAL_KCAL_THRESHOLD = 1600;
 export const HIGH_ITEM_MAX_MULTIPLIER = 2;
+export const ANALYZE_CACHE_TTL_MS = 2 * 60 * 1000;
+
+const VALID_REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+/**
+ * In-memory short-lived cache for finished /api/analyze replies, keyed by deviceId + requestId.
+ * Never writes to disk and never logs photos or meal data.
+ */
+export function createAnalyzeResultCache({
+  ttlMs = ANALYZE_CACHE_TTL_MS,
+  maxEntries = 200,
+  now = () => Date.now(),
+} = {}) {
+  const entries = new Map();
+  const inFlight = new Map();
+
+  function pruneExpired(ts) {
+    for (const [k, entry] of entries) {
+      if (ts >= entry.expiresAt) {
+        entries.delete(k);
+      }
+    }
+  }
+
+  return {
+    buildKey(deviceId, requestId) {
+      if (typeof deviceId !== 'string' || typeof requestId !== 'string') {
+        return null;
+      }
+      const cleanDevice = deviceId.trim();
+      const cleanReq = requestId.trim();
+      if (!cleanDevice || cleanDevice.length > 128) return null;
+      if (!VALID_REQUEST_ID_RE.test(cleanReq)) return null;
+      return `${cleanDevice}\0${cleanReq}`;
+    },
+    get(key) {
+      if (!key) return null;
+      const entry = entries.get(key);
+      if (!entry) return null;
+      if (now() >= entry.expiresAt) {
+        entries.delete(key);
+        return null;
+      }
+      return entry.result;
+    },
+    set(key, result) {
+      if (!key || result === undefined) return;
+      const ts = now();
+      pruneExpired(ts);
+      while (entries.size >= maxEntries) {
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey === undefined) break;
+        entries.delete(oldestKey);
+      }
+      entries.set(key, {
+        result,
+        expiresAt: ts + ttlMs,
+      });
+    },
+    getInFlight(key) {
+      if (!key) return null;
+      return inFlight.get(key) ?? null;
+    },
+    setInFlight(key, promise) {
+      if (!key || !promise) return;
+      inFlight.set(key, promise);
+    },
+    clearInFlight(key) {
+      if (!key) return;
+      inFlight.delete(key);
+    },
+    hasActive(key) {
+      if (!key) return false;
+      if (inFlight.has(key)) return true;
+      return this.get(key) !== null;
+    },
+  };
+}
 
 function lookupSpec(itemName, dishCatalog) {
   return dishCatalog?.findExact(itemName) ?? matchDish(itemName) ?? findDishSpec(itemName);

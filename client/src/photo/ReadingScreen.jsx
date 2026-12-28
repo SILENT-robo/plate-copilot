@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, ButtonRow, Disclaimer, ScreenFrame, Sentence } from "../ui/index.js";
+import { formatUserErrorMessage } from "../lib/errorMessages.js";
 import { NO_FOOD_MESSAGE } from "./checkLogLogic.js";
 import {
   PHOTO_OBJECT_POSITION,
@@ -99,6 +100,13 @@ export function ReadingScreen({
     }
   }, [placedLabels, measuredSizes]);
 
+  const safeErrorMessage =
+    errorMessage === NO_FOOD_MESSAGE
+      ? NO_FOOD_MESSAGE
+      : errorMessage
+        ? formatUserErrorMessage(errorMessage, "Could not read that photo. Please try again.")
+        : "";
+
   return (
     <ScreenFrame>
       <div ref={heroRef} className="pc-photo-hero pc-photo-hero--reading">
@@ -140,25 +148,25 @@ export function ReadingScreen({
 
       <div className="pc-photo-reading-body">
         <h1 ref={headingRef} tabIndex={-1} className="pc-heading">
-          {errorMessage === NO_FOOD_MESSAGE
+          {safeErrorMessage === NO_FOOD_MESSAGE
             ? NO_FOOD_MESSAGE
-            : errorMessage
+            : safeErrorMessage
               ? "Couldn’t read that photo"
               : "Finding the food"}
         </h1>
 
         <Sentence size="lg">
-          {errorMessage === NO_FOOD_MESSAGE
+          {safeErrorMessage === NO_FOOD_MESSAGE
             ? "Move closer with good lighting and try again. Nothing was logged."
-            : errorMessage
-              ? errorMessage
-              : `${foundCount} found so far. This takes 4 to 8 seconds.`}
+            : safeErrorMessage
+              ? safeErrorMessage
+              : `${foundCount} found so far. This takes about 10 seconds.`}
         </Sentence>
 
         <div className="pc-spacer" />
 
         <ButtonRow>
-          {errorMessage && onRetry && (
+          {safeErrorMessage && onRetry && (
             <Button variant="primary" onClick={onRetry}>
               Try again
             </Button>

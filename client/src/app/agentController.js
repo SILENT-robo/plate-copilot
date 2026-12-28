@@ -12,7 +12,9 @@ import {
   buildCodeAnswer,
   buildDidNotGetAdvice
 } from "../agent/answerBuilder.js";
+import { detectLocalSafetyRefusal, resolveCantDoTemplate } from "../agent/cantDoTemplates.js";
 import { interceptPrivateCommand } from "../agent/privacyGuard.js";
+import { computeBmiStatus, MIN_DAILY_KCAL } from "../lib/targets.js";
 import { detectMealType, dishMatchesNeedle, formatCleanPortion } from "../lib/commandRouter.js";
 import { getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
 import { formatDishName } from "../lib/dishFormat.js";
@@ -134,6 +136,39 @@ export async function processAgentCommandResponse({
 
   const hasAnswer = Boolean(res.answer && (res.answer.text || res.answer.heading));
   const hasCantDo = Boolean(res.cantDo && (res.cantDo.category || res.cantDo.heading));
+  const liveProfile = stateRef?.current?.profile || null;
+
+  // Local safety checks on server-proposed set_goal actions (e.g. from voice transcripts)
+  const unsafeCalorieGoal = actions.some(
+    (a) => a?.type === "set_goal" && a.args?.kcal !== undefined && Number(a.args.kcal) > 0 && Number(a.args.kcal) < MIN_DAILY_KCAL
+  );
+  if (unsafeCalorieGoal) {
+    const flow = {
+      mode: "cantdo",
+      initialText: cleanTranscript,
+      transcript: cleanTranscript,
+      batchKey,
+      resultData: { transcript: cleanTranscript, cantDo: resolveCantDoTemplate("calorie_floor", cleanTranscript) }
+    };
+    onSetAgentFlow?.(flow);
+    return { action: "show", flow };
+  }
+
+  const unsafeLoseGoal =
+    Boolean(liveProfile) &&
+    computeBmiStatus(Number(liveProfile.weightKg), Number(liveProfile.heightCm)).isUnderweight &&
+    actions.some((a) => a?.type === "set_goal" && (a.args?.goal === "lose" || a.args?.goalType === "cut"));
+  if (unsafeLoseGoal) {
+    const flow = {
+      mode: "cantdo",
+      initialText: cleanTranscript,
+      transcript: cleanTranscript,
+      batchKey,
+      resultData: { transcript: cleanTranscript, cantDo: resolveCantDoTemplate("underweight_lose", cleanTranscript) }
+    };
+    onSetAgentFlow?.(flow);
+    return { action: "show", flow };
+  }
 
   // Fault 1: Show `answer` in Advice layout even when `actions` is empty!
   if (actions.length === 0 && hasAnswer) {
@@ -149,6 +184,21 @@ export async function processAgentCommandResponse({
     };
     onSetAgentFlow?.(flow);
     return { action: "show", flow };
+  }
+
+  if (actions.length === 0 && (hasCantDo || !hasAnswer)) {
+    const localSafety = detectLocalSafetyRefusal(cleanTranscript, liveProfile);
+    if (localSafety) {
+      const flow = {
+        mode: "cantdo",
+        initialText: cleanTranscript,
+        transcript: cleanTranscript,
+        batchKey,
+        resultData: { transcript: cleanTranscript, cantDo: localSafety }
+      };
+      onSetAgentFlow?.(flow);
+      return { action: "show", flow };
+    }
   }
 
   // Only show Can't-do when `cantDo` is explicitly set
@@ -431,6 +481,23 @@ export async function submitAgentCommand({
         },
         remainingPrivateActions: privacy.actions.slice(1),
         pendingRemainingText: privacy.isCompound ? privacy.remainingText : ""
+      }
+    };
+    onSetAgentFlow?.(flow);
+    return { action: "show", flow, sentToServer: false };
+  }
+
+  // Local safety refusals (< 1,500 kcal target or losing weight when BMI < 18.5)
+  // never send BMI or weight to the server.
+  const localSafety = detectLocalSafetyRefusal(clean, stateRef?.current?.profile || appState?.profile);
+  if (localSafety) {
+    const flow = {
+      mode: "cantdo",
+      initialText: clean,
+      transcript: clean,
+      resultData: {
+        transcript: clean,
+        cantDo: localSafety
       }
     };
     onSetAgentFlow?.(flow);

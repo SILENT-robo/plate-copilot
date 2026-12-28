@@ -570,6 +570,8 @@ export function validatePortionOutput(parsed) {
     }
 
     const menuMatch = sanitizeMenuMatch(raw.menuMatch);
+    const appearance = sanitizeName(raw.appearance);
+    const validBox = validateBox2d(raw.box_2d);
     const portionEntry = {
       item,
       count: isKatoriDishName(item) ? 1 : raw.count,
@@ -584,6 +586,13 @@ export function validatePortionOutput(parsed) {
     };
     if (menuMatch) {
       portionEntry.menuMatch = menuMatch;
+    }
+    if (appearance) {
+      portionEntry.appearance = appearance;
+    }
+    if (validBox) {
+      portionEntry.box_2d = validBox;
+      portionEntry.labelPos = deriveLabelPosFromBox2d(validBox);
     }
     valid.push(portionEntry);
 

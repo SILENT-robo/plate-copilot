@@ -16,7 +16,8 @@ import {
   saveAccountState
 } from "./lib/accountClient.js";
 import { normalizeAllergies, normalizeDislikes } from "./lib/allergens.js";
-import { importWithReload, lazyWithReload } from "./lib/chunkReload.js";
+import { importWithReload, isChunkLoadError, lazyWithReload } from "./lib/chunkReload.js";
+import { formatUserErrorMessage } from "./lib/errorMessages.js";
 import {
   getDefaultMealType,
   getLogicalDayKey,
@@ -73,7 +74,7 @@ import {
   undoWaterFromDate
 } from "./lib/water.js";
 import { FirstTimeFlow } from "./onboarding/FirstTimeFlow.jsx";
-import { getMealMenuDishesForSlot, isFavouriteDuplicate, isWrongFileError } from "./photo/photoMeta.js";
+import { claimPhotoLogOnce, getMealMenuDishesForSlot, isFavouriteDuplicate, isWrongFileError } from "./photo/photoMeta.js";
 
 const PhotoFlow = lazyWithReload(() =>
   import("./photo/PhotoFlow.jsx").then((m) => ({ default: m.PhotoFlow }))
@@ -103,6 +104,58 @@ function computeEffectiveTodayTargets(latestState) {
 
 function OverlayLoadingFallback() {
   return <div className="pc-screen" aria-busy="true" />;
+}
+
+class LazyBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      const msg = formatUserErrorMessage(
+        this.state.error,
+        isChunkLoadError(this.state.error) && typeof navigator !== "undefined" && navigator.onLine === false
+          ? "You're offline. Try again when you're connected."
+          : "Couldn't load this screen. Please try again."
+      );
+      return (
+        <div className="pc-screen" role="alert" style={{ justifyContent: "center", gap: 16 }}>
+          <p style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>{msg}</p>
+          <div style={{ display: "flex", gap: 12 }}>
+            <button
+              type="button"
+              className="pc-btn pc-btn--primary"
+              onClick={() => {
+                this.setState({ hasError: false, error: null });
+                this.props.onRetry?.();
+              }}
+            >
+              Try again
+            </button>
+            {this.props.onBack ? (
+              <button
+                type="button"
+                className="pc-btn pc-btn--secondary"
+                onClick={() => {
+                  this.setState({ hasError: false, error: null });
+                  this.props.onBack();
+                }}
+              >
+                Back
+              </button>
+            ) : null}
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 export function App() {
@@ -221,6 +274,8 @@ export function App() {
   const [stageMessage, setStageMessage] = useState("");
   const [analyzeError, setAnalyzeError] = useState("");
   const [lastPhotoFile, setLastPhotoFile] = useState(null);
+  const lastPhotoRequestIdRef = useRef("");
+  const loggedPhotoRequestIdsRef = useRef(new Set());
 
   const currentRoute = screenStack[screenStack.length - 1] || { page: "home" };
   const currentPage = currentRoute.page;
@@ -581,7 +636,7 @@ export function App() {
         }
       } catch (err) {
         if (err?.name !== "AbortError" && !controller.signal.aborted) {
-          setError(err?.message || fallbackErrorMessage);
+          setError(formatUserErrorMessage(err, fallbackErrorMessage, { isOffline }));
         }
       } finally {
         if (abortRef.current === controller) {
@@ -1088,9 +1143,7 @@ export function App() {
         await deleteAccountState();
       } catch (err) {
         setStorageNotice(
-          err?.message
-            ? `Could not delete your private backup (${err.message}). Your data was kept — try again when online.`
-            : "Could not delete your private backup. Your data was kept — try again when online."
+          `Could not delete your private backup (${formatUserErrorMessage(err, "try again when online", { isOffline })}). Your data was kept.`
         );
         return false;
       }
@@ -1225,20 +1278,28 @@ export function App() {
   );
 
   const handleSelectPhotoFlowFile = useCallback(
-    async (file) => {
+    async (file, opts = {}) => {
       if (!file) return;
       analyzeAbortRef.current?.abort();
       const controller = new AbortController();
       analyzeAbortRef.current = controller;
+      const requestId =
+        opts?.isRetry && lastPhotoRequestIdRef.current
+          ? lastPhotoRequestIdRef.current
+          : generateUuidV4();
+      lastPhotoRequestIdRef.current = requestId;
       const chosenMealType = photoFlowRef.current?.mealType || activeMealType || inferMealTypeFromClockAndText("", new Date());
       const targetDayKey = photoFlowRef.current?.targetDayKey || photoFlowRef.current?.dayKey || todayKey;
       const returnToDayKey = photoFlowRef.current?.returnToDayKey || null;
       const hints = getMenuDishNames(stateRef.current.menu, targetDayKey, chosenMealType);
-      revokePhotoFlowUrl();
-      const objectUrl = URL.createObjectURL(file);
-      photoFlowUrlRef.current = objectUrl;
+      const existingUrl = opts?.isRetry && photoFlowUrlRef.current ? photoFlowUrlRef.current : "";
+      const objectUrl = existingUrl || URL.createObjectURL(file);
+      if (!existingUrl) {
+        revokePhotoFlowUrl();
+        photoFlowUrlRef.current = objectUrl;
+      }
       setLastPhotoFile(file); setAnalyzeError(""); setIsAnalyzing(true); setStageMessage("Finding the food");
-      setPhotoFlow({ mode: "reading", mealType: chosenMealType, dayKey: targetDayKey, targetDayKey, returnToDayKey, noFoodFound: false, isWrongFile: false, photoUrl: objectUrl, foundItems: [], loggedMeal: null, initialSelectedIndex: 0 });
+      setPhotoFlow({ mode: "reading", requestId, mealType: chosenMealType, dayKey: targetDayKey, targetDayKey, returnToDayKey, noFoodFound: false, isWrongFile: false, photoUrl: objectUrl, foundItems: [], loggedMeal: null, initialSelectedIndex: 0 });
       try {
         const [{ preparePhotoForUpload }, { analyzePlatePhoto }] = await Promise.all([
           importWithReload(() => import("./lib/imageResize.js")),
@@ -1249,7 +1310,7 @@ export function App() {
         if (controller.signal.aborted) return;
         const result = await analyzePlatePhoto({
           blob: prepared.blob, filename: prepared.filename,
-          deviceId: stateRef.current.deviceId, hints, signal: controller.signal,
+          deviceId: stateRef.current.deviceId, requestId, hints, signal: controller.signal,
           onStage: (evt) => {
             if (evt?.message) setStageMessage(evt.message);
             if (Array.isArray(evt?.foundItems)) {
@@ -1263,6 +1324,7 @@ export function App() {
         if (rawItems.length === 0) {
           setPhotoFlow({
             mode: "reading",
+            requestId,
             mealType: chosenMealType,
             dayKey: targetDayKey,
             targetDayKey,
@@ -1288,6 +1350,7 @@ export function App() {
         });
         const draft = {
           id: generateUuidV4(),
+          requestId,
           mealType: chosenMealType,
           dayKey: targetDayKey,
           source: "photo",
@@ -1299,6 +1362,7 @@ export function App() {
           mode: "check",
           checkMode: "draft",
           source: "photo",
+          requestId,
           mealType: chosenMealType,
           dayKey: targetDayKey,
           targetDayKey,
@@ -1316,7 +1380,9 @@ export function App() {
       } catch (err) {
         if (err?.name === "AbortError" || controller.signal.aborted) return;
         const wrongFile = isWrongFileError(err);
-        setAnalyzeError(err?.message || "Could not analyze this photo. Please try again.");
+        setAnalyzeError(
+          formatUserErrorMessage(err, "Could not analyze this photo. Please try again.", { isOffline })
+        );
         setPhotoFlow((prev) =>
           prev
             ? {
@@ -1330,7 +1396,7 @@ export function App() {
         if (analyzeAbortRef.current === controller) { analyzeAbortRef.current = null; setIsAnalyzing(false); setStageMessage(""); }
       }
     },
-    [activeMealType, todayKey, revokePhotoFlowUrl, persistState]
+    [activeMealType, todayKey, isOffline, revokePhotoFlowUrl, persistState]
   );
 
   const activeMealDraft = useMemo(() => getActiveMealDraft(appState, todayKey), [appState, todayKey]);
@@ -1807,7 +1873,7 @@ export function App() {
         });
       } catch (err) {
         if (err?.name !== "AbortError") {
-          setAgentFlow({ mode: "ask", initialText: clean, transcript: clean, resultData: { error: err?.message || "Something went slow. Tapping still works." } });
+          setAgentFlow({ mode: "ask", initialText: clean, transcript: clean, resultData: { error: formatUserErrorMessage(err, "Something went slow. Tapping still works.", { isOffline }) } });
         }
       } finally {
         if (commandAbortRef.current === controller) { commandAbortRef.current = null; setIsCommandBusy(false); setWorkingSteps([]); }
@@ -1864,7 +1930,7 @@ export function App() {
         }
       } catch (err) {
         if (err?.name !== "AbortError") {
-          setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: err?.message || "Could not understand that recording. Tapping still works." } });
+          setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: formatUserErrorMessage(err, "Could not understand that recording. Tapping still works.", { isOffline }) } });
         }
       } finally {
         if (commandAbortRef.current === controller) { commandAbortRef.current = null; setIsCommandBusy(false); setWorkingSteps([]); }
@@ -1881,12 +1947,12 @@ export function App() {
       const rt = await getAgentRuntime();
       const recorder = rt.createAudioRecorder({
         onAutoStop: (recorded) => { if (recorded?.blob) handleSubmitAgentAudio(recorded.blob); },
-        onError: (err) => setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: err?.message || "Could not access microphone. You can type instead." } })
+        onError: (err) => setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: formatUserErrorMessage(err, "Could not access microphone. You can type instead.", { isOffline }) } })
       });
       audioRecorderRef.current = recorder;
       await recorder.start();
     } catch (err) {
-      setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: err?.message || "Could not access microphone. You can type instead." } });
+      setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: formatUserErrorMessage(err, "Could not access microphone. You can type instead.", { isOffline }) } });
     }
   }, [getAgentRuntime, handleSubmitAgentAudio]);
 
@@ -1898,7 +1964,7 @@ export function App() {
       const result = await recorder.stop();
       if (result?.blob) await handleSubmitAgentAudio(result.blob); else setAgentFlow(null);
     } catch (err) {
-      setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: err?.message || "No audio captured. Try typing instead." } });
+      setAgentFlow({ mode: "ask", initialText: "", transcript: "", resultData: { error: formatUserErrorMessage(err, "No audio captured. Try typing instead.", { isOffline }) } });
     }
   }, [handleSubmitAgentAudio]);
 
@@ -1985,6 +2051,12 @@ export function App() {
           setCheckCommandNotice(res.statusMessage);
         }
         if (res.finished && nextItems.length > 0) {
+          const dedupeKey = pf.requestId || pf.draftId;
+          if (dedupeKey && !claimPhotoLogOnce(loggedPhotoRequestIdsRef.current, dedupeKey)) {
+            closePhotoFlow();
+            resetToHome();
+            return;
+          }
           const now = Date.now();
           const newMeal = {
             id: generateUuidV4(),
@@ -2001,7 +2073,7 @@ export function App() {
           resetToHome();
         }
       } catch (err) {
-        setCheckCommandNotice(err?.message || "Couldn't do that. Try saying it another way.");
+        setCheckCommandNotice(formatUserErrorMessage(err, "Couldn't do that. Try saying it another way.", { isOffline }));
       } finally {
         setIsCommandBusy(false);
       }
@@ -2077,6 +2149,7 @@ export function App() {
     const flowMenuDay = findMenuDayForDate(appState.menu, flowDayKey);
     const flowMealMenuDishes = getMealMenuDishesForSlot(flowMenuDay, photoFlow.mealType || activeMealType);
     activeContent = (
+      <LazyBoundary onRetry={() => lastPhotoFile && handleSelectPhotoFlowFile(lastPhotoFile, { isRetry: true })} onBack={closePhotoFlow}>
       <Suspense fallback={<OverlayLoadingFallback />}>
       <PhotoFlow
         mode={photoFlow.mode}
@@ -2172,6 +2245,12 @@ export function App() {
             return;
           }
           if (cleanItems.length === 0) return;
+          const dedupeKey = photoFlow.requestId || photoFlow.draftId;
+          if (dedupeKey && !claimPhotoLogOnce(loggedPhotoRequestIdsRef.current, dedupeKey)) {
+            closePhotoFlow();
+            resetToHome();
+            return;
+          }
           const now = Date.now();
           const newMeal = {
             id: generateUuidV4(),
@@ -2260,12 +2339,14 @@ export function App() {
         isCommandBusy={isCommandBusy}
         commandNotice={checkCommandNotice}
         errorMessage={analyzeError}
-        onRetry={() => lastPhotoFile && handleSelectPhotoFlowFile(lastPhotoFile)}
+        onRetry={() => lastPhotoFile && handleSelectPhotoFlowFile(lastPhotoFile, { isRetry: true })}
       />
       </Suspense>
+      </LazyBoundary>
     );
   } else if (agentFlow) {
     activeContent = (
+      <LazyBoundary onBack={() => setAgentFlow(null)}>
       <Suspense fallback={<OverlayLoadingFallback />}>
       <AgentFlow
         mode={agentFlow.mode} initialText={agentFlow.initialText} transcript={agentFlow.transcript}
@@ -2339,9 +2420,11 @@ export function App() {
         onRetry={() => { if (agentFlow.initialText) handleSubmitAgentText(agentFlow.initialText); }}
       />
       </Suspense>
+      </LazyBoundary>
     );
   } else {
     activeContent = (
+      <LazyBoundary onBack={resetToHome}>
       <AppRouter
         currentRoute={currentRoute} appState={appState} selectedDayKey={selectedDayKey}
         todayKey={todayKey} tomorrowKey={tomorrowKey} activeMealType={activeMealType}
@@ -2391,6 +2474,7 @@ export function App() {
         handleUpdateCanteen={handleUpdateCanteen} handleAuthSuccess={handleAuthSuccess}
         handleSyncNow={handleSyncNow} handleLogout={handleLogout} handleDeleteAllData={handleDeleteAllData}
       />
+      </LazyBoundary>
     );
   }
 

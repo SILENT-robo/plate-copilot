@@ -89,6 +89,23 @@ export function normalizeMenuDishes(menuDishes) {
 }
 
 /**
+ * Claim a photo requestId/draftId once so duplicate submissions can never log a meal twice.
+ * @param {Set<string>} loggedSet
+ * @param {string} key
+ * @returns {boolean}
+ */
+export function claimPhotoLogOnce(loggedSet, key) {
+  if (!loggedSet || typeof loggedSet.has !== "function" || typeof loggedSet.add !== "function") {
+    return true;
+  }
+  const clean = typeof key === "string" ? key.trim() : "";
+  if (!clean) return true;
+  if (loggedSet.has(clean)) return false;
+  loggedSet.add(clean);
+  return true;
+}
+
+/**
  * Extract the dishes for a specific meal slot from `menuDay` (item 36).
  * @param {object | null} menuDay
  * @param {string} mealType

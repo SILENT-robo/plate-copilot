@@ -591,16 +591,38 @@ export function resolvePhotoItemNames({ findItems = [], portionItems = [], hints
     }
 
     if (findIdx === -1) {
+      if (proposedHint) {
+        const decision = canUseMenuName({
+          foundName: cleanPortion.item,
+          menuMatch: proposedHint,
+          appearance: cleanPortion.appearance || '',
+        });
+        if (decision.allow) {
+          return { ...cleanPortion, item: proposedHint };
+        }
+      }
       return cleanPortion;
     }
 
     const foundEntry = safeFind[findIdx];
     const foundName = foundEntry.item;
-    const appearance = foundEntry.appearance || '';
+    const appearance = cleanPortion.appearance || foundEntry.appearance || '';
     const candidateMenuName = proposedHint || (renamedDirectly ? findHintEntry(cleanPortion.item) : null);
 
     if (!candidateMenuName) {
       return cleanPortion;
+    }
+
+    // Allow Hydrogen to legitimately visually rename FIND's wrong guess even if
+    // the true dish happens to appear on the menu, when menuMatch is null and
+    // colour evidence supports the rename over FIND's original name.
+    if (renamedDirectly && !proposedHint && cleanPortion.appearance) {
+      const foundColours = extractColourFamilies(foundName, foundEntry.appearance || '');
+      const renamedColours = extractColourFamilies(cleanPortion.item, cleanPortion.appearance);
+      if (foundColours.size > 0 && renamedColours.size > 0 && !coloursAgree(foundColours, renamedColours)) {
+        safeFind[findIdx] = { ...foundEntry, item: cleanPortion.item };
+        return cleanPortion;
+      }
     }
 
     const decision = canUseMenuName({

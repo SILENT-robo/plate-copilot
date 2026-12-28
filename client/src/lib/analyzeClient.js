@@ -1,3 +1,5 @@
+import { generateUuidV4 } from "./uuid.js";
+
 export class AnalyzeError extends Error {
   constructor(code, message, status = 0) {
     super(message);
@@ -51,10 +53,13 @@ export function sanitizeAnalyzeHints(hints) {
 
 /**
  * Upload a prepared photo to POST /api/analyze with NDJSON stage streaming.
+ * If the stream breaks or ends early, retries once automatically without streaming
+ * using the same X-Request-Id so the server returns its cached reply immediately.
  * @param {{
  *   blob: Blob,
  *   filename: string,
  *   deviceId: string,
+ *   requestId?: string,
  *   hints?: Array<string>,
  *   signal?: AbortSignal,
  *   onStage?: (stage: { stage: string, message: string, foundItems?: Array<object> }) => void,
@@ -66,32 +71,92 @@ export async function analyzePlatePhoto({
   blob,
   filename,
   deviceId,
+  requestId,
   hints,
   signal,
   onStage,
   fetchImpl = globalThis.fetch
 }) {
-  const formData = new FormData();
-  formData.append("photo", blob, filename || "plate.jpg");
-
   const safeHints = sanitizeAnalyzeHints(hints);
-  if (safeHints.length > 0) {
-    formData.append("hints", JSON.stringify(safeHints));
+  const effectiveRequestId =
+    (typeof requestId === "string" && requestId.trim()) || generateUuidV4();
+
+  const buildFormData = () => {
+    const formData = new FormData();
+    formData.append("photo", blob, filename || "plate.jpg");
+    if (safeHints.length > 0) {
+      formData.append("hints", JSON.stringify(safeHints));
+    }
+    return formData;
+  };
+
+  const buildHeaders = (accept) => {
+    const headers = {
+      Accept: accept,
+      "X-Request-Id": effectiveRequestId
+    };
+    if (deviceId) {
+      headers["X-Device-Id"] = deviceId;
+    }
+    return headers;
+  };
+
+  async function readJsonResult(response) {
+    if (!response.ok) {
+      let errorBody = null;
+      try {
+        errorBody = await response.json();
+      } catch {
+        errorBody = null;
+      }
+      const code = errorBody?.error?.code || "SERVER_ERROR";
+      const message =
+        errorBody?.error?.message || "Could not analyze this photo. Please try again.";
+      throw new AnalyzeError(code, message, response.status);
+    }
+
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      throw new AnalyzeError("UNREADABLE_REPLY", "Could not read analysis results. Please try again.");
+    }
+    if (data?.error) {
+      throw new AnalyzeError(data.error.code, data.error.message, response.status);
+    }
+    return data;
   }
 
-  const headers = {
-    Accept: "application/x-ndjson"
-  };
-  if (deviceId) {
-    headers["X-Device-Id"] = deviceId;
+  async function retryWithoutStreaming() {
+    if (signal?.aborted) {
+      const abortErr = new Error("Request cancelled.");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+    let fallbackResponse;
+    try {
+      fallbackResponse = await fetchImpl("/api/analyze", {
+        method: "POST",
+        headers: buildHeaders("application/json"),
+        body: buildFormData(),
+        signal
+      });
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      throw new AnalyzeError(
+        "NETWORK_ERROR",
+        "Connection interrupted while reading analysis results. Please try again."
+      );
+    }
+    return readJsonResult(fallbackResponse);
   }
 
   let response;
   try {
     response = await fetchImpl("/api/analyze", {
       method: "POST",
-      headers,
-      body: formData,
+      headers: buildHeaders("application/x-ndjson"),
+      body: buildFormData(),
       signal
     });
   } catch (err) {
@@ -102,16 +167,7 @@ export async function analyzePlatePhoto({
   const contentType = response.headers?.get("content-type") || "";
 
   if (!response.ok) {
-    let errorBody = null;
-    try {
-      errorBody = await response.json();
-    } catch {
-      errorBody = null;
-    }
-    const code = errorBody?.error?.code || "SERVER_ERROR";
-    const message =
-      errorBody?.error?.message || `Analysis failed with status ${response.status}. Please try again.`;
-    throw new AnalyzeError(code, message, response.status);
+    return readJsonResult(response);
   }
 
   if (contentType.includes("application/x-ndjson") && response.body) {
@@ -119,6 +175,7 @@ export async function analyzePlatePhoto({
     const decoder = new TextDecoder();
     let buffer = "";
     let finalResult = null;
+    let streamError = null;
 
     const handleEvent = (evt) => {
       if (!evt || typeof evt !== "object") return;
@@ -160,18 +217,17 @@ export async function analyzePlatePhoto({
       if (err?.name === "AbortError" || err instanceof AnalyzeError) {
         throw err;
       }
-      throw new AnalyzeError("STREAM_ERROR", "Connection interrupted while reading analysis results.");
+      streamError = new AnalyzeError(
+        "STREAM_ERROR",
+        "Connection interrupted while reading analysis results. Please try again."
+      );
     }
 
-    if (!finalResult) {
-      throw new AnalyzeError("INCOMPLETE_STREAM", "Analysis ended before results arrived. Please try again.");
+    if (streamError || !finalResult) {
+      return retryWithoutStreaming();
     }
     return finalResult;
   }
 
-  const data = await response.json();
-  if (data?.error) {
-    throw new AnalyzeError(data.error.code, data.error.message, response.status);
-  }
-  return data;
+  return readJsonResult(response);
 }

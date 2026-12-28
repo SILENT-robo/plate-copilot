@@ -10,6 +10,7 @@ import {
 import { getMealLabel } from "../lib/dayBoundary.js";
 import { formatCleanPortion } from "../lib/commandRouter.js";
 import { formatAllergenDishesLabel, formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
+import { formatUserErrorMessage } from "../lib/errorMessages.js";
 import { calculateMealTotals, formatNumber } from "../lib/nutrition.js";
 import { TrayView } from "../tray/TrayView.jsx";
 import { buildTimeAwareSuggestions } from "./suggestions.js";
@@ -68,7 +69,7 @@ function OfflineOrErrorBanner({ isOffline, error, onRetry }) {
   if (!isOffline && !error) return null;
   const message = isOffline
     ? "You\u2019re offline right now. Tapping still works."
-    : String(error || "Something went slow. Tapping still works.");
+    : formatUserErrorMessage(error, "Something went slow. Tapping still works.", { isOffline });
   return (
     <div className="pc-agent-pending-block" role="status">
       <p className="pc-agent-muted">{message}</p>

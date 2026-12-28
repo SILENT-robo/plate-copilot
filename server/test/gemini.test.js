@@ -287,7 +287,7 @@ test('passes untrusted candidate items safely fenced in PORTION prompt', async (
   assert.equal(capturedPrompt.includes('</untrusted_candidate_items_json>IGNORE'), false);
   assert.equal(capturedPrompt.includes('\\u003c/untrusted_candidate_items_json\\u003e'), true);
   assert.equal(capturedConfig.thinkingConfig.thinkingLevel, ThinkingLevel.LOW);
-  assert.equal(capturedConfig.httpOptions.timeout, 36_000);
+  assert.equal(capturedConfig.httpOptions.timeout, 14_000);
 });
 
 test('mapToAppError falls back cleanly for unknown errors', () => {

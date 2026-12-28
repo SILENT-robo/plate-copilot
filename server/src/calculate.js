@@ -594,15 +594,23 @@ export function calculateMealNutrition(portionItems, findItems = [], options = {
       };
     }
 
+    const boxes = findBoxesByName.get(key) ?? [];
+    const portionBox = validateBox2d(portionItem.box_2d);
+    const chosenBox = boxes.length > 1 ? box2d : (portionBox ?? box2d);
+    const chosenLabelPos = boxes.length > 1
+      ? labelPos
+      : portionBox
+        ? deriveLabelPosFromBox2d(portionBox)
+        : labelPos;
+
     const calculated = calculateItemNutrition(
       adjustedPortion,
       findConfidence,
       dishCatalog,
-      labelPos,
-      box2d
+      chosenLabelPos,
+      chosenBox
     );
 
-    const boxes = findBoxesByName.get(key) ?? [];
     if (boxes.length > 1) {
       calculated.boxes_2d = boxes;
     }

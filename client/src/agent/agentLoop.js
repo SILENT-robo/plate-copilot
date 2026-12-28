@@ -1,7 +1,7 @@
 import { sendVoiceOrTextCommand } from "../lib/commandClient.js";
 import { detectMealType } from "../lib/commandRouter.js";
 import { getLogicalDayKey, shiftDayKey } from "../lib/dayBoundary.js";
-import { resolveCantDoTemplate } from "./cantDoTemplates.js";
+import { detectLocalSafetyRefusal, resolveCantDoTemplate } from "./cantDoTemplates.js";
 import { buildCommandContext, interceptPrivateCommand } from "./privacyGuard.js";
 import { executeReadTool } from "./readTools.js";
 
@@ -423,6 +423,21 @@ export async function runAgentLoop({
     ? initialPrivacy.remainingText
     : String(text || "").trim();
 
+  if (!audioBlob) {
+    const localSafety = detectLocalSafetyRefusal(effectiveText, appState?.profile);
+    if (localSafety) {
+      return {
+        status: "done",
+        transcript: effectiveText,
+        actions: [],
+        cantDo: localSafety,
+        steps,
+        rounds: 0,
+        sentToServer: false
+      };
+    }
+  }
+
   if (initialPrivacy.matched && initialPrivacy.isCompound) {
     emitStep("Handling private details on your phone\u2026");
   }
@@ -514,6 +529,18 @@ export async function runAgentLoop({
           privateChange: voicePrivacy,
           transcript: effectiveText,
           actions: [],
+          steps,
+          rounds: round + 1,
+          sentToServer: true
+        };
+      }
+      const voiceSafety = detectLocalSafetyRefusal(effectiveText, appState?.profile);
+      if (voiceSafety) {
+        return {
+          status: "done",
+          transcript: effectiveText,
+          actions: [],
+          cantDo: voiceSafety,
           steps,
           rounds: round + 1,
           sentToServer: true

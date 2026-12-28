@@ -167,7 +167,7 @@ export async function sendVoiceOrTextCommand({
   if (!response.ok) {
     throw new CommandError(
       data?.error?.code || "COMMAND_FAILED",
-      data?.error?.message || `Command failed with status ${response.status}. Please try again.`,
+      data?.error?.message || "Could not process that command. Please try again.",
       response.status
     );
   }

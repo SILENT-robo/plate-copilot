@@ -105,11 +105,26 @@ export function tryChunkReloadOnce(opts = {}) {
  * @param {Parameters<typeof tryChunkReloadOnce>[0]} [opts]
  * @returns {Promise<T>}
  */
-export function importWithReload(importer, opts) {
+export function importWithReload(importer, opts = {}) {
   return importer().catch((err) => {
-    if (isChunkLoadError(err) && tryChunkReloadOnce(opts)) {
-      // Keep the promise pending while the browser reloads cleanly
-      return new Promise(() => {});
+    if (isChunkLoadError(err)) {
+      if (tryChunkReloadOnce(opts)) {
+        // Keep the promise pending while the browser reloads cleanly
+        return new Promise(() => {});
+      }
+      const online =
+        opts.online !== undefined
+          ? Boolean(opts.online)
+          : typeof navigator !== "undefined"
+            ? navigator.onLine !== false
+            : true;
+      const cleanErr = new Error(
+        online
+          ? "Couldn't load part of the app. Please try again."
+          : "You're offline. Try again when you're connected."
+      );
+      cleanErr.code = online ? "CHUNK_LOAD_FAILED" : "OFFLINE_CHUNK_LOAD";
+      throw cleanErr;
     }
     throw err;
   });

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { formatUserErrorMessage } from "../lib/errorMessages.js";
 import {
   MEAL_TYPE_OPTIONS,
   formatMealHeaderLabel,
@@ -212,6 +213,9 @@ export function CameraScreen({
   };
 
   const headerLabel = formatMealHeaderLabel(localMealType, targetDayKey, todayKey);
+  const safeErrorMessage = errorMessage
+    ? formatUserErrorMessage(errorMessage, "Could not use that photo. Please try again.")
+    : "";
   const showChooseAnother = Boolean(isWrongFile || isWrongFileError(errorMessage));
 
   return (
@@ -272,9 +276,9 @@ export function CameraScreen({
           </div>
         )}
 
-        {errorMessage && (
+        {safeErrorMessage && (
           <div className="pc-camera-error-banner" role="alert">
-            <span>{errorMessage}</span>
+            <span>{safeErrorMessage}</span>
             {showChooseAnother ? (
               <button
                 type="button"

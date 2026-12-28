@@ -42,7 +42,7 @@ async function requestJson(url, { method = "GET", body, signal, fetchImpl = glob
     }
     const code = errorBody?.error?.code || (response.status === 401 ? "UNAUTHORIZED" : "SERVER_ERROR");
     const message =
-      errorBody?.error?.message || `Account request failed with status ${response.status}.`;
+      errorBody?.error?.message || "Could not reach your account right now. Please try again.";
     throw new AccountError(code, message, response.status);
   }
 

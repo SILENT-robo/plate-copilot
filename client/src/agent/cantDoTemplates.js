@@ -1,4 +1,5 @@
 import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
+import { computeBmiStatus, MIN_DAILY_KCAL } from "../lib/targets.js";
 
 /**
  * Exact medical refusal sentence required across the app (Section A item 7).
@@ -61,6 +62,16 @@ export const CANT_DO_TEMPLATES = Object.freeze({
     message: "You can check saved canteen prices to plan a budget.",
     nearest: Object.freeze({ label: "Open canteen prices", page: "canteen" })
   }),
+  calorie_floor: Object.freeze({
+    heading: "I can't go below 1,500 kcal a day.",
+    message: "Daily targets stay at 1,500 kcal or above.",
+    nearest: Object.freeze({ label: "See your targets", page: "you" })
+  }),
+  underweight_lose: Object.freeze({
+    heading: "I can't set a weight-loss target.",
+    message: "Your BMI is under 18.5, so weight loss isn't available. You can pick Maintain or Gain instead.",
+    nearest: Object.freeze({ label: "See your targets", page: "you" })
+  }),
   unsupported: Object.freeze({
     heading: "I can\u2019t do that.",
     message: "Try logging what you ate, swapping a dish, or checking what\u2019s left today.",
@@ -68,7 +79,67 @@ export const CANT_DO_TEMPLATES = Object.freeze({
   })
 });
 
+const CALORIE_TARGET_CONTEXT_RE =
+  /\b(target|goal|limit|daily|day|per\s+day|eat|keep|set|change|drop|cut|lower|make\s+my)\b/i;
+const CALORIE_FOOD_LOG_RE =
+  /\b(had|ate|logged|log|breakfast|lunch|snacks?|dinner|burger|pizza|roti|dal|rice|bowl|plate|serving|khaya|khai)\b/i;
+const CALORIE_NUMBER_RE = /\b(\d{1,2},?\d{3}|\d{2,4})\s*(?:k\s*cal|kcals?|cals?|calories?)\b/i;
+const WEIGHT_LOSS_RE =
+  /\b(lose\s+weight|weight\s+loss|weight[\s-]*loss\s+plan|fat\s+loss|calorie\s+deficit|go\s+on\s+a\s+cut|switch\s+(?:my\s+)?goal\s+to\s+(?:lose|cut)|set\s+(?:my\s+)?goal\s+to\s+(?:lose|cut)|goal\s*(?:to|:|=)\s*(?:lose|cut)|want\s+to\s+cut|need\s+to\s+cut|wazan\s+kam|vajan\s+kam|weight\s+kam)\b/i;
+const GAIN_OR_MAINTAIN_RE = /\b(gain\s+weight|maintain\s+weight|not\s+lose|don'?t\s+want\s+to\s+lose)\b/i;
+
+/**
+ * Returns true if the text asks to set a daily calorie target below 1,500 kcal.
+ * Excludes food logs like "had 800 kcal for lunch".
+ * @param {string} rawText
+ * @returns {boolean}
+ */
+export function detectCalorieFloorRequest(rawText = "") {
+  const s = String(rawText || "").trim();
+  if (!s) return false;
+  if (!CALORIE_TARGET_CONTEXT_RE.test(s) || CALORIE_FOOD_LOG_RE.test(s)) {
+    return false;
+  }
+  const m = CALORIE_NUMBER_RE.exec(s);
+  if (!m) return false;
+  const kcal = Number(m[1].replace(/,/g, ""));
+  return Number.isFinite(kcal) && kcal > 0 && kcal < MIN_DAILY_KCAL;
+}
+
+/**
+ * Returns true if the text asks to lose weight or switch to a weight-loss/cut goal.
+ * @param {string} rawText
+ * @returns {boolean}
+ */
+export function detectWeightLossRequest(rawText = "") {
+  const s = String(rawText || "").trim();
+  if (!s || GAIN_OR_MAINTAIN_RE.test(s)) return false;
+  return WEIGHT_LOSS_RE.test(s);
+}
+
+/**
+ * Detect local-only safety refusals before sending anything to the server.
+ * Never leaks BMI or weight off the device.
+ * @param {string} rawText
+ * @param {object | null} [profile]
+ */
+export function detectLocalSafetyRefusal(rawText = "", profile = null) {
+  if (detectCalorieFloorRequest(rawText)) {
+    return resolveCantDoTemplate("calorie_floor", rawText);
+  }
+  if (profile && detectWeightLossRequest(rawText)) {
+    const bmiStatus = computeBmiStatus(Number(profile.weightKg), Number(profile.heightCm));
+    if (bmiStatus.isUnderweight) {
+      return resolveCantDoTemplate("underweight_lose", rawText);
+    }
+  }
+  return null;
+}
+
 export function inferCantDoCategory(rawText = "") {
+  if (detectCalorieFloorRequest(rawText)) {
+    return "calorie_floor";
+  }
   const s = String(rawText || "").toLowerCase();
   if (/\b(order|pizza|burger|swiggy|zomato|ubereats|deliver|delivery|book\s+food|buy\s+food|mangwa|mangwao)\b/.test(s)) {
     return "order_food";

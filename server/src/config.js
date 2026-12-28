@@ -5,7 +5,7 @@
 export const DEFAULT_PORT = 8080;
 export const DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 export const DEFAULT_FIND_MODEL = 'gemini-3.1-flash-lite';
-export const DEFAULT_PORTION_MODEL = 'gemini-3.1-flash-lite';
+export const DEFAULT_PORTION_MODEL = 'gemini-4-hydrogen';
 export const DEFAULT_MENU_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_PLAN_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_TEXT_MODEL = 'gemini-3.1-flash-lite';

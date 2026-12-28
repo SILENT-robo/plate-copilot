@@ -1,4 +1,5 @@
 import { APP_ACTIONS, getBarActionIds, READ_TOOL_NAMES } from "../../../data/actionRegistry.js";
+import { hasTechnicalErrorDetails } from "../lib/errorMessages.js";
 import { validateProposedAction } from "./actionValidator.js";
 
 export const MAX_ACTIONS = 8;
@@ -23,7 +24,7 @@ const SNAKE_IDENTIFIER_RE = /\b[a-z]{2,}_[a-z0-9_]{2,}\b/;
 export function sanitizeUserFacingMessage(text, fallback = "Couldn't do that. Try saying it another way.") {
   const s = typeof text === "string" ? text.trim() : "";
   if (!s) return fallback;
-  if (DEVELOPER_WORD_RE.test(s)) return fallback;
+  if (hasTechnicalErrorDetails(s) || DEVELOPER_WORD_RE.test(s)) return fallback;
   const snakeMatch = SNAKE_IDENTIFIER_RE.exec(s);
   if (snakeMatch) {
     if (TOOL_ID_SET.has(snakeMatch[0]) || /_/.test(snakeMatch[0])) {
