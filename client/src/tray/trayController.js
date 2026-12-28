@@ -20,6 +20,22 @@ const MAX_TOTAL_ANIM_S = 0.66; // strictly under 700ms
 const LOW_FPS_THRESHOLD_MS = 50; // < 20 fps
 const LOW_FPS_DURATION_MS = 2000;
 
+/**
+ * Pure helper describing how the tray animates for a given trigger.
+ * Logging ("ate", "logged") keeps food statically visible in place; only yellow marks go.
+ * @param {string | null | undefined} trigger
+ * @returns {"static" | "swap" | "drop"}
+ */
+export function resolveTriggerBehavior(trigger) {
+  if (trigger === null || trigger === undefined || trigger === "ate" || trigger === "logged") {
+    return "static";
+  }
+  if (trigger === "swap") {
+    return "swap";
+  }
+  return "drop";
+}
+
 function isReducedMotion() {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -154,33 +170,11 @@ export function mountTrayController(
       currentGroup.rotation.set(rx, ry, 0);
       const entries = currentGroup.userData.foodEntries || [];
 
-      if (calm || !animActive) {
-        if (currentTrigger === "ate") {
-          for (let i = 0; i < entries.length; i += 1) {
-            entries[i].visible = false;
-          }
-        } else {
-          applyStaticFoodPose(currentGroup);
-        }
+      const behavior = resolveTriggerBehavior(currentTrigger);
+      if (calm || !animActive || behavior === "static") {
+        applyStaticFoodPose(currentGroup);
         animActive = false;
-      } else if (currentTrigger === "ate") {
-        const stagger = getStagger(entries.length, ATE_DUR_S);
-        let anyMoving = false;
-        for (let i = 0; i < entries.length; i += 1) {
-          const f = entries[i];
-          const p = Math.min(1, Math.max(0, (elapsedS - i * stagger) / ATE_DUR_S));
-          if (p < 1) anyMoving = true;
-          const eased = p * p * p;
-          f.visible = p < 0.99;
-          f.position.y = f.userData.baseY + eased * LIFT_HEIGHT;
-        }
-        if (anyMoving) {
-          keepRunning = true;
-        } else {
-          animActive = false;
-          shadowRefreshNeeded = true;
-        }
-      } else if (currentTrigger === "swap") {
+      } else if (behavior === "swap") {
         const prevKeys = currentGroup.userData.unchangedKeys || new Set();
         const swapTargets = entries.filter((f) => !prevKeys.has(f.userData.itemKey));
         const stagger = getStagger(swapTargets.length, DROP_DUR_S + SWAP_IN_DELAY_S);
@@ -375,14 +369,8 @@ export function mountTrayController(
     shadowRefreshNeeded = false;
 
     animStart = performance.now();
-    if (calm) {
-      animActive = false;
-      if (trigger === "ate") {
-        for (const f of nextGroup.userData.foodEntries || []) f.visible = false;
-      } else {
-        applyStaticFoodPose(nextGroup);
-      }
-    } else if (trigger === null || trigger === undefined) {
+    const triggerBehavior = resolveTriggerBehavior(trigger);
+    if (calm || triggerBehavior === "static") {
       animActive = false;
       applyStaticFoodPose(nextGroup);
     } else {

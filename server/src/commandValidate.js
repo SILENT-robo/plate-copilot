@@ -7,6 +7,7 @@
  */
 
 import { findDishSpec } from '../../data/dishesTable.js';
+import { getMaxMealGrams } from '../../data/portionLimits.js';
 import {
   applyParsedAmountToItem,
   parseAmountForFood,
@@ -1158,11 +1159,13 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       const item = cleanStr(argsIn.item);
       if (!item) return null;
       const args = { item };
+      const unit = cleanEnum(argsIn.unit, UNIT_SET);
+      const isWeightUnit = unit === 'grams' || unit === 'ml';
       assignIfPresent(args, 'op', cleanEnum(argsIn.op, DRAFT_STEP_OP_SET));
-      assignIfPresent(args, 'step', cleanNumInRange(argsIn.step, 0.25, 10, 2));
-      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, 20, 2));
+      assignIfPresent(args, 'step', cleanNumInRange(argsIn.step, 0.25, isWeightUnit ? 500 : 10, 2));
+      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, isWeightUnit ? 2000 : 20, 2));
       assignIfPresent(args, 'count', cleanIntInRange(argsIn.count, 1, 50));
-      assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET));
+      assignIfPresent(args, 'unit', unit);
       assignIfPresent(args, 'grams', cleanIntInRange(argsIn.grams, MIN_GRAMS, MAX_GRAMS));
       if (transcript && (args.op === 'set' || (!args.op && (args.quantity !== undefined || args.grams !== undefined)))) {
         const parsed = parseAmountForFood(transcript, item, { dishCatalog });
@@ -1527,8 +1530,15 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
       const args = { dish };
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
       assignIfPresent(args, 'mealType', resolveMealTypeArg(argsIn.mealType));
-      args.quantity = cleanNumInRange(argsIn.quantity, 0.25, 10, 2) ?? 1;
       args.unit = cleanEnum(argsIn.unit, UNIT_SET) ?? spec?.unit ?? 'katori';
+      const isWeightUnit = args.unit === 'grams' || args.unit === 'ml';
+      if (isWeightUnit) {
+        const rawQty = cleanNumInRange(argsIn.quantity, 1, 2000, 0);
+        const maxGrams = getMaxMealGrams(dish);
+        args.quantity = rawQty !== null ? Math.min(rawQty, maxGrams) : Math.min(150, maxGrams);
+      } else {
+        args.quantity = cleanNumInRange(argsIn.quantity, 0.25, 10, 2) ?? 1;
+      }
       if (transcript) {
         const parsed = parseAmountForFood(transcript, dish, { dishCatalog });
         if (parsed.explicit) {

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { normalizePortionUnit } from "../../../data/portionLimits.js";
 import { formatTrayAriaLabel } from "./trayAria.js";
 import "./tray.css";
 
@@ -18,19 +19,25 @@ function hasWebGLSupport() {
   }
 }
 
-function buildItemsKey(items, suggestedDish) {
+const VISUAL_COUNT_UNITS = new Set(["pieces", "slice"]);
+
+export function buildItemsKey(items, suggestedDish) {
   const safe = Array.isArray(items) ? items : [];
   const parts = safe.map((it) => {
     const name = String(it?.dish || it?.item || it?.name || "").trim().toLowerCase();
-    const qty = Number(it?.count ?? it?.quantity ?? 1);
+    const unit = normalizePortionUnit(it?.unit || "");
+    const rawQty = Number(it?.count ?? it?.quantity ?? 1);
+    const visualCount =
+      !unit || VISUAL_COUNT_UNITS.has(unit)
+        ? Math.max(1, Math.round(Number.isFinite(rawQty) ? rawQty : 1))
+        : 1;
     const sug = it?.suggested ? "1" : "0";
     const cat = String(it?.category || "").trim().toLowerCase();
-    const src = String(it?.nutritionSource || it?.source || "").trim().toLowerCase();
     const r = it?.shapeRecipe;
     const recipeKey = r
       ? `${r.baseShape || ""}:${(r.colors || []).join(",")}:${r.surface || ""}:${(r.toppings || []).map((t) => `${t.kind}${t.color}${t.amount}`).join(",")}`
       : "";
-    return `${name}:${Number.isFinite(qty) ? qty : 1}:${sug}:${cat}:${src}:${recipeKey}`;
+    return `${name}:${visualCount}:${sug}:${cat}:${recipeKey}`;
   });
   return `${parts.join("|")}__${String(suggestedDish || "").trim().toLowerCase()}`;
 }

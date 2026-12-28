@@ -487,7 +487,7 @@ export function HomeView({
     if (showSwap && typeof onUpdatePlanMeal === "function") {
       onUpdatePlanMeal(selectedDayKey, activeMealType, itemsToLog);
     }
-    setTrayAnim("ate");
+    setTrayAnim(null);
     setSwapState(null);
     setManualSlotView(false);
     if (typeof onAtePlannedMeal === "function") {
@@ -748,7 +748,10 @@ export function HomeView({
             <button
               type="button"
               className="pc-home-undo-link"
-              onClick={() => onUndoMeal?.(activeAddBite.mealId || latestActiveMeal?.id)}
+              onClick={() => {
+                setTrayAnim(null);
+                onUndoMeal?.(activeAddBite.mealId || latestActiveMeal?.id);
+              }}
             >
               Undo
             </button>
@@ -1307,6 +1310,7 @@ export function HomeView({
               type="button"
               className="pc-home-water-undo"
               onClick={() => {
+                setTrayAnim(null);
                 if (typeof onUndoMealLoggedToast === "function") onUndoMealLoggedToast(mealLoggedToast);
                 if (typeof onDismissMealLoggedToast === "function") onDismissMealLoggedToast();
               }}
@@ -1452,7 +1456,10 @@ export function HomeView({
                   <button
                     type="button"
                     className="pc-home-quiet-link pc-home-sub-link"
-                    onClick={() => onRepeatLastMeal(activeMealType, sameAsLastCandidate.meal)}
+                    onClick={() => {
+                      setTrayAnim("load");
+                      onRepeatLastMeal(activeMealType, sameAsLastCandidate.meal);
+                    }}
                   >
                     {sameAsLastCandidate.label || "Same as yesterday"}
                   </button>

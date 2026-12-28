@@ -2,10 +2,15 @@ import { cleanDishName } from "../lib/allergens.js";
 import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import { calculateMealTotals } from "../lib/nutrition.js";
 import {
+  clampItemToMealLimit,
+  getMaxMealGrams,
+  repairImpossibleItemAmount,
+  resolveItemGrams
+} from "../../../data/portionLimits.js";
+import {
   computeDishNutrition,
   formatFractionNumber,
   formatStoryPortion,
-  getMaxPerMeal,
   lookupDishPortion,
   MEAL_MAX_SHARE,
   round1
@@ -79,15 +84,14 @@ export function rebalanceMealWithAddedDish({
   const addedClean = cleanDishName(addedName);
 
   const oldQuantities = {};
-  const working = safeCurrent.map((item) => {
-    const name = getDishName(item);
+  const working = safeCurrent.map((rawItem) => {
+    const repaired = repairImpossibleItemAmount(rawItem).item;
+    const clamped = clampItemToMealLimit(repaired).item;
+    const name = getDishName(clamped);
     const clean = cleanDishName(name);
-    const unit = normalizeUnit(item.unit || lookupDishPortion(name)?.unit);
-    const rawQty = getNumericQuantity(item);
-    const maxQty = getMaxPerMeal({ dish: name, unit });
-    const clampedQty = Math.min(rawQty, maxQty);
+    const rawQty = getNumericQuantity(repaired);
     oldQuantities[clean] = round1(rawQty);
-    return scalePlanItem(item, clampedQty);
+    return clamped;
   });
 
   const oldMealKcal = calculateMealTotals(working).kcal;
@@ -103,18 +107,17 @@ export function rebalanceMealWithAddedDish({
     const existing = working[existingIdx];
     addedUnit = normalizeUnit(existing.unit);
     const step = getStepUnit(addedUnit);
-    const maxQty = getMaxPerMeal({ dish: getDishName(existing), unit: addedUnit });
-    addedQty = Math.min(maxQty, round1(existing.quantity + step));
-    working[existingIdx] = scalePlanItem(existing, addedQty);
-    addedItem = working[existingIdx];
+    const stepped = scalePlanItem(existing, round1(getNumericQuantity(existing) + step));
+    const maxGrams = getMaxMealGrams(getDishName(existing));
+    addedItem = resolveItemGrams(stepped) > maxGrams ? clampItemToMealLimit(stepped).item : stepped;
+    addedQty = getNumericQuantity(addedItem);
+    working[existingIdx] = addedItem;
   } else {
     const spec = lookupDishPortion(addedName);
     addedUnit = normalizeUnit(spec?.unit || "katori");
-    const defaultStartQty = addedUnit === "katori" ? 0.5 : 1;
-    const maxQty = getMaxPerMeal({ dish: addedName, unit: addedUnit });
-    addedQty = Math.min(maxQty, defaultStartQty);
-    const computed = computeDishNutrition(addedName, addedQty, addedUnit);
-    addedItem = {
+    const defaultStartQty = addedUnit === "grams" || addedUnit === "ml" ? 150 : addedUnit === "katori" ? 0.5 : 1;
+    const computed = computeDishNutrition(addedName, defaultStartQty, addedUnit);
+    addedItem = clampItemToMealLimit({
       dish: addedName,
       item: addedName,
       unit: computed.unit,
@@ -128,7 +131,9 @@ export function rebalanceMealWithAddedDish({
       per100g: computed.per100g,
       nutritionSource: computed.nutritionSource,
       _isAdded: true
-    };
+    }).item;
+    addedUnit = normalizeUnit(addedItem.unit);
+    addedQty = getNumericQuantity(addedItem);
     working.push(addedItem);
   }
 

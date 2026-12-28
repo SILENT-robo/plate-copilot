@@ -31,6 +31,14 @@ import { formatDishName } from "../lib/dishFormat.js";
 import { calculateMealTotals, formatAllFourMacrosLine, normalizeAnalyzedItem } from "../lib/nutrition.js";
 import { findMenuDayForDate } from "../lib/planClient.js";
 import {
+  clampItemToMealLimit,
+  computeMacrosForGrams,
+  getGramsPerUnit,
+  getMinUnitQty,
+  isWholeStepUnit,
+  normalizePortionUnit
+} from "../../../data/portionLimits.js";
+import {
   computeDishNutrition,
   CUP_GRAMS,
   formatPortionAmount,
@@ -146,16 +154,7 @@ function isCountableUnit(unit) {
 }
 
 function normalizeMergeUnit(rawUnit) {
-  const u = String(rawUnit || "").trim().toLowerCase();
-  if (u === "piece") return "pieces";
-  if (u === "slices") return "slice";
-  if (u === "cups") return "cup";
-  if (u === "glasses") return "glass";
-  if (u === "tbsp" || u === "tablespoons") return "tablespoon";
-  if (u === "tsp" || u === "teaspoons") return "teaspoon";
-  if (u === "handfuls") return "handful";
-  if (u === "g" || u === "gram" || u === "grams") return "grams";
-  return u;
+  return normalizePortionUnit(rawUnit);
 }
 
 function portionTypeToUnit(portionType) {
@@ -204,33 +203,12 @@ function unitToPortionType(unit) {
 }
 
 function getUnitGrams(unit, spec) {
-  if (spec && spec.unit === unit && Number.isFinite(spec.gramsPerUnit) && spec.gramsPerUnit > 0) {
+  const norm = normalizePortionUnit(unit);
+  if (norm === "grams" || norm === "ml") return 1;
+  if (spec && normalizePortionUnit(spec.unit) === norm && Number.isFinite(spec.gramsPerUnit) && spec.gramsPerUnit > 0) {
     return spec.gramsPerUnit;
   }
-  switch (unit) {
-    case "katori":
-      return KATORI_GRAMS;
-    case "cup":
-      return CUP_GRAMS;
-    case "glass":
-      return GLASS_GRAMS;
-    case "tablespoon":
-      return TBSP_GRAMS;
-    case "teaspoon":
-      return 5;
-    case "plate":
-      return spec?.unit === "plate" && spec.gramsPerUnit > 0 ? spec.gramsPerUnit : 250;
-    case "handful":
-      return HANDFUL_GRAMS;
-    case "slice":
-      return findUsualWeight(spec?.dish || "", "slice")?.typical ?? 35;
-    case "pieces":
-      return findUsualWeight(spec?.dish || "", "pieces")?.typical ?? 40;
-    case "grams":
-      return 1;
-    default:
-      return 0;
-  }
+  return getGramsPerUnit(spec?.dish || "", norm);
 }
 
 function isUnitCompatible(rawUnit, mergedUnit) {
@@ -244,7 +222,7 @@ function deriveQtyInMergedUnit(item, mergedUnit, unitGrams) {
   const countable = isCountableUnit(mergedUnit);
   const compatible = isUnitCompatible(rawUnit, mergedUnit);
   const rawGrams = Number(item?.grams);
-  if (mergedUnit === "grams") {
+  if (mergedUnit === "grams" || mergedUnit === "ml") {
     if (Number.isFinite(rawGrams) && rawGrams > 0) {
       return round1(rawGrams);
     }
@@ -316,7 +294,7 @@ export function mergeMealItems(existingItems = [], addedItems = []) {
     const unitsCompatible =
       isUnitCompatible(existing.unit, mergedUnit) && isUnitCompatible(incoming.unit, mergedUnit);
     const nextQty =
-      mergedUnit === "grams"
+      mergedUnit === "grams" || mergedUnit === "ml"
         ? summedGrams > 0
           ? summedGrams
           : round1(exQty + inQty)
@@ -2194,18 +2172,35 @@ export function createAgentHandlers({
           if (victim && victim.fat > 0) {
             return slotItems.map((it, idx) => {
               if (idx !== victim.idx) return it;
+              const unit = normalizePortionUnit(it.unit || "katori");
               const factor = 0.5;
-              const nextQty = Math.max(0.5, round1((Number(it.quantity) || 1) * factor));
-              const nextGrams = Math.max(1, Math.round((Number(it.grams) || 100) * factor));
+              if (unit === "grams" || unit === "ml") {
+                const nextGrams = Math.max(getMinUnitQty(unit), Math.round((Number(it.grams) || 100) * factor));
+                const macros = computeMacrosForGrams(it, nextGrams);
+                return {
+                  ...it,
+                  unit,
+                  quantity: nextGrams,
+                  grams: nextGrams,
+                  kcal: macros.kcal,
+                  protein: macros.protein,
+                  carbs: macros.carbs,
+                  fat: macros.fat
+                };
+              }
+              const nextQty = Math.max(getMinUnitQty(unit), round1((Number(it.quantity) || 1) * factor));
+              const nextGrams = Math.max(5, Math.round(nextQty * getGramsPerUnit(it.dish || it.item || "", unit, it)));
+              const macros = computeMacrosForGrams(it, nextGrams);
               return {
                 ...it,
+                unit,
                 quantity: nextQty,
-                count: it.unit === "pieces" || it.unit === "slice" ? Math.max(1, Math.round(nextQty)) : it.count,
+                count: isWholeStepUnit(unit) ? Math.max(1, Math.round(nextQty)) : it.count,
                 grams: nextGrams,
-                kcal: Math.round((Number(it.kcal) || 0) * factor),
-                protein: round1((Number(it.protein) || 0) * factor),
-                carbs: round1((Number(it.carbs) || 0) * factor),
-                fat: round1((Number(it.fat) || 0) * factor)
+                kcal: macros.kcal,
+                protein: macros.protein,
+                carbs: macros.carbs,
+                fat: macros.fat
               };
             });
           }
@@ -2221,19 +2216,27 @@ export function createAgentHandlers({
           if (best && best.carbs > 0) {
             return slotItems.map((it, idx) => {
               if (idx !== best.idx) return it;
+              const unit = normalizePortionUnit(it.unit || "katori");
               const factor = 1.5;
-              const nextQty = round1((Number(it.quantity) || 1) * factor);
-              const nextGrams = Math.round((Number(it.grams) || 100) * factor);
-              return {
+              const nextQty = unit === "grams" || unit === "ml"
+                ? Math.round((Number(it.grams) || Number(it.quantity) || 100) * factor)
+                : round1((Number(it.quantity) || 1) * factor);
+              const nextGrams = unit === "grams" || unit === "ml"
+                ? nextQty
+                : Math.round((Number(it.grams) || nextQty * getGramsPerUnit(it.dish || it.item || "", unit, it)) * factor);
+              const macros = computeMacrosForGrams(it, nextGrams);
+              const scaled = {
                 ...it,
+                unit,
                 quantity: nextQty,
-                count: it.unit === "pieces" || it.unit === "slice" ? Math.max(1, Math.round(nextQty)) : it.count,
+                count: isWholeStepUnit(unit) ? Math.max(1, Math.round(nextQty)) : it.count,
                 grams: nextGrams,
-                kcal: Math.round((Number(it.kcal) || 0) * factor),
-                protein: round1((Number(it.protein) || 0) * factor),
-                carbs: round1((Number(it.carbs) || 0) * factor),
-                fat: round1((Number(it.fat) || 0) * factor)
+                kcal: macros.kcal,
+                protein: macros.protein,
+                carbs: macros.carbs,
+                fat: macros.fat
               };
+              return clampItemToMealLimit(scaled).item;
             });
           }
         }

@@ -10,6 +10,15 @@ import {
   TBSP_GRAMS,
 } from '../../data/dishesTable.js';
 import { isCondimentDishName, matchDish } from '../../data/dishMatch.js';
+import {
+  clampItemToMealLimit,
+  getGramsPerUnit,
+  getMaxMealGrams,
+  getMinUnitQty,
+  getUnitStep as getSharedUnitStep,
+  isWholeStepUnit as isSharedWholeStepUnit,
+  normalizePortionUnit,
+} from '../../data/portionLimits.js';
 import { cleanDishName, getDefaultDishCatalog } from './dishes.js';
 import {
   isCappedSpreadOrPickle,
@@ -718,34 +727,11 @@ export function calculateMealNutrition(portionItems, findItems = [], options = {
 }
 
 function getUnitStep(unit) {
-  if (isWholeStepUnit(unit)) {
-    return 1;
-  }
-  return 0.5;
+  return getSharedUnitStep(unit);
 }
 
 function getMinQuantity(unit) {
-  if (isWholeStepUnit(unit)) {
-    return 1;
-  }
-  return 0.5;
-}
-
-function getMaxQuantityForDish(dishName, unit, dishCatalog) {
-  const spec = lookupDishPortionSpec(dishName, dishCatalog);
-  if (spec && Number.isFinite(spec.maxPerMeal) && spec.maxPerMeal > 0) {
-    return spec.maxPerMeal;
-  }
-  if (isCountableUnit(unit)) {
-    return 4;
-  }
-  if (unit === 'handful') {
-    return 2;
-  }
-  if (unit === 'tablespoon') {
-    return 2;
-  }
-  return 2;
+  return getMinUnitQty(unit);
 }
 
 function recomputePlanItem(entry) {
@@ -764,19 +750,28 @@ function sumMealKcal(mealItems) {
   return sum;
 }
 
-function stepItemQuantity(entry, direction, dishCatalog) {
-  const step = getUnitStep(entry.unit);
-  const minQty = getMinQuantity(entry.unit);
-  const maxQty = getMaxQuantityForDish(entry.dish ?? entry.name, entry.unit, dishCatalog);
-  const gramsPerUnit = entry.grams / entry.quantity;
+function stepItemQuantity(entry, direction) {
+  const unit = normalizePortionUnit(entry.unit);
+  const step = getUnitStep(unit);
+  const minQty = getMinQuantity(unit);
+  const maxGrams = getMaxMealGrams(entry.dish ?? entry.name);
+  const gramsPerUnit =
+    unit === 'grams' || unit === 'ml'
+      ? 1
+      : entry.quantity > 0 && entry.grams > 0
+        ? entry.grams / entry.quantity
+        : getGramsPerUnit(entry.dish ?? entry.name, unit);
 
-  const nextQty = Math.round((entry.quantity + direction * step) * 10) / 10;
-  if (nextQty < minQty || nextQty > maxQty) {
+  const nextQty =
+    unit === 'grams' || unit === 'ml'
+      ? Math.round(entry.quantity + direction * step)
+      : Math.round((entry.quantity + direction * step) * 10) / 10;
+  if (nextQty < minQty) {
     return false;
   }
 
   const nextGrams = Math.round(nextQty * gramsPerUnit);
-  if (nextGrams < 1 || nextGrams > 600) {
+  if (nextGrams < 1 || nextGrams > 600 || (direction > 0 && nextGrams > maxGrams + 0.001)) {
     return false;
   }
 
@@ -807,24 +802,25 @@ export function calculateDayPlan(validatedPlan, requestPayload, options = {}) {
     meals[mealType] = validatedPlan.meals[mealType].map((rawItem) => {
       const { per100g, nutritionSource } = resolvePer100g(rawItem, dishCatalog);
       const spec = lookupDishPortionSpec(rawItem.dish, dishCatalog);
-      const unit = isCondimentDishName(rawItem.dish) ? 'tablespoon' : rawItem.unit;
+      const rawUnit = normalizePortionUnit(rawItem.unit || spec?.unit || 'katori');
+      const isWeightUnit = rawUnit === 'grams' || rawUnit === 'ml';
+      const unit = isCondimentDishName(rawItem.dish) && !isWeightUnit ? 'tablespoon' : rawUnit;
       const minQty = getMinQuantity(unit);
-      const maxQty = getMaxQuantityForDish(rawItem.dish, unit, dishCatalog);
-      const quantity = Math.max(minQty, Math.min(rawItem.quantity, maxQty));
+      const quantity = Math.max(minQty, rawItem.quantity);
       let grams;
-      if (unit !== rawItem.unit && unit === 'tablespoon') {
+      if (isWeightUnit) {
+        grams = Math.max(minQty, Math.round(rawItem.grams > 0 ? rawItem.grams : rawItem.quantity));
+      } else if (unit !== rawUnit && unit === 'tablespoon') {
         grams = Math.max(Math.round(minQty * TBSP_GRAMS), Math.min(MAX_SPREAD_GRAMS, Math.round(quantity * TBSP_GRAMS)));
-      } else if (spec && (isWholeStepUnit(spec.unit) || spec.unit === 'plate') && unit === spec.unit) {
+      } else if (spec && (isSharedWholeStepUnit(spec.unit) || spec.unit === 'plate') && unit === spec.unit) {
         grams = Math.round(quantity * spec.gramsPerUnit);
-      } else if (quantity !== rawItem.quantity && rawItem.quantity > 0) {
-        grams = Math.round((rawItem.grams / rawItem.quantity) * quantity);
       } else {
-        grams = rawItem.grams;
+        grams = Math.round(rawItem.grams > 0 ? rawItem.grams : quantity * getGramsPerUnit(rawItem.dish, unit));
       }
 
-      const entry = {
+      const clamped = clampItemToMealLimit({
         dish: rawItem.dish,
-        quantity,
+        quantity: isWeightUnit ? grams : quantity,
         unit,
         grams,
         kcal: 0,
@@ -834,24 +830,25 @@ export function calculateDayPlan(validatedPlan, requestPayload, options = {}) {
         per100g,
         nutritionSource,
         isCappedSpread: isCappedSpreadOrPickle(rawItem.dish),
-      };
-      recomputePlanItem(entry);
-      return entry;
+      }).item;
+      recomputePlanItem(clamped);
+      return clamped;
     });
   }
 
   const canteenAddOns = validatedPlan.canteenAddOns.map((rawAddon) => {
     const { per100g, nutritionSource } = resolvePer100g(rawAddon, dishCatalog);
     const spec = lookupDishPortionSpec(rawAddon.name, dishCatalog);
-    const grams =
-      spec && isCountableUnit(spec.unit) && rawAddon.unit === spec.unit
-        ? Math.round(rawAddon.quantity * spec.gramsPerUnit)
-        : rawAddon.grams;
+    const unit = normalizePortionUnit(rawAddon.unit || spec?.unit || 'katori');
+    const isWeightUnit = unit === 'grams' || unit === 'ml';
+    const grams = isWeightUnit
+      ? Math.round(rawAddon.grams > 0 ? rawAddon.grams : rawAddon.quantity)
+      : Math.round(rawAddon.quantity * getGramsPerUnit(rawAddon.name, unit));
     const entry = {
       name: rawAddon.name,
       meal: rawAddon.meal,
-      quantity: rawAddon.quantity,
-      unit: rawAddon.unit,
+      quantity: isWeightUnit ? grams : rawAddon.quantity,
+      unit,
       grams,
       kcal: 0,
       protein: 0,

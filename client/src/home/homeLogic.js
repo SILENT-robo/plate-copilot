@@ -37,6 +37,18 @@ import {
   TBSP_GRAMS
 } from "../lib/portions.js";
 import { isCondimentDishName, repairPlanJoinedDishes } from "../../../data/dishMatch.js";
+import {
+  clampItemToMealLimit,
+  computeMacrosForGrams,
+  getGramsPerUnit,
+  getMaxMealGrams,
+  getMinUnitQty,
+  getUnitStep,
+  isSmallAmountAllowedDish,
+  isWholeStepUnit,
+  normalizePortionUnit,
+  repairImpossibleItemAmount
+} from "../../../data/portionLimits.js";
 
 export const ATE_OUTSIDE_CHOICES = Object.freeze([
   "Maggi",
@@ -115,7 +127,7 @@ export function getNumericQuantity(item) {
       lookupDishPortion(getDishName(item))?.unit ||
       (item.portionType === "grams" ? "grams" : "")
   );
-  if (unit === "grams") {
+  if (unit === "grams" || unit === "ml") {
     if (typeof item.grams === "number" && Number.isFinite(item.grams) && item.grams > 0) {
       return Math.round(item.grams);
     }
@@ -131,53 +143,50 @@ export function getNumericQuantity(item) {
     return item.count;
   }
   if (typeof item.grams === "number" && Number.isFinite(item.grams)) {
-    const spec = lookupDishPortion(getDishName(item));
-    const denom =
-      unit === "packet" || unit === "small_packet" || unit === "bottle" || unit === "can" || unit === "bar" || unit === "scoop"
-        ? (Number(item.packGrams) > 0 ? Number(item.packGrams) : Number(item.gramsPerPiece) > 0 ? Number(item.gramsPerPiece) : Number(item.gramsPerUnit) > 0 ? Number(item.gramsPerUnit) : 0)
-        : unit === "ml"
-          ? 1
-          : unit === "katori"
-            ? KATORI_GRAMS
-            : unit === "cup"
-              ? CUP_GRAMS
-              : unit === "glass"
-                ? GLASS_GRAMS
-                : unit === "tablespoon"
-                  ? TBSP_GRAMS
-                  : unit === "teaspoon"
-                    ? 5
-                    : unit === "plate"
-                      ? (spec?.unit === "plate" && spec.gramsPerUnit > 0 ? spec.gramsPerUnit : 250)
-                      : unit === "handful"
-                    ? HANDFUL_GRAMS
-                    : spec?.gramsPerUnit || KATORI_GRAMS;
+    const denom = getGramsPerUnit(getDishName(item), unit, item);
     if (denom > 0) return round1(item.grams / denom);
   }
   return typeof item.count === "number" && Number.isFinite(item.count) ? item.count : 1;
 }
 
-const WHOLE_UNITS = new Set(["pieces", "slice", "handful", "packet", "small_packet", "bottle", "can", "bar", "scoop"]);
-
 export function normalizeUnit(rawUnit) {
-  return normalizeUnitString(rawUnit) || "katori";
+  return normalizePortionUnit(rawUnit) || normalizeUnitString(rawUnit) || "katori";
 }
 
 export function isWholeUnit(unit) {
-  return WHOLE_UNITS.has(unit);
+  return isWholeStepUnit(unit);
 }
 
 export function getMinUnit(unit) {
-  return isWholeUnit(unit) ? 1 : 0.5;
+  return getMinUnitQty(unit);
 }
 
 export function getStepUnit(unit) {
-  return isWholeUnit(unit) ? 1 : 0.5;
+  return getUnitStep(unit);
 }
 
 export function scalePlanItem(item, nextQty) {
   const name = getDishName(item);
   const unit = normalizeUnit(item.unit || lookupDishPortion(name)?.unit);
+  if (unit === "grams" || unit === "ml") {
+    const nextGrams = Math.max(1, Math.round(nextQty));
+    const macros = computeMacrosForGrams(item, nextGrams);
+    return {
+      ...item,
+      dish: item.dish || name,
+      item: item.item || name,
+      unit,
+      quantity: nextGrams,
+      count: 1,
+      grams: nextGrams,
+      kcal: macros.kcal,
+      protein: macros.protein,
+      carbs: macros.carbs,
+      fat: macros.fat,
+      per100g: item.per100g || macros.per100g,
+      nutritionSource: item.nutritionSource || (lookupDishPortion(name) ? "typical-value" : "gemini-estimate")
+    };
+  }
   const safeQty = round1(Math.max(0, nextQty));
   const computed = computeDishNutrition(name, safeQty, unit, item.per100g || null);
 
@@ -269,31 +278,49 @@ export function enforcePlanLimits(plan, dailyTargetKcal = 0) {
 
   for (const mealType of MEAL_TYPES) {
     const rawList = Array.isArray(workingPlan.meals[mealType]) ? workingPlan.meals[mealType] : [];
-    const working = rawList.map((item) => {
-      if (!item || typeof item !== "object") return item;
-      const name = getDishName(item);
-      if (!name) return item;
+    const working = rawList.map((rawItem) => {
+      if (!rawItem || typeof rawItem !== "object") return rawItem;
+      const name = getDishName(rawItem);
+      if (!name) return rawItem;
+
+      // Step 0: repair impossible < 5 g amounts on non-small dishes
+      const repairRes = repairImpossibleItemAmount(rawItem, { isMealItem: false });
+      let item = repairRes.item;
+      if (repairRes.repaired) {
+        changed = true;
+      }
+
       const rawUnit = normalizeUnit(item.unit || lookupDishPortion(name)?.unit);
-      const unit = isCondimentDishName(name) ? "tablespoon" : rawUnit;
-      const qty = getNumericQuantity(item);
-      const minQty = getMinUnit(unit);
-      const maxQty = getMaxPerMeal({ dish: name, unit });
+      const isWeightUnit = rawUnit === "grams" || rawUnit === "ml";
+      const isSmallAllowed = isSmallAmountAllowedDish(name);
+      const unit = isCondimentDishName(name) && !isWeightUnit ? "tablespoon" : rawUnit;
 
       if (unit !== rawUnit) {
         changed = true;
-        const clampedCondimentQty = Math.max(minQty, Math.min(maxQty, qty > 0 ? qty : 1));
-        return scalePlanItem({ ...item, unit }, clampedCondimentQty);
+        const qty = getNumericQuantity(item);
+        const minQty = getMinUnit(unit);
+        const maxGrams = getMaxMealGrams(name);
+        const clamped = clampItemToMealLimit(scalePlanItem({ ...item, unit }, Math.max(minQty, qty > 0 ? qty : 1))).item;
+        if (clamped.grams > maxGrams) return clampItemToMealLimit(clamped).item;
+        return clamped;
       }
 
-      if (qty < minQty - 0.001) {
+      // Step 1: compare grams with grams
+      const clampedRes = clampItemToMealLimit(item, { isMealItem: false });
+      if (clampedRes.changed) {
         changed = true;
-        return scalePlanItem(item, minQty);
+        item = clampedRes.item;
       }
 
-      if (qty > maxQty + 0.001) {
-        changed = true;
-        return scalePlanItem(item, maxQty);
+      if (!isSmallAllowed) {
+        const qty = getNumericQuantity(item);
+        const minQty = getMinUnit(unit);
+        if (qty < minQty - 0.001) {
+          changed = true;
+          item = scalePlanItem(item, minQty);
+        }
       }
+
       return item;
     });
 
@@ -806,4 +833,31 @@ export const LONG_ADD_LIST_THRESHOLD = 3;
  */
 export function shouldLeadWithAddSuggestion(loggedItems = []) {
   return Array.isArray(loggedItems) && loggedItems.length > LONG_ADD_LIST_THRESHOLD;
+}
+
+/**
+ * Reorder `messItems` to match the exact displayed order of `displayedItems`
+ * (matching dish names 1-to-1) so dishes with tied tray slot priorities remain
+ * in the exact same wells before and after logging "I ate this".
+ */
+export function orderPlannedItemsForLogging(messItems = [], displayedItems = []) {
+  const safeMess = Array.isArray(messItems) ? messItems.filter(Boolean) : [];
+  const safeDisplayed = Array.isArray(displayedItems) ? displayedItems.filter(Boolean) : [];
+  if (safeDisplayed.length === 0) {
+    return sortDishesProteinFirst(safeMess);
+  }
+  const pool = [...safeMess];
+  const ordered = [];
+  for (const disp of safeDisplayed) {
+    const key = cleanDishName(getDishName(disp));
+    if (!key) continue;
+    const matchIdx = pool.findIndex((it) => cleanDishName(getDishName(it)) === key);
+    if (matchIdx >= 0) {
+      ordered.push(pool.splice(matchIdx, 1)[0]);
+    }
+  }
+  if (pool.length > 0) {
+    ordered.push(...sortDishesProteinFirst(pool));
+  }
+  return ordered;
 }

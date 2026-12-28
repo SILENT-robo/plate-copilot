@@ -1,4 +1,16 @@
 import { MEAL_MAX_SHARE, findDishSpec } from "../../../data/dishesTable.js";
+import {
+  clampItemToMealLimit,
+  computeMacrosForGrams,
+  getGramsPerUnit,
+  getMaxMealGrams,
+  getMinUnitQty,
+  getUnitStep,
+  isWholeStepUnit,
+  normalizePortionUnit,
+  repairImpossibleItemAmount,
+  resolveItemGrams
+} from "../../../data/portionLimits.js";
 import { cleanDishName } from "./allergens.js";
 import { formatCanteenAddonDetail, splitPlanMealAndExtras } from "./planSplit.js";
 
@@ -63,15 +75,15 @@ export function hasMealWindowPassed(mealType, now = new Date()) {
 }
 
 function isWholeUnit(unit) {
-  return unit === "pieces" || unit === "slice";
+  return isWholeStepUnit(unit);
 }
 
 function getQuantityStep(unit) {
-  return isWholeUnit(unit) ? 1 : 0.5;
+  return getUnitStep(unit);
 }
 
 function getMinQuantity(unit) {
-  return isWholeUnit(unit) ? 1 : 0.5;
+  return getMinUnitQty(unit);
 }
 
 function getMaxQuantity(item) {
@@ -146,42 +158,45 @@ function getLoggedSignature(todayMeals) {
 }
 
 function scaleItemToQuantity(item, nextQty) {
-  const oldQty = Number(item.quantity) || 1;
-  const oldGrams = Number(item.grams) || 0;
-  const spec = findDishSpec(item.dish || item.name || "");
-  const isCanonicalCountable =
-    spec && isWholeUnit(spec.unit) && item.unit === spec.unit;
-  const gramsPerUnit = isCanonicalCountable
-    ? spec.gramsPerUnit
-    : oldQty > 0
-      ? oldGrams / oldQty
-      : spec?.gramsPerUnit || 0;
-  const grams = round1(Math.max(0, nextQty * gramsPerUnit));
-
-  const per100g = spec?.per100g || item.per100g;
-  if (per100g && typeof per100g.kcal === "number") {
-    const macros = computeNutritionFromGrams(per100g, grams);
+  const name = item.dish || item.name || "";
+  const unit = normalizePortionUnit(item.unit || findDishSpec(name)?.unit || "katori");
+  if (unit === "grams" || unit === "ml") {
+    const nextGrams = Math.max(1, Math.round(nextQty));
+    const macros = computeMacrosForGrams(item, nextGrams);
     return {
       ...item,
-      quantity: round1(nextQty),
-      grams,
+      unit,
+      quantity: nextGrams,
+      grams: nextGrams,
       kcal: macros.kcal,
       protein: macros.protein,
       carbs: macros.carbs,
       fat: macros.fat,
-      per100g: { ...per100g }
+      per100g: item.per100g ? { ...item.per100g } : macros.per100g
     };
   }
-
-  const factor = oldQty > 0 ? nextQty / oldQty : 1;
+  const oldQty = Number(item.quantity) || 1;
+  const oldGrams = Number(item.grams) || 0;
+  const spec = findDishSpec(name);
+  const isCanonicalCountable =
+    spec && isWholeUnit(spec.unit) && unit === spec.unit;
+  const gramsPerUnit = isCanonicalCountable
+    ? spec.gramsPerUnit
+    : oldQty > 0 && oldGrams > 0
+      ? oldGrams / oldQty
+      : getGramsPerUnit(name, unit, item);
+  const grams = round1(Math.max(0, nextQty * gramsPerUnit));
+  const macros = computeMacrosForGrams(item, grams);
   return {
     ...item,
+    unit,
     quantity: round1(nextQty),
     grams,
-    kcal: Math.round((Number(item.kcal) || 0) * factor),
-    protein: round1((Number(item.protein) || 0) * factor),
-    carbs: round1((Number(item.carbs) || 0) * factor),
-    fat: round1((Number(item.fat) || 0) * factor)
+    kcal: macros.kcal,
+    protein: macros.protein,
+    carbs: macros.carbs,
+    fat: macros.fat,
+    per100g: item.per100g ? { ...item.per100g } : macros.per100g
   };
 }
 
@@ -501,20 +516,24 @@ export function adjustRemainingPlan(plan, todayMeals, now = new Date(), filterOp
     const mealItems = nextMeals[type];
     const combined = mealItems.map((item, idx) => ({ idx, item }));
 
-    // Normalize canonical countable dishes (e.g. legacy 30g chapati -> 40g) and
-    // clamp any dish that started above its max_per_meal limit.
+    // Repair impossible < 5 g amounts, normalize canonical countable dishes,
+    // and clamp any dish exceeding its gram-based per-meal limit.
     for (const entry of combined) {
+      entry.item = repairImpossibleItemAmount(entry.item).item;
+      const clamped = clampItemToMealLimit(entry.item);
+      if (clamped.changed) {
+        entry.item = clamped.item;
+        continue;
+      }
       const spec = findDishSpec(entry.item.dish || entry.item.name || "");
-      const maxQty = getMaxQuantity(entry.item);
       const currentQty = Number(entry.item.quantity) || 0;
-      const targetQty = currentQty > maxQty ? maxQty : currentQty;
       const needsCountableSync =
         spec &&
         isWholeUnit(spec.unit) &&
         entry.item.unit === spec.unit &&
-        Math.abs((Number(entry.item.grams) || 0) - targetQty * spec.gramsPerUnit) > 0.5;
-      if (targetQty !== currentQty || needsCountableSync) {
-        entry.item = scaleItemToQuantity(entry.item, targetQty);
+        Math.abs((Number(entry.item.grams) || 0) - currentQty * spec.gramsPerUnit) > 0.5;
+      if (needsCountableSync) {
+        entry.item = scaleItemToQuantity(entry.item, currentQty);
       }
     }
 
@@ -585,11 +604,9 @@ export function adjustRemainingPlan(plan, todayMeals, now = new Date(), filterOp
 
       for (const entry of combined) {
         const step = getQuantityStep(entry.item.unit);
-        const maxQty = getMaxQuantity(entry.item);
         const nextQty = round1((entry.item.quantity || 0) + step);
-        if (nextQty > maxQty + 1e-4) continue;
-
         const scaled = scaleItemToQuantity(entry.item, nextQty);
+        if (resolveItemGrams(scaled) > getMaxMealGrams(entry.item) + 0.001) continue;
         if (isCondimentCapped(scaled, scaled.grams)) continue;
 
         const candidateMealKcal = current - entry.item.kcal + scaled.kcal;
@@ -631,8 +648,9 @@ export function adjustRemainingPlan(plan, todayMeals, now = new Date(), filterOp
         for (let idx = 0; idx < nextMeals[type].length; idx += 1) {
           const item = nextMeals[type][idx];
           const nextQty = round1((Number(item.quantity) || 0) + dir * getQuantityStep(item.unit));
-          if (dir < 0 ? nextQty < getMinQuantity(item.unit) - 1e-4 : nextQty > getMaxQuantity(item) + 1e-4) continue;
+          if (dir < 0 && nextQty < getMinQuantity(item.unit) - 1e-4) continue;
           const scaled = scaleItemToQuantity(item, nextQty);
+          if (dir > 0 && resolveItemGrams(scaled) > getMaxMealGrams(item) + 0.001) continue;
           if (dir > 0 && isCondimentCapped(scaled, scaled.grams)) continue;
           const score = scoreAndFilter(type, mealKcal, item, scaled);
           if (score !== null && (!best || score > best.score)) best = { type, idx, scaled, score };

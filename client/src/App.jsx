@@ -7,7 +7,11 @@ import {
   pushHistoryState,
   resolveAgentNavigation
 } from "./app/navigation.js";
-import { enforcePlanLimits } from "./home/homeLogic.js";
+import {
+  enforcePlanLimits,
+  orderPlannedItemsForLogging,
+  sortDishesProteinFirst
+} from "./home/homeLogic.js";
 import { normalizeAllergies, normalizeDislikes } from "./lib/allergens.js";
 import { importWithReload, isChunkLoadError, lazyWithReload } from "./lib/chunkReload.js";
 import { formatUserErrorMessage } from "./lib/errorMessages.js";
@@ -1545,13 +1549,14 @@ export function App() {
           slot,
           latest.canteen
         );
+        const orderedMessItems = orderPlannedItemsForLogging(messItems, plannedItems);
         const dayMealsNow = getMealsForLogicalDay(latest.meals, selectedDayKey);
         const planMessOnly = latest.plansByDate?.[selectedDayKey]
           ? {
               ...latest.plansByDate[selectedDayKey],
               meals: {
                 ...(latest.plansByDate[selectedDayKey].meals || {}),
-                [slot]: messItems
+                [slot]: orderedMessItems
               },
               canteenAddOns: []
             }
@@ -1560,10 +1565,10 @@ export function App() {
           allergies: latest.preferences?.allergies || [], dislikes: latest.preferences?.dislikes || [],
           diet: latest.profile?.diet || "nonveg", menu: latest.menu, canteen: latest.canteen
         });
-        if (!newMeal && messItems.length > 0) {
+        if (!newMeal && orderedMessItems.length > 0) {
           newMeal = {
             id: generateUuidV4(), mealType: slot, timestamp: Date.now(), dayKey: selectedDayKey,
-            items: messItems.map((it) => mapPlanEntryToItem(it, generateUuidV4())).filter(Boolean)
+            items: orderedMessItems.map((it) => mapPlanEntryToItem(it, generateUuidV4())).filter(Boolean)
           };
         } else if (!newMeal && Array.isArray(plannedItems) && plannedItems.length > 0) {
           newMeal = {
@@ -2103,7 +2108,8 @@ export function App() {
   const currentTrayItems = useMemo(() => {
     const mealLogs = (activeDayMeals || []).filter((m) => m.mealType === activeMealType);
     if (mealLogs.length > 0) return mealLogs.flatMap((m) => m.items || []);
-    return Array.isArray(activePlatePlan?.meals?.[activeMealType]) ? activePlatePlan.meals[activeMealType] : [];
+    const planned = Array.isArray(activePlatePlan?.meals?.[activeMealType]) ? activePlatePlan.meals[activeMealType] : [];
+    return sortDishesProteinFirst(planned);
   }, [activeDayMeals, activeMealType, activePlatePlan]);
 
   const currentCanteenExtras = useMemo(

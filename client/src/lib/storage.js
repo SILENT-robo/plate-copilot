@@ -7,6 +7,11 @@ import {
   WEIGHT_MIN_KG
 } from "../../../data/limits.js";
 import { getLogicalDayKey, MEAL_TYPES } from "./dayBoundary.js";
+import {
+  repairImpossibleItemAmount,
+  repairMealImpossibleAmounts,
+  repairPlanImpossibleAmounts
+} from "../../../data/portionLimits.js";
 import { generateUuidV4, isValidUuidV4 } from "./uuid.js";
 
 export const STORAGE_KEY = "plate_copilot_state";
@@ -103,13 +108,13 @@ function sanitizeItem(item) {
 function sanitizeMeal(meal) {
   if (!isValidMealRecord(meal)) return null;
   const items = meal.items.map(sanitizeItem).filter(Boolean);
-  return {
+  return repairMealImpossibleAmounts({
     id: meal.id,
     mealType: meal.mealType,
     timestamp: meal.timestamp,
     dayKey: typeof meal.dayKey === "string" ? meal.dayKey : getLogicalDayKey(meal.timestamp),
     items
-  };
+  });
 }
 
 function sanitizeProfile(profile) {
@@ -180,7 +185,7 @@ function sanitizePlansByDate(plansByDate) {
     if (typeof dateKey !== "string" || !dateKey || !isPlainObject(plan)) continue;
     const cleaned = stripForbiddenFields(plan);
     if (isPlainObject(cleaned)) {
-      cleanPlans[dateKey] = cleaned;
+      cleanPlans[dateKey] = repairPlanImpossibleAmounts(cleaned);
     }
   }
   return cleanPlans;
@@ -245,7 +250,9 @@ function sanitizeFavourites(favourites) {
     const rawName = typeof fav.name === "string" ? fav.name.trim() : "";
     if (!rawName || containsForbiddenUri(rawName)) continue;
     const mealType = MEAL_TYPES.includes(fav.mealType) ? fav.mealType : "lunch";
-    const items = Array.isArray(fav.items) ? fav.items.map(sanitizeItem).filter(Boolean) : [];
+    const items = Array.isArray(fav.items)
+      ? fav.items.map(sanitizeItem).filter(Boolean).map((it) => repairImpossibleItemAmount(it, { isMealItem: true }).item)
+      : [];
     if (items.length === 0) continue;
     const createdAt =
       typeof fav.createdAt === "number" && Number.isFinite(fav.createdAt)
@@ -269,7 +276,8 @@ function sanitizeMealDraft(draft) {
   const items = rawItems
     .slice(0, MAX_DRAFT_ITEMS)
     .map(sanitizeItem)
-    .filter((it) => it && !(typeof it.grams === "number" && it.grams <= 0));
+    .filter((it) => it && !(typeof it.grams === "number" && it.grams <= 0))
+    .map((it) => repairImpossibleItemAmount(it, { isMealItem: true }).item);
   if (items.length === 0) return null;
 
   const createdAt =

@@ -12,8 +12,14 @@ import {
 } from "../../../data/dishesTable.js";
 import { isCondimentDishName, matchDish } from "../../../data/dishMatch.js";
 import { findUsualWeight } from "../../../data/usualWeights.js";
+import {
+  getGramsPerUnit,
+  getMaxMealGrams,
+  getMaxQtyInUnit,
+  normalizePortionUnit
+} from "../../../data/portionLimits.js";
 
-export { CUP_GRAMS, GLASS_GRAMS, HANDFUL_GRAMS, KATORI_GRAMS, MAX_ITEM_GRAMS, MEAL_MAX_SHARE, PLATE_GRAMS, TBSP_GRAMS, TSP_GRAMS };
+export { CUP_GRAMS, GLASS_GRAMS, HANDFUL_GRAMS, KATORI_GRAMS, MAX_ITEM_GRAMS, MEAL_MAX_SHARE, PLATE_GRAMS, TBSP_GRAMS, TSP_GRAMS, getMaxMealGrams };
 
 /**
  * Return true when an item has reached or exceeded the shared maximum gram limit (2,000 g).
@@ -222,24 +228,7 @@ export function lookupDishPortion(name) {
  * @returns {number}
  */
 export function getMaxPerMeal(itemOrName) {
-  const name =
-    typeof itemOrName === "string"
-      ? itemOrName
-      : itemOrName?.dish || itemOrName?.item || itemOrName?.name || "";
-  const spec = lookupSpec(name);
-  if (spec && Number.isFinite(spec.maxPerMeal) && spec.maxPerMeal > 0) {
-    return spec.maxPerMeal;
-  }
-
-  const unit =
-    typeof itemOrName === "object" && itemOrName
-      ? String(itemOrName.unit || "").trim().toLowerCase()
-      : "";
-  if (unit === "pieces" || unit === "slice") return 4;
-  if (unit === "tablespoon" || unit === "tbsp" || unit === "teaspoon" || unit === "tsp") return 2;
-  if (unit === "handful" || unit === "handfuls") return 2;
-  if (unit === "cup" || unit === "glass") return 2;
-  return 1.5;
+  return getMaxQtyInUnit(itemOrName, typeof itemOrName === "object" ? itemOrName?.unit : undefined);
 }
 
 /**
@@ -325,35 +314,22 @@ export function computeDishNutrition(name, quantity = 1, unit = undefined, fallb
       : requestedUnit || spec?.unit || findUsualWeight(name)?.unit || "katori";
 
   let grams = 0;
-  if (resolvedUnit === "grams") {
+  const normUnit = normalizePortionUnit(resolvedUnit);
+  if (normUnit === "grams" || normUnit === "ml") {
     grams = round1(safeQty);
-  } else if (resolvedUnit === "pieces" || resolvedUnit === "slice") {
-    const perUnit =
-      spec && (spec.unit === "pieces" || spec.unit === "slice")
-        ? spec.gramsPerUnit
-        : findUsualWeight(name, resolvedUnit)?.typical ?? (resolvedUnit === "slice" ? 35 : 40);
-    grams = round1(safeQty * perUnit);
-  } else if (resolvedUnit === "katori") {
+  } else if (normUnit === "katori") {
     const perUnit = requestedUnit ? KATORI_GRAMS : spec?.gramsPerUnit ?? KATORI_GRAMS;
     grams = round1(safeQty * perUnit);
-  } else if (resolvedUnit === "cup") {
+  } else if (normUnit === "cup") {
     grams = round1(safeQty * CUP_GRAMS);
-  } else if (resolvedUnit === "glass") {
+  } else if (normUnit === "glass") {
     grams = round1(safeQty * GLASS_GRAMS);
-  } else if (resolvedUnit === "tablespoon") {
+  } else if (normUnit === "tablespoon") {
     grams = round1(safeQty * TBSP_GRAMS);
-  } else if (resolvedUnit === "teaspoon") {
+  } else if (normUnit === "teaspoon") {
     grams = round1(safeQty * TSP_GRAMS);
-  } else if (resolvedUnit === "plate") {
-    const perUnit = spec?.unit === "plate" ? spec.gramsPerUnit : findUsualWeight(name, "plate")?.typical ?? PLATE_GRAMS;
-    grams = round1(safeQty * perUnit);
-  } else if (resolvedUnit === "handful") {
-    const perUnit = spec?.unit === "handful" ? spec.gramsPerUnit : HANDFUL_GRAMS;
-    grams = round1(safeQty * perUnit);
-  } else if (spec) {
-    grams = round1(safeQty * spec.gramsPerUnit);
   } else {
-    grams = round1(safeQty * KATORI_GRAMS);
+    grams = round1(safeQty * getGramsPerUnit(name, normUnit));
   }
 
   const per100g = spec
