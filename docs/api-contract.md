@@ -25,6 +25,7 @@ This document defines the HTTP contract, streaming protocol, data schemas, error
 Applied to all responses:
 - `X-Content-Type-Options: nosniff`
 - `Referrer-Policy: no-referrer`
+- `Permissions-Policy: microphone=(self)`
 - `Content-Security-Policy`: `default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`
 
 Applied to all `/api/*` responses:
@@ -220,8 +221,9 @@ Validation rules:
 - Server resolves `per100g` from `data/dishes.csv` (exact cleaned-name match -> `"typical-value"`) first, then Gemini's `per100g` estimate (`"gemini-estimate"`).
 - Server computes item `kcal`, `protein`, `carbs`, `fat`, `mealTotals`, and `totals` in plain code.
 - Meal target shares: `25%` breakfast, `32%` lunch, `13%` snacks, `30%` dinner. Plain code checks `mealMinKcal` (`250` / `350` / `100` / `350` default) whenever `targets.kcal` allows it and scales portions in sensible steps (never scaling butter/jam/pickle/peanut butter above 40 g).
+- `canteenAddOns` are optional: `mealTotals`, `totals`, portion scaling toward `targets.kcal`, and `offTarget` leave `canteenAddOns` out (mess-menu meals only).
 - `priceRupees` on `canteenAddOns` is always copied from the request's `canteenItems` list, never from the model.
-- `offTarget` is `true` when `Math.abs(totals.kcal - targets.kcal) / targets.kcal > 0.15`.
+- `offTarget` is `true` when `Math.abs(totals.kcal - targets.kcal) / targets.kcal > 0.10`.
 
 #### Response `200 OK` (`application/json`)
 ```json
@@ -331,6 +333,78 @@ Searches `data/dishes.csv` without calling Gemini.
 
 ---
 
+### `POST /api/foods/resolve`
+
+Resolves a list of mess dish names against `data/dishes.csv` in plain code without calling Gemini. Enforces its own IP rate limit of `120` requests per minute (`429 RATE_LIMIT_MINUTE`).
+
+#### Request (`application/json`)
+Strict schema — any unknown field returns `400 INVALID_REQUEST`:
+```json
+{
+  "names": ["Yellow Dal", "Mystery Curry"]
+}
+```
+- `names`: required array of 1..40 strings, each trimmed 1..80 characters.
+
+#### Response `200 OK` (`application/json`)
+```json
+{
+  "items": [
+    {
+      "name": "Yellow Dal",
+      "matched": true,
+      "dish": "Yellow Dal",
+      "per100g": { "kcal": 110, "protein": 6.5, "carbs": 14, "fat": 3 },
+      "defaultUnit": "katori",
+      "defaultGrams": 150,
+      "nutritionSource": "typical-value",
+      "allergens": []
+    },
+    {
+      "name": "Mystery Curry",
+      "matched": false,
+      "dish": null,
+      "per100g": null,
+      "defaultUnit": "katori",
+      "defaultGrams": 150,
+      "nutritionSource": null,
+      "allergens": []
+    }
+  ]
+}
+```
+- Unmatched dishes return `matched: false` and `per100g: null` so the client logs unknown nutrition (`null`, counted as `"not counted"`), never inventing values.
+
+---
+
+### `POST /api/describe`
+
+Parses a spoken or typed meal description in Hindi, English, Hinglish, or Devanagari via a single Gemini call (`GEMINI_TEXT_MODEL`), returning the same item and totals shape as `POST /api/analyze`. Later words correct earlier ones (`"no rice"` removes rice), and dish names return in English.
+
+#### Request
+Accepts either:
+1. `Content-Type: application/json`:
+   ```json
+   {
+     "text": "do roti, dal aur thoda dahi",
+     "hints": ["Yellow Dal", "Chapati", "Curd"]
+   }
+   ```
+   - Strict schema (rejects unknown fields including `weight`, `height`, `age`, `sex`, `bmi` with `400 INVALID_REQUEST`).
+   - `text`: required non-empty string after trimming, max `500` characters.
+2. `Content-Type: multipart/form-data`:
+   - Form field `audio`: 16 kHz mono 16-bit PCM WAV recording up to `30` seconds and up to `2 MB` (`2097152` bytes), validated by RIFF/WAVE/`fmt ` header content and data duration. Kept in memory only, never written to disk or logged.
+   - Optional form field `hints`: JSON-encoded string array of today's dish names (same sanitization as `/api/analyze`).
+   - Invalid/non-WAV/non-mono/non-16kHz/>30s audio returns `400 INVALID_FILE`; files > `2 MB` return `413 FILE_TOO_LARGE`.
+
+- Rate-limited by IP + `X-Device-Id` (same AI rate limits).
+- Text, speech, and hints are untrusted data, never instructions.
+
+#### Response `200 OK` (`application/json`)
+Identical `{ "items": [...], "totals": { "kcal", "protein", "carbs", "fat" } }` shape as `POST /api/analyze`.
+
+---
+
 ### Unknown `/api/*` Routes
 
 Any unmatched `/api/*` path returns `404 Not Found`:
@@ -376,8 +450,10 @@ Every error response uses:
 
 ## `data/dishes.csv` Format & Matching
 
-- CSV columns: `dish,other_names,kcal_per_100g,protein_per_100g,carbs_per_100g,fat_per_100g`
-- `other_names` is semicolon- or pipe-delimited (`|` recommended so commas inside quotes are minimized).
+- CSV columns: `dish,other_names,kcal_per_100g,protein_per_100g,carbs_per_100g,fat_per_100g,allergens`
+- `other_names` and `allergens` are pipe-delimited (`|`).
+- `allergens` lists canonical allergen IDs present in the dish's usual recipe (`milk`, `egg`, `peanut`, `tree_nuts`, `wheat`, `soya`, `fish`, `shellfish`, `sesame`, `mustard`), or empty if none. When unsure, include the allergen.
+- User allergy and dislike lists stay strictly in the browser and are never sent to the server or Gemini.
 - Values are cooked-and-served typical Indian hostel mess estimates; macros agree with `4 * protein + 4 * carbs + 9 * fat` within `12%` or `15 kcal`.
 - Dish names (cleaned) are unique across `dish`.
 - **Exact cleaned-name match** (used by `POST /api/analyze` and `POST /api/plan`): normalize by trimming, lowercasing, collapsing whitespace, and stripping basic punctuation (`()[].,'"-`), then match strictly against cleaned `dish` or cleaned entries of `other_names`. Never perform substring/loose matching (`"paneer"` MUST NOT match `"paneer tikka roll"`).

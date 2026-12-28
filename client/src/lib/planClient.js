@@ -115,13 +115,16 @@ export function buildPlanRequestBody({ targets, meals, canteenItems = [] }) {
 }
 
 /**
- * Filter today's menu for the user's diet and request a day plan from POST /api/plan.
+ * Filter today's menu for the user's diet, dislikes, and allergies and request a day plan from POST /api/plan.
+ * Allergy and dislike lists are filtered client-side only and never sent in the request body.
  * @param {{
  *   dateKey: string,
  *   targets: { kcal: number, protein: number, carbs: number, fat: number },
  *   menu: object | null,
  *   canteen: object | null,
  *   diet: "veg" | "egg" | "nonveg",
+ *   dislikes?: string[],
+ *   allergies?: string[],
  *   deviceId?: string,
  *   signal?: AbortSignal,
  *   fetchImpl?: typeof fetch
@@ -133,6 +136,8 @@ export async function generateDayPlan({
   menu,
   canteen,
   diet = "nonveg",
+  dislikes = [],
+  allergies = [],
   deviceId,
   signal,
   fetchImpl = globalThis.fetch
@@ -142,15 +147,20 @@ export async function generateDayPlan({
     throw new PlanError("NO_MENU", "Upload your weekly mess menu to build a day plan.");
   }
 
-  const filtered = filterMenuForDiet(menuDay, canteen?.items || [], diet);
+  const filtered = filterMenuForDiet(menuDay, canteen?.items || [], diet, dislikes, allergies);
   const totalDishCount = MEAL_TYPES.reduce(
     (sum, type) => sum + (filtered.meals[type]?.length || 0),
     0
   );
   if (totalDishCount === 0) {
+    const hasCustomFilters =
+      (Array.isArray(allergies) && allergies.length > 0) ||
+      (Array.isArray(dislikes) && dislikes.length > 0);
     throw new PlanError(
       "NO_MATCHING_DISHES",
-      "No dishes on today's menu match your diet setting."
+      hasCustomFilters
+        ? "No dishes on today's menu match your diet, allergy, and dislike settings."
+        : "No dishes on today's menu match your diet setting."
     );
   }
 
@@ -202,7 +212,7 @@ export async function generateDayPlan({
     typeof data?.offTarget === "boolean"
       ? data.offTarget
       : body.targets.kcal > 0 &&
-        Math.abs((data?.totals?.kcal || 0) - body.targets.kcal) / body.targets.kcal > 0.15;
+        Math.abs((data?.totals?.kcal || 0) - body.targets.kcal) / body.targets.kcal > 0.1;
 
   return {
     dateKey,
@@ -218,6 +228,9 @@ export async function generateDayPlan({
       dinner: { kcal: 0, protein: 0, carbs: 0, fat: 0 }
     },
     offTarget,
-    excludedUnknownCount: filtered.excludedUnknownCount || 0
+    excludedUnknownCount: filtered.excludedUnknownCount || 0,
+    excludedDislikeCount: filtered.excludedDislikeCount || 0,
+    excludedAllergyCount: filtered.excludedAllergyCount || 0,
+    excludedUnknownIngredientCount: filtered.excludedUnknownIngredientCount || 0
   };
 }

@@ -1,38 +1,45 @@
 :root {
-  /* Palette: Indian hostel mess — brushed steel thali, haldi, chilli, coriander, warm paper */
-  --color-bg-canvas: #f6efe2;
-  --color-bg-surface: #fffdf9;
-  --color-bg-steel: #dce3ea;
-  --color-bg-steel-muted: #edf1f5;
-  --color-bg-steel-sheen: linear-gradient(155deg, #f3f6f9 0%, #e1e8ef 52%, #eef2f6 100%);
-  --color-bg-header: #1d2935;
-  --color-bg-warm: #fef4dc;
-  --color-bg-success-soft: #e7f4ec;
+  /* Palette: crisp MyFitnessPal-inspired cobalt-blue & white */
+  --color-bg-canvas: #f2f4f8;
+  --color-bg-surface: #ffffff;
+  --color-bg-muted: #f7f9fc;
+  --color-bg-steel: #e6ebf2;
+  --color-bg-steel-muted: #f1f4f9;
+  --color-bg-steel-sheen: linear-gradient(160deg, #f8fafd 0%, #eef3fa 100%);
+  --color-bg-header: #0f172a;
+  --color-bg-warm: #fef5d8;
+  --color-bg-success-soft: #e7f6ec;
   --color-bg-danger-soft: #fdeceb;
 
-  --color-text-primary: #16202a;
-  --color-text-secondary: #43505e;
+  --color-text-primary: #111827;
+  --color-text-secondary: #526071;
   --color-text-on-dark: #ffffff;
   --color-text-on-accent: #ffffff;
 
-  /* Chilli red primary accent, Haldi yellow highlight, Coriander green protein/veg */
-  --color-accent: #b83214;
-  --color-accent-hover: #96270e;
-  --color-accent-soft: #fbeae5;
+  /* Cobalt primary accent, macro palette, semantic status */
+  --color-accent: #0066ee;
+  --color-accent-hover: #0052cc;
+  --color-accent-soft: #ebf3ff;
+  --color-accent-pill: #dcebff;
+
+  --color-carbs: #0099a8;
+  --color-fat: #e59a00;
+  --color-protein: #6d4aff;
+
   --color-haldi: #e59a00;
-  --color-haldi-soft: #fdf2d4;
+  --color-haldi-soft: #fef5d8;
   --color-haldi-text: #7a4b00;
-  --color-coriander: #1b6b3a;
-  --color-coriander-soft: #e7f4ec;
+  --color-coriander: #16803c;
+  --color-coriander-soft: #e7f6ec;
 
-  --color-success: #1b6b3a;
+  --color-success: #16803c;
   --color-warning: #854d00;
-  --color-danger: #b42318;
-  --color-danger-hover: #911b12;
+  --color-danger: #c62828;
+  --color-danger-hover: #9e1f1f;
 
-  --color-border-steel: #aebbc7;
-  --color-border-subtle: #d8dfe6;
-  --color-focus-ring: #1d2935;
+  --color-border-steel: #d0d7e2;
+  --color-border-subtle: #e4e8f0;
+  --color-focus-ring: #0066ee;
 
   /* Spacing scale */
   --space-1: 4px;
@@ -58,9 +65,9 @@
   --radius-lg: 16px;
   --radius-pill: 999px;
 
-  --shadow-card: 0 1px 3px rgba(22, 32, 42, 0.08), 0 1px 2px rgba(22, 32, 42, 0.04);
-  --shadow-toast: 0 8px 24px rgba(22, 32, 42, 0.24);
-  --shadow-nav: 0 -2px 10px rgba(22, 32, 42, 0.08);
+  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-toast: 0 8px 24px rgba(15, 23, 42, 0.24);
+  --shadow-nav: 0 -2px 12px rgba(15, 23, 42, 0.08);
 
   /* Touch target minimum */
   --touch-min: 44px;

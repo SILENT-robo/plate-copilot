@@ -496,28 +496,32 @@ test('POST /api/plan computes deterministic nutrition, copies canteen prices, sc
   const butter = body.meals.breakfast.find((d) => d.dish === 'Butter');
   assert.ok(butter.grams <= 40);
 
-  // Price comes strictly from sent canteenItems (15)
+  // Price comes strictly from sent canteenItems (15), and optional canteenAddOns are excluded from mealTotals/totals
   assert.equal(body.canteenAddOns.length, 1);
   assert.equal(body.canteenAddOns[0].priceRupees, 15);
   assert.equal(body.canteenAddOns[0].nutritionSource, 'typical-value');
+  assert.equal(body.canteenAddOns[0].kcal, 155);
 
-  // Every meal meets its minimum (250 / 350 / 100 / 350)
+  // Every meal meets its minimum (250 / 350 / 100 / 350) from mess dishes alone
   assert.ok(body.mealTotals.breakfast.kcal >= 250);
   assert.ok(body.mealTotals.lunch.kcal >= 350);
   assert.ok(body.mealTotals.snacks.kcal >= 100);
   assert.ok(body.mealTotals.dinner.kcal >= 350);
 
-  // Total equals sum of mealTotals
+  const breakfastMessKcal = body.meals.breakfast.reduce((sum, item) => sum + item.kcal, 0);
+  assert.equal(body.mealTotals.breakfast.kcal, breakfastMessKcal);
+
+  // Total equals sum of mess-only mealTotals
   const sumMealKcal =
     body.mealTotals.breakfast.kcal +
     body.mealTotals.lunch.kcal +
     body.mealTotals.snacks.kcal +
     body.mealTotals.dinner.kcal;
   assert.equal(body.totals.kcal, sumMealKcal);
-  assert.equal(body.offTarget, Math.abs(body.totals.kcal - 2200) / 2200 > 0.15);
+  assert.equal(body.offTarget, Math.abs(body.totals.kcal - 2200) / 2200 > 0.1);
 });
 
-test('POST /api/plan flags offTarget=true when menu cannot reach target within 15% and scales down when over target', async (t) => {
+test('POST /api/plan flags offTarget=true when menu cannot reach target within 10% and scales down when over target', async (t) => {
   let scenario = 'light';
   const baseUrl = await startTestServer(t, {
     config: loadConfig({ GEMINI_API_KEY: 'dummy-key' }),

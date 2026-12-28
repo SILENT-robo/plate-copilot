@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   createStorage,
   getMealsForLogicalDay,
+  migrateV1ToV2,
+  migrateV2ToV3,
   STORAGE_KEY,
   STORAGE_VERSION
 } from "../src/lib/storage.js";
@@ -20,25 +22,30 @@ function makeMemoryBackend(initial = {}) {
   };
 }
 
-test("storage initializes fresh versioned state with valid UUID v4 deviceId", () => {
+test("storage initializes fresh v3 state with valid UUID v4 deviceId", () => {
   const backend = makeMemoryBackend();
   const storage = createStorage(backend);
   const { state, error } = storage.loadState();
 
   assert.equal(error, null);
   assert.equal(state.version, STORAGE_VERSION);
-  assert.equal(STORAGE_VERSION, 2);
+  assert.equal(STORAGE_VERSION, 3);
   assert.equal(state.ageConfirmed, false);
   assert.equal(state.setupDismissed, false);
   assert.equal(state.profile, null);
   assert.equal(state.menu, null);
   assert.equal(state.canteen, null);
   assert.deepEqual(state.plansByDate, {});
+  assert.deepEqual(state.waterByDate, {});
+  assert.deepEqual(state.weightLog, []);
+  assert.deepEqual(state.notesByDate, {});
+  assert.deepEqual(state.preferences, { allergies: [], dislikes: [] });
+  assert.deepEqual(state.favourites, []);
   assert.equal(isValidUuidV4(state.deviceId), true);
   assert.deepEqual(state.meals, []);
 });
 
-test("storage migrates Phase 1 v1 state to v2 cleanly without losing meals, ageConfirmed, or deviceId", () => {
+test("storage migrates Phase 1 v1 state directly to v3 cleanly without losing data", () => {
   const v1Payload = {
     version: 1,
     ageConfirmed: true,
@@ -68,18 +75,185 @@ test("storage migrates Phase 1 v1 state to v2 cleanly without losing meals, ageC
   const { state, error } = storage.loadState();
 
   assert.equal(error, null);
-  assert.equal(state.version, 2);
+  assert.equal(state.version, 3);
   assert.equal(state.ageConfirmed, true);
   assert.equal(state.setupDismissed, false);
   assert.equal(state.deviceId, "550e8400-e29b-41d4-a716-446655440000");
   assert.equal(state.meals.length, 1);
   assert.equal(state.meals[0].items[0].item, "Chapati");
-  assert.equal(state.profile, null);
-  assert.deepEqual(state.plansByDate, {});
+  assert.deepEqual(state.waterByDate, {});
+  assert.deepEqual(state.weightLog, []);
+  assert.deepEqual(state.notesByDate, {});
+  assert.deepEqual(state.preferences, { allergies: [], dislikes: [] });
+  assert.deepEqual(state.favourites, []);
+
+  // Also test direct export
+  const direct = migrateV1ToV2(v1Payload);
+  assert.equal(direct.version, 3);
+  assert.equal(direct.meals.length, 1);
 
   const persisted = JSON.parse(backend.getItem(STORAGE_KEY));
-  assert.equal(persisted.version, 2);
+  assert.equal(persisted.version, 3);
   assert.equal(persisted.meals.length, 1);
+});
+
+test("storage migrates v2 state to v3 cleanly preserving profile, menu, canteen, plans, and meals", () => {
+  const v2Payload = {
+    version: 2,
+    ageConfirmed: true,
+    setupDismissed: true,
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    profile: {
+      weightKg: 68,
+      heightCm: 175,
+      age: 20,
+      sex: "male",
+      activity: "walking",
+      goal: "maintain",
+      diet: "veg"
+    },
+    menu: {
+      uploadedAt: 1700000000000,
+      days: [
+        {
+          day: "monday",
+          meals: {
+            breakfast: [{ id: "d1", dish: "Poha", type: "veg" }],
+            lunch: [],
+            snacks: [],
+            dinner: []
+          }
+        }
+      ]
+    },
+    canteen: {
+      uploadedAt: 1700000000000,
+      items: [{ id: "c1", name: "Boiled Egg", priceRupees: 15, type: "egg" }]
+    },
+    plansByDate: {
+      "2026-12-28": { dateKey: "2026-12-28", totals: { kcal: 2100 } }
+    },
+    meals: [
+      {
+        id: "meal-2",
+        mealType: "breakfast",
+        timestamp: new Date(2026, 11, 28, 8, 30).getTime(),
+        dayKey: "2026-12-28",
+        items: [{ id: "i2", item: "Poha", kcal: 250, protein: 5 }]
+      }
+    ]
+  };
+
+  const backend = makeMemoryBackend({ [STORAGE_KEY]: JSON.stringify(v2Payload) });
+  const storage = createStorage(backend);
+  const { state, error } = storage.loadState();
+
+  assert.equal(error, null);
+  assert.equal(state.version, 3);
+  assert.equal(state.ageConfirmed, true);
+  assert.equal(state.setupDismissed, true);
+  assert.equal(state.profile.weightKg, 68);
+  assert.equal(state.menu.days.length, 1);
+  assert.equal(state.canteen.items.length, 1);
+  assert.equal(state.plansByDate["2026-12-28"].totals.kcal, 2100);
+  assert.equal(state.meals.length, 1);
+  assert.deepEqual(state.waterByDate, {});
+  assert.deepEqual(state.weightLog, []);
+  assert.deepEqual(state.notesByDate, {});
+  assert.deepEqual(state.preferences, { allergies: [], dislikes: [] });
+  assert.deepEqual(state.favourites, []);
+
+  const direct = migrateV2ToV3(v2Payload);
+  assert.equal(direct.version, 3);
+  assert.equal(direct.profile.diet, "veg");
+
+  const persisted = JSON.parse(backend.getItem(STORAGE_KEY));
+  assert.equal(persisted.version, 3);
+});
+
+test("storage sanitizes waterByDate, weightLog, notesByDate, preferences, and favourites", () => {
+  const backend = makeMemoryBackend();
+  const storage = createStorage(backend);
+
+  const manyWeights = Array.from({ length: 400 }, (_, i) => ({
+    id: `w-${i}`,
+    dateKey: "2026-12-28",
+    weightKg: 65.46,
+    timestamp: 1700000000000 + i
+  }));
+  manyWeights.unshift(
+    { id: "bad-low", dateKey: "2026-12-28", weightKg: 10, timestamp: 1700000000000 },
+    { id: "bad-high", dateKey: "2026-12-28", weightKg: 400, timestamp: 1700000000000 },
+    { id: "bad-nan", dateKey: "2026-12-28", weightKg: Number.NaN, timestamp: 1700000000000 }
+  );
+
+  const manyPrefs = Array.from({ length: 40 }, (_, i) => `  Item ${i}  `);
+  manyPrefs.unshift("Peanuts", "peanuts", "  PEANUTS  ", "");
+
+  const longNote = "A".repeat(600);
+  const res = storage.saveState({
+    version: STORAGE_VERSION,
+    ageConfirmed: true,
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    waterByDate: {
+      "2026-12-27": { ml: -100, goalMl: 100 },
+      "2026-12-28": { ml: 99999, goalMl: 99999 },
+      "2026-12-26": { ml: 1250.6 }
+    },
+    weightLog: manyWeights,
+    notesByDate: {
+      "2026-12-28": `  ${longNote}  `,
+      "2026-12-27": "   ",
+      "2026-12-26": "Felt energetic after mess lunch."
+    },
+    preferences: {
+      allergies: manyPrefs,
+      dislikes: ["Bitter gourd", "bitter gourd", "X".repeat(80)]
+    },
+    favourites: Array.from({ length: 25 }, (_, i) => ({
+      id: `fav-${i}`,
+      name: `  Hostel Combo ${i} `.padEnd(95, "z"),
+      mealType: i % 2 === 0 ? "lunch" : "invalid-type",
+      items: [{ id: `fi-${i}`, item: "Yellow Dal", kcal: 150, protein: 8 }],
+      createdAt: 1700000000000 + i
+    })),
+    meals: []
+  });
+
+  assert.equal(res.ok, true);
+  const saved = res.state;
+
+  // Water clamping & defaults
+  assert.deepEqual(saved.waterByDate["2026-12-27"], { ml: 0, goalMl: 500 });
+  assert.deepEqual(saved.waterByDate["2026-12-28"], { ml: 10000, goalMl: 6000 });
+  assert.deepEqual(saved.waterByDate["2026-12-26"], { ml: 1251, goalMl: 2500 });
+
+  // Weight log filtering, rounding, capping at 365
+  assert.equal(saved.weightLog.length, 365);
+  assert.equal(saved.weightLog[0].weightKg, 65.5);
+  assert.equal(saved.weightLog.some((w) => w.id === "bad-low"), false);
+
+  // Notes trimming & length cap
+  assert.equal(saved.notesByDate["2026-12-28"].length, 500);
+  assert.equal(saved.notesByDate["2026-12-27"], undefined);
+  assert.equal(saved.notesByDate["2026-12-26"], "Felt energetic after mess lunch.");
+
+  // Preferences dedup, cap 30, length 50
+  assert.equal(saved.preferences.allergies.length, 30);
+  assert.equal(saved.preferences.allergies[0], "Peanuts");
+  assert.equal(saved.preferences.dislikes.length, 2);
+  assert.equal(saved.preferences.dislikes[1].length, 50);
+
+  // Favourites cap 20, name cap 80, valid mealType fallback
+  assert.equal(saved.favourites.length, 20);
+  assert.equal(saved.favourites[0].name.length, 80);
+  assert.equal(saved.favourites[1].mealType, "lunch");
+
+  const cleared = storage.clearState();
+  assert.deepEqual(cleared.favourites, []);
+  assert.deepEqual(cleared.preferences, { allergies: [], dislikes: [] });
+  assert.deepEqual(cleared.waterByDate, {});
+  assert.deepEqual(cleared.meals, []);
 });
 
 test("storage survives corrupt JSON and unexpected schema versions", () => {
@@ -130,7 +304,7 @@ test("storage survives QuotaExceededError with a clear STORAGE_FULL message", ()
   assert.match(res.error?.message, /full/i);
 });
 
-test("storage never persists photos or image data URLs", () => {
+test("storage never persists photos or image data URLs in meals, favourites, or notesByDate", () => {
   const backend = makeMemoryBackend();
   const storage = createStorage(backend);
 
@@ -138,6 +312,34 @@ test("storage never persists photos or image data URLs", () => {
     version: STORAGE_VERSION,
     ageConfirmed: true,
     deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    notesByDate: {
+      "2026-12-28": "data:image/png;base64,iVBORw0KGgo=",
+      "2026-12-27": "blob:http://localhost:5173/abc-123",
+      "2026-12-26": "Normal diary note"
+    },
+    favourites: [
+      {
+        id: "fav-photo",
+        name: "My Lunch",
+        mealType: "lunch",
+        createdAt: Date.now(),
+        items: [
+          {
+            id: "fi1",
+            item: "Rajma",
+            kcal: 180,
+            protein: 9,
+            photo: "secret-fav-photo",
+            image: "raw-image",
+            imageUrl: "blob:http://localhost/fav",
+            dataUrl: "data:image/jpeg;base64,/9j/fav",
+            previewUrl: "blob:http://localhost/preview",
+            blob: "fake-blob",
+            file: "fake-file"
+          }
+        ]
+      }
+    ],
     meals: [
       {
         id: "m1",
@@ -164,6 +366,12 @@ test("storage never persists photos or image data URLs", () => {
   assert.equal(savedRaw.includes("data:image"), false);
   assert.equal(savedRaw.includes("blob:"), false);
   assert.equal(savedRaw.includes("secret-photo"), false);
+  assert.equal(savedRaw.includes("secret-fav-photo"), false);
+  assert.equal(savedRaw.includes("raw-image"), false);
+  assert.equal(savedRaw.includes("fake-blob"), false);
+  assert.equal(savedRaw.includes("fake-file"), false);
+  assert.equal(res.state.notesByDate["2026-12-26"], "Normal diary note");
+  assert.equal(res.state.notesByDate["2026-12-28"], undefined);
 });
 
 test("getMealsForLogicalDay filters by 5 AM boundary and sorts newest first", () => {

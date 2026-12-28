@@ -7,20 +7,24 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import multer from 'multer';
 import { analyzeTrayPhoto } from './analyze.js';
-import { calculateDayPlan } from './calculate.js';
+import { MAX_AUDIO_BYTES, validateWavBuffer } from './audioValidation.js';
+import { calculateDayPlan, calculateMealNutrition } from './calculate.js';
 import { isGeminiConfigured, loadConfig } from './config.js';
 import { getDefaultDishCatalog } from './dishes.js';
 import { AppError, formatErrorBody, isAbortError, mapToAppError } from './errors.js';
 import { createGeminiAnalyzer, createGenAIClient } from './gemini.js';
 import { detectImageMimeType, detectUploadMimeType } from './imageValidation.js';
-import { createRateLimiter } from './rateLimit.js';
+import { createIpMinuteRateLimiter, createRateLimiter } from './rateLimit.js';
 import {
   parseAnalyzeHints,
   parseModelJson,
   validateCanteenOutput,
+  validateFoodsResolveRequest,
+  validateLogTextRequest,
   validateMenuOutput,
   validatePlanOutput,
   validatePlanRequest,
+  validatePortionOutput,
 } from './validate.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -74,6 +78,7 @@ export function createApp(options = {}) {
       portionModel: config.portionModel,
       menuModel: config.menuModel,
       planModel: config.planModel,
+      textLogModel: config.textLogModel,
       baseTimeoutMs: options.baseTimeoutMs,
     });
 
@@ -85,14 +90,22 @@ export function createApp(options = {}) {
       now: options.now,
     });
 
+  const foodsResolveRateLimiter =
+    options.foodsResolveRateLimiter ??
+    createIpMinuteRateLimiter({
+      perMin: options.foodsResolvePerMin ?? 120,
+      maxEntries: options.rateLimitMaxEntries,
+      now: options.now,
+    });
+
   const dishCatalog = options.dishCatalog ?? getDefaultDishCatalog();
   const clientDistDir = options.clientDistDir ?? DEFAULT_CLIENT_DIST_DIR;
 
-  function createSingleFileUpload(fieldName, invalidMessage) {
+  function createSingleFileUpload(fieldName, invalidMessage, maxFileSize = config.maxUploadBytes) {
     const upload = multer({
       storage: multer.memoryStorage(),
       limits: {
-        fileSize: config.maxUploadBytes,
+        fileSize: maxFileSize,
         files: 1,
       },
     }).single(fieldName);
@@ -131,6 +144,12 @@ export function createApp(options = {}) {
     'canteen',
     'Please upload a valid JPEG, PNG, WebP, or PDF canteen file.'
   );
+  const uploadAudioMiddleware = createSingleFileUpload(
+    'audio',
+    'Please upload a valid 16 kHz mono PCM WAV recording (30 seconds or less).',
+    MAX_AUDIO_BYTES
+  );
+  const describeJsonParser = express.json({ limit: '64kb' });
 
   const app = express();
   app.disable('x-powered-by');
@@ -140,6 +159,7 @@ export function createApp(options = {}) {
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'microphone=(self)');
     res.setHeader('Content-Security-Policy', CSP_HEADER);
     next();
   });
@@ -161,6 +181,42 @@ export function createApp(options = {}) {
   app.get('/api/foods', (req, res) => {
     const items = dishCatalog.search(req.query.q, req.query.limit);
     res.status(200).json({ items });
+  });
+
+  app.post('/api/foods/resolve', express.json({ limit: '64kb' }), (req, res) => {
+    try {
+      foodsResolveRateLimiter.consume(req.ip);
+      const { names } = validateFoodsResolveRequest(req.body);
+      const items = names.map((name) => {
+        const match = dishCatalog.findExact(name);
+        if (match) {
+          return {
+            name,
+            matched: true,
+            dish: match.dish,
+            per100g: { ...match.per100g },
+            defaultUnit: match.defaultUnit,
+            defaultGrams: match.defaultGrams,
+            nutritionSource: 'typical-value',
+            allergens: [...(match.allergens ?? [])],
+          };
+        }
+        return {
+          name,
+          matched: false,
+          dish: null,
+          per100g: null,
+          defaultUnit: 'katori',
+          defaultGrams: 150,
+          nutritionSource: null,
+          allergens: [],
+        };
+      });
+      res.status(200).json({ items });
+    } catch (err) {
+      const appErr = err instanceof AppError ? err : mapToAppError(err);
+      res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+    }
   });
 
   function rateLimitMiddleware(req, res, next) {
@@ -443,6 +499,175 @@ export function createApp(options = {}) {
         const parsed = parseModelJson(rawText);
         const validatedPlan = validatePlanOutput(parsed, planInput);
         const result = calculateDayPlan(validatedPlan, planInput, { dishCatalog });
+        res.status(200).json(result);
+      } catch (err) {
+        if (abortController.signal.aborted && isAbortError(err)) {
+          return;
+        }
+        const appErr = err instanceof AppError ? err : mapToAppError(err);
+        if (!res.headersSent) {
+          res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+        }
+      } finally {
+        cleanup();
+      }
+    }
+  );
+
+  app.post(
+    '/api/log-text',
+    express.json({ limit: '64kb' }),
+    rateLimitMiddleware,
+    async (req, res) => {
+      let input;
+      try {
+        input = validateLogTextRequest(req.body);
+      } catch (err) {
+        const appErr = err instanceof AppError ? err : mapToAppError(err);
+        res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+        return;
+      }
+
+      if (!geminiConfigured) {
+        res
+          .status(503)
+          .json(
+            formatErrorBody(
+              'NOT_CONFIGURED',
+              'Meal logging is not configured on this server yet.'
+            )
+          );
+        return;
+      }
+
+      const { abortController, cleanup } = bindAbortController(res);
+      try {
+        const rawText = await analyzer.parseHinglishMeal({
+          text: input.text,
+          hints: input.hints,
+          signal: abortController.signal,
+        });
+
+        if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
+        }
+
+        const parsed = parseModelJson(rawText);
+        const validatedItems = validatePortionOutput(parsed);
+        const result = calculateMealNutrition(validatedItems, [], { dishCatalog });
+        res.status(200).json(result);
+      } catch (err) {
+        if (abortController.signal.aborted && isAbortError(err)) {
+          return;
+        }
+        const appErr = err instanceof AppError ? err : mapToAppError(err);
+        if (!res.headersSent) {
+          res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+        }
+      } finally {
+        cleanup();
+      }
+    }
+  );
+
+  app.post(
+    '/api/describe',
+    (req, res, next) => {
+      if (req.is('multipart/form-data')) {
+        rateLimitMiddleware(req, res, (err) => {
+          if (err) {
+            next(err);
+            return;
+          }
+          uploadAudioMiddleware(req, res, next);
+        });
+        return;
+      }
+      if (req.is('application/json')) {
+        describeJsonParser(req, res, (err) => {
+          if (err) {
+            next(err);
+            return;
+          }
+          rateLimitMiddleware(req, res, next);
+        });
+        return;
+      }
+      res
+        .status(400)
+        .json(
+          formatErrorBody(
+            'INVALID_REQUEST',
+            'Request must be application/json or multipart/form-data.'
+          )
+        );
+    },
+    async (req, res) => {
+      let describeParams;
+
+      if (req.is('multipart/form-data')) {
+        const file = req.file;
+        const wavCheck = validateWavBuffer(file?.buffer);
+        if (!wavCheck.valid) {
+          res.status(400).json(formatErrorBody('INVALID_FILE', wavCheck.reason));
+          return;
+        }
+        if (!geminiConfigured) {
+          res
+            .status(503)
+            .json(
+              formatErrorBody(
+                'NOT_CONFIGURED',
+                'Meal logging is not configured on this server yet.'
+              )
+            );
+          return;
+        }
+        describeParams = {
+          audioBase64: file.buffer.toString('base64'),
+          mimeType: 'audio/wav',
+          hints: parseAnalyzeHints(req.body?.hints),
+        };
+      } else {
+        let input;
+        try {
+          input = validateLogTextRequest(req.body);
+        } catch (err) {
+          const appErr = err instanceof AppError ? err : mapToAppError(err);
+          res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+          return;
+        }
+        if (!geminiConfigured) {
+          res
+            .status(503)
+            .json(
+              formatErrorBody(
+                'NOT_CONFIGURED',
+                'Meal logging is not configured on this server yet.'
+              )
+            );
+          return;
+        }
+        describeParams = {
+          text: input.text,
+          hints: input.hints,
+        };
+      }
+
+      const { abortController, cleanup } = bindAbortController(res);
+      try {
+        const rawText = await analyzer.describeMeal({
+          ...describeParams,
+          signal: abortController.signal,
+        });
+
+        if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
+        }
+
+        const parsed = parseModelJson(rawText);
+        const validatedItems = validatePortionOutput(parsed);
+        const result = calculateMealNutrition(validatedItems, [], { dishCatalog });
         res.status(200).json(result);
       } catch (err) {
         if (abortController.signal.aborted && isAbortError(err)) {

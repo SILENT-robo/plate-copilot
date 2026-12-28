@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { getDishAllergenInfo } from "../lib/allergens.js";
 import { prioritizeMenuDishes, searchFoods } from "../lib/foodsClient.js";
 import {
   capitalizeFoodName,
@@ -6,6 +7,7 @@ import {
   formatNutritionSource
 } from "../lib/nutrition.js";
 import { formatGrams, formatPortionAmount, getPortionStepGrams } from "../lib/portions.js";
+import { AllergyBadge, AllergyDisclaimerBanner } from "./AllergyBadge.jsx";
 import { ChevronIcon, MinusIcon, PlusIcon, SearchIcon, TrashIcon } from "./Icons.jsx";
 
 function formatNumberOrUnknown(value, unit) {
@@ -16,6 +18,7 @@ function formatNumberOrUnknown(value, unit) {
 export function FoodItemRow({
   item,
   todayMenuDishes = [],
+  allergies = [],
   isExpanded,
   onToggle,
   onStep,
@@ -76,6 +79,9 @@ export function FoodItemRow({
   const isLowConfidence = item.confidence === "low";
   const hasKcal = typeof item.kcal === "number" && Number.isFinite(item.kcal);
   const sourceLabel = formatNutritionSource(item.nutritionSource);
+  const safeAllergies = Array.isArray(allergies) ? allergies : [];
+  const allergenInfo =
+    safeAllergies.length > 0 ? getDishAllergenInfo(item.item, safeAllergies) : null;
 
   const handleOpenSourceSearch = () => {
     if (!showSourceSearch) {
@@ -103,6 +109,9 @@ export function FoodItemRow({
           <div className="food-name-line">
             <span className="food-name">{displayName}</span>
             {isLowConfidence && <span className="badge-unsure">Not sure</span>}
+            {safeAllergies.length > 0 && (
+              <AllergyBadge dishName={item.item} allergies={safeAllergies} />
+            )}
           </div>
         </div>
         <div className="food-row-meta">
@@ -152,6 +161,8 @@ export function FoodItemRow({
             <span>Carbs: {formatNumberOrUnknown(item.carbs, "g")}</span>
             <span>Fat: {formatNumberOrUnknown(item.fat, "g")}</span>
           </div>
+
+          {allergenInfo?.badgeText && <AllergyDisclaimerBanner />}
 
           <div className="food-details-footer">
             <button

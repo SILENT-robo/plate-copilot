@@ -1,8 +1,22 @@
 import React, { useRef } from "react";
 import { AlertIcon, CameraIcon, RefreshIcon } from "./Icons.jsx";
 
+function getStageSubtitle(stageMessage, stage) {
+  const normalizedStage = typeof stage === "string" ? stage.toLowerCase() : "";
+  const msg = typeof stageMessage === "string" ? stageMessage.toLowerCase() : "";
+
+  if (normalizedStage === "estimating" || msg.includes("estimating")) {
+    return "Estimating portion weights";
+  }
+  if (normalizedStage === "finding" || msg.includes("finding")) {
+    return "Reading the main tray only";
+  }
+  return "Checking photo size and clarity";
+}
+
 export function AnalyzeCard({
   isAnalyzing,
+  stage,
   stageMessage,
   previewUrl,
   errorMessage,
@@ -52,7 +66,7 @@ export function AnalyzeCard({
             <span className="spinner" aria-hidden="true" />
             <div>
               <strong>{stageMessage || "Preparing photo..."}</strong>
-              <div className="brand-subtitle">Reading the main tray only</div>
+              <div className="brand-subtitle">{getStageSubtitle(stageMessage, stage)}</div>
             </div>
           </div>
           <button type="button" className="btn btn-secondary" onClick={onCancel}>

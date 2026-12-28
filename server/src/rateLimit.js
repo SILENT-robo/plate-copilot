@@ -181,3 +181,43 @@ export function createRateLimiter({ limits, maxEntries = 10000, now = () => Date
     },
   };
 }
+
+/**
+ * Creates a standalone per-IP per-minute rate limiter (e.g. 120/min for /api/foods/resolve).
+ * @param {object} [options]
+ * @param {number} [options.perMin]
+ * @param {number} [options.maxEntries]
+ * @param {() => number} [options.now]
+ */
+export function createIpMinuteRateLimiter({
+  perMin = 120,
+  maxEntries = 10000,
+  now = () => Date.now(),
+} = {}) {
+  const ipMinStore = new BoundedWindowStore(maxEntries);
+
+  /**
+   * @param {string | undefined} ip
+   */
+  function consume(ip) {
+    const timestamp = now();
+    const normalizedIp = typeof ip === 'string' && ip.trim() ? ip.trim() : 'unknown';
+
+    if (ipMinStore.getCount(normalizedIp, timestamp) >= perMin) {
+      throw new AppError(
+        'RATE_LIMIT_MINUTE',
+        429,
+        'Too many food lookup requests from this network. Please wait a minute and try again.'
+      );
+    }
+
+    ipMinStore.increment(normalizedIp, MINUTE_MS, timestamp);
+  }
+
+  return {
+    consume,
+    stores: {
+      ipMinStore,
+    },
+  };
+}

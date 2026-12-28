@@ -8,6 +8,8 @@ import { AppError } from './errors.js';
 export const MAX_ITEMS = 30;
 export const MAX_NAME_LENGTH = 80;
 export const MAX_HINTS = 40;
+export const MAX_FOOD_RESOLVE_NAMES = 40;
+export const MAX_TEXT_LOG_LENGTH = 500;
 export const MAX_MENU_DISHES_PER_MEAL = 40;
 export const MAX_CANTEEN_ITEMS = 60;
 export const MAX_CANTEEN_ADDONS = 3;
@@ -458,6 +460,77 @@ function assertExactKeys(obj, expectedKeys, label) {
       throw invalidRequestError(`Missing required field "${key}" in ${label}.`);
     }
   }
+}
+
+/**
+ * Strictly validates POST /api/log-text JSON request body.
+ * Allows ONLY `text` (required, trimmed length 1..500) and optional `hints` (array of strings).
+ * Rejects any unknown field with 400 INVALID_REQUEST.
+ * @param {unknown} body
+ */
+export function validateLogTextRequest(body) {
+  if (!isPlainObject(body)) {
+    throw invalidRequestError('Request body must be a JSON object.');
+  }
+
+  for (const key of Object.keys(body)) {
+    if (key !== 'text' && key !== 'hints') {
+      throw invalidRequestError(`Unknown field "${key}" in request.`);
+    }
+  }
+
+  if (typeof body.text !== 'string') {
+    throw invalidRequestError('text must be a non-empty string.');
+  }
+  const text = body.text.trim();
+  if (text.length < 1 || text.length > MAX_TEXT_LOG_LENGTH) {
+    throw invalidRequestError(`text must be between 1 and ${MAX_TEXT_LOG_LENGTH} characters.`);
+  }
+
+  let hints = [];
+  if (Object.hasOwn(body, 'hints')) {
+    if (!Array.isArray(body.hints)) {
+      throw invalidRequestError('hints must be an array.');
+    }
+    hints = parseAnalyzeHints(body.hints);
+  }
+
+  return { text, hints };
+}
+
+/**
+ * Strictly validates POST /api/foods/resolve JSON request body.
+ * Requires `{ names: string[] }` with 1..40 items, each trimmed 1..80 characters.
+ * Rejects any unknown field with 400 INVALID_REQUEST.
+ * @param {unknown} body
+ */
+export function validateFoodsResolveRequest(body) {
+  if (!isPlainObject(body)) {
+    throw invalidRequestError('Request body must be a JSON object.');
+  }
+
+  assertExactKeys(body, ['names'], 'request');
+
+  if (!Array.isArray(body.names)) {
+    throw invalidRequestError('names must be an array of strings.');
+  }
+  if (body.names.length < 1 || body.names.length > MAX_FOOD_RESOLVE_NAMES) {
+    throw invalidRequestError(`names must contain between 1 and ${MAX_FOOD_RESOLVE_NAMES} items.`);
+  }
+
+  const normalized = [];
+  for (const raw of body.names) {
+    if (typeof raw !== 'string') {
+      throw invalidRequestError('Each entry in names must be a non-empty string.');
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length < 1 || trimmed.length > MAX_NAME_LENGTH) {
+      throw invalidRequestError(`Each dish name must be between 1 and ${MAX_NAME_LENGTH} characters.`);
+    }
+    normalized.push(trimmed);
+  }
+
+  return { names: normalized };
 }
 
 /**

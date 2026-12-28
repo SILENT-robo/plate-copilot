@@ -54,6 +54,7 @@ test('health, security headers, unknown /api 404, and static client SPA fallback
   assert.equal(healthRes.status, 200);
   assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(healthRes.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(healthRes.headers.get('permissions-policy'), 'microphone=(self)');
   assert.equal(healthRes.headers.get('cache-control'), 'no-store');
   assert.ok(healthRes.headers.get('content-security-policy')?.includes("default-src 'self'"));
   assert.deepEqual(await healthRes.json(), {
@@ -77,6 +78,7 @@ test('health, security headers, unknown /api 404, and static client SPA fallback
   const spaRes = await fetch(`${baseUrl}/today`);
   assert.equal(spaRes.status, 200);
   assert.equal(spaRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(spaRes.headers.get('permissions-policy'), 'microphone=(self)');
   assert.match(await spaRes.text(), /<body>ok<\/body>/);
 });
 

@@ -5,11 +5,12 @@ import { CloseIcon } from "./Icons.jsx";
 export function UndoBanner({ undoEntry, onUndo, onDismiss }) {
   if (!undoEntry) return null;
   const label = getMealLabel(undoEntry.meal?.mealType);
+  const message = undoEntry.message || `${label} deleted`;
 
   return (
     <div className="undo-toast-wrap" role="status" aria-live="polite">
       <div className="undo-toast">
-        <span className="undo-toast-text">{label} deleted</span>
+        <span className="undo-toast-text">{message}</span>
         <div className="undo-toast-actions">
           <button type="button" className="btn-undo" onClick={onUndo}>
             Undo

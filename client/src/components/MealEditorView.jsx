@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
+import { getDishAllergenInfo } from "../lib/allergens.js";
 import { formatMealTime, getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
 import {
   applyFoodMatchToItem,
@@ -9,18 +10,89 @@ import {
   formatUncountedNotice,
   stepItemPortion
 } from "../lib/nutrition.js";
+import {
+  createFavouriteFromMeal,
+  formatMealLoggedStatus,
+  getDefaultFavouriteName,
+  getMealOccurrenceNumber,
+  MAX_FAVOURITE_NAME_LENGTH,
+  MAX_FAVOURITES
+} from "../lib/quickLog.js";
 import { generateUuidV4 } from "../lib/uuid.js";
 import { AddItemForm } from "./AddItemForm.jsx";
+import { AllergyDisclaimerBanner } from "./AllergyBadge.jsx";
 import { FoodItemRow } from "./FoodItemRow.jsx";
-import { BackIcon, PlusIcon } from "./Icons.jsx";
+import { AlertIcon, BackIcon, CheckIcon, PlusIcon, StarIcon } from "./Icons.jsx";
 
-export function MealEditorView({ meal, todayMenuDishes = [], onBack, onUpdateMeal }) {
+export function MealEditorView({
+  meal,
+  meals = [],
+  todayMenuDishes = [],
+  allergies = [],
+  favourites = [],
+  topContent = null,
+  onBack,
+  onUpdateMeal,
+  onSaveFavourite
+}) {
   const [expandedItemId, setExpandedItemId] = useState(null);
   const [showAddForm, setShowAddForm] = useState(false);
+  const [showFavouritePrompt, setShowFavouritePrompt] = useState(false);
+  const [favouriteName, setFavouriteName] = useState("");
+  const [favouriteError, setFavouriteError] = useState("");
+  const [savedFavourite, setSavedFavourite] = useState(false);
 
   const totals = calculateMealTotals(meal.items);
   const uncountedNotice = formatUncountedNotice(totals.uncountedCount);
   const mealLabel = getMealLabel(meal.mealType);
+
+  const occurrence = useMemo(
+    () => (Array.isArray(meals) && meals.length > 0 ? getMealOccurrenceNumber(meals, meal) : 1),
+    [meals, meal]
+  );
+
+  const headingText =
+    meal.loggedNotice ||
+    (occurrence >= 2 ? formatMealLoggedStatus(meal.mealType, occurrence) : `${mealLabel} logged`);
+
+  const safeAllergies = Array.isArray(allergies) ? allergies : [];
+  const hasAnyAllergyNotice = useMemo(
+    () =>
+      safeAllergies.length > 0 &&
+      (meal.items || []).some((it) => Boolean(getDishAllergenInfo(it?.item, safeAllergies).badgeText)),
+    [meal.items, safeAllergies]
+  );
+
+  const safeFavourites = Array.isArray(favourites) ? favourites : [];
+  const isAtMaxFavourites = safeFavourites.length >= MAX_FAVOURITES;
+
+  const handleOpenFavouritePrompt = () => {
+    if (showFavouritePrompt) {
+      setShowFavouritePrompt(false);
+      setFavouriteError("");
+      return;
+    }
+    setFavouriteName(getDefaultFavouriteName(meal));
+    setFavouriteError(
+      isAtMaxFavourites
+        ? `You can save up to ${MAX_FAVOURITES} favourites. Remove one under You first.`
+        : ""
+    );
+    setShowFavouritePrompt(true);
+  };
+
+  const handleConfirmSaveFavourite = (event) => {
+    event.preventDefault();
+    const result = createFavouriteFromMeal(meal, favouriteName, safeFavourites);
+    if (!result.ok) {
+      setFavouriteError(result.error || "Could not save favourite.");
+      return;
+    }
+    onSaveFavourite?.(result.favourite);
+    setSavedFavourite(true);
+    setShowFavouritePrompt(false);
+    setFavouriteError("");
+  };
 
   const handleChangeMealType = (nextType) => {
     if (nextType === meal.mealType) return;
@@ -67,15 +139,86 @@ export function MealEditorView({ meal, todayMenuDishes = [], onBack, onUpdateMea
       <div className="meal-editor-header">
         <div className="meal-heading-group">
           <h1 id="meal-logged-heading" className="meal-heading">
-            {mealLabel} logged
+            {headingText}
           </h1>
           <span className="meal-time">{formatMealTime(meal.timestamp)}</span>
         </div>
-        <button type="button" className="btn btn-secondary" onClick={onBack}>
-          <BackIcon size={18} />
-          <span>Done</span>
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+          {meal.items.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              aria-label={savedFavourite ? "Saved as favourite" : "Save as favourite"}
+              aria-expanded={showFavouritePrompt}
+              onClick={handleOpenFavouritePrompt}
+              style={{ minWidth: "44px", minHeight: "44px", padding: "8px 10px" }}
+            >
+              <StarIcon size={18} filled={savedFavourite} />
+            </button>
+          )}
+          <button type="button" className="btn btn-secondary" onClick={onBack}>
+            <BackIcon size={18} />
+            <span>Done</span>
+          </button>
+        </div>
       </div>
+
+      {showFavouritePrompt && (
+        <form className="card add-item-card" onSubmit={handleConfirmSaveFavourite} style={{ marginBottom: "10px" }}>
+          <div className="field">
+            <label htmlFor="favourite-name-input" className="field-label">
+              Save meal as a favourite
+            </label>
+            <input
+              id="favourite-name-input"
+              type="text"
+              className="field-input"
+              maxLength={MAX_FAVOURITE_NAME_LENGTH}
+              value={favouriteName}
+              disabled={isAtMaxFavourites}
+              onChange={(e) => {
+                setFavouriteName(e.target.value);
+                if (favouriteError) setFavouriteError("");
+              }}
+              placeholder="e.g. Monday dal rice"
+            />
+          </div>
+          {favouriteError && (
+            <div className="notice notice-error" role="alert" style={{ marginTop: "8px", marginBottom: 0 }}>
+              <div className="notice-body">
+                <AlertIcon size={18} />
+                <span>{favouriteError}</span>
+              </div>
+            </div>
+          )}
+          <div className="form-actions">
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={isAtMaxFavourites || !favouriteName.trim()}
+            >
+              <CheckIcon size={18} />
+              <span>Save favourite</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setShowFavouritePrompt(false);
+                setFavouriteError("");
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      {savedFavourite && !showFavouritePrompt && (
+        <div className="notice notice-info" role="status" style={{ marginBottom: "10px" }}>
+          <span>Saved to favourites for one-tap logging.</span>
+        </div>
+      )}
 
       <div className="meal-type-pills" role="group" aria-label="Change meal time">
         {MEAL_TYPES.map((type) => (
@@ -90,6 +233,8 @@ export function MealEditorView({ meal, todayMenuDishes = [], onBack, onUpdateMea
           </button>
         ))}
       </div>
+
+      {topContent}
 
       <div className="totals-card" aria-label="Meal totals">
         <div className="totals-primary">
@@ -113,6 +258,8 @@ export function MealEditorView({ meal, todayMenuDishes = [], onBack, onUpdateMea
         )}
       </div>
 
+      {hasAnyAllergyNotice && <AllergyDisclaimerBanner />}
+
       {meal.items.length === 0 ? (
         <div className="empty-state" style={{ marginBottom: "12px" }}>
           No foods detected on this tray. Add an item below if needed.
@@ -124,6 +271,7 @@ export function MealEditorView({ meal, todayMenuDishes = [], onBack, onUpdateMea
               key={item.id}
               item={item}
               todayMenuDishes={todayMenuDishes}
+              allergies={safeAllergies}
               isExpanded={expandedItemId === item.id}
               onToggle={() =>
                 setExpandedItemId((prev) => (prev === item.id ? null : item.id))

@@ -1,13 +1,16 @@
 import React from "react";
 import { AnalyzeCard } from "../components/AnalyzeCard.jsx";
 import { BackIcon, ThaliIcon } from "../components/Icons.jsx";
-import { getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
+import { QuickLogRow } from "../components/QuickLogRow.jsx";
+import { getLogicalDayKey, getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
+import { countMealsOfTypeForDay, formatMealLoggedStatus } from "../lib/quickLog.js";
 
 export function PhotoTab({
   mealType,
   onChangeMealType,
   menuHintsCount = 0,
   isAnalyzing,
+  stage,
   stageMessage,
   previewUrl,
   errorMessage,
@@ -16,8 +19,27 @@ export function PhotoTab({
   onCancel,
   onRetry,
   onDismissError,
-  onBackToToday
+  onBackToToday,
+  meals = [],
+  todayKey,
+  lastLoggedStatus = "",
+  onDismissStatus,
+  plan = null,
+  menu = null,
+  diet = "nonveg",
+  preferences = {},
+  favourites = [],
+  deviceId,
+  onLogQuickMeal,
+  onSaveMeal,
+  onUndoQuickMeal,
+  onDeleteMeal
 }) {
+  const effectiveDayKey = todayKey || getLogicalDayKey(new Date());
+  const existingCount = countMealsOfTypeForDay(meals, mealType, effectiveDayKey);
+  const nextStatusPreview =
+    existingCount >= 1 ? formatMealLoggedStatus(mealType, existingCount + 1) : "";
+
   return (
     <section aria-labelledby="photo-tab-heading">
       <header className="app-header">
@@ -51,6 +73,24 @@ export function PhotoTab({
         ))}
       </div>
 
+      {lastLoggedStatus && (
+        <div className="notice notice-info" role="status" aria-live="polite">
+          <span>{lastLoggedStatus}</span>
+          {onDismissStatus && (
+            <button type="button" className="btn btn-secondary" onClick={onDismissStatus}>
+              Dismiss
+            </button>
+          )}
+        </div>
+      )}
+
+      {existingCount >= 1 && !isAnalyzing && (
+        <p className="brand-subtitle" role="status" style={{ margin: "0 0 8px" }}>
+          {getMealLabel(mealType)} is already logged today — logging another will add it as{" "}
+          {nextStatusPreview.toLowerCase()}.
+        </p>
+      )}
+
       {menuHintsCount > 0 && (
         <p className="brand-subtitle" style={{ margin: "0 0 10px" }}>
           Using today&apos;s {getMealLabel(mealType).toLowerCase()} menu ({menuHintsCount}{" "}
@@ -60,6 +100,7 @@ export function PhotoTab({
 
       <AnalyzeCard
         isAnalyzing={isAnalyzing}
+        stage={stage}
         stageMessage={stageMessage}
         previewUrl={previewUrl}
         errorMessage={errorMessage}
@@ -69,6 +110,26 @@ export function PhotoTab({
         onRetry={onRetry}
         onDismissError={onDismissError}
       />
+
+      <div style={{ marginTop: "14px" }}>
+        <p className="brand-subtitle" style={{ margin: "0 0 6px", fontWeight: 700 }}>
+          Or log without a photo
+        </p>
+        <QuickLogRow
+          mealType={mealType}
+          dayKey={effectiveDayKey}
+          meals={meals}
+          plan={plan}
+          menu={menu}
+          diet={diet}
+          preferences={preferences}
+          favourites={favourites}
+          deviceId={deviceId}
+          disabled={isAnalyzing}
+          onLogMeal={onLogQuickMeal || onSaveMeal}
+          onUndoMeal={onUndoQuickMeal || onDeleteMeal}
+        />
+      </div>
     </section>
   );
 }

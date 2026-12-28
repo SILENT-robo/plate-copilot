@@ -1,3 +1,5 @@
+import { getDishAllergenInfo, matchesUserDislike, normalizeAllergies } from "./allergens.js";
+
 const MEAL_KEYS = ["breakfast", "lunch", "snacks", "dinner"];
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const SHORT_MONTHS = [
@@ -33,22 +35,36 @@ function isStrictDiet(diet) {
 }
 
 /**
- * Filter a menu day and optional canteen items according to the user's diet.
- * Unknown types are excluded for vegetarian and eggetarian diets and counted
- * in excludedUnknownCount so the UI can inform the user.
+ * Filter a menu day and optional canteen items according to the user's diet,
+ * disliked dish/ingredient terms, and allergies.
+ * Unknown diet types are excluded for vegetarian and eggetarian diets and counted
+ * in excludedUnknownCount. Dishes matching allergies or with unknown ingredients
+ * (not in dishes.csv when user has any allergy) are excluded and counted.
  * @param {object | null | undefined} menuDay
  * @param {Array<object> | null | undefined} canteenItems
- * @param {"veg" | "egg" | "nonveg"} diet
+ * @param {"veg" | "egg" | "nonveg"} [diet]
+ * @param {Array<string>} [dislikes]
+ * @param {Array<string>} [allergies]
  * @returns {{
  *   meals: { breakfast: string[], lunch: string[], snacks: string[], dinner: string[] },
  *   canteenItems: Array<{ name: string, priceRupees: number | null, type: string }>,
- *   excludedUnknownCount: number
+ *   excludedUnknownCount: number,
+ *   excludedDislikeCount: number,
+ *   excludedAllergyCount: number,
+ *   excludedUnknownIngredientCount: number
  * }}
  */
-export function filterMenuForDiet(menuDay, canteenItems, diet = "veg") {
+export function filterMenuForDiet(
+  menuDay,
+  canteenItems,
+  diet = "veg",
+  dislikes = [],
+  allergies = []
+) {
   const normalizedDiet = ALLOWED_TYPES_BY_DIET[diet] ? diet : "veg";
   const allowedTypes = ALLOWED_TYPES_BY_DIET[normalizedDiet];
   const strictUnknownExclusion = isStrictDiet(normalizedDiet);
+  const normalizedAllergies = normalizeAllergies(allergies);
 
   const meals = {
     breakfast: [],
@@ -58,7 +74,27 @@ export function filterMenuForDiet(menuDay, canteenItems, diet = "veg") {
   };
 
   let excludedUnknownCount = 0;
+  let excludedDislikeCount = 0;
+  let excludedAllergyCount = 0;
+  let excludedUnknownIngredientCount = 0;
   const rawMeals = menuDay && typeof menuDay === "object" && menuDay.meals ? menuDay.meals : {};
+
+  function shouldExcludeName(name) {
+    const dislikeMatch = matchesUserDislike(name, dislikes);
+    const allergyInfo = getDishAllergenInfo(name, normalizedAllergies);
+    const allergyMatch = allergyInfo.matchedAllergens.length > 0;
+    const unknownIngredients = allergyInfo.isUnknownIngredients;
+    if (!dislikeMatch && !allergyMatch && !unknownIngredients) {
+      return false;
+    }
+    if (dislikeMatch) excludedDislikeCount += 1;
+    if (allergyMatch) {
+      excludedAllergyCount += 1;
+    } else if (unknownIngredients) {
+      excludedUnknownIngredientCount += 1;
+    }
+    return true;
+  }
 
   for (const mealKey of MEAL_KEYS) {
     const entries = Array.isArray(rawMeals[mealKey]) ? rawMeals[mealKey] : [];
@@ -69,7 +105,9 @@ export function filterMenuForDiet(menuDay, canteenItems, diet = "veg") {
 
       const type = normalizeType(entry.type);
       if (allowedTypes.has(type)) {
-        meals[mealKey].push(dish);
+        if (!shouldExcludeName(dish)) {
+          meals[mealKey].push(dish);
+        }
       } else if (strictUnknownExclusion && type === "unknown") {
         excludedUnknownCount += 1;
       }
@@ -85,15 +123,17 @@ export function filterMenuForDiet(menuDay, canteenItems, diet = "veg") {
 
     const type = normalizeType(item.type);
     if (allowedTypes.has(type)) {
-      const price =
-        typeof item.priceRupees === "number" && Number.isFinite(item.priceRupees) && item.priceRupees >= 0
-          ? item.priceRupees
-          : null;
-      filteredCanteen.push({
-        name,
-        priceRupees: price,
-        type
-      });
+      if (!shouldExcludeName(name)) {
+        const price =
+          typeof item.priceRupees === "number" && Number.isFinite(item.priceRupees) && item.priceRupees >= 0
+            ? item.priceRupees
+            : null;
+        filteredCanteen.push({
+          name,
+          priceRupees: price,
+          type
+        });
+      }
     } else if (strictUnknownExclusion && type === "unknown") {
       excludedUnknownCount += 1;
     }
@@ -102,7 +142,10 @@ export function filterMenuForDiet(menuDay, canteenItems, diet = "veg") {
   return {
     meals,
     canteenItems: filteredCanteen,
-    excludedUnknownCount
+    excludedUnknownCount,
+    excludedDislikeCount,
+    excludedAllergyCount,
+    excludedUnknownIngredientCount
   };
 }
 

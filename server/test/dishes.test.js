@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/app.js';
-import { cleanDishName, createDishCatalog, getDefaultDishCatalog } from '../src/dishes.js';
+import {
+  CANONICAL_ALLERGENS,
+  cleanDishName,
+  createDishCatalog,
+  getDefaultDishCatalog,
+} from '../src/dishes.js';
 
 async function startTestServer(t, appOptions = {}) {
   const app = createApp(appOptions);
@@ -18,10 +23,16 @@ test('data/dishes.csv has ~150+ unique dishes with valid 4/4/9 macro agreement',
   assert.ok(catalog.entries.length >= 140, `Expected >= 140 dishes, got ${catalog.entries.length}`);
 
   const seenDishNames = new Set();
+  const canonicalSet = new Set(CANONICAL_ALLERGENS);
   for (const entry of catalog.entries) {
     assert.ok(entry.cleanedDish.length > 0);
     assert.equal(seenDishNames.has(entry.cleanedDish), false, `Duplicate dish: ${entry.dish}`);
     seenDishNames.add(entry.cleanedDish);
+
+    assert.ok(Array.isArray(entry.allergens), `Missing allergens array on ${entry.dish}`);
+    for (const allergen of entry.allergens) {
+      assert.ok(canonicalSet.has(allergen), `Invalid allergen "${allergen}" on ${entry.dish}`);
+    }
 
     const { kcal, protein, carbs, fat } = entry.per100g;
     assert.ok(kcal >= 0 && kcal <= 900, `Out-of-range kcal on ${entry.dish}: ${kcal}`);
@@ -37,6 +48,12 @@ test('data/dishes.csv has ~150+ unique dishes with valid 4/4/9 macro agreement',
       `Macro mismatch on ${entry.dish}: kcal=${kcal}, 4/4/9=${macroKcal.toFixed(1)}, diff=${diff.toFixed(1)}`
     );
   }
+
+  assert.deepEqual(catalog.findExact('Chapati')?.allergens, ['wheat']);
+  assert.deepEqual(catalog.findExact('Curd')?.allergens, ['milk']);
+  assert.deepEqual(catalog.findExact('Sambar')?.allergens, ['mustard']);
+  assert.deepEqual(catalog.findExact('Paneer Butter Masala')?.allergens, ['milk', 'tree_nuts']);
+  assert.deepEqual(catalog.findExact('Steamed Rice')?.allergens, []);
 });
 
 test('findExact performs exact cleaned-name matching only and never substring matching', () => {

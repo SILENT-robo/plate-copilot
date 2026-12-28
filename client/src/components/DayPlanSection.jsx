@@ -1,30 +1,40 @@
 import React, { useState } from "react";
 import { getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
 import { capitalizeFoodName, formatNumber, formatNutritionSource } from "../lib/nutrition.js";
-import { formatPlannedPortion } from "../lib/planAdjust.js";
+import { formatCanteenAddonDetail, formatPlannedPortion } from "../lib/planAdjust.js";
 import { AlertIcon, ChevronIcon, RefreshIcon } from "./Icons.jsx";
 
 export function DayPlanSection({
   plan,
   isGenerating,
   planError,
-  onRegenerate
+  onRegenerate,
+  title = "Full day plan",
+  remakeLabel = "Remake today's plan",
+  defaultExpanded = false
 }) {
-  const [isExpanded, setIsExpanded] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(defaultExpanded);
 
   if (!plan) {
     return null;
   }
 
+  const targetKcal = Number(plan.targets?.kcal) || 0;
+  const planKcal = Number(plan.totals?.kcal) || 0;
+  const isOffTarget =
+    Boolean(plan.offTarget) ||
+    (targetKcal > 0 && Math.abs(planKcal - targetKcal) / targetKcal > 0.1);
+  const hasCanteenAddOns = Array.isArray(plan.canteenAddOns) && plan.canteenAddOns.length > 0;
+
   return (
-    <section className="plan-section" aria-label="Full day plan">
+    <section className="plan-section" aria-label={title}>
       <button
         type="button"
         className="plan-fold-btn"
         aria-expanded={isExpanded}
         onClick={() => setIsExpanded((prev) => !prev)}
       >
-        <span>Full day plan</span>
+        <span>{title}</span>
         <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
           <span className="plan-fold-meta num">
             {formatNumber(plan.totals?.kcal || 0)} kcal · {formatNumber(plan.totals?.protein || 0)} g protein
@@ -35,16 +45,22 @@ export function DayPlanSection({
 
       {isExpanded && (
         <div className="plan-body">
-          {plan.offTarget && (
+          {isOffTarget && (
             <div className="notice notice-warning" role="note" style={{ marginBottom: 0 }}>
               <div className="notice-body">
                 <AlertIcon size={18} />
                 <span>
-                  This plan is more than 15% from your daily target ({formatNumber(plan.totals?.kcal || 0)} vs{" "}
-                  {formatNumber(plan.targets?.kcal || 0)} kcal) based on today&apos;s mess dishes.
+                  This plan is more than 10% from your daily target ({formatNumber(plan.totals?.kcal || 0)} vs{" "}
+                  {formatNumber(plan.targets?.kcal || 0)} kcal) based on the mess dishes.
                 </span>
               </div>
             </div>
+          )}
+
+          {hasCanteenAddOns && (
+            <p className="brand-subtitle" style={{ margin: 0 }}>
+              Optional canteen add-ons are listed separately and left out of plan totals.
+            </p>
           )}
 
           {plan.excludedUnknownCount > 0 && (
@@ -106,14 +122,10 @@ export function DayPlanSection({
                       <li key={`addon-${addon.name}-${idx}`} className="next-meal-item">
                         <span>
                           <span className="next-meal-dish">{capitalizeFoodName(addon.name)}</span>
-                          <span className="plan-addon-tag">
-                            {typeof addon.priceRupees === "number"
-                              ? `Canteen ₹${addon.priceRupees}`
-                              : "Canteen"}
-                          </span>
+                          <span className="plan-addon-tag">Optional</span>
                         </span>
                         <span className="next-meal-portion num">
-                          {formatPlannedPortion(addon)} · {formatNumber(addon.kcal)} kcal
+                          {formatPlannedPortion(addon)} · {formatCanteenAddonDetail(addon)}
                         </span>
                       </li>
                     ))}
@@ -123,15 +135,17 @@ export function DayPlanSection({
             );
           })}
 
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={isGenerating}
-            onClick={onRegenerate}
-          >
-            <RefreshIcon size={18} />
-            <span>{isGenerating ? "Remaking plan..." : "Remake today's plan"}</span>
-          </button>
+          {onRegenerate && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={isGenerating}
+              onClick={onRegenerate}
+            >
+              <RefreshIcon size={18} />
+              <span>{isGenerating ? "Remaking plan..." : remakeLabel}</span>
+            </button>
+          )}
         </div>
       )}
     </section>

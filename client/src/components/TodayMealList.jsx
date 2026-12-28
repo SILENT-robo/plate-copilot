@@ -15,7 +15,8 @@ export function TodayMealList({
   onOpenMeal,
   onDeleteMeal
 }) {
-  const dayTotals = calculateMealTotals(meals.flatMap((m) => m.items || []));
+  const safeMeals = Array.isArray(meals) ? meals : [];
+  const dayTotals = calculateMealTotals(safeMeals.flatMap((m) => m?.items || []));
   const headingText = isToday ? "Today's meals" : `Meals on ${formatDayKey(dayKey)}`;
 
   return (
@@ -25,28 +26,29 @@ export function TodayMealList({
           {headingText}
         </h2>
         <span className="section-meta num">
-          {meals.length > 0
+          {safeMeals.length > 0
             ? `${formatNumber(dayTotals.kcal)} kcal · ${formatNumber(dayTotals.protein)} g protein`
             : formatDayKey(dayKey)}
         </span>
       </div>
 
-      {meals.length === 0 ? (
+      {safeMeals.length === 0 ? (
         <div className="empty-state">
           {isToday
-            ? "No meals logged yet today. Tap Photo below to log your first meal."
+            ? "No meals logged yet today. Use a quick log or tap Photo below."
             : `No meals logged on ${formatDayKey(dayKey)}.`}
         </div>
       ) : (
         <ul className="meal-list">
-          {meals.map((meal) => {
-            const totals = calculateMealTotals(meal.items);
+          {safeMeals.map((meal) => {
+            const items = Array.isArray(meal.items) ? meal.items : [];
+            const totals = calculateMealTotals(items);
             const uncounted = formatUncountedNotice(totals.uncountedCount);
             const label = getMealLabel(meal.mealType);
             const timeStr = formatMealTime(meal.timestamp);
             const itemSummary =
-              meal.items.length > 0
-                ? meal.items.map((item) => capitalizeFoodName(item.item)).join(", ")
+              items.length > 0
+                ? items.map((item) => capitalizeFoodName(item.item)).join(", ")
                 : "No items";
 
             return (

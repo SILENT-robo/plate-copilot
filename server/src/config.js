@@ -8,6 +8,7 @@ export const DEFAULT_FIND_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_PORTION_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_MENU_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_PLAN_MODEL = 'gemini-3.1-flash-lite';
+export const DEFAULT_TEXT_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_VERTEX_LOCATION = 'global';
 
 function parsePositiveInt(value, fallback) {
@@ -45,6 +46,7 @@ export function loadConfig(env = process.env) {
     portionModel: trimOrEmpty(env.GEMINI_PORTION_MODEL) || DEFAULT_PORTION_MODEL,
     menuModel: trimOrEmpty(env.GEMINI_MENU_MODEL) || DEFAULT_MENU_MODEL,
     planModel: trimOrEmpty(env.GEMINI_PLAN_MODEL) || DEFAULT_PLAN_MODEL,
+    textLogModel: trimOrEmpty(env.GEMINI_TEXT_MODEL) || DEFAULT_TEXT_MODEL,
     maxUploadBytes: parsePositiveInt(env.MAX_UPLOAD_BYTES, DEFAULT_MAX_UPLOAD_BYTES),
     rateLimits: {
       ipPerMin: parsePositiveInt(env.RATE_LIMIT_IP_PER_MIN, 30),

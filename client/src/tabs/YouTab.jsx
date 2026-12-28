@@ -1,22 +1,77 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { AllergyPreferencesFields } from "../components/AllergyStep.jsx";
 import { SetupScreen } from "../components/SetupScreen.jsx";
-import { AlertIcon, TrashIcon } from "../components/Icons.jsx";
+import {
+  AlertIcon,
+  BackIcon,
+  StarIcon,
+  TrashIcon
+} from "../components/Icons.jsx";
+import { normalizeAllergies } from "../lib/allergens.js";
+import { MEAL_LABELS } from "../lib/dayBoundary.js";
+import { calculateMealTotals, capitalizeFoodName, formatNumber } from "../lib/nutrition.js";
 import { ACTIVITY_OPTIONS, DIET_OPTIONS, GOAL_OPTIONS } from "../lib/targets.js";
 import "./YouTab.css";
-
-function formatNumber(n) {
-  if (typeof n !== "number" || !Number.isFinite(n)) return "";
-  return n.toLocaleString("en-US");
-}
 
 function getOptionLabel(options, value) {
   const match = options.find((opt) => opt.value === value);
   return match ? match.label : "";
 }
 
-export function YouTab({ profile, targetsResult, onSaveProfile, onDeleteAllData }) {
+export function YouTab({
+  profile,
+  targetsResult,
+  preferences,
+  favourites = [],
+  favouritesSection = null,
+  onBack,
+  onSaveProfile,
+  onUpdatePreferences,
+  onSavePreferences,
+  onLogFavourite,
+  onRemoveFavourite,
+  onDeleteAllData
+}) {
   const [isEditing, setIsEditing] = useState(false);
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
+  const [localPrefs, setLocalPrefs] = useState(() => ({
+    allergies: normalizeAllergies(preferences?.allergies),
+    dislikes: Array.isArray(preferences?.dislikes) ? preferences.dislikes : []
+  }));
+
+  useEffect(() => {
+    if (!preferences) return;
+    setLocalPrefs({
+      allergies: normalizeAllergies(preferences.allergies),
+      dislikes: Array.isArray(preferences.dislikes) ? preferences.dislikes : []
+    });
+  }, [preferences]);
+
+  const activePrefs = useMemo(
+    () =>
+      preferences
+        ? {
+            allergies: normalizeAllergies(preferences.allergies),
+            dislikes: Array.isArray(preferences.dislikes) ? preferences.dislikes : []
+          }
+        : localPrefs,
+    [preferences, localPrefs]
+  );
+
+  const safeFavourites = useMemo(
+    () => (Array.isArray(favourites) ? favourites : []),
+    [favourites]
+  );
+
+  const handlePreferencesChange = (nextPrefs) => {
+    const cleanNext = {
+      allergies: normalizeAllergies(nextPrefs?.allergies),
+      dislikes: Array.isArray(nextPrefs?.dislikes) ? nextPrefs.dislikes : []
+    };
+    setLocalPrefs(cleanNext);
+    const handler = onUpdatePreferences || onSavePreferences;
+    handler?.(cleanNext);
+  };
 
   if (isEditing) {
     return (
@@ -40,10 +95,23 @@ export function YouTab({ profile, targetsResult, onSaveProfile, onDeleteAllData 
   return (
     <div className="you-tab">
       <header className="you-header">
-        <h1 className="you-title">You</h1>
+        <div className="you-header-left">
+          {onBack && (
+            <button
+              type="button"
+              className="you-back-btn"
+              onClick={onBack}
+              aria-label="Go back"
+            >
+              <BackIcon size={20} />
+              <span>Back</span>
+            </button>
+          )}
+          <h1 className="you-title">Profile &amp; settings</h1>
+        </div>
       </header>
 
-      <section className="card you-targets-card" aria-labelledby="you-targets-heading">
+      <section className="you-card" aria-labelledby="you-targets-heading">
         <div className="you-section-head">
           <h2 id="you-targets-heading" className="you-section-title">
             Rough daily targets
@@ -97,7 +165,86 @@ export function YouTab({ profile, targetsResult, onSaveProfile, onDeleteAllData 
         )}
       </section>
 
-      <section className="card you-info-card" aria-labelledby="you-sources-heading">
+      <section className="you-card" aria-labelledby="you-prefs-heading">
+        <h2 id="you-prefs-heading" className="you-section-title">
+          Allergies &amp; dislikes
+        </h2>
+        <p className="you-pref-desc">
+          Stays in this browser only and is never sent to the server or Gemini. Matching dishes are
+          left out of plans and flagged on menus.
+        </p>
+
+        <AllergyPreferencesFields
+          allergies={activePrefs.allergies}
+          dislikes={activePrefs.dislikes}
+          idPrefix="you-allergy"
+          onChangePreferences={handlePreferencesChange}
+        />
+      </section>
+
+      {favouritesSection || (
+        <section className="you-card" aria-labelledby="you-favs-heading">
+          <div className="you-section-head">
+            <h2 id="you-favs-heading" className="you-section-title you-title-with-icon">
+              <StarIcon size={18} filled />
+              <span>Saved meals</span>
+            </h2>
+          </div>
+
+          {safeFavourites.length === 0 ? (
+            <p className="you-empty-text">
+              Star any logged meal to save it for one-tap logging.
+            </p>
+          ) : (
+            <ul className="you-fav-list">
+              {safeFavourites.map((fav) => {
+                const items = Array.isArray(fav?.items) ? fav.items : [];
+                const totals = calculateMealTotals(items);
+                const mealLabel = MEAL_LABELS[fav.mealType] || "Meal";
+                const itemCountText = `${items.length} ${items.length === 1 ? "item" : "items"}`;
+
+                return (
+                  <li key={fav.id} className="you-fav-row">
+                    <div className="you-fav-info">
+                      <div className="you-fav-title-line">
+                        <span className="you-fav-name">{capitalizeFoodName(fav.name)}</span>
+                        <span className="you-fav-badge">{mealLabel}</span>
+                      </div>
+                      <span className="you-fav-meta num">
+                        {itemCountText} · {formatNumber(totals.kcal)} kcal ·{" "}
+                        {formatNumber(totals.protein)} g protein
+                      </span>
+                    </div>
+                    <div className="you-fav-actions">
+                      {onLogFavourite && (
+                        <button
+                          type="button"
+                          className="you-fav-log-btn"
+                          onClick={() => onLogFavourite(fav)}
+                        >
+                          Log now
+                        </button>
+                      )}
+                      {onRemoveFavourite && (
+                        <button
+                          type="button"
+                          className="you-fav-remove-btn"
+                          aria-label={`Remove saved meal ${capitalizeFoodName(fav.name)}`}
+                          onClick={() => onRemoveFavourite(fav.id)}
+                        >
+                          <TrashIcon size={16} />
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+
+      <section className="you-card" aria-labelledby="you-sources-heading">
         <h2 id="you-sources-heading" className="you-section-title">
           Where the numbers come from
         </h2>
@@ -115,8 +262,9 @@ export function YouTab({ profile, targetsResult, onSaveProfile, onDeleteAllData 
             below BMI 18.5.
           </li>
           <li>
-            <strong>Private by design:</strong> Your weight, height, age, and sex never leave this
-            browser and are never sent in any server request.
+            <strong>Private by design:</strong> Your weight, height, age, sex, water log, weight
+            history, and notes stay strictly local in this browser and are never sent in any server
+            request.
           </li>
           <li>
             <strong>Estimates only:</strong> General meal planning, not medical advice.
@@ -124,12 +272,13 @@ export function YouTab({ profile, targetsResult, onSaveProfile, onDeleteAllData 
         </ul>
       </section>
 
-      <section className="card you-danger-card" aria-labelledby="you-data-heading">
+      <section className="you-card" aria-labelledby="you-data-heading">
         <h2 id="you-data-heading" className="you-section-title">
           Saved browser data
         </h2>
         <p className="you-danger-desc">
-          Meals, menus, plans, and setup preferences are stored only in this browser.
+          Meals, menus, plans, water, weight logs, notes, and setup preferences are stored only in
+          this browser.
         </p>
 
         {!confirmDeleteAll ? (
@@ -144,8 +293,8 @@ export function YouTab({ profile, targetsResult, onSaveProfile, onDeleteAllData 
         ) : (
           <div className="you-confirm-box" role="alertdialog" aria-label="Confirm delete all data">
             <p className="you-confirm-text">
-              Delete all saved meals, weekly menus, day plans, and setup details from this browser?
-              This cannot be undone.
+              Delete all saved meals, weekly menus, day plans, preferences, and logs from this
+              browser? This cannot be undone.
             </p>
             <div className="you-confirm-actions">
               <button

@@ -111,6 +111,43 @@ function inferDefaultPortion(cleanedDish) {
   return { defaultUnit: 'katori', defaultGrams: 150 };
 }
 
+export const CANONICAL_ALLERGENS = [
+  'milk',
+  'egg',
+  'peanut',
+  'tree_nuts',
+  'wheat',
+  'soya',
+  'fish',
+  'shellfish',
+  'sesame',
+  'mustard',
+];
+
+const CANONICAL_ALLERGEN_SET = new Set(CANONICAL_ALLERGENS);
+
+function parseAllergens(rawValue, dishName) {
+  if (typeof rawValue !== 'string' || !rawValue.trim()) {
+    return [];
+  }
+  const seen = new Set();
+  const allergens = [];
+  for (const token of rawValue.split('|')) {
+    const id = token.trim().toLowerCase();
+    if (!id) {
+      continue;
+    }
+    if (!CANONICAL_ALLERGEN_SET.has(id)) {
+      throw new Error(`Unknown allergen "${id}" for dish "${dishName}"`);
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      allergens.push(id);
+    }
+  }
+  return allergens;
+}
+
 /**
  * Parses CSV text into dish catalog records.
  * @param {string} csvText
@@ -130,9 +167,14 @@ export function parseDishesCsv(csvText) {
     'carbs_per_100g',
     'fat_per_100g',
   ];
-  if (header.length < 6 || expected.some((col, idx) => header[idx] !== col)) {
+  if (
+    header.length < 6 ||
+    expected.some((col, idx) => header[idx] !== col) ||
+    (header.length >= 7 && header[6] !== 'allergens')
+  ) {
     throw new Error('Invalid dishes.csv header');
   }
+  const hasAllergensCol = header.length >= 7 && header[6] === 'allergens';
 
   const entries = [];
   for (let i = 1; i < lines.length; i += 1) {
@@ -168,6 +210,7 @@ export function parseDishesCsv(csvText) {
       continue;
     }
 
+    const allergens = hasAllergensCol ? parseAllergens(cols[6] ?? '', dish) : [];
     const { defaultUnit, defaultGrams } = inferDefaultPortion(cleanedDish);
 
     entries.push({
@@ -179,6 +222,7 @@ export function parseDishesCsv(csvText) {
       defaultUnit,
       defaultGrams,
       nutritionSource: 'typical-value',
+      allergens,
     });
   }
 
@@ -229,6 +273,7 @@ export function createDishCatalog(options = {}) {
       defaultUnit: hit.defaultUnit,
       defaultGrams: hit.defaultGrams,
       nutritionSource: 'typical-value',
+      allergens: [...hit.allergens],
     };
   }
 
@@ -293,6 +338,7 @@ export function createDishCatalog(options = {}) {
       defaultUnit: entry.defaultUnit,
       defaultGrams: entry.defaultGrams,
       nutritionSource: 'typical-value',
+      allergens: [...entry.allergens],
     }));
   }
 

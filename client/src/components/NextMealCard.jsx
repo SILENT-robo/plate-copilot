@@ -1,7 +1,7 @@
 import React from "react";
 import { getDefaultMealType, getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
 import { capitalizeFoodName, formatNumber } from "../lib/nutrition.js";
-import { formatPlannedPortion } from "../lib/planAdjust.js";
+import { formatCanteenAddonDetail, formatPlannedPortion } from "../lib/planAdjust.js";
 
 function findNextUneatenMealType(plan, loggedMeals, now = new Date()) {
   const loggedSet = new Set((loggedMeals || []).map((m) => m?.mealType).filter(Boolean));
@@ -16,8 +16,7 @@ function findNextUneatenMealType(plan, loggedMeals, now = new Date()) {
   for (const type of ordered) {
     if (loggedSet.has(type)) continue;
     const hasItems = (plan?.meals?.[type]?.length || 0) > 0;
-    const hasAddOns = (plan?.canteenAddOns || []).some((a) => a.meal === type);
-    if (hasItems || hasAddOns) {
+    if (hasItems) {
       return type;
     }
   }
@@ -103,7 +102,11 @@ export function NextMealCard({
   const mealTotals = plan.mealTotals?.[nextType] || { kcal: 0, protein: 0 };
 
   return (
-    <section className="next-meal-card" aria-label={`Next meal: ${getMealLabel(nextType)}`}>
+    <section
+      className="next-meal-card"
+      style={{ padding: "10px 12px", marginBottom: "8px" }}
+      aria-label={`Next meal: ${getMealLabel(nextType)}`}
+    >
       <div className="next-meal-header">
         <h2 className="next-meal-title">Next: {getMealLabel(nextType)}</h2>
         <span className="next-meal-stats num">
@@ -122,11 +125,11 @@ export function NextMealCard({
           <li key={`addon-${addon.name}-${idx}`} className="next-meal-item">
             <span className="next-meal-dish">
               {capitalizeFoodName(addon.name)}
-              <span className="plan-addon-tag">
-                {typeof addon.priceRupees === "number" ? `Canteen ₹${addon.priceRupees}` : "Canteen"}
-              </span>
+              <span className="plan-addon-tag">Optional</span>
             </span>
-            <span className="next-meal-portion num">{formatPlannedPortion(addon)}</span>
+            <span className="next-meal-portion num">
+              {formatPlannedPortion(addon)} · {formatCanteenAddonDetail(addon)}
+            </span>
           </li>
         ))}
       </ul>

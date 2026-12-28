@@ -1,7 +1,8 @@
 import React from "react";
-import { CameraIcon, MenuIcon, ThaliIcon, UserIcon } from "./Icons.jsx";
+import { ChartIcon, HomeIcon, MenuIcon, PlusIcon } from "./Icons.jsx";
+import "./BottomNav.css";
 
-export function BottomNav({ activeTab, isAnalyzing, onSelectTab, onTapPhoto }) {
+export function BottomNav({ activeTab, isAnalyzing = false, onSelectTab, onTapPlus }) {
   return (
     <nav className="bottom-nav" aria-label="Main navigation">
       <div className="bottom-nav-inner">
@@ -9,28 +10,17 @@ export function BottomNav({ activeTab, isAnalyzing, onSelectTab, onTapPhoto }) {
           type="button"
           className="nav-item-btn"
           aria-current={activeTab === "today" ? "page" : undefined}
-          onClick={() => onSelectTab("today")}
+          onClick={() => onSelectTab?.("today")}
         >
-          <ThaliIcon size={20} />
+          <HomeIcon size={20} />
           <span>Today</span>
-        </button>
-
-        <button
-          type="button"
-          className="nav-photo-btn"
-          aria-current={activeTab === "photo" ? "page" : undefined}
-          aria-label={isAnalyzing ? "Photo analysis in progress" : "Take or upload meal photo"}
-          onClick={onTapPhoto}
-        >
-          <CameraIcon size={22} />
-          <span>{isAnalyzing ? "Reading..." : "Photo"}</span>
         </button>
 
         <button
           type="button"
           className="nav-item-btn"
           aria-current={activeTab === "menu" ? "page" : undefined}
-          onClick={() => onSelectTab("menu")}
+          onClick={() => onSelectTab?.("menu")}
         >
           <MenuIcon size={20} />
           <span>Menu</span>
@@ -39,12 +29,24 @@ export function BottomNav({ activeTab, isAnalyzing, onSelectTab, onTapPhoto }) {
         <button
           type="button"
           className="nav-item-btn"
-          aria-current={activeTab === "you" ? "page" : undefined}
-          onClick={() => onSelectTab("you")}
+          aria-current={activeTab === "progress" ? "page" : undefined}
+          onClick={() => onSelectTab?.("progress")}
         >
-          <UserIcon size={20} />
-          <span>You</span>
+          <ChartIcon size={20} />
+          <span>Progress</span>
         </button>
+
+        <div className="nav-fab-slot">
+          <button
+            type="button"
+            className="nav-fab-btn"
+            aria-label={isAnalyzing ? "Photo analysis in progress" : "Open quick log menu"}
+            onClick={() => onTapPlus?.()}
+          >
+            <PlusIcon size={26} />
+            {isAnalyzing && <span className="nav-fab-dot" aria-hidden="true" />}
+          </button>
+        </div>
       </div>
     </nav>
   );

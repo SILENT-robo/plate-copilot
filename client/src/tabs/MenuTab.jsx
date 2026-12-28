@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { AlertIcon, CloseIcon, PlusIcon, TrashIcon } from "../components/Icons.jsx";
-import { MEAL_LABELS, MEAL_TYPES } from "../lib/dayBoundary.js";
+import { AllergyBadge, AllergyDisclaimerBanner } from "../components/AllergyBadge.jsx";
+import { AlertIcon, CloseIcon, PlusIcon, RefreshIcon, TrashIcon, UserIcon } from "../components/Icons.jsx";
+import { normalizeAllergies } from "../lib/allergens.js";
+import { formatDayKey, MEAL_LABELS, MEAL_TYPES } from "../lib/dayBoundary.js";
 import { formatMenuDate, isMenuStale } from "../lib/dietFilter.js";
 import {
   normalizeCanteenForStorage,
@@ -8,6 +10,8 @@ import {
   uploadCanteenFile,
   uploadMenuFile
 } from "../lib/menuClient.js";
+import { capitalizeFoodName, formatNumber } from "../lib/nutrition.js";
+import { formatPlannedPortion } from "../lib/planAdjust.js";
 import { generateUuidV4 } from "../lib/uuid.js";
 import "./MenuTab.css";
 
@@ -79,7 +83,22 @@ function capitalizeFirst(text) {
   return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
 }
 
-export function MenuTab({ deviceId, menu, canteen, onUpdateMenu, onUpdateCanteen }) {
+export function MenuTab({
+  deviceId,
+  menu,
+  canteen,
+  allergies = [],
+  onUpdateMenu,
+  onUpdateCanteen,
+  tomorrowKey,
+  tomorrowPlan,
+  isGeneratingTomorrow = false,
+  tomorrowError = "",
+  hasTargets = false,
+  onGenerateTomorrow,
+  onOpenMore
+}) {
+  const normalizedAllergies = useMemo(() => normalizeAllergies(allergies), [allergies]);
   const [selectedDay, setSelectedDay] = useState(() => pickInitialDay(menu));
   const [menuUploading, setMenuUploading] = useState(false);
   const [menuMessage, setMenuMessage] = useState("");
@@ -310,23 +329,35 @@ export function MenuTab({ deviceId, menu, canteen, onUpdateMenu, onUpdateCanteen
 
   return (
     <div className="menu-tab">
-      <header className="menu-header">
-        <div>
-          <h1 className="menu-title">Mess menu</h1>
+      <header className="mfp-header menu-header">
+        <div className="menu-header-title-wrap">
+          <h1 className="mfp-header-title">Mess menu</h1>
           {menuDateLabel && (
             <p className="menu-date-label">Menu from {menuDateLabel}</p>
           )}
         </div>
-        {menu && (
-          <button
-            type="button"
-            className="btn btn-secondary menu-upload-small"
-            disabled={menuUploading}
-            onClick={() => menuFileInputRef.current?.click()}
-          >
-            {menuUploading ? "Reading..." : "Update menu"}
-          </button>
-        )}
+        <div className="menu-header-actions">
+          {menu && (
+            <button
+              type="button"
+              className="btn btn-secondary menu-upload-small"
+              disabled={menuUploading}
+              onClick={() => menuFileInputRef.current?.click()}
+            >
+              {menuUploading ? "Reading..." : "Update menu"}
+            </button>
+          )}
+          {onOpenMore && (
+            <button
+              type="button"
+              className="mfp-avatar-btn"
+              aria-label="Open profile and settings"
+              onClick={onOpenMore}
+            >
+              <UserIcon size={20} />
+            </button>
+          )}
+        </div>
       </header>
 
       <input
@@ -461,6 +492,7 @@ export function MenuTab({ deviceId, menu, canteen, onUpdateMenu, onUpdateCanteen
 
           {activeDayObj && (
             <div className="menu-day-panel" role="tabpanel">
+              {normalizedAllergies.length > 0 && <AllergyDisclaimerBanner />}
               <div className="menu-day-heading-row">
                 <h2 className="menu-day-heading">
                   {WEEKDAY_FULL[activeDayObj.day] || activeDayObj.day}
@@ -573,7 +605,10 @@ export function MenuTab({ deviceId, menu, canteen, onUpdateMenu, onUpdateCanteen
                                   });
                                 }}
                               >
-                                <span className="menu-dish-name">{item.dish}</span>
+                                <span className="menu-dish-main">
+                                  <span className="menu-dish-name">{item.dish}</span>
+                                  <AllergyBadge dishName={item.dish} allergies={normalizedAllergies} />
+                                </span>
                                 <span className={`menu-type-badge menu-type-${item.type || "unknown"}`}>
                                   {TYPE_LABELS[item.type] || "Unclear"}
                                 </span>
@@ -757,6 +792,9 @@ export function MenuTab({ deviceId, menu, canteen, onUpdateMenu, onUpdateCanteen
 
         {Array.isArray(canteen?.items) && canteen.items.length > 0 && (
           <>
+            {normalizedAllergies.length > 0 && orderedDays.length === 0 && (
+              <AllergyDisclaimerBanner />
+            )}
             <ul className="menu-dish-list">
               {canteen.items.map((item) => {
                 const isEditing = editingCanteen?.id === item.id;
@@ -844,7 +882,10 @@ export function MenuTab({ deviceId, menu, canteen, onUpdateMenu, onUpdateCanteen
                         })
                       }
                     >
-                      <span className="menu-dish-name">{item.name}</span>
+                      <span className="menu-dish-main">
+                        <span className="menu-dish-name">{item.name}</span>
+                        <AllergyBadge dishName={item.name} allergies={normalizedAllergies} />
+                      </span>
                       <span className="menu-canteen-meta">
                         {typeof item.priceRupees === "number" && (
                           <span className="menu-price-tag num">₹{item.priceRupees}</span>
@@ -897,6 +938,132 @@ export function MenuTab({ deviceId, menu, canteen, onUpdateMenu, onUpdateCanteen
             </div>
           </>
         )}
+      </section>
+
+      <section className="card menu-tomorrow-card" aria-labelledby="tomorrow-plan-heading">
+        <div className="menu-tomorrow-head">
+          <div>
+            <h2 id="tomorrow-plan-heading" className="menu-card-title">
+              Tomorrow&apos;s plan
+            </h2>
+            {tomorrowKey && (
+              <p className="menu-card-desc">{formatDayKey(tomorrowKey)}</p>
+            )}
+          </div>
+          {tomorrowPlan && onGenerateTomorrow && (
+            <button
+              type="button"
+              className="btn btn-secondary menu-upload-small"
+              disabled={isGeneratingTomorrow}
+              onClick={onGenerateTomorrow}
+            >
+              <RefreshIcon size={16} />
+              <span>{isGeneratingTomorrow ? "Building..." : "Rebuild"}</span>
+            </button>
+          )}
+        </div>
+
+        {isGeneratingTomorrow && (
+          <div className="menu-loading-card" role="status" aria-live="polite">
+            <div className="spinner" aria-hidden="true" />
+            <div className="menu-loading-text">
+              <strong>Building tomorrow&apos;s plan...</strong>
+              <span>Matching tomorrow&apos;s mess menu to your targets.</span>
+            </div>
+          </div>
+        )}
+
+        {tomorrowError && (
+          <div className="notice notice-error" role="alert">
+            <div className="notice-body">
+              <AlertIcon size={18} />
+              <span>{tomorrowError}</span>
+            </div>
+          </div>
+        )}
+
+        {tomorrowPlan ? (
+          <div className="menu-tomorrow-body">
+            {tomorrowPlan.totals && (
+              <div className="menu-tomorrow-totals num">
+                <span className="menu-tomorrow-kcal">
+                  {formatNumber(tomorrowPlan.totals.kcal || 0)} kcal
+                </span>
+                <span className="menu-tomorrow-macros">
+                  {formatNumber(tomorrowPlan.totals.protein || 0)} g protein ·{" "}
+                  {formatNumber(tomorrowPlan.totals.carbs || 0)} g carbs ·{" "}
+                  {formatNumber(tomorrowPlan.totals.fat || 0)} g fat
+                </span>
+              </div>
+            )}
+
+            <div className="menu-tomorrow-meals">
+              {MEAL_TYPES.map((mealType) => {
+                const items = Array.isArray(tomorrowPlan.meals?.[mealType])
+                  ? tomorrowPlan.meals[mealType]
+                  : [];
+                const addOns = Array.isArray(tomorrowPlan.canteenAddOns)
+                  ? tomorrowPlan.canteenAddOns.filter((a) => a && a.meal === mealType)
+                  : [];
+                const combined = [...items, ...addOns];
+                if (combined.length === 0) return null;
+
+                const slotTotals = tomorrowPlan.mealTotals?.[mealType];
+
+                return (
+                  <div key={mealType} className="menu-tomorrow-meal-block">
+                    <div className="menu-tomorrow-meal-head">
+                      <h3 className="menu-tomorrow-meal-name">{MEAL_LABELS[mealType]}</h3>
+                      {slotTotals && (
+                        <span className="menu-tomorrow-meal-meta num">
+                          {formatNumber(slotTotals.kcal || 0)} kcal ·{" "}
+                          {formatNumber(slotTotals.protein || 0)} g protein
+                        </span>
+                      )}
+                    </div>
+                    <ul className="menu-tomorrow-dish-list">
+                      {combined.map((entry, idx) => {
+                        const dishName = capitalizeFoodName(entry.dish || entry.name || "");
+                        const isAddOn = Boolean(entry.name && !entry.dish);
+                        return (
+                          <li key={`${mealType}-${dishName}-${idx}`} className="menu-tomorrow-dish-row">
+                            <span className="menu-tomorrow-dish-name">
+                              {dishName}
+                              {isAddOn && <span className="menu-addon-tag">Canteen</span>}
+                            </span>
+                            <span className="menu-tomorrow-dish-portion num">
+                              {formatPlannedPortion(entry)}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : hasTargets && !isGeneratingTomorrow ? (
+          <div className="menu-tomorrow-empty">
+            <p className="menu-card-desc">
+              Preview portions from tomorrow&apos;s mess menu tuned to your daily targets.
+            </p>
+            {onGenerateTomorrow && (
+              <button
+                type="button"
+                className="btn btn-primary menu-upload-hero"
+                disabled={isGeneratingTomorrow}
+                onClick={onGenerateTomorrow}
+              >
+                Build tomorrow&apos;s plan
+              </button>
+            )}
+          </div>
+        ) : !hasTargets && !isGeneratingTomorrow ? (
+          <p className="menu-card-desc">
+            Set your rough daily targets in your profile to build tomorrow&apos;s plan.
+          </p>
+        ) : null}
       </section>
     </div>
   );

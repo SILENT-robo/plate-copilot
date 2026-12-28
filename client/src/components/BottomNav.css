@@ -1,0 +1,114 @@
+.bottom-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  background-color: var(--color-bg-surface);
+  border-top: 1px solid var(--color-border-subtle);
+  box-shadow: var(--shadow-nav);
+  padding: 4px var(--space-2) max(6px, env(safe-area-inset-bottom));
+}
+
+.bottom-nav-inner {
+  max-width: var(--container-max);
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: center;
+  gap: 4px;
+}
+
+.bottom-nav .nav-item-btn {
+  min-height: 50px;
+  min-width: var(--touch-min);
+  width: 100%;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.bottom-nav .nav-item-btn:hover {
+  background-color: var(--color-bg-muted);
+  color: var(--color-text-primary);
+}
+
+.bottom-nav .nav-item-btn[aria-current="page"] {
+  color: var(--color-accent);
+  background-color: transparent;
+  font-weight: 800;
+}
+
+.bottom-nav .nav-fab-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+.bottom-nav .nav-fab-btn {
+  width: 52px;
+  height: 52px;
+  min-width: 52px;
+  min-height: 52px;
+  margin: -14px auto 2px;
+  padding: 0;
+  border: 3px solid var(--color-bg-surface);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-accent);
+  color: var(--color-text-on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 14px rgba(0, 102, 238, 0.4);
+  position: relative;
+  transition: background-color 0.15s ease, transform 0.12s ease;
+}
+
+.bottom-nav .nav-fab-btn:hover {
+  background-color: var(--color-accent-hover);
+}
+
+.bottom-nav .nav-fab-btn:active {
+  transform: scale(0.96);
+}
+
+.bottom-nav .nav-fab-btn:focus-visible {
+  outline: 3px solid var(--color-bg-header);
+  outline-offset: 2px;
+}
+
+.bottom-nav .nav-fab-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 9px;
+  height: 9px;
+  border-radius: var(--radius-pill);
+  background-color: var(--color-haldi);
+  border: 1.5px solid var(--color-bg-surface);
+  animation: nav-fab-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes nav-fab-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(229, 154, 0, 0.55);
+  }
+  50% {
+    transform: scale(1.12);
+    box-shadow: 0 0 0 5px rgba(229, 154, 0, 0);
+  }
+}

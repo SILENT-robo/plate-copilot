@@ -149,3 +149,200 @@ export function SearchIcon({ size = 18 }) {
     </svg>
   );
 }
+
+export function HomeIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M3.5 10.5L12 3.5L20.5 10.5V19C20.5 19.8 19.8 20.5 19 20.5H5C4.2 20.5 3.5 19.8 3.5 19V10.5Z"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+      <path d="M9.5 20.5V14H14.5V20.5" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function ChartIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M4 19.5H20" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <rect x="6" y="12" width="3" height="7.5" rx="1" stroke="currentColor" strokeWidth="1.8" />
+      <rect x="10.5" y="7" width="3" height="12.5" rx="1" stroke="currentColor" strokeWidth="1.8" />
+      <rect x="15" y="10" width="3" height="9.5" rx="1" stroke="currentColor" strokeWidth="1.8" />
+    </svg>
+  );
+}
+
+export function MicIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="9" y="3.5" width="6" height="10.5" rx="3" stroke="currentColor" strokeWidth="2" />
+      <path
+        d="M5.5 11.5C5.5 15.1 8.4 18 12 18C15.6 18 18.5 15.1 18.5 11.5"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <path d="M12 18V21M8.5 21H15.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function SwapArrowsIcon({ size = 18 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M4.5 8.5H18.5M18.5 8.5L15 5M18.5 8.5L15 12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M19.5 15.5H5.5M5.5 15.5L9 12M5.5 15.5L9 19" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function MoreDotsIcon({ size = 18 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="5.5" cy="12" r="1.75" fill="currentColor" />
+      <circle cx="12" cy="12" r="1.75" fill="currentColor" />
+      <circle cx="18.5" cy="12" r="1.75" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function WaterDropIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M12 3.5C12 3.5 5.5 10.6 5.5 15C5.5 18.6 8.4 21 12 21C15.6 21 18.5 18.6 18.5 15C18.5 10.6 12 3.5 12 3.5Z"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+      <path d="M9.5 15.5C9.5 16.9 10.6 18 12 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function FlameIcon({ size = 18 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M12.5 3C13 6.2 10.5 7.7 10.5 10.2C10.5 11.4 11.3 12.2 12.2 12.2C13.6 12.2 14.5 10.7 14.5 8.8C16.8 10.4 18 12.6 18 15C18 18.3 15.3 21 12 21C8.7 21 6 18.3 6 15C6 11.5 8.6 8.2 12.5 3Z"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function StarIcon({ size = 18, filled = false }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M12 3.5L14.6 8.8L20.5 9.6L16.2 13.7L17.2 19.5L12 16.7L6.8 19.5L7.8 13.7L3.5 9.6L9.4 8.8L12 3.5Z"
+        fill={filled ? "currentColor" : "none"}
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function BreakfastIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M5 10H15.5V14.5C15.5 17.3 13.2 19.5 10.25 19.5C7.3 19.5 5 17.3 5 14.5V10Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      <path d="M15.5 11.5H17.5C18.9 11.5 20 12.6 20 14C20 15.4 18.9 16.5 17.5 16.5H15.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <path d="M8 6.5V4.5M11 6.5V4M14 6.5V4.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function LunchIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="2" />
+      <circle cx="12" cy="12" r="4.5" stroke="currentColor" strokeWidth="1.6" />
+      <path d="M2.5 12H3.5M20.5 12H21.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function SnacksIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M12 6C8.2 6 5.5 8.8 5.5 12.8C5.5 16.8 8 20.5 10.5 20.5C11.3 20.5 11.7 20 12 20C12.3 20 12.7 20.5 13.5 20.5C16 20.5 18.5 16.8 18.5 12.8C18.5 8.8 15.8 6 12 6Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      <path d="M12 6C12 4.2 13.2 3 15 3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function DinnerIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M19.5 14.2A7.5 7.5 0 0 1 9.8 4.5A7.5 7.5 0 1 0 19.5 14.2Z"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function ScaleIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="4" y="4" width="16" height="16" rx="3" stroke="currentColor" strokeWidth="2" />
+      <path d="M8.5 10.5C9.5 8.8 10.7 8 12 8C13.3 8 14.5 8.8 15.5 10.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      <path d="M12 12L14 9.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <circle cx="12" cy="12" r="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function NoteIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M5 4.5H15L19 8.5V19.5H5V4.5Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      <path d="M14.5 4.5V9H19M8.5 12.5H15.5M8.5 16H13" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function CheckIcon({ size = 18 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M5 12.5L9.5 17L19 7.5" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function ShieldAlertIcon({ size = 18 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M12 3.2L19 6.2V11.8C19 16.2 16 19.6 12 20.8C8 19.6 5 16.2 5 11.8V6.2L12 3.2Z"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+      <path d="M12 8.5V13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <circle cx="12" cy="16" r="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function ListCheckIcon({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M4.5 7.5L6.5 9.5L9.5 6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12.5 8H19.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <path d="M4.5 14L6.5 16L9.5 12.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12.5 14.5H19.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <path d="M4.5 19.5H19.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeOpacity="0.6" />
+    </svg>
+  );
+}

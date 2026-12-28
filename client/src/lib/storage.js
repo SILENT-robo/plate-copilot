@@ -2,7 +2,20 @@ import { getLogicalDayKey, MEAL_TYPES } from "./dayBoundary.js";
 import { generateUuidV4, isValidUuidV4 } from "./uuid.js";
 
 export const STORAGE_KEY = "plate_copilot_state";
-export const STORAGE_VERSION = 2;
+export const STORAGE_VERSION = 3;
+
+const DEFAULT_WATER_GOAL_ML = 2500;
+const MIN_WATER_GOAL_ML = 500;
+const MAX_WATER_GOAL_ML = 6000;
+const MAX_WATER_ML = 10000;
+const MAX_WEIGHT_LOG_ENTRIES = 365;
+const MIN_WEIGHT_KG = 20;
+const MAX_WEIGHT_KG = 300;
+const MAX_NOTE_LENGTH = 500;
+const MAX_PREF_ITEMS = 30;
+const MAX_PREF_ITEM_LENGTH = 50;
+const MAX_FAVOURITES = 20;
+const MAX_FAVOURITE_NAME_LENGTH = 80;
 
 const VALID_SEX = new Set(["female", "male", "prefer_not_to_say"]);
 const VALID_ACTIVITY = new Set(["sitting", "walking", "sport"]);
@@ -157,6 +170,122 @@ function sanitizePlansByDate(plansByDate) {
   return cleanPlans;
 }
 
+function containsForbiddenUri(text) {
+  const lower = text.toLowerCase();
+  return lower.includes("data:image/") || lower.includes("blob:");
+}
+
+function sanitizeWaterByDate(waterByDate) {
+  if (!isPlainObject(waterByDate)) return {};
+  const clean = {};
+  for (const [dayKey, entry] of Object.entries(waterByDate)) {
+    if (typeof dayKey !== "string" || !dayKey.trim() || !isPlainObject(entry)) continue;
+    const rawMl = typeof entry.ml === "number" && Number.isFinite(entry.ml) ? Math.round(entry.ml) : 0;
+    const rawGoal =
+      typeof entry.goalMl === "number" && Number.isFinite(entry.goalMl)
+        ? Math.round(entry.goalMl)
+        : DEFAULT_WATER_GOAL_ML;
+    clean[dayKey] = {
+      ml: Math.min(MAX_WATER_ML, Math.max(0, rawMl)),
+      goalMl: Math.min(MAX_WATER_GOAL_ML, Math.max(MIN_WATER_GOAL_ML, rawGoal))
+    };
+  }
+  return clean;
+}
+
+function sanitizeWeightLog(weightLog) {
+  if (!Array.isArray(weightLog)) return [];
+  const clean = [];
+  for (const entry of weightLog) {
+    if (!isPlainObject(entry)) continue;
+    if (typeof entry.weightKg !== "number" || !Number.isFinite(entry.weightKg)) continue;
+    if (entry.weightKg < MIN_WEIGHT_KG || entry.weightKg > MAX_WEIGHT_KG) continue;
+    const timestamp =
+      typeof entry.timestamp === "number" && Number.isFinite(entry.timestamp)
+        ? entry.timestamp
+        : Date.now();
+    const dateKey =
+      typeof entry.dateKey === "string" && entry.dateKey.trim()
+        ? entry.dateKey.trim()
+        : getLogicalDayKey(timestamp);
+    clean.push({
+      id: typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : generateUuidV4(),
+      dateKey,
+      weightKg: Math.round(entry.weightKg * 10) / 10,
+      timestamp
+    });
+    if (clean.length >= MAX_WEIGHT_LOG_ENTRIES) break;
+  }
+  return clean;
+}
+
+function sanitizeNotesByDate(notesByDate) {
+  if (!isPlainObject(notesByDate)) return {};
+  const clean = {};
+  for (const [dayKey, note] of Object.entries(notesByDate)) {
+    if (typeof dayKey !== "string" || !dayKey.trim() || typeof note !== "string") continue;
+    if (containsForbiddenUri(note)) continue;
+    const trimmed = note.trim().slice(0, MAX_NOTE_LENGTH);
+    if (!trimmed) continue;
+    clean[dayKey] = trimmed;
+  }
+  return clean;
+}
+
+function sanitizeStringList(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const clean = [];
+  for (const raw of list) {
+    if (typeof raw !== "string") continue;
+    if (containsForbiddenUri(raw)) continue;
+    const trimmed = raw.trim().slice(0, MAX_PREF_ITEM_LENGTH);
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    clean.push(trimmed);
+    if (clean.length >= MAX_PREF_ITEMS) break;
+  }
+  return clean;
+}
+
+function sanitizePreferences(preferences) {
+  if (!isPlainObject(preferences)) {
+    return { allergies: [], dislikes: [] };
+  }
+  return {
+    allergies: sanitizeStringList(preferences.allergies),
+    dislikes: sanitizeStringList(preferences.dislikes)
+  };
+}
+
+function sanitizeFavourites(favourites) {
+  if (!Array.isArray(favourites)) return [];
+  const clean = [];
+  for (const fav of favourites) {
+    if (!isPlainObject(fav)) continue;
+    const rawName = typeof fav.name === "string" ? fav.name.trim() : "";
+    if (!rawName || containsForbiddenUri(rawName)) continue;
+    const mealType = MEAL_TYPES.includes(fav.mealType) ? fav.mealType : "lunch";
+    const items = Array.isArray(fav.items) ? fav.items.map(sanitizeItem).filter(Boolean) : [];
+    if (items.length === 0) continue;
+    const createdAt =
+      typeof fav.createdAt === "number" && Number.isFinite(fav.createdAt)
+        ? fav.createdAt
+        : Date.now();
+    clean.push({
+      id: typeof fav.id === "string" && fav.id.trim() ? fav.id.trim() : generateUuidV4(),
+      name: rawName.slice(0, MAX_FAVOURITE_NAME_LENGTH),
+      mealType,
+      items,
+      createdAt
+    });
+    if (clean.length >= MAX_FAVOURITES) break;
+  }
+  return clean;
+}
+
 export function createDefaultState(deviceId) {
   return {
     version: STORAGE_VERSION,
@@ -167,6 +296,11 @@ export function createDefaultState(deviceId) {
     menu: null,
     canteen: null,
     plansByDate: {},
+    waterByDate: {},
+    weightLog: [],
+    notesByDate: {},
+    preferences: { allergies: [], dislikes: [] },
+    favourites: [],
     meals: []
   };
 }
@@ -183,12 +317,17 @@ export function sanitizeStateForStorage(state) {
     menu: sanitizeMenu(safe.menu),
     canteen: sanitizeCanteen(safe.canteen),
     plansByDate: sanitizePlansByDate(safe.plansByDate),
+    waterByDate: sanitizeWaterByDate(safe.waterByDate),
+    weightLog: sanitizeWeightLog(safe.weightLog),
+    notesByDate: sanitizeNotesByDate(safe.notesByDate),
+    preferences: sanitizePreferences(safe.preferences),
+    favourites: sanitizeFavourites(safe.favourites),
     meals
   };
 }
 
 /**
- * Migrate a v1 state object cleanly into v2 without losing ageConfirmed, deviceId, or meals.
+ * Migrate a v1 state object cleanly into current v3 sanitized shape without losing ageConfirmed, deviceId, or meals.
  * @param {object} v1State
  * @returns {object}
  */
@@ -202,7 +341,36 @@ export function migrateV1ToV2(v1State) {
     menu: null,
     canteen: null,
     plansByDate: {},
+    waterByDate: {},
+    weightLog: [],
+    notesByDate: {},
+    preferences: { allergies: [], dislikes: [] },
+    favourites: [],
     meals: Array.isArray(v1State?.meals) ? v1State.meals : []
+  });
+}
+
+/**
+ * Migrate a v2 state object cleanly into v3 without losing any existing fields.
+ * @param {object} v2State
+ * @returns {object}
+ */
+export function migrateV2ToV3(v2State) {
+  return sanitizeStateForStorage({
+    version: STORAGE_VERSION,
+    ageConfirmed: Boolean(v2State?.ageConfirmed),
+    setupDismissed: Boolean(v2State?.setupDismissed),
+    deviceId: v2State?.deviceId,
+    profile: v2State?.profile ?? null,
+    menu: v2State?.menu ?? null,
+    canteen: v2State?.canteen ?? null,
+    plansByDate: isPlainObject(v2State?.plansByDate) ? v2State.plansByDate : {},
+    waterByDate: isPlainObject(v2State?.waterByDate) ? v2State.waterByDate : {},
+    weightLog: Array.isArray(v2State?.weightLog) ? v2State.weightLog : [],
+    notesByDate: isPlainObject(v2State?.notesByDate) ? v2State.notesByDate : {},
+    preferences: isPlainObject(v2State?.preferences) ? v2State.preferences : { allergies: [], dislikes: [] },
+    favourites: Array.isArray(v2State?.favourites) ? v2State.favourites : [],
+    meals: Array.isArray(v2State?.meals) ? v2State.meals : []
   });
 }
 
@@ -263,6 +431,12 @@ export function createStorage(backend) {
 
     if (isPlainObject(parsed) && parsed.version === 1 && Array.isArray(parsed.meals)) {
       const migrated = migrateV1ToV2(parsed);
+      saveState(migrated);
+      return { state: migrated, error: null };
+    }
+
+    if (isPlainObject(parsed) && parsed.version === 2 && Array.isArray(parsed.meals)) {
+      const migrated = migrateV2ToV3(parsed);
       saveState(migrated);
       return { state: migrated, error: null };
     }
