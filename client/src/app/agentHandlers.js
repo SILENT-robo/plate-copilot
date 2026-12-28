@@ -1,4 +1,5 @@
 import { resolveDayToken } from "../agent/actionValidator.js";
+import { detectExplicitMealName, extractItemsFromFoodAction } from "../agent/mealAddRouting.js";
 import { buildCommandContext } from "../agent/privacyGuard.js";
 import { cleanDishName, normalizeAllergies, normalizeDislikes } from "../lib/allergens.js";
 import {
@@ -426,6 +427,35 @@ export function createAgentHandlers({
       : todayKey;
   const resolveActionDay = (args) =>
     resolveTargetDayKey(args?.resolvedDayKey || args?.day, todayKey, tomorrowKey, defaultDayKey);
+
+  const buildNothingLoggedResponse = ({ dayKey, mealType, suggestedItems = [] }) => {
+    const targetMeal = mealType || activeMealType || getDefaultMealType(new Date());
+    const hasItems = Array.isArray(suggestedItems) && suggestedItems.length > 0;
+    return {
+      ok: false,
+      showLogged: false,
+      code: "nothing_logged",
+      heading: "Nothing is logged yet.",
+      reason: "Want to add it?",
+      primaryButton: hasItems
+        ? {
+            label: "Add",
+            actionType: "open_draft_add",
+            draftArgs: {
+              mealType: targetMeal,
+              day: dayKey,
+              resolvedDayKey: dayKey,
+              items: suggestedItems
+            }
+          }
+        : {
+            label: "Add",
+            actionType: "open_camera",
+            mealType: targetMeal,
+            dayKey
+          }
+    };
+  };
 
   return {
     async open_draft_check(action) {
@@ -866,20 +896,46 @@ export function createAgentHandlers({
         (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
       );
 
-      if (dayMeals.length === 0) {
-        return {
-          ok: false,
-          showLogged: false,
-          heading: "Nothing to edit.",
-          reason: `No meals logged ${dayWord} yet.`
-        };
-      }
-
       const dishArg = String(action.args?.dish || action.args?.item || "").trim();
       const explicitMealType =
         action.transcript && !hasExplicitMealType(action.transcript)
           ? null
           : action.args?.mealType || null;
+      const replaceMeal = action.args?.replaceMeal === true;
+      const qtyRaw = action.args?.quantity ?? action.args?.count;
+      const qty = qtyRaw !== undefined ? Number(qtyRaw) : NaN;
+      const gramsArg = action.args?.grams !== undefined ? Number(action.args.grams) : NaN;
+      const unitArg = typeof action.args?.unit === "string" ? action.args.unit : undefined;
+
+      if (dayMeals.length === 0) {
+        let suggestedItems = [];
+        if (dishArg) {
+          const computed = computeDishNutrition(
+            dishArg,
+            Number.isFinite(qty) && qty > 0 ? qty : 1,
+            unitArg
+          );
+          suggestedItems = [
+            normalizeAnalyzedItem(
+              {
+                item: formatDishName(dishArg),
+                quantity: computed.quantity,
+                unit: computed.unit,
+                count: isCountableUnit(computed.unit) ? Math.max(1, Math.round(computed.quantity)) : 1,
+                grams: Number.isFinite(gramsArg) && gramsArg > 0 ? Math.round(gramsArg) : computed.grams,
+                kcal: computed.kcal,
+                protein: computed.protein,
+                carbs: computed.carbs,
+                fat: computed.fat,
+                per100g: computed.per100g
+              },
+              generateUuidV4()
+            )
+          ];
+        }
+        return buildNothingLoggedResponse({ dayKey, mealType: explicitMealType, suggestedItems });
+      }
+
       const pool = explicitMealType
         ? dayMeals.filter((m) => m.mealType === explicitMealType)
         : dayMeals;
@@ -892,12 +948,6 @@ export function createAgentHandlers({
           reason: "Nothing was changed."
         };
       }
-
-      const replaceMeal = action.args?.replaceMeal === true;
-      const qtyRaw = action.args?.quantity ?? action.args?.count;
-      const qty = qtyRaw !== undefined ? Number(qtyRaw) : NaN;
-      const gramsArg = action.args?.grams !== undefined ? Number(action.args.grams) : NaN;
-      const unitArg = typeof action.args?.unit === "string" ? action.args.unit : undefined;
 
       if (!(Number.isFinite(gramsArg) && gramsArg > 0) && !(Number.isFinite(qty) && qty > 0)) {
         return {
@@ -1244,31 +1294,9 @@ export function createAgentHandlers({
 
     async add_item_to_logged_meal(action) {
       const latest = getLatest();
-      const rawItems = Array.isArray(action.nutrition?.items) && action.nutrition.items.length > 0
-        ? action.nutrition.items
-        : Array.isArray(action.args?.items) && action.args.items.length > 0
-          ? action.args.items
-          : action.args?.dish || action.args?.item
-            ? [{ item: action.args.dish || action.args.item, quantity: action.args.quantity || 1, unit: action.args.unit }]
-            : [];
+      const rawItems = extractItemsFromFoodAction(action);
       if (rawItems.length === 0) {
         return { ok: false, showLogged: false, heading: "Nothing added.", reason: "Say which dish to add." };
-      }
-      const dayKey = resolveActionDay(action.args);
-      const dayMeals = getMealsForLogicalDay(latest.meals, dayKey).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-      const slot = action.args?.mealType || null;
-      const target = slot
-        ? dayMeals.find((m) => m.mealType === slot)
-        : dayMeals[0];
-      if (!target) {
-        return {
-          ok: false,
-          showLogged: false,
-          heading: "No logged meal found.",
-          reason: slot
-            ? `No ${getMealLabel(slot).toLowerCase()} logged ${getDayWord(dayKey, todayKey, tomorrowKey)}.`
-            : "Log a meal first before adding to it."
-        };
       }
       const normalized = rawItems.map((raw) => {
         const name = String(raw.item || raw.dish || raw.name || "").trim();
@@ -1291,10 +1319,56 @@ export function createAgentHandlers({
           generateUuidV4()
         );
       });
+      const dayKey = resolveActionDay(action.args);
+      const dayMeals = getMealsForLogicalDay(latest.meals, dayKey).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      const namedSlot = detectExplicitMealName(action.transcript || "");
+      const slot =
+        namedSlot ||
+        action.args?.mealType ||
+        (/\blast\s+meal\b/i.test(action.transcript || "") ? null : activeMealType) ||
+        null;
+      const target = slot
+        ? dayMeals.find((m) => m.mealType === slot)
+        : dayMeals[0];
+      if (!target) {
+        const targetMealType = slot || activeMealType || getDefaultMealType(new Date());
+        if (typeof onOpenMealDraft === "function") {
+          const prevDraft = latest.mealDraft || null;
+          onOpenMealDraft({
+            mealType: targetMealType,
+            dayKey,
+            source: "text",
+            items: normalized
+          });
+          const undo = () => {
+            persistState((prev) => ({ ...prev, mealDraft: prevDraft }));
+            if (typeof onCancelDraftOpen === "function") onCancelDraftOpen();
+          };
+          return {
+            ok: true,
+            openedDraft: true,
+            dismiss: true,
+            showLogged: false,
+            mealType: targetMealType,
+            dayKey,
+            items: normalized,
+            undoToken: { kind: "restore_draft", undo }
+          };
+        }
+        return {
+          ok: false,
+          showLogged: false,
+          heading: "No logged meal found.",
+          reason: slot
+            ? `No ${getMealLabel(slot).toLowerCase()} logged ${getDayWord(dayKey, todayKey, tomorrowKey)}.`
+            : "Log a meal first before adding to it."
+        };
+      }
       const prevMeal = target;
       const mergedItems = mergeMealItems(target.items || [], normalized);
       const nextMeal = { ...target, items: mergedItems };
       handleUpdateMeal(nextMeal);
+      setActiveMealType(target.mealType);
       const addedLabel = normalized.map((it) => formatDishName(it.item)).join(", ");
       const undo = () => handleUpdateMeal(prevMeal);
       lastActionUndoRef.current = undo;
@@ -1317,8 +1391,15 @@ export function createAgentHandlers({
         return { ok: false, showLogged: false, heading: "Nothing removed.", reason: "Say which dish to remove." };
       }
       const dayKey = resolveActionDay(action.args);
+      const explicitMealType =
+        action.transcript && !hasExplicitMealType(action.transcript)
+          ? null
+          : action.args?.mealType || null;
       const dayMeals = getMealsForLogicalDay(latest.meals, dayKey).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-      const pool = action.args?.mealType ? dayMeals.filter((m) => m.mealType === action.args.mealType) : dayMeals;
+      if (dayMeals.length === 0) {
+        return buildNothingLoggedResponse({ dayKey, mealType: explicitMealType, suggestedItems: [] });
+      }
+      const pool = explicitMealType ? dayMeals.filter((m) => m.mealType === explicitMealType) : dayMeals;
       const target = pool.find((m) => (m.items || []).some((it) => dishMatchesNeedle(it?.item || it?.dish || it?.name, rawDish)));
       if (!target) {
         return {
@@ -1370,8 +1451,33 @@ export function createAgentHandlers({
         return { ok: false, showLogged: false, heading: "Nothing renamed.", reason: "Say the old and new dish names." };
       }
       const dayKey = resolveActionDay(action.args);
+      const explicitMealType =
+        action.transcript && !hasExplicitMealType(action.transcript)
+          ? null
+          : action.args?.mealType || null;
       const dayMeals = getMealsForLogicalDay(latest.meals, dayKey).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-      const pool = action.args?.mealType ? dayMeals.filter((m) => m.mealType === action.args.mealType) : dayMeals;
+      if (dayMeals.length === 0) {
+        const computed = computeDishNutrition(toDish, 1);
+        const suggestedItems = [
+          normalizeAnalyzedItem(
+            {
+              item: formatDishName(toDish),
+              quantity: computed.quantity,
+              unit: computed.unit,
+              count: isCountableUnit(computed.unit) ? Math.max(1, Math.round(computed.quantity)) : 1,
+              grams: computed.grams,
+              kcal: computed.kcal,
+              protein: computed.protein,
+              carbs: computed.carbs,
+              fat: computed.fat,
+              per100g: computed.per100g
+            },
+            generateUuidV4()
+          )
+        ];
+        return buildNothingLoggedResponse({ dayKey, mealType: explicitMealType, suggestedItems });
+      }
+      const pool = explicitMealType ? dayMeals.filter((m) => m.mealType === explicitMealType) : dayMeals;
       const target = pool.find((m) => (m.items || []).some((it) => dishMatchesNeedle(it?.item || it?.dish || it?.name, fromDish)));
       if (!target) {
         return {
@@ -1491,33 +1597,63 @@ export function createAgentHandlers({
 
     async draft_add_item(action) {
       const latest = getLatest();
-      const dishName = String(action.args?.dish || action.args?.item || "").trim();
-      if (!dishName) return { ok: false, showLogged: false, heading: "Nothing added.", reason: "Say which dish to add." };
-      const qty = Number(action.args?.quantity) || 1;
-      const computed = computeDishNutrition(dishName, qty, action.args?.unit);
-      const item = normalizeAnalyzedItem(
-        {
-          item: formatDishName(dishName),
-          quantity: computed.quantity,
-          unit: computed.unit,
-          count: computed.unit === "pieces" || computed.unit === "slice" ? Math.max(1, Math.round(computed.quantity)) : 1,
-          grams: computed.grams,
-          kcal: computed.kcal,
-          protein: computed.protein,
-          carbs: computed.carbs,
-          fat: computed.fat,
-          per100g: computed.per100g
-        },
-        generateUuidV4()
-      );
+      const rawItems = extractItemsFromFoodAction(action);
+      if (rawItems.length === 0) return { ok: false, showLogged: false, heading: "Nothing added.", reason: "Say which dish to add." };
+      const normalized = rawItems.map((raw) => {
+        const dishName = String(raw.item || raw.dish || raw.name || "").trim();
+        const qty = Number(raw.quantity ?? raw.count) || 1;
+        const computed = computeDishNutrition(dishName, qty, raw.unit, raw.per100g);
+        return normalizeAnalyzedItem(
+          {
+            ...raw,
+            item: formatDishName(dishName),
+            quantity: computed.quantity,
+            unit: computed.unit,
+            count: isCountableUnit(computed.unit) ? Math.max(1, Math.round(computed.quantity)) : 1,
+            grams: computed.grams,
+            kcal: computed.kcal,
+            protein: computed.protein,
+            carbs: computed.carbs,
+            fat: computed.fat,
+            per100g: computed.per100g
+          },
+          generateUuidV4()
+        );
+      });
       const prevDraft = latest.mealDraft || null;
       const nextDraft = prevDraft
-        ? { ...prevDraft, items: mergeMealItems(prevDraft.items || [], [item]) }
-        : { id: generateUuidV4(), mealType: activeMealType, dayKey: todayKey, source: "text", items: [item], createdAt: Date.now() };
+        ? { ...prevDraft, items: mergeMealItems(prevDraft.items || [], normalized) }
+        : { id: generateUuidV4(), mealType: activeMealType, dayKey: todayKey, source: "text", items: normalized, createdAt: Date.now() };
       persistState((prev) => ({ ...prev, mealDraft: nextDraft }));
-      const undo = () => persistState((prev) => ({ ...prev, mealDraft: prevDraft }));
+      const openCheck = typeof onOpenMealDraft === "function";
+      if (openCheck) {
+        onOpenMealDraft({
+          draftId: nextDraft.id,
+          mealType: nextDraft.mealType,
+          dayKey: nextDraft.dayKey,
+          source: nextDraft.source || "text",
+          items: nextDraft.items
+        });
+      }
+      const undo = () => {
+        persistState((prev) => ({ ...prev, mealDraft: prevDraft }));
+        if (!prevDraft && typeof onCancelDraftOpen === "function") onCancelDraftOpen();
+      };
       lastActionUndoRef.current = undo;
-      return { ok: true, showLogged: false, heading: "Added to draft", message: `Added ${item.item}.`, undoToken: { kind: "restore_draft", undo } };
+      const addedLabel = normalized.map((it) => it.item).join(", ");
+      return {
+        ok: true,
+        showLogged: false,
+        openedDraft: openCheck,
+        addedToDraft: true,
+        dismiss: openCheck,
+        mealType: nextDraft.mealType,
+        dayKey: nextDraft.dayKey,
+        items: nextDraft.items,
+        heading: "Added to draft",
+        message: `Added ${addedLabel}.`,
+        undoToken: { kind: "restore_draft", undo }
+      };
     },
 
     async draft_remove_item(action) {

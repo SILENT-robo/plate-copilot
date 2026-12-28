@@ -8,15 +8,17 @@ import {
   resolveCanonicalPage
 } from "../lib/commandRouter.js";
 import {
-  extractDayMentionsFromText,
-  extractExplicitDayFromText,
   getLogicalDayKey,
   getWeekdayName,
   MEAL_TYPES,
   parseDayKey,
-  resolveDayFromUserText,
   shiftDayKey
 } from "../lib/dayBoundary.js";
+import {
+  extractDayMentionsFromText,
+  extractExplicitDayFromText,
+  resolveDayFromUserText
+} from "../lib/dayTextParser.js";
 import { lookupDishPortion } from "../lib/portions.js";
 
 /**
@@ -627,16 +629,21 @@ export function validateProposedAction(action, stateContext = {}) {
       normalizedArgs.targetLastMeal = Boolean(args.targetLastMeal || args.mealType === "last" || !rawMealType);
       normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
       normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
+      const unit = args.unit ? normalizeUnitAlias(args.unit) : spec?.unit || "katori";
+      normalizedArgs.unit = VALID_UNITS.has(unit) ? unit : "katori";
+      const maxQty = normalizedArgs.unit === "grams" || normalizedArgs.unit === "ml" ? MAX_ITEM_GRAMS : 20;
       const qty = args.quantity ?? args.count;
-      normalizedArgs.quantity = qty !== undefined && isFiniteInRange(Number(qty), 0.25, 20) ? Number(qty) : 1;
+      normalizedArgs.quantity = qty !== undefined && isFiniteInRange(Number(qty), 0.25, maxQty) ? Number(qty) : 1;
       if (args.count !== undefined && isFiniteInRange(Number(args.count), 1, 50)) {
         normalizedArgs.count = Math.round(Number(args.count));
       }
       if (args.grams !== undefined && isFiniteInRange(Number(args.grams), 1, MAX_ITEM_GRAMS)) {
         normalizedArgs.grams = Math.round(Number(args.grams));
       }
-      const unit = args.unit ? cleanText(String(args.unit), 20).toLowerCase() : spec?.unit || "katori";
-      normalizedArgs.unit = VALID_UNITS.has(unit) ? unit : "katori";
+      if (Array.isArray(args.items) && args.items.length > 0) {
+        const validItems = validateLogItems(args.items);
+        if (validItems) normalizedArgs.items = validItems;
+      }
       break;
     }
 
@@ -647,10 +654,11 @@ export function validateProposedAction(action, stateContext = {}) {
       if (rawMealType && !VALID_MEAL_TYPES.has(rawMealType)) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
+      const mealType = transcript && !mealExplicitInText ? null : rawMealType;
       const dayRes = resolveActionDay(args.day);
       normalizedArgs.dish = dish;
       normalizedArgs.item = dish;
-      normalizedArgs.mealType = rawMealType || null;
+      normalizedArgs.mealType = mealType || null;
       normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
       normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
       break;
@@ -666,6 +674,7 @@ export function validateProposedAction(action, stateContext = {}) {
       if (rawMealType && !VALID_MEAL_TYPES.has(rawMealType)) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
+      const mealType = transcript && !mealExplicitInText ? null : rawMealType;
       const dayRes = resolveActionDay(args.day);
       normalizedArgs.fromDish = fromDish;
       normalizedArgs.toDish = toDish;
@@ -673,7 +682,7 @@ export function validateProposedAction(action, stateContext = {}) {
       normalizedArgs.newDish = toDish;
       normalizedArgs.oldItem = fromDish;
       normalizedArgs.newItem = toDish;
-      normalizedArgs.mealType = rawMealType || null;
+      normalizedArgs.mealType = mealType || null;
       normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
       normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
       break;
@@ -863,8 +872,8 @@ export function validateProposedAction(action, stateContext = {}) {
         const spec = lookupDishPortion(dish);
         if (args.quantity !== undefined) {
           const q = Number(args.quantity);
-          if (!isFiniteInRange(q, 0.5, 4)) {
-            return { ok: false, reason: "Choose an amount between ½ and 4." };
+          if (!isFiniteInRange(q, 0.5, 20)) {
+            return { ok: false, reason: "Choose an amount between ½ and 20." };
           }
           normalizedArgs.quantity = q;
         } else {

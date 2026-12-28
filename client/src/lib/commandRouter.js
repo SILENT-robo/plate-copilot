@@ -5,13 +5,13 @@ import {
   matchesUserDislike
 } from "./allergens.js";
 import {
-  extractExplicitDayFromText,
   getCurrentMealType,
   getLogicalDayKey,
   getWeekdayName,
   MEAL_TYPES,
   shiftDayKey
 } from "./dayBoundary.js";
+import { extractExplicitDayFromText } from "./dayTextParser.js";
 import { isDishAllowedForDiet } from "./dietFilter.js";
 import { formatAllergenDishesLabel, formatDishName, formatNumberUnit } from "./dishFormat.js";
 import { lookupTypicalDish } from "./nextBestBite.js";
@@ -615,9 +615,10 @@ export function formatCleanPortion(item) {
 export function detectMealType(text) {
   const raw = String(text || "");
   const lower = raw.toLowerCase();
+  if (/(?:shaam\s+k[aei]\s+nasht[ae]|शाम\s+क[ेा]\s+नाश्त[ाे])/.test(lower)) return "snacks";
   if (/(?:\b(?:breakfast|nashta|nashte|nasta|subah\s+ka)\b|नाश्त[ाे]|सुबह|ब्रेकफास्ट)/.test(lower)) return "breakfast";
   if (/(?:\b(?:lunch|dopahar|dopahar\s+ka|afternoon\s+meal)\b|दोपहर|लंच)/.test(lower)) return "lunch";
-  if (/(?:\b(?:snacks?|shaam\s+ka|evening\s+snack|evening|teatime|tea\s+time)\b|शाम|स्नैक|चाय)/.test(lower)) return "snacks";
+  if (/(?:\b(?:snacks?|shaam\s+ka|evening\s+snack|evening|teatime|tea\s+time)\b|शाम|स्नैक|चाय\s+के\s+समय)/.test(lower)) return "snacks";
   if (/(?:\b(?:dinner|raat\s+ka|raat|supper|tonight)\b|रात|डिनर)/.test(lower)) return "dinner";
   return null;
 }

@@ -1,10 +1,10 @@
 import { sendVoiceOrTextCommand } from "../lib/commandClient.js";
 import { detectMealType } from "../lib/commandRouter.js";
 import {
-  extractDayMentionsFromText,
   getLogicalDayKey,
   shiftDayKey
 } from "../lib/dayBoundary.js";
+import { extractDayMentionsFromText } from "../lib/dayTextParser.js";
 import { resolveReadDayKey } from "./readTools.js";
 import { detectLocalSafetyRefusal, resolveCantDoTemplate } from "./cantDoTemplates.js";
 import { buildCommandContext, interceptPrivateCommand } from "./privacyGuard.js";
