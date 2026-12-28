@@ -111,8 +111,12 @@ export function FavouritesScreen({
                     <div className="pc-fav-info">
                       <span className="pc-fav-title">{fav.name || summary.name}</span>
                       <span className="pc-fav-sub">
-                        {summary.mealLabel} · {summary.kcalText} · {summary.proteinText}
+                        {summary.mealLabel} · {summary.kcalText}
                       </span>
+                      <span className="pc-fav-sub">{summary.macrosText}</span>
+                      {summary.missingMacrosNotice && (
+                        <span className="pc-fav-sub">{summary.missingMacrosNotice}</span>
+                      )}
                       {summary.dishesText && (
                         <span className="pc-fav-sub">{summary.dishesText}</span>
                       )}

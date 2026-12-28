@@ -726,3 +726,50 @@ test("storage sanitizes and preserves skippedMealsByDate across v1-v4 loads and 
   const cleared = storage.clearState();
   assert.deepEqual(cleared.skippedMealsByDate, {});
 });
+
+test("storage persists weekMacro defaulting to protein and keeps missing carbs/fat null", () => {
+  const backend = makeMemoryBackend();
+  const storage = createStorage(backend);
+
+  const init = storage.loadState();
+  assert.equal(init.state.weekMacro, "protein");
+
+  const saved = storage.saveState({
+    ...init.state,
+    weekMacro: "fat",
+    meals: [
+      {
+        id: "old-meal",
+        mealType: "lunch",
+        timestamp: 1700000000000,
+        dayKey: "2026-12-28",
+        items: [{ id: "old-item", item: "Mystery dish", kcal: 200, protein: 8 }]
+      }
+    ],
+    rememberedProducts: [
+      {
+        id: "pkt-1",
+        name: "Test Chips",
+        displayName: "Test Chips",
+        per100g: { kcal: 530, protein: 6.5, carbs: null, fat: null },
+        missingMacros: ["carbs", "fat"]
+      }
+    ]
+  });
+  assert.equal(saved.ok, true);
+  assert.equal(saved.state.weekMacro, "fat");
+  assert.equal("carbs" in saved.state.meals[0].items[0], false);
+  assert.equal("fat" in saved.state.meals[0].items[0], false);
+  assert.equal(saved.state.rememberedProducts[0].per100g.carbs, null);
+  assert.equal(saved.state.rememberedProducts[0].per100g.fat, null);
+  assert.deepEqual(saved.state.rememberedProducts[0].missingMacros, ["carbs", "fat"]);
+
+  const bad = storage.saveState({ ...saved.state, weekMacro: "sugar" });
+  assert.equal(bad.state.weekMacro, "protein");
+
+  const reloaded = storage.loadState();
+  assert.equal(reloaded.state.weekMacro, "protein");
+
+  const cleared = storage.clearState();
+  assert.equal(cleared.weekMacro, "protein");
+});

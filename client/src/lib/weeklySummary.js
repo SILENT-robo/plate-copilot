@@ -78,6 +78,8 @@ export function computeWeeklySummary({
   let loggedDaysCount = 0;
   let totalKcal = 0;
   let totalProtein = 0;
+  let totalCarbs = 0;
+  let totalFat = 0;
   let waterDaysCount = 0;
   let totalWaterMl = 0;
 
@@ -115,6 +117,8 @@ export function computeWeeklySummary({
       hasLogs,
       kcal: totals.kcal,
       protein: totals.protein,
+      carbs: totals.carbs,
+      fat: totals.fat,
       kcalPct,
       proteinPct,
       overKcalTarget: targetKcal ? totals.kcal > targetKcal : false,
@@ -127,6 +131,8 @@ export function computeWeeklySummary({
       loggedDaysCount += 1;
       totalKcal += totals.kcal;
       totalProtein += totals.protein;
+      totalCarbs += totals.carbs;
+      totalFat += totals.fat;
 
       for (const type of MEAL_TYPES) {
         const slotMeals = dayMeals.filter((m) => m?.mealType === type);
@@ -157,6 +163,8 @@ export function computeWeeklySummary({
   const needsMoreDays = loggedDaysCount < 3;
   const avgKcal = loggedDaysCount > 0 ? Math.round(totalKcal / loggedDaysCount) : null;
   const avgProtein = loggedDaysCount > 0 ? Math.round(totalProtein / loggedDaysCount) : null;
+  const avgCarbs = loggedDaysCount > 0 ? Math.round(totalCarbs / loggedDaysCount) : null;
+  const avgFat = loggedDaysCount > 0 ? Math.round(totalFat / loggedDaysCount) : null;
   const avgWaterMl = waterDaysCount > 0 ? Math.round(totalWaterMl / waterDaysCount) : null;
 
   let proteinShortfallMeal = null;
@@ -223,6 +231,8 @@ export function computeWeeklySummary({
     targetProtein,
     avgKcal,
     avgProtein,
+    avgCarbs,
+    avgFat,
     waterDaysCount,
     avgWaterMl,
     proteinShortfallMeal,

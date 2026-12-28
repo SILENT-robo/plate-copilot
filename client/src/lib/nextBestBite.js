@@ -264,6 +264,8 @@ export function computeNextBestBite({
 
   const remainingKcal = Math.round(targets.kcal - dayTotals.kcal);
   const remainingProtein = Math.round(targets.protein - dayTotals.protein);
+  const hasFatTarget =
+    typeof targets.fat === "number" && Number.isFinite(targets.fat) && targets.fat > 0;
   if (remainingKcal <= 0 || remainingProtein <= 0) {
     return null;
   }
@@ -356,12 +358,15 @@ export function computeNextBestBite({
         continue;
       }
 
-      // Never pass the day's calorie target; must add at least 5 g protein
+      // Never pass the day's calorie or fat target; must add at least 5 g protein
       if (
         nutrition.kcal <= 0 ||
         nutrition.kcal > remainingKcal ||
         nutrition.protein < MIN_PROTEIN_SUGGESTION_G
       ) {
+        continue;
+      }
+      if (hasFatTarget && dayTotals.fat + nutrition.fat > targets.fat) {
         continue;
       }
 

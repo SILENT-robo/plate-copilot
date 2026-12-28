@@ -1,6 +1,5 @@
-import React, { useEffect, useMemo, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { getLogicalDayKey } from "../lib/dayBoundary.js";
-import { formatNumberUnit } from "../lib/dishFormat.js";
 import {
   Button,
   ButtonRow,
@@ -9,8 +8,33 @@ import {
   TopBar
 } from "../ui/index.js";
 import { WaterGlass3D } from "../water/index.js";
-import { buildProgressModel } from "./progressLogic.js";
+import {
+  WEEK_MACRO_STORAGE_KEY,
+  buildProgressModel,
+  normalizeWeekMacro
+} from "./progressLogic.js";
 import "./week.css";
+
+function readStoredWeekMacro() {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      return normalizeWeekMacro(window.localStorage.getItem(WEEK_MACRO_STORAGE_KEY));
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return "protein";
+}
+
+function writeStoredWeekMacro(nextMacro) {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(WEEK_MACRO_STORAGE_KEY, nextMacro);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 function ProgressBarBlock({ bar }) {
   return (
@@ -45,6 +69,8 @@ export function WeekScreen({
   skippedMealsByDate = {},
   todayKey = getLogicalDayKey(new Date()),
   initialSection = "today",
+  weekMacro,
+  onChangeWeekMacro,
   onBack,
   onSelectDay,
   onEditMeal,
@@ -54,6 +80,21 @@ export function WeekScreen({
   onOpenReport,
   commandBar = null
 }) {
+  const isControlledMacro = typeof weekMacro === "string" && weekMacro.length > 0;
+  const [internalMacro, setInternalMacro] = useState(readStoredWeekMacro);
+  const activeWeekMacro = isControlledMacro
+    ? normalizeWeekMacro(weekMacro)
+    : internalMacro;
+
+  const handleSelectWeekMacro = (nextKey) => {
+    const normalized = normalizeWeekMacro(nextKey);
+    if (!isControlledMacro) {
+      setInternalMacro(normalized);
+      writeStoredWeekMacro(normalized);
+    }
+    onChangeWeekMacro?.(normalized);
+  };
+
   const model = useMemo(
     () =>
       buildProgressModel({
@@ -65,6 +106,7 @@ export function WeekScreen({
         preferences,
         waterByDate,
         skippedMealsByDate,
+        weekMacro: activeWeekMacro,
         todayKey
       }),
     [
@@ -76,6 +118,7 @@ export function WeekScreen({
       preferences,
       waterByDate,
       skippedMealsByDate,
+      activeWeekMacro,
       todayKey
     ]
   );
@@ -117,7 +160,7 @@ export function WeekScreen({
             Nothing logged yet.
           </h1>
           <p className="pc-sentence pc-sentence--lg pc-sentence--muted">
-            Today&apos;s meals, water, and your weekly protein bars and patterns will show up here once you start logging.
+            Today&apos;s meals, water, and your weekly macro bars and patterns will show up here once you start logging.
           </p>
           <div className="pc-spacer" />
         </div>
@@ -154,11 +197,18 @@ export function WeekScreen({
 
           <div
             className="pc-progress-today-bars"
-            aria-label="Today's calories and protein"
+            aria-label="Today's calories, protein, carbs and fat"
           >
-            <ProgressBarBlock bar={today.kcalBar} />
-            <ProgressBarBlock bar={today.proteinBar} />
+            {today.bars.map((bar) => (
+              <ProgressBarBlock key={bar.key} bar={bar} />
+            ))}
           </div>
+
+          {today.missingMacrosNotice && (
+            <p className="pc-progress-meal-notice">
+              {today.missingMacrosNotice}
+            </p>
+          )}
 
           <div
             className="pc-progress-meals"
@@ -166,22 +216,33 @@ export function WeekScreen({
           >
             {today.slots.map((slot) => {
               if (slot.hasMeals) {
+                const noticeSuffix = slot.missingMacrosNotice
+                  ? `, ${slot.missingMacrosNotice}`
+                  : "";
                 return (
                   <button
                     key={slot.mealType}
                     type="button"
                     className="pc-day-slot pc-progress-meal-row"
                     onClick={() => onEditMeal?.(slot.primaryMeal)}
-                    aria-label={`${slot.label}: ${slot.summaryText}, ${slot.protein} grams of protein. Tap to edit.`}
+                    aria-label={`${slot.label}: ${slot.summaryText}, ${slot.kcalLabel}, ${slot.macroLine}${noticeSuffix}. Tap to edit.`}
                   >
                     <span className="pc-day-slot-main">
                       <span className="pc-day-slot-label">{slot.label}</span>
                       <span className="pc-day-slot-dishes pc-progress-meal-dishes">
                         {slot.summaryText}
                       </span>
+                      <span className="pc-progress-meal-macros">
+                        {slot.macroLine}
+                      </span>
+                      {slot.missingMacrosNotice && (
+                        <span className="pc-progress-meal-notice">
+                          {slot.missingMacrosNotice}
+                        </span>
+                      )}
                     </span>
-                    <span className="pc-day-slot-protein pc-progress-meal-protein">
-                      {formatNumberUnit(slot.protein, "g")}
+                    <span className="pc-day-slot-protein pc-progress-meal-kcal">
+                      {slot.kcalLabel}
                     </span>
                   </button>
                 );
@@ -251,9 +312,31 @@ export function WeekScreen({
           </h2>
 
           <div
+            className="pc-week-macro-tabs"
+            role="tablist"
+            aria-label="Choose macro for weekly bars"
+          >
+            {week.macroOptions.map((option) => {
+              const isActive = option.key === week.macro;
+              return (
+                <button
+                  key={option.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  className={`pc-week-macro-tab${isActive ? " pc-week-macro-tab--active" : ""}`}
+                  onClick={() => handleSelectWeekMacro(option.key)}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
             className="pc-week-bars"
             role="list"
-            aria-label="Daily protein intake for the last 7 days"
+            aria-label={week.barsAriaLabel}
           >
             {week.bars.rows.map((day) => (
               <button
@@ -262,11 +345,7 @@ export function WeekScreen({
                 role="listitem"
                 className="pc-week-bar-row"
                 onClick={() => onSelectDay?.(day.dayKey)}
-                aria-label={
-                  day.protein > 0
-                    ? `${day.shortDay}: ${day.protein} grams of protein. Tap to open.`
-                    : `${day.shortDay}: no protein logged. Tap to open.`
-                }
+                aria-label={day.ariaLabel}
               >
                 <span className="pc-week-bar-day">{day.shortDay}</span>
                 <span className="pc-week-bar-track" aria-hidden="true">
@@ -284,8 +363,7 @@ export function WeekScreen({
                   )}
                 </span>
                 <span className="pc-week-bar-val">
-                  {day.valueLabel ||
-                    (day.protein > 0 ? formatNumberUnit(day.protein, "g") : "—")}
+                  {day.valueLabel || "—"}
                 </span>
               </button>
             ))}
@@ -295,9 +373,7 @@ export function WeekScreen({
             className="pc-sentence pc-sentence--muted"
             style={{ fontSize: "15px" }}
           >
-            {week.bars.hasTarget
-              ? `The dashed line is your ${formatNumberUnit(week.bars.targetG, "g")}. Tap a day to open it.`
-              : "Tap a day to open it."}
+            {week.targetSentence}
           </p>
 
           {week.insight && (

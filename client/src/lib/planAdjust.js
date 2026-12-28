@@ -609,15 +609,76 @@ export function adjustRemainingPlan(plan, todayMeals, now = new Date(), filterOp
     const diffs = [];
     for (const entry of combined) {
       nextMeals[type][entry.idx] = entry.item;
-      const orig = originalItems[entry.idx];
+    }
+    itemDiffs[type] = diffs;
+  }
+
+  // Fat-aware rebalance step: keep projected fat <= targets.fat * 1.15 when menu allows,
+  // scaling down high-fat/low-protein-density items and compensating with lower-fat options.
+  const targetFat = Number(activePlan.targets?.fat) || 0;
+  const eatenTotals = calculateMealTotals(
+    (todayMeals || []).flatMap((m) => (Array.isArray(m?.items) ? m.items : []))
+  );
+
+  if (targetFat > 0) {
+    const maxFat = targetFat * 1.15;
+    const mealSum = (type, field) => nextMeals[type].reduce((s, it) => s + (Number(it?.[field]) || 0), 0);
+    const proj = (field) => eatenTotals[field] + stillToComeMealTypes.reduce((s, t) => s + mealSum(t, field), 0);
+    const pickBestStep = (dir, scoreAndFilter) => {
+      let best = null;
+      for (const type of stillToComeMealTypes) {
+        const mealKcal = mealSum(type, "kcal");
+        for (let idx = 0; idx < nextMeals[type].length; idx += 1) {
+          const item = nextMeals[type][idx];
+          const nextQty = round1((Number(item.quantity) || 0) + dir * getQuantityStep(item.unit));
+          if (dir < 0 ? nextQty < getMinQuantity(item.unit) - 1e-4 : nextQty > getMaxQuantity(item) + 1e-4) continue;
+          const scaled = scaleItemToQuantity(item, nextQty);
+          if (dir > 0 && isCondimentCapped(scaled, scaled.grams)) continue;
+          const score = scoreAndFilter(type, mealKcal, item, scaled);
+          if (score !== null && (!best || score > best.score)) best = { type, idx, scaled, score };
+        }
+      }
+      if (best) nextMeals[best.type][best.idx] = best.scaled;
+      return Boolean(best);
+    };
+
+    for (let i = 0; i < 40 && proj("fat") > maxFat; i += 1) {
+      if (!pickBestStep(-1, (type, mealKcal, item, scaled) => {
+        const fat = Number(item.fat) || 0;
+        const saved = fat - (Number(scaled.fat) || 0);
+        const minMeal = enforceMinimums ? Math.min(MEAL_MIN_KCAL[type], mealCaps[type]) : 0;
+        if (saved <= 0.1 || mealKcal - (Number(item.kcal) || 0) + (Number(scaled.kcal) || 0) < minMeal) return null;
+        return (fat / Math.max(0.5, Number(item.protein) || 0)) * 100 + saved;
+      })) break;
+    }
+
+    for (let i = 0; i < 40 && proj("kcal") < targetKcal - 100; i += 1) {
+      const curFat = proj("fat");
+      const curKcal = proj("kcal");
+      if (!pickBestStep(1, (type, mealKcal, item, scaled) => {
+        const dK = (Number(scaled.kcal) || 0) - (Number(item.kcal) || 0);
+        const dF = (Number(scaled.fat) || 0) - (Number(item.fat) || 0);
+        if (dK <= 0 || mealKcal + dK > mealCaps[type] || curFat + dF > maxFat) return null;
+        if (Math.abs(curKcal + dK - targetKcal) >= Math.abs(curKcal - targetKcal)) return null;
+        return -((dF / Math.max(1, dK)) * 1000) + ((Number(scaled.protein) || 0) - (Number(item.protein) || 0));
+      })) break;
+    }
+  }
+
+  for (const type of stillToComeMealTypes) {
+    const originalItems = activePlan.meals[type] || [];
+    const diffs = [];
+    for (let idx = 0; idx < nextMeals[type].length; idx += 1) {
+      const item = nextMeals[type][idx];
+      const orig = originalItems[idx];
       const oldQty = round1(Number(orig?.quantity) || 0);
-      const newQty = round1(Number(entry.item.quantity) || 0);
+      const newQty = round1(Number(item.quantity) || 0);
       if (Math.abs(newQty - oldQty) >= 0.01) {
         diffs.push({
-          dish: entry.item.dish || entry.item.name || "",
+          dish: item.dish || item.name || "",
           oldQuantity: oldQty,
           newQuantity: newQty,
-          unit: entry.item.unit || "serving"
+          unit: item.unit || "serving"
         });
       }
     }
@@ -630,9 +691,6 @@ export function adjustRemainingPlan(plan, todayMeals, now = new Date(), filterOp
   }
 
   // Day total = eaten (actual logged meals) + still to come (planned remaining meals) ONLY.
-  const eatenTotals = calculateMealTotals(
-    (todayMeals || []).flatMap((m) => (Array.isArray(m?.items) ? m.items : []))
-  );
   const totals = {
     kcal: Math.round(
       eatenTotals.kcal +

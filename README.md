@@ -19,7 +19,7 @@ Plate Copilot is a mess food copilot for Indian college students in hostels, age
 - **Finds the food on a plate** from one photo and estimates each amount. You check it, fix anything that's wrong, then log it.
 - **Understands plain requests** in English, Hindi or a mix, such as "do roti, dal aur thoda dahi" or "make that 2 roti".
 - **Tracks food from outside the mess.** "Ate 3 biscuits" asks which ones. It also reads barcodes and nutrition labels.
-- **Tracks protein, calories and water** for the day and the week.
+- **Tracks calories, protein, carbs, fat and water** for the day and the week.
 
 ## How it works
 

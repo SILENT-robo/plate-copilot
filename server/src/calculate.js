@@ -1043,6 +1043,87 @@ export function calculateDayPlan(validatedPlan, requestPayload, options = {}) {
     }
   }
 
+  // Step 3: Fat-aware rebalance — avoid going over targets.fat by > 15% when menu allows,
+  // scaling down high-fat/low-protein-density items and compensating with lower-fat options
+  // while respecting meal minimums, mealCap, max_per_meal, and 40 g spread caps.
+  const targetFat = Number(requestPayload.targets.fat) || 0;
+  const currentTotalFat = () =>
+    MEAL_TYPES.reduce((sum, m) => sum + meals[m].reduce((s, it) => s + (Number(it.fat) || 0), 0), 0);
+
+  if (targetFat > 0 && currentTotalFat() > targetFat * 1.15) {
+    const maxFat = targetFat * 1.15;
+    for (let iter = 0; iter < 48 && currentTotalFat() > maxFat; iter += 1) {
+      const candidates = [];
+      for (const mealType of activeMeals) {
+        const mealKcal = sumMealKcal(meals[mealType]);
+        for (const item of meals[mealType]) {
+          if (item.fat <= 0) continue;
+          const prevQty = item.quantity;
+          const prevGrams = item.grams;
+          const prevKcal = item.kcal;
+          const prevFat = item.fat;
+          const prevProtein = item.protein;
+          if (!stepItemQuantity(item, -1, dishCatalog)) continue;
+          const nextMealKcal = sumMealKcal(meals[mealType]);
+          const fatSaved = prevFat - item.fat;
+          // Revert snapshot while ranking
+          item.quantity = prevQty;
+          item.grams = prevGrams;
+          recomputePlanItem(item);
+          if (nextMealKcal < effectiveMin[mealType] || fatSaved <= 0.1) continue;
+          const density = prevFat / Math.max(0.5, prevProtein);
+          candidates.push({ item, fatSaved, density, mealKcal, prevKcal });
+        }
+      }
+      if (candidates.length === 0) break;
+      candidates.sort((a, b) => b.density - a.density || b.fatSaved - a.fatSaved);
+      stepItemQuantity(candidates[0].item, -1, dishCatalog);
+    }
+
+    // Compensate calories using lower-fat protein/carb options without exceeding maxFat.
+    for (let iter = 0; iter < 48; iter += 1) {
+      const curKcal = currentTotalKcal();
+      if (curKcal >= requestPayload.targets.kcal * 0.92) break;
+      const curFat = currentTotalFat();
+      const curAbsErr = Math.abs(curKcal - requestPayload.targets.kcal);
+      const candidates = [];
+      for (const mealType of activeMeals) {
+        if (sumMealKcal(meals[mealType]) >= mealCap[mealType]) continue;
+        for (const item of meals[mealType]) {
+          if (item.isCappedSpread || item.per100g.kcal <= 0) continue;
+          const prevQty = item.quantity;
+          const prevGrams = item.grams;
+          const prevKcal = item.kcal;
+          const prevFat = item.fat;
+          const prevProtein = item.protein;
+          if (!stepItemQuantity(item, 1, dishCatalog)) continue;
+          const nextMealKcal = sumMealKcal(meals[mealType]);
+          const addedKcal = item.kcal - prevKcal;
+          const addedFat = item.fat - prevFat;
+          const addedProtein = item.protein - prevProtein;
+          const nextAbsErr = Math.abs(curKcal + addedKcal - requestPayload.targets.kcal);
+          // Revert snapshot while ranking
+          item.quantity = prevQty;
+          item.grams = prevGrams;
+          recomputePlanItem(item);
+          if (
+            addedKcal <= 0 ||
+            nextMealKcal > mealCap[mealType] ||
+            curFat + addedFat > maxFat ||
+            nextAbsErr >= curAbsErr
+          ) {
+            continue;
+          }
+          const fatRatio = addedFat / Math.max(1, addedKcal);
+          candidates.push({ item, fatRatio, addedProtein });
+        }
+      }
+      if (candidates.length === 0) break;
+      candidates.sort((a, b) => a.fatRatio - b.fatRatio || b.addedProtein - a.addedProtein);
+      stepItemQuantity(candidates[0].item, 1, dishCatalog);
+    }
+  }
+
   // Strip internal helper flag and compute final mess-only mealTotals + totals.
   const finalMeals = {};
   const mealTotals = {};

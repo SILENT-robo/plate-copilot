@@ -73,7 +73,7 @@ Plate Copilot is a single-container web application built for Google Cloud Run. 
 | Weekly menu / canteen files (`/api/menu`, `/api/canteen`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
 | Day plan targets & filtered dish lists (`/api/plan`) | Yes (in memory) | Yes (in memory) | Filtered client-side first; never stored or logged |
 | Text or 16 kHz mono WAV command (`/api/command`, `/api/describe`, `/api/log-text`) | Yes (in memory) | Yes (in memory) | Max 500 chars or 30 s / 2 MB WAV; never stored or logged |
-| Command context & 4-turn history (`/api/command`) | Yes (in memory) | Yes (in memory) | Allowlist only: `menuDishes`, `favourites`, `todayMeals` (mealType/kcal/protein), `targets` (kcal/protein), `day`, `time`, `activeMealType`, `currentPage`, `selectedDayKey`, `hasDraft`, `draftMealType` |
+| Command context & 4-turn history (`/api/command`) | Yes (in memory) | Yes (in memory) | Allowlist only: `menuDishes`, `favourites`, `todayMeals`, `targets` (calories, protein, carbs, fat), `day`, `time`, `activeMealType`, `currentPage`, `selectedDayKey`, `hasDraft`, `draftMealType` |
 | Dish lookup (`/api/foods`, `/api/foods/resolve`) | Server only | **Never** | Deterministic `data/dishes.csv` lookup |
 
 ## Current Models (`server/src/config.js`)
@@ -94,7 +94,7 @@ Removed in Round 5: `GEMINI_WORKOUT_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_VIDEO_MO
 - **`week/`:** `WeekScreen` (`Your progress`), `DayScreen` (Add a meal to `dayKey`, Back to today), `ReportScreen`.
 - **`onboarding/`:** `FirstTimeFlow`, `MenuUploadFlow` (history-synced browser Back via `createStepHistoryController`), `WelcomeScreen`, `Under18Screen`, `MenuAskScreen`, `MenuReadScreen`, `SentenceProfileForm`, `YouOnboardingScreen`.
 - **`pages/`:** `MoreScreen`, `MessMenuScreen`, `YouTargetsScreen`, `AllergiesDislikesScreen`, `FavouritesScreen`, `CanteenScreen`, `SourcesScreen`, `AccountScreen` (+ `SyncConflictPrompt`), `WipeScreen` (+ optional backup delete).
-- **`lib/`:** `storage.js` (`dayKey`-first + `skippedMealsByDate` + drops removed v4 fields safely), `undo.js` (batches + `applyMealItemsUpdate`), `dayBoundary.js`, `quickLog.js`, `syncConflict.js`, `accountClient.js`, `allergens.js`, `dietFilter.js`, `planClient.js`, `planAdjust.js`, `nextBestBite.js`, `portions.js`, `targets.js`, `water.js`, `commandClient.js`, `commandRouter.js`.
+- **`lib/`:** `nutrition.js` (shared `resolveItemMacros`, `calculateMealTotals`, `computeMacroSummary`, `formatMacroLine`, `formatAllFourMacrosLine`, `formatMissingMacrosNotice`, `formatPacketMissingMacroNote`), `storage.js` (`dayKey`-first + `skippedMealsByDate` + `weekMacro` + drops removed v4 fields safely), `undo.js` (batches + `applyMealItemsUpdate`), `dayBoundary.js`, `quickLog.js`, `syncConflict.js`, `accountClient.js`, `allergens.js`, `dietFilter.js`, `planClient.js`, `planAdjust.js` (all 4 targets including fat <= 115% when menu allows), `nextBestBite.js` (>= 5 g protein, within remaining kcal and fat target), `portions.js`, `targets.js`, `water.js`, `commandClient.js`, `commandRouter.js`.
 
 ## Server Module Layout (`server/src/`)
 

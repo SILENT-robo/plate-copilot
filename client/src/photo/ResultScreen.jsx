@@ -1,8 +1,15 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
-import { calculateMealTotals, formatNumber, formatUncountedNotice } from "../lib/nutrition.js";
+import { formatDishName } from "../lib/dishFormat.js";
+import {
+  calculateMealTotals,
+  formatPacketMissingMacroNote
+} from "../lib/nutrition.js";
 import { Button, Disclaimer, ScreenFrame, Sentence } from "../ui/index.js";
-import { formatMealHeaderLabel, isFavouriteDuplicate } from "./checkLogLogic.js";
+import {
+  buildCheckLogSummaryParts,
+  formatMealHeaderLabel,
+  isFavouriteDuplicate
+} from "./checkLogLogic.js";
 import {
   PHOTO_OBJECT_POSITION,
   formatPhotoLabelText,
@@ -13,28 +20,6 @@ import {
 import "./photo.css";
 
 const DEFAULT_RESULT_SIZE = { width: 390, height: 292 };
-
-function buildResultSummary({ mealTotals, dayTotals, targets }) {
-  const parts = [];
-  const protein = Math.round(Number(mealTotals?.protein) || 0);
-  const kcal = Number(mealTotals?.kcal) || 0;
-  parts.push(
-    `${formatNumberUnit(protein, "g")} protein, ${formatNumberUnit(formatNumber(kcal), "kcal")}.`
-  );
-
-  const targetProtein = Number(targets?.protein) || 0;
-  const totalProtein = Number(dayTotals?.protein) || 0;
-  if (targetProtein > 0 && totalProtein >= targetProtein) {
-    parts.push("That’s your protein done for today.");
-  }
-
-  const uncounted = formatUncountedNotice(mealTotals?.uncountedCount || 0);
-  if (uncounted) {
-    parts.push(`${uncounted}.`);
-  }
-
-  return parts.join(" ");
-}
 
 export function ResultScreen({
   mealType,
@@ -61,10 +46,10 @@ export function ResultScreen({
   const [justSavedFav, setJustSavedFav] = useState(false);
 
   const items = Array.isArray(loggedMeal?.items) ? loggedMeal.items : [];
-  const mealTotals = loggedMeal?.totals || calculateMealTotals(items);
+  const mealTotals = calculateMealTotals(items);
   const resolvedMealType = mealType || loggedMeal?.mealType;
   const mealLabel = formatMealHeaderLabel(resolvedMealType, targetDayKey, todayKey);
-  const summaryText = buildResultSummary({ mealTotals, dayTotals, targets });
+  const summaryParts = buildCheckLogSummaryParts({ items, mealTotals });
   const alreadySavedFav =
     Boolean(isFavouriteSaved) ||
     justSavedFav ||
@@ -206,13 +191,23 @@ export function ResultScreen({
           )}
         </div>
 
-        <Sentence size="lg">{summaryText}</Sentence>
+        <div className="pc-check-summary-group">
+          <Sentence size="lg">{summaryParts.kcalLine}</Sentence>
+          <p className="pc-check-summary-macros">{summaryParts.macroLine}</p>
+          {summaryParts.missingMacrosNotice ? (
+            <p className="pc-check-status-note">{summaryParts.missingMacrosNotice}</p>
+          ) : null}
+          {summaryParts.uncountedNotice ? (
+            <p className="pc-check-status-note">{summaryParts.uncountedNotice}</p>
+          ) : null}
+        </div>
 
         <div className="pc-photo-result-list">
           {items.map((item, idx) => {
             const displayName = formatDishName(item.item || item.dish || item.name || "Item") || "Item";
             const portionText = formatPhotoPortion(item);
             const isLow = item.confidence === "low";
+            const packetMissingNote = formatPacketMissingMacroNote(item);
 
             return (
               <button
@@ -229,6 +224,11 @@ export function ResultScreen({
                       <span className="pc-photo-result-unsure">not sure</span>
                     </>
                   )}
+                  {packetMissingNote ? (
+                    <span className="pc-check-row-meta pc-check-row-missing">
+                      {packetMissingNote}
+                    </span>
+                  ) : null}
                 </span>
                 <span className="pc-photo-result-portion">{portionText}</span>
               </button>

@@ -165,6 +165,8 @@ test("evaluateProfile enforces BMI < 18.5 lose guardrail and 1500 kcal floor", (
   assert.ok(defaultEval.targets.kcal >= 1500);
   assert.ok(defaultEval.targetSummary.includes("\u00A0kcal"));
   assert.ok(defaultEval.targetSummary.includes("\u00A0g protein"));
+  assert.ok(defaultEval.targetSummary.includes("\u00A0g carbs"));
+  assert.ok(defaultEval.targetSummary.includes("\u00A0g fat"));
 
   const underweightLose = evaluateProfile({
     ...SAMPLE_COMPLETE_PROFILE,

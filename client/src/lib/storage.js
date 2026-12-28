@@ -42,6 +42,11 @@ const VALID_DAYS = new Set([
 const VALID_DRAFT_SOURCES = new Set(["photo", "text", "voice", "edit"]);
 const MAX_DRAFT_ITEMS = 40;
 const VALID_SKIP_REASONS = new Set(["skipped", "mess_closed"]);
+const VALID_WEEK_MACROS = new Set(["kcal", "protein", "carbs", "fat"]);
+
+function sanitizeWeekMacro(value) {
+  return VALID_WEEK_MACROS.has(value) ? value : "protein";
+}
 
 const FORBIDDEN_PHOTO_KEYS = new Set([
   "photo",
@@ -340,10 +345,13 @@ function sanitizeRememberedProducts(products) {
       india: Boolean(cleaned.india),
       per100g: {
         kcal: Number(p100.kcal),
-        protein: Number.isFinite(p100.protein) ? Number(p100.protein) : 0,
-        carbs: Number.isFinite(p100.carbs) ? Number(p100.carbs) : 0,
-        fat: Number.isFinite(p100.fat) ? Number(p100.fat) : 0
+        protein: Number.isFinite(p100.protein) ? Number(p100.protein) : null,
+        carbs: Number.isFinite(p100.carbs) ? Number(p100.carbs) : null,
+        fat: Number.isFinite(p100.fat) ? Number(p100.fat) : null
       },
+      ...(Array.isArray(cleaned.missingMacros)
+        ? { missingMacros: cleaned.missingMacros.filter((m) => ["kcal", "protein", "carbs", "fat"].includes(m)) }
+        : {}),
       unit: typeof cleaned.unit === "string" && cleaned.unit.trim() ? cleaned.unit.trim().slice(0, 24) : "pieces",
       gramsPerUnit: Number.isFinite(cleaned.gramsPerUnit) && cleaned.gramsPerUnit > 0 ? Number(cleaned.gramsPerUnit) : 10,
       packGrams: Number.isFinite(cleaned.packGrams) && cleaned.packGrams > 0 ? Number(cleaned.packGrams) : null,
@@ -418,6 +426,7 @@ export function createDefaultState(deviceId) {
     rememberedProducts: [],
     recentOutsideFoods: [],
     dishMemory: { prep: {}, photoNames: {} },
+    weekMacro: "protein",
     mealDraft: null,
     meals: []
   };
@@ -442,6 +451,7 @@ export function sanitizeStateForStorage(state) {
     rememberedProducts: sanitizeRememberedProducts(safe.rememberedProducts),
     recentOutsideFoods: sanitizeRecentOutsideFoods(safe.recentOutsideFoods),
     dishMemory: sanitizeDishMemory(safe.dishMemory),
+    weekMacro: sanitizeWeekMacro(safe.weekMacro),
     mealDraft: sanitizeMealDraft(safe.mealDraft),
     meals
   };

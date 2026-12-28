@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { findDishSpec } from "../../../data/dishesTable.js";
 import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
-import { formatNumber, formatNutritionSource } from "../lib/nutrition.js";
+import {
+  formatNumber,
+  formatNutritionSource,
+  formatPacketMissingMacroNote,
+  resolveItemMacros
+} from "../lib/nutrition.js";
 import { getPortionStepGrams, isAtMaxItemGrams } from "../lib/portions.js";
 import {
   Button,
@@ -30,13 +35,20 @@ import "./photo.css";
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
 
-function formatKcalProteinReadout(item) {
+function formatMacroReadout(item) {
+  const resolved = resolveItemMacros(item);
   const parts = [];
-  if (typeof item?.kcal === "number" && Number.isFinite(item.kcal)) {
-    parts.push(formatNumberUnit(formatNumber(item.kcal), "kcal"));
+  if (resolved.kcal !== null) {
+    parts.push(formatNumberUnit(formatNumber(Math.round(resolved.kcal)), "kcal"));
   }
-  if (typeof item?.protein === "number" && Number.isFinite(item.protein)) {
-    parts.push(formatNumberUnit(Math.round(item.protein), "g"));
+  if (resolved.protein !== null) {
+    parts.push(`${formatNumberUnit(Math.round(resolved.protein), "g")} P`);
+  }
+  if (resolved.carbs !== null) {
+    parts.push(`${formatNumberUnit(Math.round(resolved.carbs), "g")} C`);
+  }
+  if (resolved.fat !== null) {
+    parts.push(`${formatNumberUnit(Math.round(resolved.fat), "g")} F`);
   }
   return parts.join(", ");
 }
@@ -290,7 +302,8 @@ export function FixScreen({
               const canStep =
                 typeof normalizedItem.grams === "number" &&
                 getPortionStepGrams(normalizedItem) > 0;
-              const readout = formatKcalProteinReadout(normalizedItem);
+              const readout = formatMacroReadout(normalizedItem);
+              const packetMissingNote = formatPacketMissingMacroNote(normalizedItem);
               const rangeNote = formatPhotoLikelyRangeText(
                 normalizedItem,
                 formatNutritionSource(normalizedItem?.nutritionSource)
@@ -406,7 +419,9 @@ export function FixScreen({
                   </div>
 
                   <div className="pc-photo-fix-card-foot">
-                    <span>{rangeNote}</span>
+                    <span>
+                      {packetMissingNote ? `${rangeNote} · ${packetMissingNote}` : rangeNote}
+                    </span>
                     <button
                       type="button"
                       className="pc-photo-fix-remove"

@@ -1,6 +1,6 @@
 import React, { useMemo } from "react";
 import { formatCompactDayKey, formatDayKey } from "../lib/dayBoundary.js";
-import { formatNumberUnit } from "../lib/dishFormat.js";
+import { calculateMealTotals, formatAllFourMacrosLine } from "../lib/nutrition.js";
 import { TrayView } from "../tray/TrayView.jsx";
 import {
   Button,
@@ -53,6 +53,10 @@ export function DayScreen({
     }
     return out;
   }, [slots]);
+  const dayTotals = useMemo(
+    () => calculateMealTotals(allDayItems),
+    [allDayItems]
+  );
   const handleBackToToday = onBackToToday || onBack;
 
   return (
@@ -102,6 +106,19 @@ export function DayScreen({
           {fullDateLabel}
         </h1>
 
+        {hasAnyMeals && (
+          <div className="pc-day-summary">
+            <p className="pc-day-summary-line">
+              {formatAllFourMacrosLine(dayTotals)}
+            </p>
+            {dayTotals.missingMacrosNotice && (
+              <p className="pc-progress-meal-notice">
+                {dayTotals.missingMacrosNotice}
+              </p>
+            )}
+          </div>
+        )}
+
         {hasAnyMeals && allDayItems.length > 0 && (
           <div style={{ alignSelf: "center", width: "100%", maxWidth: "342px", flex: "none" }}>
             <TrayView items={allDayItems} interactive={true} height={200} width="100%" />
@@ -110,20 +127,31 @@ export function DayScreen({
 
         {slots.map((slot) => {
           if (slot.hasMeals) {
+            const noticeSuffix = slot.missingMacrosNotice
+              ? `, ${slot.missingMacrosNotice}`
+              : "";
             return (
               <button
                 key={slot.mealType}
                 type="button"
                 className="pc-day-slot"
                 onClick={() => onOpenMeal?.(slot.primaryMeal)}
-                aria-label={`${slot.label}: ${slot.summaryText}, ${slot.protein} grams of protein. Tap to edit.`}
+                aria-label={`${slot.label}: ${slot.summaryText}, ${slot.kcalLabel}, ${slot.macroLine}${noticeSuffix}. Tap to edit.`}
               >
                 <span className="pc-day-slot-main">
                   <span className="pc-day-slot-label">{slot.label}</span>
                   <span className="pc-day-slot-dishes">{slot.summaryText}</span>
+                  <span className="pc-progress-meal-macros">
+                    {slot.macroLine}
+                  </span>
+                  {slot.missingMacrosNotice && (
+                    <span className="pc-progress-meal-notice">
+                      {slot.missingMacrosNotice}
+                    </span>
+                  )}
                 </span>
-                <span className="pc-day-slot-protein">
-                  {formatNumberUnit(slot.protein, "g")}
+                <span className="pc-day-slot-protein pc-day-slot-kcal">
+                  {slot.kcalLabel}
                 </span>
               </button>
             );

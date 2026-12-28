@@ -384,6 +384,8 @@ export function evaluateProfile(profile) {
 
   const kcalText = formatNumberUnit(targets.kcal.toLocaleString("en-IN"), "kcal");
   const proteinText = formatNumberUnit(targets.protein, "g");
+  const carbsText = formatNumberUnit(targets.carbs, "g");
+  const fatText = formatNumberUnit(targets.fat, "g");
   return {
     valid: true,
     complete: true,
@@ -394,7 +396,7 @@ export function evaluateProfile(profile) {
     isUnderweight: targets.isUnderweight,
     loseBlocked: targets.isUnderweight,
     targets,
-    targetSummary: `About ${kcalText} and ${proteinText} protein a day.`
+    targetSummary: `About ${kcalText}, ${proteinText} protein, ${carbsText} carbs and ${fatText} fat a day.`
   };
 }
 

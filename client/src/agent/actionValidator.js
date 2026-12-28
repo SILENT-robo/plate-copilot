@@ -4,7 +4,10 @@ import {
   hasExplicitMealType,
   hasHalfServingForItem,
   inferContextualMealType,
+  normalizeMacroKey,
   normalizeUnquantifiedMealItems,
+  parseMacroQuery,
+  parsePlanStyleConstraint,
   resolveCanonicalPage
 } from "../lib/commandRouter.js";
 import {
@@ -142,7 +145,11 @@ const WEEKDAY_LIST = ["sunday", "monday", "tuesday", "wednesday", "thursday", "f
 const PLAN_STYLES = new Set([
   "light",
   "high_protein",
+  "low_protein",
   "low_carb",
+  "high_carb",
+  "low_fat",
+  "high_fat",
   "balanced",
   "normal",
   "bigger",
@@ -882,8 +889,16 @@ export function validateProposedAction(action, stateContext = {}) {
       if (mealType && !VALID_MEAL_TYPES.has(mealType)) {
         return { ok: false, reason: "Pick breakfast, lunch, snacks, or dinner." };
       }
-      const styleRaw = args.style ? cleanText(String(args.style), 30).toLowerCase() : "balanced";
-      const style = PLAN_STYLES.has(styleRaw) ? styleRaw : "balanced";
+      const styleRaw = args.style ? cleanText(String(args.style), 30).toLowerCase() : "";
+      const inferredStyle = parsePlanStyleConstraint(transcript);
+      const style =
+        styleRaw && styleRaw !== "balanced" && styleRaw !== "normal" && PLAN_STYLES.has(styleRaw)
+          ? styleRaw
+          : inferredStyle && PLAN_STYLES.has(inferredStyle)
+            ? inferredStyle
+            : PLAN_STYLES.has(styleRaw)
+              ? styleRaw
+              : "balanced";
       const rawDays = args.days ?? args.daysAhead;
       const days = rawDays !== undefined && isFiniteInRange(Number(rawDays), 1, 7) ? Math.round(Number(rawDays)) : 1;
       normalizedArgs.day = dayRes.dayToken;
@@ -1095,6 +1110,13 @@ export function validateProposedAction(action, stateContext = {}) {
       if (args.budgetRupees !== undefined && isFiniteInRange(Number(args.budgetRupees), 0, 5000)) {
         normalizedArgs.budgetRupees = Math.round(Number(args.budgetRupees));
       }
+      if (args.day || args.resolvedDayKey) {
+        const dayRes = resolveActionDay(args.resolvedDayKey || args.day);
+        if (!dayRes.invalid && dayRes.dayKey) {
+          normalizedArgs.day = dayRes.dayToken;
+          normalizedArgs.resolvedDayKey = dayRes.dayKey;
+        }
+      }
       normalizedArgs.excludeDishes = cleanExcludeList(args.excludeDishes || args.excludes);
       break;
     }
@@ -1105,8 +1127,31 @@ export function validateProposedAction(action, stateContext = {}) {
       const dayRes = resolveActionDay(args.day);
       normalizedArgs.day = dayRes.invalid ? dayKeyToToken(screenDayKey) : dayRes.dayToken;
       normalizedArgs.resolvedDayKey = dayRes.invalid ? screenDayKey : dayRes.dayKey;
+      const parsedMacro = parseMacroQuery(transcript);
       if (args.metric) {
         normalizedArgs.metric = cleanText(String(args.metric), 32).toLowerCase();
+      } else if (parsedMacro?.metric) {
+        normalizedArgs.metric = parsedMacro.metric;
+      }
+      if (args.mode === "eaten" || args.mode === "left") {
+        normalizedArgs.mode = args.mode;
+      } else if (type === "what_is_left" && parsedMacro && (parsedMacro.kind === "eaten" || parsedMacro.kind === "left")) {
+        normalizedArgs.mode = parsedMacro.kind;
+      }
+      const rawSup = args.superlative ? cleanText(String(args.superlative), 12).toLowerCase() : "";
+      if (rawSup === "most" || rawSup === "max" || rawSup === "highest") {
+        normalizedArgs.superlative = "most";
+      } else if (rawSup === "least" || rawSup === "min" || rawSup === "lowest") {
+        normalizedArgs.superlative = "least";
+      } else if (parsedMacro?.kind === "extreme_day") {
+        normalizedArgs.superlative = parsedMacro.direction === "min" ? "least" : "most";
+        if (!normalizedArgs.metric && parsedMacro.metric) {
+          normalizedArgs.metric = parsedMacro.metric;
+        }
+      }
+      const normMetric = normalizeMacroKey(normalizedArgs.metric);
+      if (normMetric && normalizedArgs.metric !== "water" && normalizedArgs.metric !== "consistency") {
+        normalizedArgs.metric = normMetric;
       }
       break;
     }

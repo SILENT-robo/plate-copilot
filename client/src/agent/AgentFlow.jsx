@@ -11,7 +11,7 @@ import { getMealLabel } from "../lib/dayBoundary.js";
 import { formatCleanPortion } from "../lib/commandRouter.js";
 import { formatAllergenDishesLabel, formatDishName, formatItemDisplayName, formatNumberUnit } from "../lib/dishFormat.js";
 import { formatUserErrorMessage } from "../lib/errorMessages.js";
-import { calculateMealTotals, formatNumber } from "../lib/nutrition.js";
+import { calculateMealTotals, formatAllFourMacrosLine } from "../lib/nutrition.js";
 import { formatNaturalPortion } from "../lib/portions.js";
 import { TrayView } from "../tray/TrayView.jsx";
 import { buildTimeAwareSuggestions } from "./suggestions.js";
@@ -604,7 +604,7 @@ export function AgentFlow({
 
           {totals && typeof totals.kcal === "number" ? (
             <p className="pc-agent-copy pc-agent-copy--logged">
-              {formatNumberUnit(formatNumber(totals.kcal), "kcal")} and {formatNumberUnit(Math.round(totals.protein || 0), "g")} protein.
+              {formatAllFourMacrosLine(totals)}.{totals.missingMacrosNotice ? ` ${totals.missingMacrosNotice}.` : ""}
             </p>
           ) : primaryDone?.result?.message ? (
             <p className="pc-agent-copy pc-agent-copy--logged">{primaryDone.result.message}</p>
@@ -1126,7 +1126,7 @@ export function AgentFlow({
           </div>
           {totals ? (
             <p className="pc-agent-copy">
-              {formatNumberUnit(formatNumber(totals.kcal), "kcal")} and {formatNumberUnit(Math.round(totals.protein || 0), "g")} protein.
+              {formatAllFourMacrosLine(totals)}.{totals.missingMacrosNotice ? ` ${totals.missingMacrosNotice}.` : ""}
             </p>
           ) : null}
           <div className="pc-agent-spacer" />

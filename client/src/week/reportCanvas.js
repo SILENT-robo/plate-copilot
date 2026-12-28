@@ -1,3 +1,4 @@
+import { formatAllFourMacrosLine } from "../lib/nutrition.js";
 import { sanitizeReportCardPublicData } from "./weekLogic.js";
 
 function loadImage(src) {
@@ -183,8 +184,8 @@ export async function renderReportCardCanvasBlob({ reportCard, breadStackDataUrl
     ["Fried snack evenings", String(safeData.friedSnackEvenings || "0 of 7")]
   ];
 
-  let rowY = 875;
-  const rowStep = 72;
+  let rowY = 856;
+  const rowStep = 64;
   for (const [label, value] of rows) {
     ctx.fillStyle = "#17201C";
     ctx.font = `500 36px ${fontStack}`;
@@ -196,6 +197,14 @@ export async function renderReportCardCanvasBlob({ reportCard, breadStackDataUrl
     ctx.fillText(value, WIDTH - PAD, rowY);
 
     rowY += rowStep;
+  }
+
+  if (safeData.dailyAverages) {
+    const avgLine = `Averages a day: ${formatAllFourMacrosLine(safeData.dailyAverages)}`;
+    ctx.fillStyle = "rgba(23, 32, 28, 0.78)";
+    ctx.font = `600 26px ${fontStack}`;
+    ctx.textAlign = "center";
+    ctx.fillText(avgLine, WIDTH / 2, rowY + 18);
   }
 
   // Subtle divider above brand + privacy footer

@@ -451,6 +451,20 @@ export function formatTargetsTransition(oldTargets, newTargets) {
   } else if (newTargets?.protein) {
     parts.push(`${formatNumberUnit(Math.round(newTargets.protein), "g")} protein`);
   }
+  if (oldTargets?.carbs && newTargets?.carbs) {
+    parts.push(
+      `${Math.round(oldTargets.carbs)} \u2192 ${formatNumberUnit(Math.round(newTargets.carbs), "g")} carbs`
+    );
+  } else if (newTargets?.carbs) {
+    parts.push(`${formatNumberUnit(Math.round(newTargets.carbs), "g")} carbs`);
+  }
+  if (oldTargets?.fat && newTargets?.fat) {
+    parts.push(
+      `${Math.round(oldTargets.fat)} \u2192 ${formatNumberUnit(Math.round(newTargets.fat), "g")} fat`
+    );
+  } else if (newTargets?.fat) {
+    parts.push(`${formatNumberUnit(Math.round(newTargets.fat), "g")} fat`);
+  }
   return parts.join(", ");
 }
 
@@ -705,7 +719,18 @@ export function buildConfirmActionPreview(action, appContext = null, swapOverrid
     const exclPart = excludeList.length > 0 ? ` without ${joinListWithAnd(excludeList.map(formatDishInline))}` : "";
     const slotPlural = args.mealType ? MEAL_PLURALS[args.mealType] || args.mealType : "meals";
     const slotLabel = args.mealType ? getMealLabel(args.mealType).toLowerCase() : "plan";
-    const styleWord = args.style === "light" ? "lighter " : args.style === "high_protein" ? "higher-protein " : "";
+    const styleWord =
+      args.style === "light"
+        ? "lighter "
+        : args.style === "high_protein"
+          ? "higher-protein "
+          : args.style === "low_fat"
+            ? "lower-fat "
+            : args.style === "high_carb"
+              ? "high-carb "
+              : args.style === "low_carb"
+                ? "lower-carb "
+                : "";
 
     if (count > 1) {
       const rangeNames = formatDayRangeNames(resolvedDayKey, count);

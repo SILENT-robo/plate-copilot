@@ -1,7 +1,7 @@
 import { getLogicalDayKey, shiftDayKey } from "../lib/dayBoundary.js";
 import { formatNumberUnit } from "../lib/dishFormat.js";
 import { computeMessReportCard } from "../lib/messReportCard.js";
-import { calculateMealTotals, computeRemainingTarget, formatNumber } from "../lib/nutrition.js";
+import { computeMacroSummary, formatNumber } from "../lib/nutrition.js";
 import {
   DEFAULT_WATER_GOAL_ML,
   getWaterForDay,
@@ -9,10 +9,21 @@ import {
 } from "../lib/water.js";
 import { computeSevenDayOverview } from "../lib/weekStats.js";
 import {
+  WEEK_MACROS,
+  WEEK_MACRO_OPTIONS,
+  WEEK_MACRO_STORAGE_KEY,
   buildDaySlots,
   computeNumbersModel,
-  computeWeekBars
+  computeWeekBars,
+  normalizeWeekMacro
 } from "./weekLogic.js";
+
+export {
+  WEEK_MACROS,
+  WEEK_MACRO_OPTIONS,
+  WEEK_MACRO_STORAGE_KEY,
+  normalizeWeekMacro
+};
 
 export const DEFAULT_PROGRESS_WATER_GOAL_ML = DEFAULT_WATER_GOAL_ML;
 
@@ -60,12 +71,12 @@ export function computeTodayBar(value, target, fallbackMax = 100) {
 }
 
 /**
- * Format Today's bar label cleanly:
+ * Format Today's bar label cleanly for any of the four macros:
  * - kcal with target: "1,240 of 2,680\u00A0kcal"
  * - kcal without target: "1,240\u00A0kcal"
- * - protein with target: "56 of 82\u00A0g protein"
- * - protein without target: "56\u00A0g protein"
- * @param {"kcal" | "protein"} kind
+ * - protein/carbs/fat with target: "56 of 82\u00A0g protein"
+ * - protein/carbs/fat without target: "56\u00A0g protein"
+ * @param {"kcal" | "protein" | "carbs" | "fat"} kind
  * @param {number} value
  * @param {number | null | undefined} target
  * @returns {string}
@@ -83,10 +94,11 @@ export function formatTodayBarLabel(kind, value, target) {
     return formatNumberUnit(valStr, "kcal");
   }
 
+  const macroWord = kind === "carbs" ? "carbs" : kind === "fat" ? "fat" : "protein";
   if (safeTarget !== null) {
-    return `${valStr} of ${formatNumberUnit(formatNumber(safeTarget), "g")} protein`;
+    return `${valStr} of ${formatNumberUnit(formatNumber(safeTarget), "g")} ${macroWord}`;
   }
-  return `${formatNumberUnit(valStr, "g")} protein`;
+  return `${formatNumberUnit(valStr, "g")} ${macroWord}`;
 }
 
 function buildAverageRows({ loggedDaysCount, avgKcal, avgProtein, avgCarbs, avgFat, targets }) {
@@ -136,6 +148,7 @@ export function buildProgressModel({
   preferences = {},
   waterByDate = {},
   skippedMealsByDate = {},
+  weekMacro = "protein",
   todayKey = getLogicalDayKey(new Date())
 } = {}) {
   const safeMeals = Array.isArray(meals) ? meals : [];
@@ -189,31 +202,67 @@ export function buildProgressModel({
   const todaySkipped = safeSkipped[todayKey] || null;
   const todaySlots = buildDaySlots(safeMeals, todayKey, todaySkipped);
   const todayItems = todaySlots.flatMap((slot) => slot.items);
-  const todayTotals = calculateMealTotals(todayItems);
 
-  const kcalTarget = getPositiveInt(targets?.kcal);
-  const proteinTarget = getPositiveInt(targets?.protein) ?? getPositiveInt(computedReport?.proteinTargetG);
+  const effectiveTargets = targets && typeof targets === "object"
+    ? {
+        ...targets,
+        protein: getPositiveInt(targets.protein) ?? getPositiveInt(computedReport?.proteinTargetG)
+      }
+    : computedReport?.proteinTargetG
+      ? { protein: getPositiveInt(computedReport.proteinTargetG) }
+      : null;
+
+  const macroSummary = computeMacroSummary({ items: todayItems, targets: effectiveTargets });
+  const todayTotals = {
+    kcal: macroSummary.eaten.kcal,
+    protein: macroSummary.eaten.protein,
+    carbs: macroSummary.eaten.carbs,
+    fat: macroSummary.eaten.fat,
+    uncountedCount: macroSummary.uncountedCount,
+    missingCarbsCount: macroSummary.missingCarbsCount,
+    missingFatCount: macroSummary.missingFatCount,
+    missingCarbsAndFatCount: macroSummary.missingCarbsAndFatCount,
+    missingMacrosNotice: macroSummary.missingMacrosNotice
+  };
 
   const kcalBar = {
-    ...computeTodayBar(todayTotals.kcal, kcalTarget, 2000),
-    label: formatTodayBarLabel("kcal", todayTotals.kcal, kcalTarget)
+    key: "kcal",
+    ...computeTodayBar(macroSummary.eaten.kcal, macroSummary.target.kcal, 2000),
+    label: formatTodayBarLabel("kcal", macroSummary.eaten.kcal, macroSummary.target.kcal)
   };
   const proteinBar = {
-    ...computeTodayBar(todayTotals.protein, proteinTarget, 60),
-    label: formatTodayBarLabel("protein", todayTotals.protein, proteinTarget)
+    key: "protein",
+    ...computeTodayBar(macroSummary.eaten.protein, macroSummary.target.protein, 60),
+    label: formatTodayBarLabel("protein", macroSummary.eaten.protein, macroSummary.target.protein)
+  };
+  const carbsBar = {
+    key: "carbs",
+    ...computeTodayBar(macroSummary.eaten.carbs, macroSummary.target.carbs, 250),
+    label: formatTodayBarLabel("carbs", macroSummary.eaten.carbs, macroSummary.target.carbs)
+  };
+  const fatBar = {
+    key: "fat",
+    ...computeTodayBar(macroSummary.eaten.fat, macroSummary.target.fat, 60),
+    label: formatTodayBarLabel("fat", macroSummary.eaten.fat, macroSummary.target.fat)
   };
 
   const todayWaterMl = getWaterForDay(safeWater, todayKey);
   const todayWaterGoalMl = getWaterGoalForDay(safeWater, todayKey);
   const todayRemaining = {
-    kcal: kcalTarget !== null ? computeRemainingTarget(kcalTarget, todayTotals.kcal) : 0,
-    protein: proteinTarget !== null ? computeRemainingTarget(proteinTarget, todayTotals.protein) : 0
+    kcal: macroSummary.left.kcal ?? 0,
+    protein: macroSummary.left.protein ?? 0,
+    carbs: macroSummary.left.carbs ?? 0,
+    fat: macroSummary.left.fat ?? 0
   };
 
   // ── This week section ──────────────────────────────────────
+  const selectedMacro = normalizeWeekMacro(weekMacro);
+  const selectedTarget = macroSummary.target[selectedMacro] ?? null;
+
   const rawWeekBars = computeWeekBars(
     computedReport?.days || [],
-    computedReport?.proteinTargetG ?? proteinTarget
+    selectedTarget,
+    selectedMacro
   );
   const weekBars = {
     ...rawWeekBars,
@@ -230,22 +279,44 @@ export function buildProgressModel({
   };
 
   const loggedDaysCount = Number(computedReport?.loggedDaysCount) || 0;
+  const hitCount = weekBars.rows.filter((r) => r.hitTarget).length;
   let weekHeading;
   if (loggedDaysCount < 3) {
     weekHeading =
       loggedDaysCount === 0
         ? "Log 3 days to see your week."
         : `You logged ${loggedDaysCount} of 7 days.`;
+  } else if (weekBars.hasTarget) {
+    if (selectedMacro === "protein") {
+      weekHeading = `Protein was fine on ${hitCount} of 7 days.`;
+    } else if (selectedMacro === "kcal") {
+      weekHeading = `Calories were near target on ${hitCount} of 7 days.`;
+    } else if (selectedMacro === "carbs") {
+      weekHeading = `Carbs were near target on ${hitCount} of 7 days.`;
+    } else {
+      weekHeading = `Fat stayed near target on ${hitCount} of 7 days.`;
+    }
   } else {
-    weekHeading = computedReport?.weekHeadline || `You logged ${loggedDaysCount} of 7 days.`;
+    weekHeading = `You logged ${loggedDaysCount} of 7 days.`;
   }
+
+  const macroWord =
+    selectedMacro === "kcal"
+      ? "calories"
+      : selectedMacro;
+  const barsAriaLabel = `Daily ${macroWord} for the last 7 days`;
+  const targetSentence = weekBars.hasTarget
+    ? selectedMacro === "kcal"
+      ? `The dashed line is your ${formatNumberUnit(formatNumber(weekBars.targetValue), "kcal")}. Tap a day to open it.`
+      : `The dashed line is your ${formatNumberUnit(formatNumber(weekBars.targetValue), "g")} ${selectedMacro}. Tap a day to open it.`
+    : "Tap a day to open it.";
 
   let weekInsight = "";
   if (loggedDaysCount < 3) {
     const remaining = 3 - loggedDaysCount;
     weekInsight =
       loggedDaysCount === 0
-        ? "Once you log a few meals, your protein bars and patterns will show up here."
+        ? "Once you log a few meals, your macro bars and patterns will show up here."
         : `Log ${remaining} more ${remaining === 1 ? "day" : "days"} to unlock your weekly pattern and report card.`;
   } else {
     weekInsight = computedReport?.shortfallInsight || "";
@@ -272,19 +343,28 @@ export function buildProgressModel({
     today: {
       dayKey: todayKey,
       totals: todayTotals,
+      macroSummary,
+      missingMacrosNotice: macroSummary.missingMacrosNotice || "",
       remaining: todayRemaining,
       kcalBar,
       proteinBar,
+      carbsBar,
+      fatBar,
+      bars: [kcalBar, proteinBar, carbsBar, fatBar],
       slots: todaySlots,
       hasLoggedMeals: todaySlots.some((s) => s.hasMeals),
       waterMl: todayWaterMl,
       waterGoalMl: todayWaterGoalMl
     },
     week: {
+      macro: selectedMacro,
+      macroOptions: WEEK_MACRO_OPTIONS,
       loggedDaysCount,
       heading: weekHeading,
       insight: weekInsight,
       bars: weekBars,
+      barsAriaLabel,
+      targetSentence,
       averagesSubtitle,
       averages: {
         loggedDaysCount: avgDaysCount,

@@ -101,6 +101,23 @@ const NATURAL_UNIT_DEFAULT_GRAMS = Object.freeze({
   grams: 1
 });
 
+const SAVORY_SNACK_NO_BAR_RE =
+  /\b(chips?|crisps?|wafers?|kurkure|bingo|balaji|uncle\s*chipps?|too\s*yumm|lay'?s|namkeen|bhujia|mixture|sev|chivda|nachos?|doritos|pringles|cheetos|puffs?|rings|makhana)\b/i;
+
+function isSavorySnackNoBar(itemOrProduct, fallbackName = "") {
+  const haystack = [
+    fallbackName,
+    itemOrProduct?.category,
+    itemOrProduct?.displayName,
+    itemOrProduct?.name,
+    itemOrProduct?.item,
+    itemOrProduct?.brand
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return SAVORY_SNACK_NO_BAR_RE.test(haystack);
+}
+
 function normalizeNaturalUnit(rawUnit) {
   const u = String(rawUnit || "").trim().toLowerCase();
   if (u === "piece") return "pieces";
@@ -191,6 +208,15 @@ export function getGramsPerNaturalUnit(product, unitOverride = "") {
     if (Array.isArray(product?.packSizesG) && product.packSizesG.length > 0) {
       return Math.max(...product.packSizesG.filter((g) => Number.isFinite(g) && g > 0));
     }
+    if (
+      typeof product?.gramsPerUnit === "number" &&
+      product.gramsPerUnit > 0 &&
+      (normalizeNaturalUnit(product?.unit) === "packet" ||
+        normalizeNaturalUnit(product?.unit) === "full_packet" ||
+        normalizeNaturalUnit(product?.unit) === "small_packet")
+    ) {
+      return product.gramsPerUnit;
+    }
     return NATURAL_UNIT_DEFAULT_GRAMS.packet;
   }
   if (typeof product?.gramsPerUnit === "number" && product.gramsPerUnit > 0) {
@@ -219,7 +245,7 @@ export function computeProductGrams(product, quantity = 1, unitOverride = "") {
  * smoothly even before a network call completes, and offline.
  * All nutrition values are realistic per-100g typical Indian packaged values.
  */
-const CATEGORY_PRESETS = [
+export const CATEGORY_PRESETS = [
   {
     category: "biscuits",
     matchRe: /\b(biscuits?|cookies?|biskut|biskit|cracker|crackers)\b/i,
@@ -1309,7 +1335,14 @@ export function applyProductToItem(item, product, { packGrams = null, unit = "",
   const prod = product && typeof product === "object" ? product : {};
 
   const resolvedName = prod.displayName || prod.name || base.item || "Food item";
-  const resolvedUnit = normalizeNaturalUnit(unit || prod.unit || base.unit || "pieces");
+  const hasExplicitUnit = Boolean(String(unit || "").trim());
+  const hasBaseUnit = Boolean(String(base.unit || "").trim());
+  let resolvedUnit = normalizeNaturalUnit(
+    hasExplicitUnit ? unit : hasBaseUnit ? base.unit : prod.unit || "pieces"
+  );
+  if (resolvedUnit === "bar" && (isSavorySnackNoBar(prod, resolvedName) || isSavorySnackNoBar(base))) {
+    resolvedUnit = "packet";
+  }
   const isPackUnit =
     resolvedUnit === "packet" ||
     resolvedUnit === "small_packet" ||
@@ -1344,12 +1377,33 @@ export function applyProductToItem(item, product, { packGrams = null, unit = "",
       : nextCount * gramsPerUnit) * 10
   ) / 10;
 
+  const isFromPacket = prod.nutritionSource === "from-packet";
   const per100g = prod.per100g ? { ...prod.per100g } : null;
   const factor = nextGrams / 100;
-  const kcal = per100g && typeof per100g.kcal === "number" ? Math.round(per100g.kcal * factor) : base.kcal ?? null;
-  const protein = per100g && typeof per100g.protein === "number" ? Math.round(per100g.protein * factor * 10) / 10 : base.protein ?? null;
-  const carbs = per100g && typeof per100g.carbs === "number" ? Math.round(per100g.carbs * factor * 10) / 10 : base.carbs ?? null;
-  const fat = per100g && typeof per100g.fat === "number" ? Math.round(per100g.fat * factor * 10) / 10 : base.fat ?? null;
+  const kcal =
+    per100g && typeof per100g.kcal === "number" && Number.isFinite(per100g.kcal)
+      ? Math.round(per100g.kcal * factor)
+      : isFromPacket
+        ? null
+        : base.kcal ?? null;
+  const protein =
+    per100g && typeof per100g.protein === "number" && Number.isFinite(per100g.protein)
+      ? Math.round(per100g.protein * factor * 10) / 10
+      : isFromPacket
+        ? null
+        : base.protein ?? null;
+  const carbs =
+    per100g && typeof per100g.carbs === "number" && Number.isFinite(per100g.carbs)
+      ? Math.round(per100g.carbs * factor * 10) / 10
+      : isFromPacket
+        ? null
+        : base.carbs ?? null;
+  const fat =
+    per100g && typeof per100g.fat === "number" && Number.isFinite(per100g.fat)
+      ? Math.round(per100g.fat * factor * 10) / 10
+      : isFromPacket
+        ? null
+        : base.fat ?? null;
 
   const nextPortionType =
     resolvedUnit === "katori"

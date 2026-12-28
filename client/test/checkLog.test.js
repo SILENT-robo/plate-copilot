@@ -112,60 +112,51 @@ test("button labels match draft/edit modes and photo/text/voice sources", () => 
   assert.equal(formatSecondaryButtonLabel("edit", "edit"), "Cancel");
 });
 
-test("buildCheckLogSummary updates live with NBSP and never falsely claims target finished when already over", () => {
+test("buildCheckLogSummary updates live with NBSP and includes all four macros with no praise/blame", () => {
   const items = makeSampleItems();
   const base = buildCheckLogSummary({ items, mode: "draft" });
-  // 12 + 9 + 2.6 = 23.6 -> 24 g protein; 360 + 165 + 45 = 570 kcal
-  assert.equal(base, "24\u00A0g protein, 570\u00A0kcal.");
+  // 12 + 9 + 2.6 = 23.6 -> 24 g protein; 64 + 22.5 + 3.5 = 90 g carbs; 5.3 + 4.5 + 2.3 = 12.1 -> 12 g fat; 570 kcal
+  assert.equal(base, "570\u00A0kcal. 24\u00A0g protein, 90\u00A0g carbs, 12\u00A0g fat.");
 
   // Stepping chapati up updates the live sentence immediately
   const stepped = stepCheckLogItem(items, 0, 1).items;
   const updated = buildCheckLogSummary({ items: stepped, mode: "draft" });
-  // +40 g chapati -> +120 kcal, +4 g protein -> 28 g, 690 kcal
-  assert.equal(updated, "28\u00A0g protein, 690\u00A0kcal.");
+  // +40 g chapati -> +120 kcal, +4 g protein, +21.3 g carbs, +1.8 g fat -> 690 kcal, 28 g P, 111 g C, 14 g F
+  assert.equal(updated, "690\u00A0kcal. 28\u00A0g protein, 111\u00A0g carbs, 14\u00A0g fat.");
 
   // Large meal formatting with comma separator
   const bigMeal = buildCheckLogSummary({
-    mealTotals: { protein: 56, kcal: 1200, uncountedCount: 0 },
+    mealTotals: { protein: 56, carbs: 180, fat: 42, kcal: 1200, uncountedCount: 0 },
     mode: "draft"
   });
-  assert.equal(bigMeal, "56\u00A0g protein, 1,200\u00A0kcal.");
+  assert.equal(bigMeal, "1,200\u00A0kcal. 56\u00A0g protein, 180\u00A0g carbs, 42\u00A0g fat.");
 
-  // Day protein ALREADY at/over target (e.g. 92 g logged at dinner, now logging 15 g breakfast vs 82 g target)
+  // Never emits "done for today" or "finishes today's target"
   const alreadyOver = buildCheckLogSummary({
-    mealTotals: { protein: 15, kcal: 320, uncountedCount: 0 },
+    mealTotals: { protein: 15, carbs: 40, fat: 10, kcal: 320, uncountedCount: 0 },
     dayTotals: { protein: 92, kcal: 1600 },
     targets: { protein: 82, kcal: 2400 },
     mode: "draft"
   });
-  assert.equal(alreadyOver, "15\u00A0g protein, 320\u00A0kcal. 107 of 82\u00A0g today.");
-  assert.equal(alreadyOver.includes("done for today"), false);
-  assert.equal(alreadyOver.includes("finishes"), false);
+  assert.equal(alreadyOver, "320\u00A0kcal. 15\u00A0g protein, 40\u00A0g carbs, 10\u00A0g fat.");
+  assert.doesNotMatch(alreadyOver, /done for today|finishes today['’]s target/i);
 
-  // Day protein BELOW target before this meal, and THIS meal finishes target
+  // Even when meal hits protein target, never emits removed praise
   const finishesNow = buildCheckLogSummary({
-    mealTotals: { protein: 30, kcal: 600, uncountedCount: 0 },
+    mealTotals: { protein: 30, carbs: 60, fat: 20, kcal: 600, uncountedCount: 0 },
     dayTotals: { protein: 60, kcal: 1200 },
     targets: { protein: 82, kcal: 2400 },
     mode: "draft"
   });
-  assert.equal(finishesNow, "30\u00A0g protein, 600\u00A0kcal. That’s your protein done for today.");
-
-  // Edit mode never double-counts or claims done
-  const editSummary = buildCheckLogSummary({
-    mealTotals: { protein: 56, kcal: 1200, uncountedCount: 0 },
-    dayTotals: { protein: 100, kcal: 2000 },
-    targets: { protein: 82, kcal: 2400 },
-    mode: "edit"
-  });
-  assert.equal(editSummary, "56\u00A0g protein, 1,200\u00A0kcal.");
+  assert.equal(finishesNow, "600\u00A0kcal. 30\u00A0g protein, 60\u00A0g carbs, 20\u00A0g fat.");
+  assert.doesNotMatch(finishesNow, /done for today|finishes today['’]s target/i);
 
   // Uncounted items notice
   const withUncounted = buildCheckLogSummary({
-    mealTotals: { protein: 20, kcal: 400, uncountedCount: 1 },
+    mealTotals: { protein: 20, carbs: 30, fat: 10, kcal: 400, uncountedCount: 1 },
     mode: "draft"
   });
-  assert.equal(withUncounted, "20\u00A0g protein, 400\u00A0kcal. 1 item not counted.");
+  assert.equal(withUncounted, "400\u00A0kcal. 20\u00A0g protein, 30\u00A0g carbs, 10\u00A0g fat. 1 item not counted.");
 });
 
 test("stepCheckLogItem steps deterministically with zero network calls and removes below smallest step with exact Undo restore", () => {

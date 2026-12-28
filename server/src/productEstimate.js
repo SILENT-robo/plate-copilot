@@ -58,44 +58,77 @@ function fenceUntrustedText(text) {
 /**
  * Checks whether per-100g nutrition values are physically plausible.
  * Returns a plain-language issue string when implausible, or null when valid.
- * @param {{ kcal?: number, protein?: number, carbs?: number, fat?: number } | null | undefined} values
+ * When `allowPartial` is true, omitted (null/undefined) macros are allowed and never coerced to 0;
+ * present macros are still checked for bounds and cannot exceed kcal * 1.25.
+ * @param {{ kcal?: number|null, protein?: number|null, carbs?: number|null, fat?: number|null } | null | undefined} values
+ * @param {{ allowPartial?: boolean }} [options]
  * @returns {string | null}
  */
-export function getPlausibilityIssue(values) {
+export function getPlausibilityIssue(values, { allowPartial = false } = {}) {
   if (!values || typeof values !== 'object') {
     return 'Missing nutrition values.';
   }
-  const kcal = Number(values.kcal);
-  const protein = Number(values.protein);
-  const carbs = Number(values.carbs);
-  const fat = Number(values.fat);
+  const parseOpt = (v) =>
+    v === null || v === undefined || v === '' ? null : Number(v);
+  const kcal = parseOpt(values.kcal);
+  const protein = parseOpt(values.protein);
+  const carbs = parseOpt(values.carbs);
+  const fat = parseOpt(values.fat);
+
+  if (!allowPartial) {
+    if (
+      kcal === null || protein === null || carbs === null || fat === null ||
+      !Number.isFinite(kcal) ||
+      !Number.isFinite(protein) ||
+      !Number.isFinite(carbs) ||
+      !Number.isFinite(fat)
+    ) {
+      return 'Some nutrition values are not valid numbers.';
+    }
+  } else {
+    const present = [kcal, protein, carbs, fat].filter((v) => v !== null);
+    if (present.length === 0) {
+      return 'Missing nutrition values.';
+    }
+    if (present.some((v) => !Number.isFinite(v))) {
+      return 'Some nutrition values are not valid numbers.';
+    }
+  }
 
   if (
-    !Number.isFinite(kcal) ||
-    !Number.isFinite(protein) ||
-    !Number.isFinite(carbs) ||
-    !Number.isFinite(fat)
+    (kcal !== null && kcal < 0) ||
+    (protein !== null && protein < 0) ||
+    (carbs !== null && carbs < 0) ||
+    (fat !== null && fat < 0)
   ) {
-    return 'Some nutrition values are not valid numbers.';
-  }
-  if (kcal < 0 || protein < 0 || carbs < 0 || fat < 0) {
     return 'Nutrition values cannot be negative.';
   }
-  if (kcal > 900) {
+  if (kcal !== null && kcal > 900) {
     return `Calories (${Math.round(kcal)} kcal per 100 g) are over 900 kcal per 100 g.`;
   }
-  if (protein > 100 || carbs > 100 || fat > 100 || protein + carbs + fat > 104) {
+  if (
+    (protein !== null && protein > 100) ||
+    (carbs !== null && carbs > 100) ||
+    (fat !== null && fat > 100) ||
+    (protein ?? 0) + (carbs ?? 0) + (fat ?? 0) > 104
+  ) {
     return 'Protein, carbs, and fat add up to more than 104 g per 100 g.';
   }
 
-  const computed = 4 * protein + 4 * carbs + 9 * fat;
-  // Allow small-value tolerance only when both stated kcal and computed energy are <= 20.
-  if (kcal <= 20 && computed <= 20) {
-    return null;
-  }
-  const denom = Math.max(kcal, computed);
-  if (denom > 0 && Math.abs(kcal - computed) > 0.25 * denom) {
-    return `Calories (${Math.round(kcal)} kcal) do not match protein, carbs, and fat (~${Math.round(computed)} kcal) within 25%.`;
+  const allFourPresent = kcal !== null && protein !== null && carbs !== null && fat !== null;
+  const computed = 4 * (protein ?? 0) + 4 * (carbs ?? 0) + 9 * (fat ?? 0);
+
+  if (allFourPresent) {
+    // Allow small-value tolerance only when both stated kcal and computed energy are <= 20.
+    if (kcal <= 20 && computed <= 20) {
+      return null;
+    }
+    const denom = Math.max(kcal, computed);
+    if (denom > 0 && Math.abs(kcal - computed) > 0.25 * denom) {
+      return `Calories (${Math.round(kcal)} kcal) do not match protein, carbs, and fat (~${Math.round(computed)} kcal) within 25%.`;
+    }
+  } else if (allowPartial && kcal !== null && kcal > 20 && computed > kcal * 1.25) {
+    return `Calories (${Math.round(kcal)} kcal) are lower than the listed macros (~${Math.round(computed)} kcal).`;
   }
   return null;
 }
@@ -217,7 +250,7 @@ const PACKET_PHOTO_SYSTEM_INSTRUCTION = [
   'Rules:',
   '1. Copy the front product name and brand if readable; otherwise null.',
   '2. If a barcode number is clearly visible under the bars, return the digits only in barcodeDigits; otherwise null.',
-  '3. If a nutrition table is visible, read Energy (kcal, convert kJ by dividing by 4.184 ONLY if kcal is absent), Protein (g), Carbohydrate (g), and Total Fat (g). Prefer per 100 g / per 100 ml column when shown and set nutritionBasis="per_100g". If only per serving is shown, set nutritionBasis="per_serving" and set servingGrams if printed. Copy the printed numbers faithfully without guessing.',
+  '3. If a nutrition table is visible, read Energy (kcal, convert kJ by dividing by 4.184 ONLY if kcal is absent), Protein (g), Carbohydrate (g), and Total Fat (g). Prefer per 100 g / per 100 ml column when shown and set nutritionBasis="per_100g". If only per serving is shown, set nutritionBasis="per_serving" and set servingGrams if printed. Copy the printed numbers faithfully; if a row is missing or unreadable on the packet, return null for that field (never guess or write 0).',
   '4. If no nutrition table is visible, set nutritionBasis="none" and kcal/protein/carbs/fat to null.',
   '5. Set allergensListed=true ONLY if an explicit allergen or "contains" statement is readable on the packet, listing only matching enum values. Otherwise set allergensListed=false and allergens=[].',
   '6. Copy the exact printed net weight or net volume text verbatim into netQuantityText (e.g. "Net volume: 1 L", "1 l", "500 g", "1.5 kg", "250 ml"). Also set packGrams in g or ml if printed (convert kg or L/l to g or ml).',
@@ -620,49 +653,55 @@ export async function readPacketPhoto({
       ? parsed.nutritionBasis
       : 'none';
 
-  const hasAllNumbers =
+  const toOptNum = (v) =>
+    v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))
+      ? Number(v)
+      : null;
+
+  const rawKcal = toOptNum(parsed.kcal);
+  const rawProtein = toOptNum(parsed.protein);
+  const rawCarbs = toOptNum(parsed.carbs);
+  const rawFat = toOptNum(parsed.fat);
+
+  const hasAnyNumber =
     basis !== 'none' &&
-    parsed.kcal !== null && parsed.kcal !== undefined &&
-    parsed.protein !== null && parsed.protein !== undefined &&
-    parsed.carbs !== null && parsed.carbs !== undefined &&
-    parsed.fat !== null && parsed.fat !== undefined &&
-    Number.isFinite(Number(parsed.kcal)) &&
-    Number.isFinite(Number(parsed.protein)) &&
-    Number.isFinite(Number(parsed.carbs)) &&
-    Number.isFinite(Number(parsed.fat));
+    (rawKcal !== null || rawProtein !== null || rawCarbs !== null || rawFat !== null);
 
   let nutritionTable = null;
+  let missingMacros = [];
   let needsConfirm = false;
   let plausibilityWarning = null;
 
-  if (hasAllNumbers) {
+  if (hasAnyNumber) {
     const printed = {
-      kcal: round1(Number(parsed.kcal)),
-      protein: round1(Number(parsed.protein)),
-      carbs: round1(Number(parsed.carbs)),
-      fat: round1(Number(parsed.fat)),
+      kcal: rawKcal !== null ? round1(rawKcal) : null,
+      protein: rawProtein !== null ? round1(rawProtein) : null,
+      carbs: rawCarbs !== null ? round1(rawCarbs) : null,
+      fat: rawFat !== null ? round1(rawFat) : null,
     };
+
+    missingMacros = ['kcal', 'protein', 'carbs', 'fat'].filter((k) => printed[k] === null);
 
     let per100g = null;
     if (basis === 'per_100g') {
       per100g = {
-        kcal: Math.round(printed.kcal),
-        protein: round1(printed.protein),
-        carbs: round1(printed.carbs),
-        fat: round1(printed.fat),
+        kcal: printed.kcal !== null ? Math.round(printed.kcal) : null,
+        protein: printed.protein !== null ? round1(printed.protein) : null,
+        carbs: printed.carbs !== null ? round1(printed.carbs) : null,
+        fat: printed.fat !== null ? round1(printed.fat) : null,
       };
     } else if (basis === 'per_serving' && servingGrams && servingGrams > 0) {
       const scale = 100 / servingGrams;
       per100g = {
-        kcal: Math.round(printed.kcal * scale),
-        protein: round1(printed.protein * scale),
-        carbs: round1(printed.carbs * scale),
-        fat: round1(printed.fat * scale),
+        kcal: printed.kcal !== null ? Math.round(printed.kcal * scale) : null,
+        protein: printed.protein !== null ? round1(printed.protein * scale) : null,
+        carbs: printed.carbs !== null ? round1(printed.carbs * scale) : null,
+        fat: printed.fat !== null ? round1(printed.fat * scale) : null,
       };
     }
 
     if (per100g) {
-      const issue = getPlausibilityIssue(per100g);
+      const issue = getPlausibilityIssue(per100g, { allowPartial: missingMacros.length > 0 });
       if (issue) {
         needsConfirm = true;
         plausibilityWarning = issue;
@@ -677,6 +716,7 @@ export async function readPacketPhoto({
       servingGrams,
       printed,
       per100g,
+      missingMacros,
     };
   }
 
@@ -696,6 +736,7 @@ export async function readPacketPhoto({
     isLiquid,
     packGrams,
     nutritionTable,
+    missingMacros,
     allergens,
     allergensKnown: allergensListed && allergens.length > 0,
     needsConfirm,

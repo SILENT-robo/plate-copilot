@@ -894,3 +894,71 @@ test("Round 1 real case: goal 3,220 kcal, no breakfast, 698 kcal lunch, 2:30 PM 
   assert.ok(typeof res.changesSummary === "string" && res.changesSummary.includes("Dinner:"));
   assert.ok(res.itemDiffs.dinner.length > 0);
 });
+
+test("adjustRemainingPlan trims high-fat low-protein items to stay within 115% of fat target when menu allows", () => {
+  const plan = {
+    dateKey: "2026-12-28",
+    createdAt: 1000,
+    targets: { kcal: 2000, protein: 80, carbs: 270, fat: 55 }, // 115% cap = 63.25 g
+    meals: {
+      breakfast: [],
+      lunch: [],
+      snacks: [],
+      dinner: [
+        {
+          dish: "Paneer Butter Masala",
+          quantity: 1.5,
+          unit: "katori",
+          grams: 225,
+          kcal: 484,
+          protein: 16.9,
+          carbs: 18.5,
+          fat: 38.3,
+          per100g: { kcal: 215, protein: 7.5, carbs: 8.2, fat: 17 }
+        },
+        {
+          dish: "Yellow Dal",
+          quantity: 1,
+          unit: "katori",
+          grams: 150,
+          kcal: 165,
+          protein: 9,
+          carbs: 22.5,
+          fat: 4.5,
+          per100g: { kcal: 110, protein: 6, carbs: 15, fat: 3 }
+        },
+        {
+          dish: "Chapati",
+          quantity: 3,
+          unit: "pieces",
+          grams: 120,
+          kcal: 360,
+          protein: 12,
+          carbs: 64,
+          fat: 5.3,
+          per100g: { kcal: 300, protein: 10, carbs: 53.3, fat: 4.4 }
+        }
+      ]
+    },
+    canteenAddOns: []
+  };
+
+  const todayMeals = [
+    {
+      id: "l1",
+      mealType: "lunch",
+      timestamp: new Date(2026, 11, 28, 13, 0).getTime(),
+      items: [{ id: "i1", item: "Heavy lunch", kcal: 990, protein: 35, carbs: 120, fat: 38 }]
+    }
+  ];
+
+  const res = adjustRemainingPlan(plan, todayMeals, new Date(2026, 11, 28, 14, 0));
+  assert.equal(res.adjusted, true);
+  assert.ok(
+    res.nextPlan.totals.fat <= 55 * 1.15 + 1,
+    `Expected projected fat <= ~63g, got ${res.nextPlan.totals.fat}g`
+  );
+  // Ensure banned phrases never appear
+  assert.doesNotMatch(res.kindMessage, /finishes today['’]s target|protein done for today/i);
+  assert.doesNotMatch(res.changesSummary, /finishes today['’]s target|protein done for today/i);
+});

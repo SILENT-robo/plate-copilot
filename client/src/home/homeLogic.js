@@ -13,7 +13,13 @@ import {
   formatDishName,
   formatNumberUnit
 } from "../lib/dishFormat.js";
-import { computeRemainingTarget, formatNumber } from "../lib/nutrition.js";
+import {
+  calculateMealTotals,
+  computeMacroSummary,
+  formatAllFourMacrosLine,
+  formatMacroLine,
+  formatNumber
+} from "../lib/nutrition.js";
 import {
   computeDishNutrition,
   CUP_GRAMS,
@@ -76,18 +82,18 @@ export function getAteOutsideChoices(recentOutsideFoods = []) {
   return out;
 }
 
-const STAPLE_CARB_RE = /\b(chapati|roti|phulka|fulka|puri|poori|paratha|naan|kulcha|bhakri|bhatura|rice|chawal|pulao|biryani|khichdi|bread|toast|pav)\b/i;
-const PROTEIN_CORE_RE = /\b(paneer|egg|anda|omelette|chicken|murgh|fish|machli|soya|nutrela|dal|daal|rajma|chole|chana|curd|dahi|raita|milk|lassi|sprouts|besan)\b/i;
+export const STAPLE_CARB_RE = /\b(chapati|roti|phulka|fulka|puri|poori|paratha|naan|kulcha|bhakri|bhatura|rice|chawal|pulao|biryani|khichdi|bread|toast|pav)\b/i;
+export const PROTEIN_CORE_RE = /\b(paneer|egg|anda|omelette|chicken|murgh|fish|machli|soya|nutrela|dal|daal|rajma|chole|chana|curd|dahi|raita|milk|lassi|sprouts|besan)\b/i;
 
-function getDishName(entry) {
+export function getDishName(entry) {
   if (!entry) return "";
   if (typeof entry === "string") return entry.trim();
   return String(entry.dish || entry.item || entry.name || "").trim();
 }
 
-const DEVANAGARI_RE = /[\u0900-\u097F]/;
+export const DEVANAGARI_RE = /[\u0900-\u097F]/;
 
-function applyNbspToUnits(text) {
+export function applyNbspToUnits(text) {
   if (typeof text !== "string" || !text) return "";
   return text.replace(
     /(\d|[½¼¾])\s+(katori|cups?|glass(?:es)?|tbsp|tablespoons?|handfuls?|packets?|small\s+packets?|bottles?|cans?|bars?|scoops?|plates?|bowls?|g|kcal|litres?|ml|pieces?|slices?)\b/gi,
@@ -101,7 +107,7 @@ function formatAllergenNameForList(rawName, isFirst) {
   return formatted.toLowerCase();
 }
 
-function getNumericQuantity(item) {
+export function getNumericQuantity(item) {
   if (!item || typeof item !== "object") return 1;
   const unit = normalizeUnit(
     item.unit ||
@@ -148,23 +154,23 @@ function getNumericQuantity(item) {
 
 const WHOLE_UNITS = new Set(["pieces", "slice", "handful", "packet", "small_packet", "bottle", "can", "bar", "scoop"]);
 
-function normalizeUnit(rawUnit) {
+export function normalizeUnit(rawUnit) {
   return normalizeUnitString(rawUnit) || "katori";
 }
 
-function isWholeUnit(unit) {
+export function isWholeUnit(unit) {
   return WHOLE_UNITS.has(unit);
 }
 
-function getMinUnit(unit) {
+export function getMinUnit(unit) {
   return isWholeUnit(unit) ? 1 : 0.5;
 }
 
-function getStepUnit(unit) {
+export function getStepUnit(unit) {
   return isWholeUnit(unit) ? 1 : 0.5;
 }
 
-function scalePlanItem(item, nextQty) {
+export function scalePlanItem(item, nextQty) {
   const name = getDishName(item);
   const unit = normalizeUnit(item.unit || lookupDishPortion(name)?.unit);
   const safeQty = round1(Math.max(0, nextQty));
@@ -188,23 +194,7 @@ function scalePlanItem(item, nextQty) {
 }
 
 function sumMealTotals(items = []) {
-  let kcal = 0;
-  let protein = 0;
-  let carbs = 0;
-  let fat = 0;
-  for (const item of items) {
-    if (!item || typeof item !== "object") continue;
-    if (typeof item.kcal === "number" && Number.isFinite(item.kcal)) kcal += item.kcal;
-    if (typeof item.protein === "number" && Number.isFinite(item.protein)) protein += item.protein;
-    if (typeof item.carbs === "number" && Number.isFinite(item.carbs)) carbs += item.carbs;
-    if (typeof item.fat === "number" && Number.isFinite(item.fat)) fat += item.fat;
-  }
-  return {
-    kcal: Math.round(kcal),
-    protein: Math.round(protein),
-    carbs: Math.round(carbs),
-    fat: Math.round(fat)
-  };
+  return calculateMealTotals(items);
 }
 
 function selectOverCapReducerIndex(items) {
@@ -507,27 +497,53 @@ export function sortDishesProteinFirst(items = []) {
     .map((entry) => entry.item);
 }
 
+const MACRO_ENTRIES = [["protein", "P"], ["carbs", "C"], ["fat", "F"]];
+
+function formatTargetStatusLine(summary, over, compact = false) {
+  const parts = [];
+  for (const [key, abbr] of MACRO_ENTRIES) {
+    const t = summary?.target?.[key] ?? null;
+    if (t === null) continue;
+    const val = Math.round(Number((over ? summary?.eaten : summary?.left)?.[key]) || 0);
+    if (compact) {
+      parts.push(`${abbr} ${over ? `${formatNumber(val)}/${formatNumber(t)}` : formatNumber(val)}\u00A0g`);
+    } else {
+      parts.push(
+        over
+          ? `${formatNumber(val)} of ${formatNumberUnit(formatNumber(t), "g")} ${key}`
+          : `${formatNumberUnit(formatNumber(val), "g")} ${key}`
+      );
+    }
+  }
+  return `${over ? "Today" : compact ? "Left" : "Left today"}: ${parts.join(", ")}`;
+}
+
+const hasAnyMacroTarget = (s) => MACRO_ENTRIES.some(([k]) => (s?.target?.[k] ?? null) !== null);
+
+const msgResult = (msg, extras = {}) => ({
+  line1: msg,
+  line1Compact: msg,
+  line2: "",
+  line2Compact: "",
+  missingMacrosNotice: "",
+  isFuture: false,
+  isOverTarget: false,
+  isAdjustOrMessage: true,
+  mealSummary: null,
+  daySummary: null,
+  ...extras
+});
+
 /**
- * Build one plain deterministic sentence for the Home screen.
- * No guilt, nothing about bodies, never from Gemini.
- * @param {{
- *   mealType?: string,
- *   isLogged?: boolean,
- *   mealItems?: Array<object>,
- *   dayTotals?: { kcal?: number, protein?: number },
- *   targets?: { kcal?: number, protein?: number } | null,
- *   activeAdjust?: { kindMessage?: string } | null,
- *   isTomorrow?: boolean,
- *   hasMenu?: boolean,
- *   tomorrowTotals?: { kcal?: number, protein?: number } | null
- * }} params
- * @returns {string}
+ * Build the 2-line macro summary for Home using shared computeMacroSummary
+ * (rounded once). Never uses praise or blame copy.
  */
-export function buildMealSentence({
+export function buildMealMacroLines({
   mealType = "dinner",
   isLogged = false,
   mealItems = [],
-  dayTotals = { kcal: 0, protein: 0 },
+  dayMeals = null,
+  dayTotals = { kcal: 0, protein: 0, carbs: 0, fat: 0 },
   targets = null,
   activeAdjust = null,
   isTomorrow = false,
@@ -536,307 +552,93 @@ export function buildMealSentence({
   hasMenu = true,
   tomorrowTotals = null
 } = {}) {
-  if (activeAdjust && typeof activeAdjust.kindMessage === "string" && activeAdjust.kindMessage.trim()) {
-    const cleaned = stripUnactionableReassurance(activeAdjust.kindMessage.trim());
-    if (cleaned) return cleaned;
-  }
+  const cleanedAdj = activeAdjust?.kindMessage ? stripUnactionableReassurance(activeAdjust.kindMessage.trim()) : "";
+  if (cleanedAdj) return msgResult(cleanedAdj);
 
-  const mealTotals = sumMealTotals(mealItems);
+  const mealSummary = computeMacroSummary({ items: mealItems });
 
   if (isTomorrow || isFutureDay) {
     const dayName = isTomorrow ? "Tomorrow" : futureDayLabel || "That day";
-    const tKcal = Math.round(Number(tomorrowTotals?.kcal ?? mealTotals.kcal) || 0);
-    const tProtein = Math.round(Number(tomorrowTotals?.protein ?? mealTotals.protein) || 0);
-    if (tKcal > 0 || tProtein > 0) {
-      return `${dayName} comes to ${formatNumberUnit(formatNumber(tKcal), "kcal")} and ${formatNumberUnit(formatNumber(tProtein), "g")} protein.`;
+    const fs = tomorrowTotals ? computeMacroSummary({ totals: tomorrowTotals }) : mealSummary;
+    const fe = fs.eaten;
+    if (fe.kcal > 0 || fe.protein > 0 || fe.carbs > 0 || fe.fat > 0) {
+      return {
+        ...msgResult(formatAllFourMacrosLine(fe)),
+        line1Compact: `${formatNumberUnit(formatNumber(fe.kcal), "kcal")}, ${formatMacroLine(fe, { compact: true })}`,
+        missingMacrosNotice: fs.missingMacrosNotice || mealSummary.missingMacrosNotice || "",
+        isFuture: true,
+        isAdjustOrMessage: false,
+        mealSummary: fs
+      };
     }
-    return `Plan ${isTomorrow ? "tomorrow" : dayName} when you are ready.`;
+    return msgResult(`Plan ${isTomorrow ? "tomorrow" : dayName} when you are ready.`, { isFuture: true, mealSummary: fs });
   }
 
-  if (!hasMenu) {
-    return "Add your mess menu to see what to take.";
+  if (!hasMenu) return msgResult("Add your mess menu to see what to take.");
+  if ((!Array.isArray(mealItems) || mealItems.length === 0) && !isLogged) {
+    return msgResult(`${getMealLabel(mealType)} is ready when you are.`, { mealSummary });
   }
 
-  const mealProtein = Math.round(mealTotals.protein);
-  const mealKcal = Math.round(mealTotals.kcal);
-  const targetProtein = Math.round(Number(targets?.protein) || 0);
-  const loggedProtein = Math.round(Number(dayTotals?.protein) || 0);
+  const loggedSummary = Array.isArray(dayMeals)
+    ? computeMacroSummary({ meals: dayMeals, targets })
+    : computeMacroSummary({ totals: dayTotals, targets });
 
-  if (isLogged) {
-    if (targetProtein > 0) {
-      const remaining = computeRemainingTarget(targetProtein, loggedProtein);
-      if (remaining === 0) {
-        return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein here. ${formatNumber(loggedProtein)} of ${formatNumberUnit(formatNumber(targetProtein), "g")} today.`;
-      }
-      return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein logged. ${formatNumberUnit(formatNumber(remaining), "g")} left for today.`;
-    }
-    return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein, ${formatNumberUnit(formatNumber(mealKcal), "kcal")} logged.`;
+  let line2Summary = loggedSummary;
+  if (!isLogged && loggedSummary.hasTargets && !loggedSummary.anyMacroOver) {
+    line2Summary = Array.isArray(dayMeals)
+      ? computeMacroSummary({ items: [...dayMeals.flatMap((m) => m?.items || []), ...mealItems], targets })
+      : computeMacroSummary({
+          totals: {
+            kcal: (Number(dayTotals?.kcal) || 0) + mealSummary.eaten.kcal,
+            protein: (Number(dayTotals?.protein) || 0) + mealSummary.eaten.protein,
+            carbs: (Number(dayTotals?.carbs) || 0) + mealSummary.eaten.carbs,
+            fat: (Number(dayTotals?.fat) || 0) + mealSummary.eaten.fat
+          },
+          targets
+        });
   }
 
-  if (targetProtein > 0) {
-    const remainingBefore = computeRemainingTarget(targetProtein, loggedProtein);
-    const remainingAfter = computeRemainingTarget(remainingBefore, mealProtein);
-    if (remainingBefore === 0) {
-      return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein here. ${formatNumber(loggedProtein)} of ${formatNumberUnit(formatNumber(targetProtein), "g")} today.`;
-    }
-    if (remainingBefore > 0 && remainingAfter === 0) {
-      return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein. That finishes today’s target.`;
-    }
-    if (remainingAfter > 0) {
-      return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein. ${formatNumberUnit(formatNumber(remainingAfter), "g")} left for today.`;
-    }
-  }
-
-  if (mealKcal > 0) {
-    return `${formatNumberUnit(formatNumber(mealProtein), "g")} protein, ${formatNumberUnit(formatNumber(mealKcal), "kcal")}.`;
-  }
-  return `${getMealLabel(mealType)} is ready when you are.`;
-}
-
-/**
- * Plain Done-screen summary sentence (actionable, no guilt, nothing about bodies, no unactionable reassurance).
- * @param {{ dayTotals?: { kcal?: number, protein?: number }, targets?: { kcal?: number, protein?: number } | null }} params
- * @returns {string}
- */
-export function buildDoneSummary({ dayTotals = { kcal: 0, protein: 0 }, targets = null } = {}) {
-  const protein = Math.round(Number(dayTotals?.protein) || 0);
-  const kcal = Math.round(Number(dayTotals?.kcal) || 0);
-  const targetProtein = Math.round(Number(targets?.protein) || 0);
-
-  if (targetProtein > 0) {
-    if (protein >= targetProtein) {
-      return `${formatNumberUnit(formatNumber(protein), "g")} protein, over your ${formatNumber(targetProtein)}. ${formatNumberUnit(formatNumber(kcal), "kcal")} logged.`;
-    }
-    const left = computeRemainingTarget(targetProtein, protein);
-    return `${formatNumberUnit(formatNumber(protein), "g")} protein of ${formatNumber(targetProtein)}. ${formatNumberUnit(formatNumber(left), "g")} left for today.`;
-  }
-
-  return `${formatNumberUnit(formatNumber(protein), "g")} protein, ${formatNumberUnit(formatNumber(kcal), "kcal")} logged.`;
-}
-
-function getShortLowerDish(name) {
-  const raw = String(name || "").trim();
-  if (!raw) return "it";
-  if (DEVANAGARI_RE.test(raw)) return raw;
-  const cleaned = raw.toLowerCase();
-  if (cleaned === "steamed rice" || cleaned === "plain rice" || cleaned === "white rice" || cleaned === "boiled rice") {
-    return "rice";
-  }
-  if (cleaned === "yellow dal" || cleaned === "dal tadka" || cleaned === "dal fry") {
-    return "dal";
-  }
-  return cleaned;
-}
-
-function buildSwapExplanation(addedName, addedUnit, addedQty, reductions) {
-  const addedShort = getShortLowerDish(addedName);
-  if (reductions.length === 0) {
-    const qtyText = isWholeUnit(addedUnit)
-      ? `${Math.round(addedQty)}`
-      : formatNumberUnit(formatFractionNumber(addedQty), addedUnit);
-    return `Added ${qtyText} of ${addedShort}.`;
-  }
-
-  const first = reductions[0];
-  const rName = getShortLowerDish(first.dish);
-  const delta = round1(first.oldQty - first.newQty);
-
-  if (isWholeUnit(first.unit) && delta === 1) {
-    return `One ${rName} off to make room for ${addedShort}.`;
-  }
-  if (isWholeUnit(first.unit)) {
-    return `${Math.round(delta)} ${rName} off to make room for ${addedShort}.`;
-  }
-  const frac = formatFractionNumber(delta);
-  const unitWord = delta === 0.5 ? `half a ${first.unit}` : formatNumberUnit(frac, first.unit);
-  const text = `${unitWord} of ${rName} off to make room for ${addedShort}.`;
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-/**
- * Add a dish from "Also on the menu" and rebalance the meal strictly inside
- * `max_per_meal` and `MEAL_MAX_SHARE`.
- * @param {{
- *   currentItems?: Array<object>,
- *   addedDish: string | object,
- *   mealType?: string,
- *   dailyTargetKcal?: number,
- *   diet?: string,
- *   allergies?: string[],
- *   dislikes?: string[]
- * }} params
- */
-export function rebalanceMealWithAddedDish({
-  currentItems = [],
-  addedDish,
-  mealType = "dinner",
-  dailyTargetKcal = 0
-} = {}) {
-  const safeCurrent = Array.isArray(currentItems) ? currentItems : [];
-  const addedNameRaw = getDishName(addedDish);
-  const addedName = formatDishName(addedNameRaw || "Dish");
-  const addedClean = cleanDishName(addedName);
-
-  const oldQuantities = {};
-  const working = safeCurrent.map((item) => {
-    const name = getDishName(item);
-    const clean = cleanDishName(name);
-    const unit = normalizeUnit(item.unit || lookupDishPortion(name)?.unit);
-    const rawQty = getNumericQuantity(item);
-    const maxQty = getMaxPerMeal({ dish: name, unit });
-    const clampedQty = Math.min(rawQty, maxQty);
-    oldQuantities[clean] = round1(rawQty);
-    return scalePlanItem(item, clampedQty);
-  });
-
-  const oldMealKcal = sumMealTotals(working).kcal;
-  const share = MEAL_MAX_SHARE[mealType] ?? 0.40;
-  const mealCap = dailyTargetKcal > 0 ? Math.round(dailyTargetKcal * share) : Infinity;
-
-  const existingIdx = working.findIndex((it) => cleanDishName(getDishName(it)) === addedClean);
-  let addedItem;
-  let addedUnit;
-  let addedQty;
-
-  if (existingIdx >= 0) {
-    const existing = working[existingIdx];
-    addedUnit = normalizeUnit(existing.unit);
-    const step = getStepUnit(addedUnit);
-    const maxQty = getMaxPerMeal({ dish: getDishName(existing), unit: addedUnit });
-    addedQty = Math.min(maxQty, round1(existing.quantity + step));
-    working[existingIdx] = scalePlanItem(existing, addedQty);
-    addedItem = working[existingIdx];
-  } else {
-    const spec = lookupDishPortion(addedName);
-    addedUnit = normalizeUnit(spec?.unit || "katori");
-    const defaultStartQty = addedUnit === "katori" ? 0.5 : 1;
-    const maxQty = getMaxPerMeal({ dish: addedName, unit: addedUnit });
-    addedQty = Math.min(maxQty, defaultStartQty);
-    const computed = computeDishNutrition(addedName, addedQty, addedUnit);
-    addedItem = {
-      dish: addedName,
-      item: addedName,
-      unit: computed.unit,
-      quantity: computed.quantity,
-      count: isWholeUnit(computed.unit) ? Math.round(computed.quantity) : 1,
-      grams: computed.grams,
-      kcal: computed.kcal,
-      protein: computed.protein,
-      carbs: computed.carbs,
-      fat: computed.fat,
-      per100g: computed.per100g,
-      nutritionSource: computed.nutritionSource,
-      _isAdded: true
-    };
-    working.push(addedItem);
-  }
-
-  const getCurrentKcal = () => sumMealTotals(working).kcal;
-  const addedIsCarb = STAPLE_CARB_RE.test(addedName);
-
-  // Target ceiling: keep within MEAL_MAX_SHARE, and when adding a dish try to
-  // stay close to the original meal calories by trimming a staple first.
-  const desiredCeiling = Number.isFinite(mealCap)
-    ? Math.min(mealCap, Math.max(oldMealKcal, 0) > 0 ? oldMealKcal + 20 : mealCap)
-    : oldMealKcal > 0
-      ? oldMealKcal + 20
-      : Infinity;
-
-  const findBestReducerIndex = () => {
-    let bestIdx = -1;
-    let bestScore = -Infinity;
-
-    for (let i = 0; i < working.length; i += 1) {
-      const it = working[i];
-      const name = getDishName(it);
-      if (cleanDishName(name) === addedClean) continue;
-      const unit = normalizeUnit(it.unit);
-      const minQty = getMinUnit(unit);
-      const step = getStepUnit(unit);
-      if (round1(it.quantity - step) < minQty - 1e-4) continue;
-
-      const isStaple = STAPLE_CARB_RE.test(name);
-      const isProtein = PROTEIN_CORE_RE.test(name);
-      const density = (Number(it.kcal) || 1) > 0 ? (Number(it.protein) || 0) / (Number(it.kcal) || 1) : 0;
-
-      // Prefer reducing staple carbs (e.g. chapati) before protein dishes.
-      let score = 0;
-      if (isStaple && addedIsCarb) score += 100;
-      else if (isStaple) score += 60;
-      if (!isProtein) score += 30;
-      score -= density * 100;
-      score += (Number(it.quantity) || 0) * 5;
-
-      if (score > bestScore) {
-        bestScore = score;
-        bestIdx = i;
-      }
-    }
-
-    return bestIdx;
-  };
-
-  let guard = 0;
-  while (getCurrentKcal() > desiredCeiling && guard < 12) {
-    guard += 1;
-    const reducerIdx = findBestReducerIndex();
-    if (reducerIdx < 0) break;
-    const target = working[reducerIdx];
-    const unit = normalizeUnit(target.unit);
-    const step = getStepUnit(unit);
-    working[reducerIdx] = scalePlanItem(target, round1(target.quantity - step));
-  }
-
-  // Hard guard: if still above MEAL_MAX_SHARE, reduce non-added items down to min, then added item if needed.
-  guard = 0;
-  while (getCurrentKcal() > mealCap && guard < 20) {
-    guard += 1;
-    const reducerIdx = findBestReducerIndex();
-    if (reducerIdx >= 0) {
-      const target = working[reducerIdx];
-      const unit = normalizeUnit(target.unit);
-      const step = getStepUnit(unit);
-      working[reducerIdx] = scalePlanItem(target, round1(target.quantity - step));
-    } else {
-      const addedIdx = working.findIndex((it) => cleanDishName(getDishName(it)) === addedClean);
-      if (addedIdx < 0) break;
-      const target = working[addedIdx];
-      const unit = normalizeUnit(target.unit);
-      const step = getStepUnit(unit);
-      const minQty = getMinUnit(unit);
-      if (round1(target.quantity - step) < minQty - 1e-4) break;
-      working[addedIdx] = scalePlanItem(target, round1(target.quantity - step));
-      addedQty = working[addedIdx].quantity;
-    }
-  }
-
-  const reductions = [];
-  for (const it of working) {
-    const clean = cleanDishName(getDishName(it));
-    if (clean === addedClean) continue;
-    const oldQty = oldQuantities[clean];
-    if (typeof oldQty === "number" && it.quantity < oldQty - 0.01) {
-      reductions.push({
-        dish: getDishName(it),
-        unit: normalizeUnit(it.unit),
-        oldQty,
-        newQty: it.quantity
-      });
-    }
-  }
-
-  const sentence = buildSwapExplanation(addedName, addedUnit, addedQty, reductions);
-  const changedSummary = reductions.length > 0
-    ? `${reductions.map((r) => `${formatDishName(r.dish)} ${formatFractionNumber(r.newQty)}, was ${formatFractionNumber(r.oldQty)}`).join("; ")}; ${addedName} ${applyNbspToUnits(formatStoryPortion(addedItem))}`
-    : `${addedName} ${applyNbspToUnits(formatStoryPortion(addedItem))} added`;
-
+  const showLine2 = hasAnyMacroTarget(line2Summary);
+  const isOverTarget = showLine2 && line2Summary.anyMacroOver;
   return {
-    items: working,
-    sentence,
-    changedSummary,
-    oldQuantities
+    line1: formatMacroLine(mealSummary.eaten),
+    line1Compact: formatMacroLine(mealSummary.eaten, { compact: true }),
+    line2: showLine2 ? formatTargetStatusLine(line2Summary, isOverTarget, false) : "",
+    line2Compact: showLine2 ? formatTargetStatusLine(line2Summary, isOverTarget, true) : "",
+    missingMacrosNotice: isLogged
+      ? loggedSummary.missingMacrosNotice || mealSummary.missingMacrosNotice || ""
+      : mealSummary.missingMacrosNotice || loggedSummary.missingMacrosNotice || "",
+    isFuture: false,
+    isOverTarget,
+    isAdjustOrMessage: false,
+    mealSummary,
+    daySummary: line2Summary
   };
 }
+
+/**
+ * Build one plain deterministic sentence for the Home screen.
+ * No guilt, nothing about bodies, never from Gemini.
+ */
+export function buildMealSentence(params = {}) {
+  const l = buildMealMacroLines(params);
+  return l.line2 ? `${l.line1} ${l.line2}` : l.line1;
+}
+
+/**
+ * Plain Done-screen summary sentence (actionable, all four macros, no guilt, no unactionable reassurance).
+ */
+export function buildDoneSummary({ dayTotals = { kcal: 0, protein: 0, carbs: 0, fat: 0 }, dayMeals = null, targets = null } = {}) {
+  const summary = Array.isArray(dayMeals)
+    ? computeMacroSummary({ meals: dayMeals, targets })
+    : computeMacroSummary({ totals: dayTotals, targets });
+  const baseLine = `${formatAllFourMacrosLine(summary.eaten)} logged.`;
+  return hasAnyMacroTarget(summary)
+    ? `${baseLine} ${formatTargetStatusLine(summary, summary.anyMacroOver)}.`
+    : baseLine;
+}
+
+export { rebalanceMealWithAddedDish } from "./homeSwap.js";
 
 /**
  * Format a dish row's right-side portion label for Main, Swap, Adjust, Add.

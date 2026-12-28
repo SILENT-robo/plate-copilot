@@ -1,15 +1,50 @@
 import { getDishAllergenInfo, matchesUserDislike } from "../lib/allergens.js";
-import { getLogicalDayKey, getMealLabel, resolveDayFromUserText } from "../lib/dayBoundary.js";
+import { getLogicalDayKey, getMealLabel, getWeekdayName, MEAL_TYPES, resolveDayFromUserText, shiftDayKey } from "../lib/dayBoundary.js";
 import { isDishAllowedForDiet } from "../lib/dietFilter.js";
 import { formatDishName, formatItemDisplayName, formatNumberUnit } from "../lib/dishFormat.js";
-import { calculateMealTotals, computeRemainingTarget, formatNumber } from "../lib/nutrition.js";
+import { calculateMealTotals, computeMacroSummary, formatAllFourMacrosLine, formatNumber } from "../lib/nutrition.js";
+import { normalizeMacroKey, parseMacroQuery, parsePlanStyleConstraint } from "../lib/commandRouter.js";
 import { formatNaturalPortion, round1 } from "../lib/portions.js";
 import { formatWaterTotal, getWaterForDay } from "../lib/water.js";
 import { computeWeeklySummary } from "../lib/weeklySummary.js";
-import { shiftDayKey } from "../lib/dayBoundary.js";
+import { findDishSpec } from "../../../data/dishesTable.js";
 import { EXACT_MEDICAL_REFUSAL } from "./cantDoTemplates.js";
 import { resolveDayToken } from "./actionValidator.js";
 import { executeReadTool } from "./readTools.js";
+
+const MACRO_LABELS = Object.freeze({
+  kcal: "calories",
+  protein: "protein",
+  carbs: "carbs",
+  fat: "fat"
+});
+
+function formatSingleMacroValue(metric, value, { nbsp = true } = {}) {
+  const num = Math.max(0, Math.round(Number(value) || 0));
+  if (metric === "kcal") {
+    return formatNumberUnit(formatNumber(num), "kcal", { nbsp });
+  }
+  return formatNumberUnit(num, "g", { nbsp });
+}
+
+function capitalizeWord(word) {
+  const s = String(word || "").trim();
+  if (!s) return "";
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function getMealsForDayKey(allMeals, dayKey) {
+  return (Array.isArray(allMeals) ? allMeals : []).filter((m) => {
+    if (!m || typeof m !== "object") return false;
+    const mKey =
+      typeof m.dayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(m.dayKey.trim())
+        ? m.dayKey.trim()
+        : typeof m.timestamp === "number" && Number.isFinite(m.timestamp)
+          ? getLogicalDayKey(m.timestamp)
+          : "";
+    return mKey === dayKey;
+  });
+}
 
 export function formatTrustSourceLabel(nutritionSource) {
   switch (nutritionSource) {
@@ -245,30 +280,93 @@ export function buildCodeAnswer(action, appContext = {}) {
             screenDayKey: appContext.screenDayKey || todayKey
           }).dayKey
         : resolveDayToken(args.day || args.dayKey, todayKey) || todayKey);
-    const filteredForDay = allMeals.filter((m) => {
-      if (!m || typeof m !== "object") return false;
-      const mKey = typeof m.dayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(m.dayKey.trim())
-        ? m.dayKey.trim()
-        : typeof m.timestamp === "number" && Number.isFinite(m.timestamp)
-          ? getLogicalDayKey(m.timestamp)
-          : "";
-      return mKey === resolvedDayKey;
-    });
+    const filteredForDay = getMealsForDayKey(allMeals, resolvedDayKey);
     const mealsForCalc = allMeals.length > 0 ? filteredForDay : dayMeals;
-    const calcTotals = sumMealTotals(mealsForCalc);
-    if (!targets || !Number.isFinite(targets.kcal) || targets.kcal <= 0) {
+    const summary = computeMacroSummary({ meals: mealsForCalc, targets });
+    const parsedQuery = parseMacroQuery(appContext.transcript || "");
+    const rawMetric = normalizeMacroKey(args.metric) || parsedQuery?.metric || "all";
+    const mode =
+      args.mode === "eaten" || args.mode === "left"
+        ? args.mode
+        : parsedQuery?.kind === "eaten"
+          ? "eaten"
+          : "left";
+    const isYesterday = resolvedDayKey === shiftDayKey(todayKey, -1);
+    const dayWord =
+      resolvedDayKey === todayKey ? "today" : isYesterday ? "yesterday" : capitalizeWord(getWeekdayName(resolvedDayKey));
+    const noticeSuffix = summary.missingMacrosNotice ? ` ${summary.missingMacrosNotice}.` : "";
+
+    // Single-macro questions MUST answer ONLY that one macro!
+    if (rawMetric !== "all") {
+      const mLabel = MACRO_LABELS[rawMetric] || rawMetric;
+      const eatenVal = summary.eaten[rawMetric];
+      const targetVal = summary.target[rawMetric];
+      const leftVal = summary.left[rawMetric];
+      const eatenText = formatSingleMacroValue(rawMetric, eatenVal);
+      const labelTail = rawMetric === "kcal" ? "" : ` ${mLabel}`;
+
+      if (mode === "eaten") {
+        const targetText =
+          targetVal !== null ? `Target: ${formatSingleMacroValue(rawMetric, targetVal)}${labelTail}.` : "";
+        return {
+          type,
+          kind: "user_data",
+          isEstimate: false,
+          heading: `${eatenText}${labelTail} ${dayWord}.`,
+          sections: [],
+          copy: `${targetText}${noticeSuffix}`.trim(),
+          primaryButton: null,
+          secondaryButton: { label: "Back" }
+        };
+      }
+
+      if (targetVal === null) {
+        return {
+          type,
+          heading: `No daily ${mLabel} target set yet.`,
+          sections: [],
+          copy: `${eatenText}${labelTail} logged ${dayWord}. Set your target on the You page to see what\u2019s left.${noticeSuffix}`.trim(),
+          primaryButton: { label: "Open You", actionType: "open_you" },
+          secondaryButton: { label: "Back" }
+        };
+      }
+
+      const leftText = formatSingleMacroValue(rawMetric, leftVal);
+      const targetText = formatSingleMacroValue(rawMetric, targetVal);
       return {
         type,
-        heading: "No daily target set yet.",
+        kind: "user_data",
+        isEstimate: false,
+        heading: `${leftText}${labelTail} left.`,
         sections: [],
-        copy: `You\u2019ve logged ${formatNumberUnit(formatNumber(calcTotals.kcal), "kcal")} and ${formatNumberUnit(Math.round(calcTotals.protein), "g")} protein today. Set your target on the You page to see what\u2019s left.`,
+        copy: `${eatenText} of ${targetText}${labelTail} logged so far.${noticeSuffix}`.trim(),
+        primaryButton: null,
+        secondaryButton: { label: "Back" }
+      };
+    }
+
+    // All-four ("what's left" / "macros today")
+    const eatenLine = formatAllFourMacrosLine(summary.eaten);
+    if (!summary.hasTargets) {
+      return {
+        type,
+        heading: mode === "eaten" ? `${eatenLine}.` : "No daily target set yet.",
+        sections: [],
+        copy:
+          mode === "eaten"
+            ? `Set your target on the You page to see what\u2019s left.${noticeSuffix}`.trim()
+            : `You\u2019ve logged ${eatenLine} ${dayWord}. Set your target on the You page to see what\u2019s left.${noticeSuffix}`.trim(),
         primaryButton: { label: "Open You", actionType: "open_you" },
         secondaryButton: { label: "Back" }
       };
     }
 
-    const leftKcal = computeRemainingTarget(targets.kcal, calcTotals.kcal);
-    const leftProtein = computeRemainingTarget(targets.protein || 0, calcTotals.protein);
+    const leftLine = formatAllFourMacrosLine({
+      kcal: summary.left.kcal ?? 0,
+      protein: summary.left.protein ?? 0,
+      carbs: summary.left.carbs ?? 0,
+      fat: summary.left.fat ?? 0
+    });
     const sections = [];
 
     const upcomingSlot = ["breakfast", "lunch", "snacks", "dinner"].find(
@@ -278,7 +376,7 @@ export function buildCodeAnswer(action, appContext = {}) {
       ? activePlan.meals[upcomingSlot]
       : [];
 
-    if (plannedItems.length > 0) {
+    if (mode === "left" && plannedItems.length > 0) {
       sections.push({
         title: `Next up: ${getMealLabel(upcomingSlot)}`,
         items: plannedItems.slice(0, 5).map((item) => ({
@@ -289,18 +387,19 @@ export function buildCodeAnswer(action, appContext = {}) {
       });
     }
 
-    const heading =
-      leftKcal > 0
-        ? `About ${formatNumberUnit(formatNumber(leftKcal), "kcal")} and ${formatNumberUnit(leftProtein, "g")} protein left.`
-        : `You\u2019ve reached today\u2019s ${formatNumberUnit(formatNumber(targets.kcal), "kcal")} estimate.`;
-
     return {
       type,
       kind: "user_data",
       isEstimate: false,
-      heading,
+      heading:
+        mode === "eaten"
+          ? `${eatenLine}.`
+          : `Left ${dayWord}: ${leftLine}.`,
       sections,
-      copy: `${formatNumberUnit(formatNumber(calcTotals.kcal), "kcal")} and ${formatNumberUnit(Math.round(calcTotals.protein), "g")} protein logged so far.`,
+      copy:
+        mode === "eaten"
+          ? `Left ${dayWord}: ${leftLine}.${noticeSuffix}`.trim()
+          : `Logged so far: ${eatenLine}.${noticeSuffix}`.trim(),
       primaryButton: null,
       secondaryButton: { label: "Back" }
     };
@@ -318,7 +417,26 @@ export function buildCodeAnswer(action, appContext = {}) {
       };
     }
 
-    const metric = String(args.metric || "target").toLowerCase();
+    const metric = String(args.metric || args.topic || "target").toLowerCase();
+    const singleKey = normalizeMacroKey(metric);
+    if (singleKey && singleKey !== "all" && singleKey !== "kcal" && Number.isFinite(targets[singleKey])) {
+      const mLabel = MACRO_LABELS[singleKey];
+      const valText = formatNumberUnit(Math.round(targets[singleKey]), "g");
+      return {
+        type,
+        heading: `${valText} ${mLabel} a day.`,
+        sections: [
+          {
+            title: "Daily target",
+            items: [{ name: capitalizeWord(mLabel), right: valText, marked: true }]
+          }
+        ],
+        copy: `${capitalizeWord(mLabel)} target is ${valText} across the day.`,
+        primaryButton: null,
+        secondaryButton: { label: "Back" }
+      };
+    }
+
     const isProtein = metric.includes("protein");
     const heading = isProtein
       ? `${formatNumberUnit(Math.round(targets.protein), "g")} protein a day.`
@@ -336,7 +454,7 @@ export function buildCodeAnswer(action, appContext = {}) {
       lines.push("Your target matches maintenance.");
     }
     if (Number.isFinite(targets.protein) && targets.protein > 0) {
-      lines.push(`Protein target is ${formatNumberUnit(Math.round(targets.protein), "g")} across the day.`);
+      lines.push(`Daily targets: ${formatAllFourMacrosLine(targets)}.`);
     }
     if (targets.goalAdjustedNote) {
       lines.push(targets.goalAdjustedNote);
@@ -553,9 +671,8 @@ export function buildCodeAnswer(action, appContext = {}) {
       appContext,
       { todayKey }
     );
-    const prev = stats?.previousWeek || { loggedDaysCount: 0, avgKcal: 0, avgProtein: 0, avgWaterMl: 0 };
+    const prev = stats?.previousWeek || { loggedDaysCount: 0, avgKcal: 0, avgProtein: 0, avgCarbs: 0, avgFat: 0, avgWaterMl: 0 };
     const deltaKcal = stats.avgKcal - prev.avgKcal;
-    const deltaProtein = round1(stats.avgProtein - prev.avgProtein);
     const sign = (n) => (n > 0 ? `+${n}` : n < 0 ? `\u2212${Math.abs(n)}` : "0");
     return {
       type,
@@ -579,6 +696,16 @@ export function buildCodeAnswer(action, appContext = {}) {
               marked: true
             },
             {
+              name: "Daily carbs",
+              right: `${stats.avgCarbs} g vs ${prev.avgCarbs} g`,
+              muted: true
+            },
+            {
+              name: "Daily fat",
+              right: `${stats.avgFat} g vs ${prev.avgFat} g`,
+              muted: true
+            },
+            {
               name: "Days logged",
               right: `${stats.loggedDaysCount} vs ${prev.loggedDaysCount}`,
               muted: true
@@ -588,22 +715,75 @@ export function buildCodeAnswer(action, appContext = {}) {
       ],
       copy:
         prev.loggedDaysCount === 0
-          ? `This week averages ${formatNumberUnit(formatNumber(stats.avgKcal), "kcal")} and ${formatNumberUnit(stats.avgProtein, "g")} protein across ${stats.loggedDaysCount} logged days.`
-          : `Protein changed by ${sign(deltaProtein)} g/day compared with the week before.`,
+          ? `This week averages ${formatAllFourMacrosLine({ kcal: stats.avgKcal, protein: stats.avgProtein, carbs: stats.avgCarbs, fat: stats.avgFat })} across ${stats.loggedDaysCount} logged days.`
+          : `Compared with last week: ${formatAllFourMacrosLine({ kcal: stats.avgKcal, protein: stats.avgProtein, carbs: stats.avgCarbs, fat: stats.avgFat })}.`,
       primaryButton: { label: "See full week", actionType: "open_week" },
       secondaryButton: { label: "Back" }
     };
   }
 
   if (type === "week_summary") {
+    const parsedQuery = parseMacroQuery(appContext.transcript || "");
+    const rawMetric = String(args.metric || "").toLowerCase();
+    const normMetric = normalizeMacroKey(rawMetric) || parsedQuery?.metric || (rawMetric === "water" ? "water" : "all");
+    const superlative =
+      args.superlative === "most" || args.superlative === "least"
+        ? args.superlative
+        : parsedQuery?.kind === "extreme_day"
+          ? parsedQuery.direction === "min"
+            ? "least"
+            : "most"
+          : null;
+
+    // "which day had the most/least <macro>" -> ONLY that macro + winning day + value
+    if (superlative && normMetric && normMetric !== "all" && normMetric !== "water") {
+      const stats = executeReadTool("get_week_totals", {}, appContext, { todayKey });
+      const loggedDays = (stats.days || []).filter((d) => d.hasLogs && d.mealCount > 0);
+      if (loggedDays.length === 0) {
+        return {
+          type,
+          kind: "data",
+          heading: "No meals logged this week yet.",
+          sections: [],
+          copy: "Log a few days to compare them.",
+          primaryButton: { label: "Open Week", actionType: "open_week" },
+          secondaryButton: { label: "Back" }
+        };
+      }
+      const fieldMap = { kcal: "kcal", protein: "protein", carbs: "carbs", fat: "fat" };
+      const field = fieldMap[normMetric] || "kcal";
+      const winner = loggedDays.reduce((best, cur) => {
+        if (!best) return cur;
+        return superlative === "least" ? (cur[field] < best[field] ? cur : best) : (cur[field] > best[field] ? cur : best);
+      }, null);
+      const dayLabel = capitalizeWord(winner.weekday);
+      const mLabel = MACRO_LABELS[normMetric];
+      const valText = formatSingleMacroValue(normMetric, winner[field]);
+      return {
+        type,
+        kind: "user_data",
+        isEstimate: false,
+        heading: `${dayLabel} had the ${superlative} ${mLabel}: ${valText}.`,
+        sections: [],
+        copy: "",
+        primaryButton: null,
+        secondaryButton: { label: "Back" }
+      };
+    }
+
     const targetDayKey = args.resolvedDayKey || todayKey;
     const isYesterday = targetDayKey === shiftDayKey(todayKey, -1);
-    const metric = String(args.metric || "").toLowerCase();
+    const isSingleDay =
+      isYesterday ||
+      (args.day && args.day !== "week" && args.day !== "today") ||
+      (parsedQuery?.kind === "eaten" && parsedQuery.dayToken === "yesterday") ||
+      (normMetric !== "all" && normMetric !== "water" && normMetric !== "consistency" && args.day === "today");
 
-    if (isYesterday || (args.day && args.day !== "today" && args.day !== "week")) {
+    if (isSingleDay) {
       const dayInfo = executeReadTool("get_day_meals", { day: targetDayKey }, appContext, { todayKey });
       const waterInfo = executeReadTool("get_water", { day: targetDayKey }, appContext, { todayKey });
-      if (metric === "water") {
+      const dayWord = targetDayKey === todayKey ? "today" : isYesterday ? "yesterday" : targetDayKey;
+      if (rawMetric === "water") {
         return {
           type,
           kind: "data",
@@ -618,41 +798,66 @@ export function buildCodeAnswer(action, appContext = {}) {
         return {
           type,
           kind: "data",
-          heading: isYesterday ? "Nothing logged yesterday." : "Nothing logged that day.",
+          heading: isYesterday ? "Nothing logged yesterday." : targetDayKey === todayKey ? "Nothing logged today." : "Nothing logged that day.",
           sections: [],
           copy: "Tap a day in Your progress to log meals.",
           primaryButton: { label: "Open Week", actionType: "open_week" },
           secondaryButton: { label: "Back" }
         };
       }
-      const heading =
-        metric === "protein"
-          ? `${formatNumberUnit(dayInfo.totals.protein, "g")} protein ${isYesterday ? "yesterday" : "that day"}.`
-          : `${formatNumberUnit(formatNumber(dayInfo.totals.kcal), "kcal")} ${isYesterday ? "yesterday" : "that day"}.`;
+
+      // Single-macro day summary ("fat yesterday", "aaj kitna carbs hua") -> ONLY that macro!
+      if (normMetric && normMetric !== "all" && normMetric !== "water") {
+        const mLabel = MACRO_LABELS[normMetric];
+        const totalText = formatSingleMacroValue(normMetric, dayInfo.totals[normMetric]);
+        const tail = normMetric === "kcal" ? "" : ` ${mLabel}`;
+        const notice = dayInfo.totals.missingMacrosNotice ? ` ${dayInfo.totals.missingMacrosNotice}.` : "";
+        return {
+          type,
+          kind: "user_data",
+          isEstimate: false,
+          heading: `${totalText}${tail} ${dayWord}.`,
+          sections: [
+            {
+              title: isYesterday ? "Yesterday" : targetDayKey === todayKey ? "Today" : targetDayKey,
+              items: dayInfo.meals.map((m) => ({
+                name: getMealLabel(m.mealType),
+                right: formatSingleMacroValue(normMetric, m[normMetric]),
+                marked: true
+              }))
+            }
+          ],
+          copy: `Total: ${totalText}${tail}.${notice}`.trim(),
+          primaryButton: null,
+          secondaryButton: { label: "Back" }
+        };
+      }
+
+      // All-four day summary ("macros yesterday" / "macros today")
+      const allFour = formatAllFourMacrosLine(dayInfo.totals);
+      const notice = dayInfo.totals.missingMacrosNotice ? ` ${dayInfo.totals.missingMacrosNotice}.` : "";
       return {
         type,
-        kind: "data",
-        heading,
+        kind: "user_data",
+        isEstimate: false,
+        heading: `${allFour}.`,
         sections: [
           {
-            title: isYesterday ? "Yesterday" : targetDayKey,
+            title: isYesterday ? "Yesterday" : targetDayKey === todayKey ? "Today" : targetDayKey,
             items: dayInfo.meals.map((m) => ({
               name: getMealLabel(m.mealType),
-              right:
-                metric === "protein"
-                  ? formatNumberUnit(m.protein, "g")
-                  : `${formatNumberUnit(formatNumber(m.kcal), "kcal")}`,
+              right: formatNumberUnit(formatNumber(m.kcal), "kcal"),
               marked: true
             }))
           }
         ],
-        copy: `Total: ${formatNumberUnit(formatNumber(dayInfo.totals.kcal), "kcal")} and ${formatNumberUnit(dayInfo.totals.protein, "g")} protein.`,
+        copy: `Total: ${allFour}.${notice}`.trim(),
         primaryButton: null,
         secondaryButton: { label: "Back" }
       };
     }
 
-    if (metric === "water") {
+    if (rawMetric === "water") {
       const ml = getWaterForDay(waterByDate, targetDayKey);
       return {
         type,
@@ -671,6 +876,7 @@ export function buildCodeAnswer(action, appContext = {}) {
       waterByDate,
       todayKey
     });
+    const weekStats = executeReadTool("get_week_totals", {}, appContext, { todayKey });
 
     if (summary.loggedDaysCount === 0) {
       return {
@@ -685,8 +891,10 @@ export function buildCodeAnswer(action, appContext = {}) {
 
     const avgItems = [
       { name: "Days logged", right: `${summary.loggedDaysCount} of 7`, marked: false },
-      { name: "Daily average", right: formatNumberUnit(formatNumber(summary.avgKcal), "kcal"), marked: true },
-      { name: "Protein average", right: formatNumberUnit(Math.round(summary.avgProtein), "g"), marked: true }
+      { name: "Daily average", right: formatNumberUnit(formatNumber(weekStats.avgKcal), "kcal"), marked: true },
+      { name: "Protein average", right: formatNumberUnit(Math.round(weekStats.avgProtein), "g"), marked: true },
+      { name: "Carbs average", right: formatNumberUnit(Math.round(weekStats.avgCarbs), "g"), muted: true },
+      { name: "Fat average", right: formatNumberUnit(Math.round(weekStats.avgFat), "g"), muted: true }
     ];
     if (summary.avgWaterMl !== null && summary.avgWaterMl !== undefined) {
       avgItems.push({ name: "Water average", right: formatWaterTotal(summary.avgWaterMl), muted: true });
@@ -696,7 +904,7 @@ export function buildCodeAnswer(action, appContext = {}) {
       type,
       heading: summary.needsMoreDays
         ? `${summary.loggedDaysCount} ${summary.loggedDaysCount === 1 ? "day" : "days"} logged so far.`
-        : `${formatNumberUnit(formatNumber(summary.avgKcal), "kcal")} a day on average.`,
+        : `${formatNumberUnit(formatNumber(weekStats.avgKcal), "kcal")} a day on average.`,
       sections: [{ title: summary.rangeLabel || "Last 7 days", items: avgItems }],
       copy: summary.encouragement || summary.shortfallMessage || "Keep logging what you eat for a clearer picture.",
       primaryButton: { label: "See full week", actionType: "open_week" },
@@ -809,7 +1017,7 @@ export function buildCodeAnswer(action, appContext = {}) {
       const combinedTotals = calculateMealTotals(totalsSource);
       const totalsNote =
         combinedTotals.kcal > 0
-          ? `About ${formatNumberUnit(formatNumber(combinedTotals.kcal), "kcal")} and ${formatNumberUnit(Math.round(round1(combinedTotals.protein)), "g")} protein.`
+          ? `About ${formatAllFourMacrosLine(combinedTotals)}.`
           : "";
 
       if (workoutHasPassed) {
@@ -865,6 +1073,84 @@ export function buildCodeAnswer(action, appContext = {}) {
     }
   }
 
+  // Full tomorrow plan summary ("2,772 kcal, 104 g protein, 380 g carbs, 82 g fat")
+  const asksTomorrowPlan =
+    (args.day === "tomorrow" || /\btomorrow\b|\bkal\b/i.test(appContext.transcript || "")) &&
+    !args.mealType;
+  const tomorrowPlanObj =
+    appContext.tomorrowPlan ||
+    (appContext.tomorrowKey ? appContext.plansByDate?.[appContext.tomorrowKey] : null) ||
+    (asksTomorrowPlan ? activePlan : null);
+  if (asksTomorrowPlan && tomorrowPlanObj?.meals) {
+    const allTomorrowItems = MEAL_TYPES.flatMap((slot) =>
+      Array.isArray(tomorrowPlanObj.meals[slot]) ? tomorrowPlanObj.meals[slot] : []
+    );
+    if (allTomorrowItems.length > 0) {
+      const tTotals = calculateMealTotals(allTomorrowItems);
+      return {
+        type,
+        heading: "Tomorrow\u2019s plan.",
+        sections: MEAL_TYPES.filter((slot) => (tomorrowPlanObj.meals[slot] || []).length > 0).map((slot) => ({
+          title: getMealLabel(slot),
+          items: tomorrowPlanObj.meals[slot].slice(0, 5).map((item) => ({
+            name: getItemName(item),
+            right: getDisplayPortion(item),
+            marked: true
+          }))
+        })),
+        copy: `${formatAllFourMacrosLine(tTotals)}.`,
+        primaryButton: { label: "Back to home", actionType: "go_home" },
+        secondaryButton: null
+      };
+    }
+  }
+
+  // Macro-constrained suggestions (e.g. "high carb breakfast before exam", "plan dinner with less fat")
+  const styleConstraint = parsePlanStyleConstraint(`${hint} ${appContext.transcript || ""}`);
+  if (styleConstraint === "high_carb" || styleConstraint === "low_fat") {
+    const slotMenuRaw = Array.isArray(menuDay?.meals?.[requestedSlot]) ? menuDay.meals[requestedSlot] : [];
+    const allowedMenuNames = slotMenuRaw
+      .map((entry) => (typeof entry === "string" ? entry : entry?.dish || entry?.name || ""))
+      .filter((name) => isAllowedFood(name, { diet, allergies, dislikes, menu, canteen: canteenItems }));
+    const scored = allowedMenuNames.map((name) => {
+      const spec = findDishSpec(name);
+      const carbs = Number(spec?.per100g?.carbs) || 0;
+      const fat = Number(spec?.per100g?.fat) || 0;
+      const score = styleConstraint === "high_carb" ? carbs : -fat;
+      return { name, carbs, fat, score };
+    });
+    scored.sort((a, b) => b.score - a.score);
+    if (scored.length > 0) {
+      const slotLabel = getMealLabel(requestedSlot).toLowerCase();
+      return {
+        type,
+        heading:
+          styleConstraint === "high_carb"
+            ? `Higher-carb ${slotLabel} picks.`
+            : `Lower-fat ${slotLabel} picks.`,
+        sections: [
+          {
+            title: getMealLabel(requestedSlot),
+            items: scored.slice(0, 5).map((entry, idx) => ({
+              name: formatDishName(entry.name),
+              right:
+                styleConstraint === "high_carb"
+                  ? `${Math.round(entry.carbs)} g carbs / 100 g`
+                  : `${Math.round(entry.fat)} g fat / 100 g`,
+              marked: idx < 3
+            }))
+          }
+        ],
+        copy:
+          styleConstraint === "high_carb"
+            ? "Picked higher-carb dishes from your menu."
+            : "Picked lower-fat dishes from your menu.",
+        primaryButton: { label: "Back to home", actionType: "go_home" },
+        secondaryButton: null
+      };
+    }
+  }
+
   if (slotPlan.length > 0) {
     const slotTotals = calculateMealTotals(slotPlan);
     return {
@@ -880,7 +1166,7 @@ export function buildCodeAnswer(action, appContext = {}) {
           }))
         }
       ],
-      copy: `About ${formatNumberUnit(formatNumber(slotTotals.kcal), "kcal")} and ${formatNumberUnit(Math.round(slotTotals.protein), "g")} protein.`,
+      copy: `About ${formatAllFourMacrosLine(slotTotals)}.`,
       primaryButton: { label: "Back to home", actionType: "go_home" },
       secondaryButton: null
     };

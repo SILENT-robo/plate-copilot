@@ -46,6 +46,7 @@ import {
   computeItemFromPer100g,
   formatUserDataAnswerText,
   hasExplicitBrand,
+  inferMacroQuery,
   isGenericPackagedFood,
   looksLikeSupportedRequest,
   needsMultiStepPlanning,
@@ -91,7 +92,7 @@ const MEDICAL_TEXT_RE =
   /\b(diagnos|doctor|medicine|tablet|pill|prescription|disease|diabetes|thyroid|symptom|cure|treat)\b/i;
 
 const TODAY_AMOUNTS_QUESTION_RE =
-  /\b(how\s+much\s+(?:protein|calories?|kcal|carbs?|fat)\s+(?:is|are)?\s*(?:left|remaining)|what(?:'s|\s+is)\s+left|kitn[ae]\s+(?:protein|calories?|kcal|carbs?|fat)\s+(?:bach[ae]|baki)|how\s+much\s+(?:have\s+i|did\s+i)\s+(?:eaten|logged|had)(?:\s+(?:today|tonight|so\s+far))?)\b/i;
+  /\b(how\s+much\s+(?:protein|calories?|kcal|carbs?|fat)\s+(?:is|are)?\s*(?:left|remaining|today)|(?:protein|calories?|kcal|carbs?|fat)\s+(?:left|remaining)|what(?:'s|\s+is)\s+left|macros?\s+(?:today|left|remaining)|today'?s\s+macros?|aaj\s+(?:ke\s+)?macros?|kitn[aei]\s+(?:protein|calories?|kcal|carbs?|fat)\s+(?:bach[aei]|baki|hua|hui|hue|khaya|khai|h)|how\s+much\s+(?:have\s+i|did\s+i)\s+(?:eaten|logged|had)(?:\s+(?:today|tonight|so\s+far))?)\b/i;
 
 function isTodayAmountsQuestion(text) {
   const s = String(text || '').trim();
@@ -1584,7 +1585,9 @@ export function createCommandHandler({
           }
 
           if (!numCheck.ok) {
-            payload.answer = buildDeterministicDataFallback(allToolResults);
+            payload.answer = buildDeterministicDataFallback(allToolResults, {
+              transcript: result.transcript,
+            });
             payload.actions = payload.actions.filter(
               (a) => a.type !== 'general_food_answer' && a.type !== 'data_answer'
             );
@@ -1597,12 +1600,17 @@ export function createCommandHandler({
       if (isTodayAmountsQuestion(result.transcript)) {
         const hasWhatIsLeft = payload.actions.some((a) => a.type === 'what_is_left');
         if (!hasWhatIsLeft) {
+          const macroQ = inferMacroQuery(result.transcript);
           payload.actions = [
             {
               id: 'code-what-is-left',
               type: 'what_is_left',
               tier: 'answer',
-              args: { day: 'today' },
+              args: {
+                day: 'today',
+                ...(macroQ?.metric ? { metric: macroQ.metric } : {}),
+                ...(macroQ?.mode ? { mode: macroQ.mode } : {}),
+              },
             },
           ];
           payload.answer = null;

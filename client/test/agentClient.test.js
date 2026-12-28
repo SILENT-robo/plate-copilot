@@ -1573,7 +1573,7 @@ test("Round 5 multi-step loop: executes need_data rounds locally, emits live ste
       assert.equal(params.round, 1);
       assert.deepEqual(params.conversationState, { turnToken: "abc" });
       assert.equal(params.toolResults.length, 2);
-      assert.equal(params.toolResults[0].result.totals.protein, 9.8);
+      assert.equal(params.toolResults[0].result.totals.protein, 10);
       assert.equal(params.toolResults[1].result.ml, 1500);
       return {
         status: "done",

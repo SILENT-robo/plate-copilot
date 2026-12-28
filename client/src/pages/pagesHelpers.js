@@ -2,7 +2,7 @@ import { getAllergenLabel, normalizeAllergies, normalizeDislikes } from "../lib/
 import { getLogicalDayKey, getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
 import { formatMenuDate } from "../lib/dietFilter.js";
 import { formatAllergenModifier, formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
-import { calculateMealTotals, formatNumber } from "../lib/nutrition.js";
+import { calculateMealTotals, formatMacroLine, formatNumber } from "../lib/nutrition.js";
 import { generateUuidV4 } from "../lib/uuid.js";
 
 export const WEEKDAY_KEYS = [
@@ -442,6 +442,8 @@ export function formatFavouriteSummary(fav) {
     mealLabel,
     kcalText: formatNumberUnit(formatNumber(totals.kcal), "kcal"),
     proteinText: `${formatNumberUnit(Math.round(totals.protein), "g")} protein`,
+    macrosText: formatMacroLine(totals),
+    missingMacrosNotice: totals.missingMacrosNotice || "",
     itemCountText: `${items.length} ${items.length === 1 ? "item" : "items"}`,
     dishesText,
     totals

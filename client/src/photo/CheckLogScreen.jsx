@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { findDishSpec } from "../../../data/dishesTable.js";
 import { formatDishName, formatItemDisplayName } from "../lib/dishFormat.js";
-import { calculateMealTotals } from "../lib/nutrition.js";
+import { calculateMealTotals, formatPacketMissingMacroNote } from "../lib/nutrition.js";
 import { isAtMaxItemGrams } from "../lib/portions.js";
 import { generateUuidV4 } from "../lib/uuid.js";
 import {
@@ -27,7 +27,7 @@ import {
   BRAND_ACTION_LABELS,
   MEAL_TYPE_OPTIONS,
   applyProductToItem,
-  buildCheckLogSummary,
+  buildCheckLogSummaryParts,
   buildPacketProductFromResponse,
   buildTypicalProductForFood,
   createItemFromCatalogEntry,
@@ -999,16 +999,13 @@ export function CheckLogScreen({
   };
 
   const mealTotals = useMemo(() => calculateMealTotals(draftItems), [draftItems]);
-  const summaryText = useMemo(
+  const summaryParts = useMemo(
     () =>
-      buildCheckLogSummary({
+      buildCheckLogSummaryParts({
         items: draftItems,
-        mealTotals,
-        dayTotals,
-        targets,
-        mode
+        mealTotals
       }),
-    [draftItems, mealTotals, dayTotals, targets, mode]
+    [draftItems, mealTotals]
   );
 
   const mealLabel = formatMealHeaderLabel(draftMealType, targetDayKey, todayKey);
@@ -1178,9 +1175,24 @@ export function CheckLogScreen({
         </div>
       ) : null}
 
-      <Sentence size="lg" className="pc-check-summary">
-        {summaryText}
-      </Sentence>
+      <div className="pc-check-summary-group">
+        <Sentence size="lg" className="pc-check-summary">
+          {summaryParts.kcalLine}
+        </Sentence>
+        <p className="pc-check-summary-macros">
+          {summaryParts.macroLine}
+        </p>
+        {summaryParts.missingMacrosNotice ? (
+          <p className="pc-check-status-note">
+            {summaryParts.missingMacrosNotice}
+          </p>
+        ) : null}
+        {summaryParts.uncountedNotice ? (
+          <p className="pc-check-status-note">
+            {summaryParts.uncountedNotice}
+          </p>
+        ) : null}
+      </div>
 
       {checkingStatus === "checking" || checkingStatus === "checked" ? (
         <p className="pc-check-status-note" role="status" aria-live="polite">
@@ -1222,7 +1234,20 @@ export function CheckLogScreen({
             <span className="pc-check-packet-confirm-meta">
               {pendingPacketConfirm.warning}
               {pendingPacketConfirm.product?.per100g
-                ? ` (${pendingPacketConfirm.product.per100g.kcal} kcal, ${pendingPacketConfirm.product.per100g.protein} g protein per 100 g)`
+                ? ` (${[
+                    pendingPacketConfirm.product.per100g.kcal !== null && pendingPacketConfirm.product.per100g.kcal !== undefined
+                      ? `${pendingPacketConfirm.product.per100g.kcal} kcal`
+                      : "kcal not on the packet",
+                    pendingPacketConfirm.product.per100g.protein !== null && pendingPacketConfirm.product.per100g.protein !== undefined
+                      ? `${pendingPacketConfirm.product.per100g.protein} g protein`
+                      : "protein not on the packet",
+                    pendingPacketConfirm.product.per100g.carbs !== null && pendingPacketConfirm.product.per100g.carbs !== undefined
+                      ? `${pendingPacketConfirm.product.per100g.carbs} g carbs`
+                      : "carbs not on the packet",
+                    pendingPacketConfirm.product.per100g.fat !== null && pendingPacketConfirm.product.per100g.fat !== undefined
+                      ? `${pendingPacketConfirm.product.per100g.fat} g fat`
+                      : "fat not on the packet"
+                  ].join(", ")} per 100 g)`
                 : ""}
             </span>
             <div className="pc-check-allergen-actions">
@@ -1244,6 +1269,7 @@ export function CheckLogScreen({
             const isRenaming = renamingIndex === idx;
             const rowKey = item.id || `${displayName}-${idx}`;
             const trustLabel = formatTrustSourceLabel(item.nutritionSource);
+            const packetMissingNote = formatPacketMissingMacroNote(item);
             const activeQuestion = openQuestions.get(idx) || null;
             const packSizeOptions = getPackSizeChoices(item);
             const shouldShowProductAllergen =
@@ -1280,6 +1306,9 @@ export function CheckLogScreen({
                       </span>
                       <span className="pc-check-row-meta">
                         <span>{trustLabel}</span>
+                        {packetMissingNote ? (
+                          <span className="pc-check-row-missing">{packetMissingNote}</span>
+                        ) : null}
                         {rowAllergenInfo?.badgeText ? (
                           <span className="pc-check-row-allergen">
                             {rowAllergenInfo.badgeText}
@@ -1527,6 +1556,14 @@ export function CheckLogScreen({
                   <CloseIcon size={18} />
                 </FirstTapButton>
               </form>
+              <button
+                type="button"
+                className="pc-check-add-packet-link"
+                disabled={isResolvingAdd}
+                onClick={() => triggerPacketPhotoPicker(null)}
+              >
+                Photograph the packet
+              </button>
               {addRejection ? (
                 <div className="pc-check-add-section-head" role="alert">
                   {addRejection.message}
@@ -1592,16 +1629,6 @@ export function CheckLogScreen({
                     </div>
                   </>
                 ) : null}
-
-                <button
-                  type="button"
-                  className="pc-check-add-packet-btn"
-                  disabled={isResolvingAdd}
-                  onClick={() => triggerPacketPhotoPicker(null)}
-                >
-                  <span>Photograph the packet</span>
-                  <span className="pc-check-match-tag">Barcode or label</span>
-                </button>
 
                 {showAddUnknownOption ? (
                   <FirstTapButton

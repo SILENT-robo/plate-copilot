@@ -7,7 +7,7 @@ import {
   parseDayKey,
   shiftDayKey
 } from "./dayBoundary.js";
-import { calculateMealTotals, computeRemainingTarget } from "./nutrition.js";
+import { calculateMealTotals, computeRemainingTarget, formatAllFourMacrosLine } from "./nutrition.js";
 
 const SHORT_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LONG_WEEKDAYS = [
@@ -214,6 +214,8 @@ export function computeMessReportCard({
       shortDay,
       protein: totals.protein,
       kcal: totals.kcal,
+      carbs: totals.carbs,
+      fat: totals.fat,
       proteinLeftG: proteinTargetG !== null ? computeRemainingTarget(proteinTargetG, totals.protein) : 0,
       mealCount: dayMeals.length,
       hasLogs,
@@ -381,12 +383,24 @@ export function computeMessReportCard({
     daysHitProtein
   });
 
+  const loggedDays = days.filter((d) => d.hasLogs);
+  const dailyAverages =
+    loggedDays.length > 0
+      ? {
+          kcal: Math.round(loggedDays.reduce((sum, d) => sum + d.kcal, 0) / loggedDays.length),
+          protein: Math.round(loggedDays.reduce((sum, d) => sum + d.protein, 0) / loggedDays.length),
+          carbs: Math.round(loggedDays.reduce((sum, d) => sum + d.carbs, 0) / loggedDays.length),
+          fat: Math.round(loggedDays.reduce((sum, d) => sum + d.fat, 0) / loggedDays.length)
+        }
+      : { kcal: 0, protein: 0, carbs: 0, fat: 0 };
+
   return {
     days,
     loggedDaysCount,
     needsMoreDays,
     proteinTargetG,
     daysHitProtein,
+    dailyAverages,
     weekHeadline,
     shortfallInsight,
     cardHeadline,
@@ -551,6 +565,14 @@ export function renderReportCardPng(reportCard) {
     ctx.moveTo(PAD, rowY);
     ctx.lineTo(WIDTH - PAD, rowY);
     ctx.stroke();
+
+    if (reportCard?.dailyAverages && (Number(reportCard?.loggedDaysCount) || 0) > 0) {
+      const avgText = `Averages a day: ${formatAllFourMacrosLine(reportCard.dailyAverages)}`;
+      ctx.textAlign = "left";
+      ctx.fillStyle = "rgba(17, 17, 17, 0.78)";
+      ctx.font = `600 24px ${fontStack}`;
+      ctx.fillText(avgText, PAD, rowY + 28);
+    }
 
     // Footer guarantee
     ctx.textAlign = "left";

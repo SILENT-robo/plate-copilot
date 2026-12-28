@@ -14,6 +14,7 @@ import {
 } from "../lib/dayBoundary.js";
 import { formatMenuDate, isMenuStale } from "../lib/dietFilter.js";
 import { formatDishName, formatItemDisplayName } from "../lib/dishFormat.js";
+import { calculateMealTotals } from "../lib/nutrition.js";
 import { TrayView } from "../tray/TrayView.jsx";
 import { WaterLine } from "../water/WaterLine.jsx";
 import {
@@ -27,7 +28,7 @@ import {
 } from "../ui/index.js";
 import {
   buildDoneSummary,
-  buildMealSentence,
+  buildMealMacroLines,
   classifyAllergyMenuDishes,
   enforcePlanLimits,
   filterDishesByPreferences,
@@ -36,7 +37,6 @@ import {
   formatWaterToast,
   getAteOutsideChoices,
   getShortDishButtonLabel,
-  rebalanceMealWithAddedDish,
   resolveCanteenExtrasForMeal,
   shouldLeadWithAddSuggestion,
   sortDishesProteinFirst
@@ -343,19 +343,21 @@ export function HomeView({
 
   const tomorrowTotals = useMemo(() => {
     if (!isFutureDay || !effectivePlan) return null;
-    if (effectivePlan.totals && (effectivePlan.totals.kcal > 0 || effectivePlan.totals.protein > 0)) {
+    if (
+      effectivePlan.totals &&
+      (effectivePlan.totals.kcal > 0 ||
+        effectivePlan.totals.protein > 0 ||
+        effectivePlan.totals.carbs > 0 ||
+        effectivePlan.totals.fat > 0)
+    ) {
       return effectivePlan.totals;
     }
-    let kcal = 0;
-    let protein = 0;
-    for (const type of MEAL_TYPES) {
-      for (const it of effectivePlan?.meals?.[type] || []) {
-        kcal += Number(it?.kcal) || 0;
-        protein += Number(it?.protein) || 0;
-      }
-    }
-    return { kcal: Math.round(kcal), protein: Math.round(protein) };
-  }, [isTomorrow, effectivePlan]);
+    return calculateMealTotals(
+      MEAL_TYPES.flatMap((type) =>
+        Array.isArray(effectivePlan?.meals?.[type]) ? effectivePlan.meals[type] : []
+      )
+    );
+  }, [isFutureDay, effectivePlan]);
 
   // Determine active tray items & animation trigger
   const trayItems = useMemo(() => {
@@ -448,20 +450,25 @@ export function HomeView({
   };
 
   const handleTapAlsoDish = (dishName) => {
-    const result = rebalanceMealWithAddedDish({
-      currentItems: safePlannedItems,
-      addedDish: dishName,
-      mealType: activeMealType,
-      dailyTargetKcal: Number(targets?.kcal) || 0,
-      diet,
-      allergies: normalizedAllergies,
-      dislikes
-    });
-    setTrayAnim("swap");
-    setSwapState({
-      mealType: activeMealType,
-      addedDish: dishName,
-      ...result
+    const baseItems = safePlannedItems;
+    const baseMealType = activeMealType;
+    const targetKcal = Number(targets?.kcal) || 0;
+    import("./homeSwap.js").then(({ rebalanceMealWithAddedDish }) => {
+      const result = rebalanceMealWithAddedDish({
+        currentItems: baseItems,
+        addedDish: dishName,
+        mealType: baseMealType,
+        dailyTargetKcal: targetKcal,
+        diet,
+        allergies: normalizedAllergies,
+        dislikes
+      });
+      setTrayAnim("swap");
+      setSwapState({
+        mealType: baseMealType,
+        addedDish: dishName,
+        ...result
+      });
     });
   };
 
@@ -561,23 +568,82 @@ export function HomeView({
     }
   };
 
-  const displaySentence = showSwap
-    ? swapState.sentence
-    : isOffline
-      ? "You’re offline. Tapping still works. Photos and typing need internet."
-      : buildMealSentence({
-          mealType: activeMealType,
-          isLogged: isMealLogged,
-          mealItems: isMealLogged ? activeLoggedItems : safePlannedItems,
-          dayTotals,
-          targets,
-          activeAdjust: showAdjust ? activeAdjust : null,
-          isTomorrow,
-          isFutureDay,
-          futureDayLabel,
-          hasMenu,
-          tomorrowTotals
-        });
+  const macroLines = useMemo(
+    () =>
+      buildMealMacroLines({
+        mealType: activeMealType,
+        isLogged: isMealLogged,
+        mealItems: isMealLogged ? activeLoggedItems : safePlannedItems,
+        dayMeals,
+        dayTotals,
+        targets,
+        activeAdjust: showAdjust ? activeAdjust : null,
+        isTomorrow,
+        isFutureDay,
+        futureDayLabel,
+        hasMenu,
+        tomorrowTotals
+      }),
+    [
+      activeMealType,
+      isMealLogged,
+      activeLoggedItems,
+      safePlannedItems,
+      dayMeals,
+      dayTotals,
+      targets,
+      showAdjust,
+      activeAdjust,
+      isTomorrow,
+      isFutureDay,
+      futureDayLabel,
+      hasMenu,
+      tomorrowTotals
+    ]
+  );
+
+  const renderMacroSummary = (extraClass = "") => {
+    if (showSwap) {
+      return <p className={`pc-home-sentence ${extraClass}`.trim()}>{swapState.sentence}</p>;
+    }
+    if (isOffline) {
+      return (
+        <p className={`pc-home-sentence ${extraClass}`.trim()}>
+          You’re offline. Tapping still works. Photos and typing need internet.
+        </p>
+      );
+    }
+    if (macroLines.isAdjustOrMessage) {
+      return <p className={`pc-home-sentence ${extraClass}`.trim()}>{macroLines.line1}</p>;
+    }
+    return (
+      <div className="pc-home-macro-group">
+        <p
+          className={`pc-home-sentence pc-home-macro-line ${extraClass}`.trim()}
+          aria-label={macroLines.line1}
+        >
+          <span className="pc-macro-full">{macroLines.line1}</span>
+          <span className="pc-macro-compact" aria-hidden="true">
+            {macroLines.line1Compact}
+          </span>
+        </p>
+        {macroLines.line2 ? (
+          <p
+            className={`pc-home-macro-sub${macroLines.isOverTarget ? " pc-home-macro-sub--over" : ""}`}
+            aria-label={macroLines.line2}
+          >
+            <span className="pc-macro-full">{macroLines.line2}</span>
+            <span className="pc-macro-compact" aria-hidden="true">
+              {macroLines.line2Compact}
+            </span>
+          </p>
+        ) : null}
+        {macroLines.missingMacrosNotice ? (
+          <p className="pc-home-macro-missing">{macroLines.missingMacrosNotice}</p>
+        ) : null}
+      </div>
+    );
+  };
 
   const adjustItems = showAdjust
     ? (Array.isArray(activeAdjust?.nextPlan?.meals?.[activeMealType])
@@ -691,7 +757,7 @@ export function HomeView({
             <>
               <h1 className="pc-home-done-title">That’s today done.</h1>
               <p className="pc-home-sentence pc-home-sentence--lg">
-                {buildDoneSummary({ dayTotals, targets })}
+                {buildDoneSummary({ dayTotals, dayMeals, targets })}
               </p>
             </>
           ) : showAdd ? (
@@ -791,7 +857,7 @@ export function HomeView({
                   );
                 })}
               </div>
-              <p className="pc-home-sentence">{displaySentence}</p>
+              {renderMacroSummary()}
             </>
           ) : showSwap ? (
             <>
@@ -822,7 +888,7 @@ export function HomeView({
                   );
                 })}
               </div>
-              <p className="pc-home-sentence pc-home-sentence--sm">{displaySentence}</p>
+              {renderMacroSummary("pc-home-sentence--sm")}
             </>
           ) : isMealLogged ? (
             <>
@@ -847,7 +913,7 @@ export function HomeView({
                   />
                 ))}
               </div>
-              <p className="pc-home-sentence">{displaySentence}</p>
+              {renderMacroSummary()}
             </>
           ) : isMealSkipped ? (
             <div className="pc-home-empty">
@@ -1068,9 +1134,7 @@ export function HomeView({
                   {ALLERGY_BANNER_TEXT}
                 </p>
               ) : (
-                <p className={`pc-home-sentence ${isFutureDay ? "pc-home-sentence--sm" : ""}`.trim()}>
-                  {displaySentence}
-                </p>
+                renderMacroSummary(isFutureDay ? "pc-home-sentence--sm" : "")
               )}
 
               {menuPlanNeedsRefresh && !isFutureDay && !isPastDay && typeof onGeneratePlan === "function" ? (

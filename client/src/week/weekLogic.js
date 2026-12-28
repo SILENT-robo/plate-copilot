@@ -6,7 +6,12 @@ import {
 } from "../lib/dayBoundary.js";
 import { formatDishName, formatItemDisplayName, formatNumberUnit } from "../lib/dishFormat.js";
 import { computeMessReportCard } from "../lib/messReportCard.js";
-import { calculateMealTotals, computeRemainingTarget, formatNumber } from "../lib/nutrition.js";
+import {
+  calculateMealTotals,
+  computeRemainingTarget,
+  formatMacroLine,
+  formatNumber
+} from "../lib/nutrition.js";
 import { formatNaturalPortion } from "../lib/portions.js";
 import { formatSkippedMealLabel } from "../lib/quickLog.js";
 import { getWaterForDay } from "../lib/water.js";
@@ -25,6 +30,28 @@ const BREAD_PATTERNS = [
 const BANANA_RE = /\b(banana|bananas|kela)\b/i;
 
 export const MAX_REPORT_BREAD_STACK = 20;
+
+export const WEEK_MACRO_STORAGE_KEY = "plate_copilot_week_macro";
+
+export const WEEK_MACROS = Object.freeze(["kcal", "protein", "carbs", "fat"]);
+
+export const WEEK_MACRO_OPTIONS = Object.freeze([
+  { key: "kcal", label: "Calories", unit: "kcal", word: "calories" },
+  { key: "protein", label: "Protein", unit: "g", word: "protein" },
+  { key: "carbs", label: "Carbs", unit: "g", word: "carbs" },
+  { key: "fat", label: "Fat", unit: "g", word: "fat" }
+]);
+
+const WEEK_MACRO_FALLBACK_MAX = Object.freeze({
+  kcal: 2000,
+  protein: 40,
+  carbs: 250,
+  fat: 60
+});
+
+export function normalizeWeekMacro(value) {
+  return WEEK_MACROS.includes(value) ? value : "protein";
+}
 
 export const REPORT_FORBIDDEN_KEYS = Object.freeze([
   "weight",
@@ -65,7 +92,8 @@ export const REPORT_ALLOWED_KEYS = Object.freeze([
   "topBreadCount",
   "topBreadStackCount",
   "totalBananaCount",
-  "bestPlateItems"
+  "bestPlateItems",
+  "dailyAverages"
 ]);
 
 function getMealDayKey(meal) {
@@ -108,47 +136,96 @@ function getItemPieceCount(item, defaultGramsPerPiece = 40) {
 
 /**
  * Compute bar percentages and dashed target line position for WeekScreen.
- * @param {Array<{ dayKey: string, shortDay?: string, protein?: number, hasLogs?: boolean, hitTarget?: boolean }>} days
- * @param {number | null | undefined} proteinTargetG
+ * Supports all four macros ("kcal" | "protein" | "carbs" | "fat"), defaulting to "protein".
+ * @param {Array<{ dayKey: string, shortDay?: string, kcal?: number, protein?: number, carbs?: number, fat?: number, hasLogs?: boolean, hitTarget?: boolean }>} days
+ * @param {number | null | undefined} targetVal
+ * @param {"kcal" | "protein" | "carbs" | "fat"} [macro="protein"]
  */
-export function computeWeekBars(days = [], proteinTargetG = null) {
+export function computeWeekBars(days = [], targetVal = null, macro = "protein") {
   const safeDays = Array.isArray(days) ? days : [];
-  const rawTarget = Number(proteinTargetG);
+  const selectedMacro = normalizeWeekMacro(macro);
+  const rawTarget = Number(targetVal);
   const hasTarget = Number.isFinite(rawTarget) && rawTarget > 0;
-  const targetG = hasTarget ? Math.round(rawTarget) : 0;
+  const targetValue = hasTarget ? Math.round(rawTarget) : 0;
 
-  const maxProtein = safeDays.reduce((max, day) => {
-    const val = Number(day?.protein);
+  const maxValue = safeDays.reduce((max, day) => {
+    const val = Number(day?.[selectedMacro]);
     return Number.isFinite(val) && val > max ? val : max;
   }, 0);
 
+  const fallbackMax = WEEK_MACRO_FALLBACK_MAX[selectedMacro] || 40;
   // Give slight headroom past the tallest bar or target so the dashed line is always visible
-  const scaleMax = Math.max(targetG, maxProtein, hasTarget ? targetG : 40) * 1.15;
+  const scaleMax = Math.max(targetValue, maxValue, hasTarget ? targetValue : fallbackMax) * 1.15;
   const targetPct = hasTarget
-    ? Math.min(98, Math.max(2, (targetG / scaleMax) * 100))
+    ? Math.min(98, Math.max(2, (targetValue / scaleMax) * 100))
     : null;
 
+  const word =
+    selectedMacro === "kcal"
+      ? "calories"
+      : `grams of ${selectedMacro}`;
+
   const rows = safeDays.map((day, idx) => {
+    const rawVal = Number(day?.[selectedMacro]);
+    const value = Number.isFinite(rawVal) && rawVal > 0 ? Math.round(rawVal) : 0;
     const rawProtein = Number(day?.protein);
     const protein = Number.isFinite(rawProtein) && rawProtein > 0 ? Math.round(rawProtein) : 0;
+    const rawKcal = Number(day?.kcal);
+    const kcal = Number.isFinite(rawKcal) && rawKcal > 0 ? Math.round(rawKcal) : 0;
+    const rawCarbs = Number(day?.carbs);
+    const carbs = Number.isFinite(rawCarbs) && rawCarbs > 0 ? Math.round(rawCarbs) : 0;
+    const rawFat = Number(day?.fat);
+    const fat = Number.isFinite(rawFat) && rawFat > 0 ? Math.round(rawFat) : 0;
+
     const barPct =
-      protein > 0 ? Math.min(100, Math.max(3, (protein / scaleMax) * 100)) : 0;
+      value > 0 ? Math.min(100, Math.max(3, (value / scaleMax) * 100)) : 0;
     const shortDay = day?.shortDay || day?.label || `D${idx + 1}`;
+    const hasLogs = Boolean(day?.hasLogs || value > 0 || kcal > 0 || protein > 0 || (day?.mealCount || 0) > 0);
+    const valueLabel =
+      value <= 0
+        ? "—"
+        : selectedMacro === "kcal"
+          ? formatNumber(value)
+          : formatNumberUnit(formatNumber(value), "g");
+
+    let hitTarget = false;
+    if (hasTarget && hasLogs) {
+      if (selectedMacro === "protein") {
+        hitTarget = value >= targetValue * 0.9;
+      } else if (selectedMacro === "fat") {
+        hitTarget = value > 0 && value <= targetValue * 1.15;
+      } else {
+        hitTarget = value >= targetValue * 0.9 && value <= targetValue * 1.1;
+      }
+    }
+
+    const ariaLabel =
+      value > 0
+        ? `${shortDay}: ${formatNumber(value)} ${word}. Tap to open.`
+        : `${shortDay}: no ${selectedMacro === "kcal" ? "calories" : selectedMacro} logged. Tap to open.`;
+
     return {
       dayKey: day?.dayKey || `${shortDay}-${idx}`,
       shortDay,
+      value,
+      kcal,
       protein,
-      valueLabel: protein > 0 ? formatNumberUnit(protein, "g") : "—",
+      carbs,
+      fat,
+      valueLabel,
+      ariaLabel,
       barPct,
-      hasLogs: Boolean(day?.hasLogs || protein > 0 || (day?.mealCount || 0) > 0),
-      hitTarget: hasTarget ? protein >= targetG * 0.9 : false
+      hasLogs,
+      hitTarget
     };
   });
 
   return {
+    macro: selectedMacro,
     rows,
     hasTarget,
-    targetG: hasTarget ? targetG : null,
+    targetG: hasTarget ? targetValue : null,
+    targetValue: hasTarget ? targetValue : null,
     targetPct,
     scaleMax
   };
@@ -285,8 +362,14 @@ export function buildDaySlots(meals = [], dayKey = "", skippedMeals = null) {
       primaryMeal: slotMeals[0] || null,
       items,
       summaryText,
+      totals,
       protein: totals.protein,
       kcal: totals.kcal,
+      carbs: totals.carbs,
+      fat: totals.fat,
+      kcalLabel: formatNumberUnit(formatNumber(totals.kcal), "kcal"),
+      macroLine: formatMacroLine(totals),
+      missingMacrosNotice: totals.missingMacrosNotice || "",
       hasMeals,
       skipEntry: rawSkip,
       isSkipped,
@@ -430,14 +513,15 @@ export function buildReportCardViewModel({
       ? reportCard
       : computeMessReportCard({ meals, menu, targets, profile, preferences, todayKey });
 
-  const countedDays = Array.isArray(base?.days)
+  const loggedDays = Array.isArray(base?.days)
     ? base.days.filter(
         (d) =>
           Boolean(
             d?.hasLogs || (Number(d?.mealCount) || 0) > 0 || (Number(d?.protein) || 0) > 0
           )
-      ).length
-    : null;
+      )
+    : [];
+  const countedDays = Array.isArray(base?.days) ? loggedDays.length : null;
   const rawLoggedDaysCount =
     typeof base?.loggedDaysCount === "number" && Number.isFinite(base.loggedDaysCount)
       ? base.loggedDaysCount
@@ -446,6 +530,23 @@ export function buildReportCardViewModel({
     0,
     countedDays !== null ? Math.min(rawLoggedDaysCount, countedDays) : rawLoggedDaysCount
   );
+  const dailyAverages =
+    loggedDays.length > 0
+      ? {
+          kcal: Math.round(
+            loggedDays.reduce((sum, d) => sum + (Number(d?.kcal) || 0), 0) / loggedDays.length
+          ),
+          protein: Math.round(
+            loggedDays.reduce((sum, d) => sum + (Number(d?.protein) || 0), 0) / loggedDays.length
+          ),
+          carbs: Math.round(
+            loggedDays.reduce((sum, d) => sum + (Number(d?.carbs) || 0), 0) / loggedDays.length
+          ),
+          fat: Math.round(
+            loggedDays.reduce((sum, d) => sum + (Number(d?.fat) || 0), 0) / loggedDays.length
+          )
+        }
+      : { kcal: 0, protein: 0, carbs: 0, fat: 0 };
   const needsMoreDays = loggedDaysCount < 3 || Boolean(base?.needsMoreDays);
   const {
     topBreadName,
@@ -491,7 +592,8 @@ export function buildReportCardViewModel({
     topBreadCount,
     topBreadStackCount,
     totalBananaCount: Number(base?.totalBananaCount ?? totalBananaCount) || 0,
-    bestPlateItems
+    bestPlateItems,
+    dailyAverages
   });
 }
 

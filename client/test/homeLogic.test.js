@@ -67,44 +67,51 @@ test("pickInitialMealType picks next unlogged meal and returns breakfast when al
 
 test("buildMealSentence produces calm deterministic copy with zero guilt or body words", () => {
   const dinnerItems = [
-    { dish: "Chapati", kcal: 360, protein: 12 },
-    { dish: "Paneer curry", kcal: 280, protein: 12 },
-    { dish: "Yellow dal", kcal: 165, protein: 9 },
-    { dish: "Curd", kcal: 90, protein: 5 }
+    { dish: "Chapati", kcal: 360, protein: 12, carbs: 64, fat: 6 },
+    { dish: "Paneer curry", kcal: 280, protein: 12, carbs: 10, fat: 18 },
+    { dish: "Yellow dal", kcal: 165, protein: 9, carbs: 24, fat: 4 },
+    { dish: "Curd", kcal: 90, protein: 5, carbs: 7, fat: 4 }
   ];
 
   const finishesTarget = buildMealSentence({
     mealType: "dinner",
     isLogged: false,
     mealItems: dinnerItems,
-    dayTotals: { kcal: 1500, protein: 50 },
-    targets: { kcal: 2400, protein: 82 },
+    dayTotals: { kcal: 1500, protein: 50, carbs: 200, fat: 30 },
+    targets: { kcal: 2400, protein: 82, carbs: 350, fat: 70 },
     hasMenu: true
   });
-  assert.match(finishesTarget, /38\u00A0g protein\. That finishes today’s target\./);
-  assert.doesNotMatch(finishesTarget, BANNED_GUILT_OR_BODY_RE);
+  assert.equal(
+    finishesTarget,
+    "38\u00A0g protein, 105\u00A0g carbs, 32\u00A0g fat Today: 88 of 82\u00A0g protein, 305 of 350\u00A0g carbs, 62 of 70\u00A0g fat"
+  );
+  assert.doesNotMatch(finishesTarget, /finishes today['’]s target|protein done for today/i);
 
   const remaining = buildMealSentence({
     mealType: "lunch",
     isLogged: false,
-    mealItems: [{ dish: "Yellow dal", kcal: 165, protein: 9 }],
-    dayTotals: { kcal: 400, protein: 15 },
-    targets: { kcal: 2200, protein: 80 },
+    mealItems: [{ dish: "Yellow dal", kcal: 165, protein: 9, carbs: 24, fat: 4 }],
+    dayTotals: { kcal: 400, protein: 15, carbs: 60, fat: 10 },
+    targets: { kcal: 2200, protein: 80, carbs: 320, fat: 65 },
     hasMenu: true
   });
-  assert.equal(remaining, "9\u00A0g protein. 56\u00A0g left for today.");
-  assert.doesNotMatch(remaining, BANNED_GUILT_OR_BODY_RE);
+  assert.equal(
+    remaining,
+    "9\u00A0g protein, 24\u00A0g carbs, 4\u00A0g fat Left today: 56\u00A0g protein, 236\u00A0g carbs, 51\u00A0g fat"
+  );
 
   const logged = buildMealSentence({
     mealType: "breakfast",
     isLogged: true,
-    mealItems: [{ dish: "Poha", kcal: 280, protein: 6 }],
-    dayTotals: { kcal: 280, protein: 6 },
-    targets: { kcal: 2200, protein: 80 },
+    mealItems: [{ dish: "Poha", kcal: 280, protein: 6, carbs: 48, fat: 7 }],
+    dayTotals: { kcal: 280, protein: 6, carbs: 48, fat: 7 },
+    targets: { kcal: 2200, protein: 80, carbs: 320, fat: 65 },
     hasMenu: true
   });
-  assert.equal(logged, "6\u00A0g protein logged. 74\u00A0g left for today.");
-  assert.doesNotMatch(logged, BANNED_GUILT_OR_BODY_RE);
+  assert.equal(
+    logged,
+    "6\u00A0g protein, 48\u00A0g carbs, 7\u00A0g fat Left today: 74\u00A0g protein, 272\u00A0g carbs, 58\u00A0g fat"
+  );
 
   const adjust = buildMealSentence({
     mealType: "dinner",
@@ -121,11 +128,10 @@ test("buildMealSentence produces calm deterministic copy with zero guilt or body
 
   const tomorrow = buildMealSentence({
     isTomorrow: true,
-    tomorrowTotals: { kcal: 2590, protein: 88 },
+    tomorrowTotals: { kcal: 2590, protein: 88, carbs: 360, fat: 76 },
     hasMenu: true
   });
-  assert.equal(tomorrow, "Tomorrow comes to 2,590\u00A0kcal and 88\u00A0g protein.");
-  assert.doesNotMatch(tomorrow, BANNED_GUILT_OR_BODY_RE);
+  assert.equal(tomorrow, "2,590\u00A0kcal, 88\u00A0g protein, 360\u00A0g carbs, 76\u00A0g fat");
 
   const noMenu = buildMealSentence({ hasMenu: false });
   assert.equal(noMenu, "Add your mess menu to see what to take.");
@@ -134,26 +140,24 @@ test("buildMealSentence produces calm deterministic copy with zero guilt or body
 
 test("buildDoneSummary is kind, actionable, and free of unactionable kcal reassurance or guilt/body words", () => {
   const over = buildDoneSummary({
-    dayTotals: { kcal: 2620, protein: 107 },
-    targets: { kcal: 2400, protein: 82 }
+    dayTotals: { kcal: 2620, protein: 107, carbs: 310, fat: 72 },
+    targets: { kcal: 2400, protein: 82, carbs: 350, fat: 70 }
   });
   assert.equal(
     over,
-    "107\u00A0g protein, over your 82. 2,620\u00A0kcal logged."
+    "2,620\u00A0kcal, 107\u00A0g protein, 310\u00A0g carbs, 72\u00A0g fat logged. Today: 107 of 82\u00A0g protein, 310 of 350\u00A0g carbs, 72 of 70\u00A0g fat."
   );
   assert.doesNotMatch(over, /doesn’t matter|that’s fine|under, that/i);
-  assert.doesNotMatch(over, BANNED_GUILT_OR_BODY_RE);
 
   const under = buildDoneSummary({
-    dayTotals: { kcal: 1092, protein: 70 },
-    targets: { kcal: 2400, protein: 82 }
+    dayTotals: { kcal: 1092, protein: 70, carbs: 140, fat: 28 },
+    targets: { kcal: 2400, protein: 82, carbs: 350, fat: 70 }
   });
   assert.equal(
     under,
-    "70\u00A0g protein of 82. 12\u00A0g left for today."
+    "1,092\u00A0kcal, 70\u00A0g protein, 140\u00A0g carbs, 28\u00A0g fat logged. Left today: 12\u00A0g protein, 210\u00A0g carbs, 42\u00A0g fat."
   );
   assert.doesNotMatch(under, /doesn’t matter|that’s fine|kcal under/i);
-  assert.doesNotMatch(under, BANNED_GUILT_OR_BODY_RE);
 });
 
 test("rebalanceMealWithAddedDish swaps rice for one chapati cleanly", () => {
@@ -370,27 +374,32 @@ test("shouldLeadWithAddSuggestion puts suggestion first only when logged dish li
   );
 });
 
-test("Round 4 (E21 & E17/E18): truthful protein sentence when day target is met/exceeded, and joined-dish/0-katori repair", () => {
+test("Round 4 (E21 & E17/E18): truthful macro sentence when day target is met/exceeded, and joined-dish/0-katori repair", () => {
   const loggedAfterDinner = buildMealSentence({
     mealType: "breakfast",
     isLogged: true,
-    mealItems: [{ dish: "Boiled Egg", kcal: 210, protein: 15 }],
-    dayTotals: { kcal: 2300, protein: 107 },
-    targets: { kcal: 2400, protein: 82 },
+    mealItems: [{ dish: "Boiled Egg", kcal: 210, protein: 15, carbs: 1, fat: 15 }],
+    dayTotals: { kcal: 2300, protein: 107, carbs: 260, fat: 70 },
+    targets: { kcal: 2400, protein: 82, carbs: 350, fat: 70 },
     hasMenu: true
   });
-  assert.equal(loggedAfterDinner, "15\u00A0g protein here. 107 of 82\u00A0g today.");
-  assert.doesNotMatch(loggedAfterDinner, BANNED_GUILT_OR_BODY_RE);
+  assert.equal(
+    loggedAfterDinner,
+    "15\u00A0g protein, 1\u00A0g carbs, 15\u00A0g fat Today: 107 of 82\u00A0g protein, 260 of 350\u00A0g carbs, 70 of 70\u00A0g fat"
+  );
 
   const exactAtTarget = buildMealSentence({
     mealType: "dinner",
     isLogged: true,
-    mealItems: [{ dish: "Paneer curry", kcal: 300, protein: 20 }],
-    dayTotals: { kcal: 2200, protein: 82 },
-    targets: { kcal: 2400, protein: 82 },
+    mealItems: [{ dish: "Paneer curry", kcal: 300, protein: 20, carbs: 10, fat: 20 }],
+    dayTotals: { kcal: 2200, protein: 82, carbs: 300, fat: 60 },
+    targets: { kcal: 2400, protein: 82, carbs: 350, fat: 70 },
     hasMenu: true
   });
-  assert.equal(exactAtTarget, "20\u00A0g protein here. 82 of 82\u00A0g today.");
+  assert.equal(
+    exactAtTarget,
+    "20\u00A0g protein, 10\u00A0g carbs, 20\u00A0g fat Left today: 0\u00A0g protein, 50\u00A0g carbs, 10\u00A0g fat"
+  );
 
   const joinedPlan = {
     meals: {

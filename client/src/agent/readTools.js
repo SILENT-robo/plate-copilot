@@ -13,7 +13,7 @@ import {
   shiftDayKey
 } from "../lib/dayBoundary.js";
 import { formatDishName } from "../lib/dishFormat.js";
-import { calculateMealTotals, computeRemainingTarget } from "../lib/nutrition.js";
+import { calculateMealTotals, computeMacroSummary } from "../lib/nutrition.js";
 import { computeDishNutrition, formatPortionAmount, lookupDishPortion, round1 } from "../lib/portions.js";
 import { formatWaterTotal, getWaterForDay, getWaterGoalForDay, WATER_GLASS_ML } from "../lib/water.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
@@ -219,26 +219,19 @@ function summarizeMealsForDay(allMeals, dayKey) {
   const dayMeals = (Array.isArray(allMeals) ? allMeals : []).filter(
     (m) => m && typeof m === "object" && getMealDayKey(m) === dayKey
   );
-  let kcal = 0;
-  let protein = 0;
-  let carbs = 0;
-  let fat = 0;
-  for (const meal of dayMeals) {
-    for (const it of Array.isArray(meal.items) ? meal.items : []) {
-      if (!it || typeof it !== "object") continue;
-      kcal += Number(it.kcal) || 0;
-      protein += Number(it.protein) || 0;
-      carbs += Number(it.carbs) || 0;
-      fat += Number(it.fat) || 0;
-    }
-  }
+  const allItems = dayMeals.flatMap((m) => (Array.isArray(m.items) ? m.items : []));
+  const mt = calculateMealTotals(allItems);
   return {
     dayMeals,
     totals: {
-      kcal: Math.round(kcal),
-      protein: round1(protein),
-      carbs: round1(carbs),
-      fat: round1(fat)
+      kcal: mt.kcal,
+      protein: mt.protein,
+      carbs: mt.carbs,
+      fat: mt.fat,
+      missingCarbsCount: mt.missingCarbsCount,
+      missingFatCount: mt.missingFatCount,
+      missingCarbsAndFatCount: mt.missingCarbsAndFatCount,
+      missingMacrosNotice: mt.missingMacrosNotice
     }
   };
 }
@@ -248,6 +241,8 @@ function summarizeWeekWindow(allMeals, waterByDate, endDayKey) {
   let loggedDaysCount = 0;
   let totalKcal = 0;
   let totalProtein = 0;
+  let totalCarbs = 0;
+  let totalFat = 0;
   let waterDaysCount = 0;
   let totalWaterMl = 0;
 
@@ -260,6 +255,8 @@ function summarizeWeekWindow(allMeals, waterByDate, endDayKey) {
       loggedDaysCount += 1;
       totalKcal += totals.kcal;
       totalProtein += totals.protein;
+      totalCarbs += totals.carbs;
+      totalFat += totals.fat;
     }
     if (waterMl > 0) {
       waterDaysCount += 1;
@@ -272,7 +269,10 @@ function summarizeWeekWindow(allMeals, waterByDate, endDayKey) {
       mealCount: dayMeals.length,
       kcal: totals.kcal,
       protein: totals.protein,
-      waterMl
+      carbs: totals.carbs,
+      fat: totals.fat,
+      waterMl,
+      ...(totals.missingMacrosNotice ? { missingMacrosNotice: totals.missingMacrosNotice } : {})
     });
   }
 
@@ -281,9 +281,13 @@ function summarizeWeekWindow(allMeals, waterByDate, endDayKey) {
     endKey: endDayKey,
     loggedDaysCount,
     totalKcal: Math.round(totalKcal),
-    totalProtein: round1(totalProtein),
+    totalProtein: Math.round(totalProtein),
+    totalCarbs: Math.round(totalCarbs),
+    totalFat: Math.round(totalFat),
     avgKcal: loggedDaysCount > 0 ? Math.round(totalKcal / loggedDaysCount) : 0,
-    avgProtein: loggedDaysCount > 0 ? round1(totalProtein / loggedDaysCount) : 0,
+    avgProtein: loggedDaysCount > 0 ? Math.round(totalProtein / loggedDaysCount) : 0,
+    avgCarbs: loggedDaysCount > 0 ? Math.round(totalCarbs / loggedDaysCount) : 0,
+    avgFat: loggedDaysCount > 0 ? Math.round(totalFat / loggedDaysCount) : 0,
     avgWaterMl: waterDaysCount > 0 ? Math.round(totalWaterMl / waterDaysCount) : 0,
     days
   };
@@ -330,13 +334,17 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
           id: m.id || "",
           mealType: m.mealType || "meal",
           itemCount: items.length,
-          kcal: Math.round(mt.kcal || 0),
-          protein: round1(mt.protein || 0),
+          kcal: mt.kcal,
+          protein: mt.protein,
+          carbs: mt.carbs,
+          fat: mt.fat,
           items: items.slice(0, 12).map((it) => ({
             dish: formatDishName(it.dish || it.item || it.name || ""),
             portion: formatPortionAmount(it),
             kcal: Math.round(Number(it.kcal) || 0),
-            protein: round1(Number(it.protein) || 0)
+            protein: round1(Number(it.protein) || 0),
+            carbs: it.carbs !== null && it.carbs !== undefined ? round1(Number(it.carbs) || 0) : null,
+            fat: it.fat !== null && it.fat !== undefined ? round1(Number(it.fat) || 0) : null
           }))
         };
       }),
@@ -362,7 +370,9 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
         previousWeek: previous,
         delta: {
           avgKcal: current.avgKcal - previous.avgKcal,
-          avgProtein: round1(current.avgProtein - previous.avgProtein),
+          avgProtein: current.avgProtein - previous.avgProtein,
+          avgCarbs: current.avgCarbs - previous.avgCarbs,
+          avgFat: current.avgFat - previous.avgFat,
           avgWaterMl: current.avgWaterMl - previous.avgWaterMl,
           loggedDays: current.loggedDaysCount - previous.loggedDaysCount
         }
@@ -394,39 +404,35 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
 
     const outMeals = {};
     let filteredOutCount = 0;
-    let totalKcal = 0;
-    let totalProtein = 0;
-    let totalCarbs = 0;
-    let totalFat = 0;
+    const allKeptItems = [];
 
     for (const slot of MEAL_TYPES) {
       const rawList = Array.isArray(plan.meals[slot]) ? plan.meals[slot] : [];
       const res = filterFoodItemsForUser(rawList, appState, extraExcludes);
       filteredOutCount += res.filteredOutCount;
-      outMeals[slot] = res.items.slice(0, 10).map((it) => {
-        totalKcal += Number(it.kcal) || 0;
-        totalProtein += Number(it.protein) || 0;
-        totalCarbs += Number(it.carbs) || 0;
-        totalFat += Number(it.fat) || 0;
-        return {
-          dish: formatDishName(it.dish || it.name || ""),
-          quantity: it.quantity ?? 1,
-          unit: it.unit || "katori",
-          kcal: Math.round(Number(it.kcal) || 0),
-          protein: round1(Number(it.protein) || 0)
-        };
-      });
+      const sliced = res.items.slice(0, 10);
+      allKeptItems.push(...sliced);
+      outMeals[slot] = sliced.map((it) => ({
+        dish: formatDishName(it.dish || it.name || ""),
+        quantity: it.quantity ?? 1,
+        unit: it.unit || "katori",
+        kcal: Math.round(Number(it.kcal) || 0),
+        protein: round1(Number(it.protein) || 0),
+        carbs: it.carbs !== null && it.carbs !== undefined ? round1(Number(it.carbs) || 0) : null,
+        fat: it.fat !== null && it.fat !== undefined ? round1(Number(it.fat) || 0) : null
+      }));
     }
 
+    const planTotals = calculateMealTotals(allKeptItems);
     return {
       dayKey,
       hasPlan: true,
       meals: outMeals,
       totals: {
-        kcal: Math.round(totalKcal),
-        protein: round1(totalProtein),
-        carbs: round1(totalCarbs),
-        fat: round1(totalFat)
+        kcal: planTotals.kcal,
+        protein: planTotals.protein,
+        carbs: planTotals.carbs,
+        fat: planTotals.fat
       },
       filteredOutCount,
       skippedMeals: Object.keys(skippedMeals)
@@ -488,8 +494,10 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
         id: fav.id || "",
         name: String(fav.name || "").trim(),
         mealType: fav.mealType || null,
-        kcal: Math.round(totals.kcal || 0),
-        protein: round1(totals.protein || 0),
+        kcal: totals.kcal,
+        protein: totals.protein,
+        carbs: totals.carbs,
+        fat: totals.fat,
         items: items.slice(0, 8).map((it) => formatDishName(it.dish || it.item || it.name || "")),
         ...(hasConflict ? { conflictsWithPreferences: true } : {})
       });
@@ -556,25 +564,31 @@ export const READ_TOOL_EXECUTORS = Object.freeze({
   get_targets_left(args = {}, appState = {}, options = {}) {
     const dayKey = resolveEffectiveReadDayKey(args, options, appState);
     const targets = appState?.targets || options.targets || null;
-    const { totals } = summarizeMealsForDay(appState?.meals || [], dayKey);
-
-    const hasTargets = Boolean(targets && Number.isFinite(targets.kcal) && targets.kcal > 0);
-    const targetKcal = hasTargets ? Math.round(targets.kcal) : 0;
-    const targetProtein = hasTargets && Number.isFinite(targets.protein) ? Math.round(targets.protein) : 0;
+    const { dayMeals } = summarizeMealsForDay(appState?.meals || [], dayKey);
+    const summary = computeMacroSummary({ meals: dayMeals, targets });
 
     // Strictly target/eaten/remaining — NEVER weight, height, age, sex, or BMI
-    // Uses shared computeRemainingTarget (target minus rounded eaten) so Home, Bar, Progress, Check, Report agree!
-    const leftProteinVal = hasTargets ? computeRemainingTarget(targetProtein, totals.protein) : 0;
+    // Uses shared computeMacroSummary so Home, Bar, Progress, Check, Report agree!
     return {
       dayKey,
-      hasTargets,
-      targetKcal,
-      targetProtein,
-      eatenKcal: totals.kcal,
-      eatenProtein: Math.round(totals.protein),
-      leftKcal: hasTargets ? computeRemainingTarget(targetKcal, totals.kcal) : 0,
-      leftProtein: leftProteinVal,
-      proteinLeft: leftProteinVal
+      hasTargets: summary.hasTargets,
+      targetKcal: summary.target.kcal ?? 0,
+      targetProtein: summary.target.protein ?? 0,
+      targetCarbs: summary.target.carbs ?? 0,
+      targetFat: summary.target.fat ?? 0,
+      eatenKcal: summary.eaten.kcal,
+      eatenProtein: summary.eaten.protein,
+      eatenCarbs: summary.eaten.carbs,
+      eatenFat: summary.eaten.fat,
+      leftKcal: summary.left.kcal ?? 0,
+      leftProtein: summary.left.protein ?? 0,
+      leftCarbs: summary.left.carbs ?? 0,
+      leftFat: summary.left.fat ?? 0,
+      proteinLeft: summary.left.protein ?? 0,
+      carbsLeft: summary.left.carbs ?? 0,
+      fatLeft: summary.left.fat ?? 0,
+      over: summary.over,
+      missingMacrosNotice: summary.missingMacrosNotice
     };
   },
 

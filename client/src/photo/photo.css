@@ -594,9 +594,9 @@ button.pc-photo-label:focus-visible {
 
 .pc-photo-fix-card-head {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
 }
 
 .pc-photo-fix-card-name-btn {
@@ -653,10 +653,10 @@ button.pc-photo-label:focus-visible {
 }
 
 .pc-photo-fix-card-meta {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 500;
   color: var(--muted);
-  white-space: nowrap;
+  white-space: normal;
   font-variant-numeric: proportional-nums;
 }
 
@@ -839,8 +839,28 @@ button.pc-photo-label:focus-visible {
   color: #FFFFFF;
 }
 
+.pc-check-summary-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: none;
+}
+
 .pc-check-summary {
   flex: none;
+}
+
+.pc-check-summary-macros {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.35;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.pc-check-row-missing {
+  color: var(--muted);
+  font-weight: 600;
 }
 
 .pc-check-undo-bar {
@@ -1395,6 +1415,33 @@ button.pc-photo-label:focus-visible {
   font-weight: 700;
   color: var(--muted);
   letter-spacing: 0.02em;
+}
+
+.pc-check-add-packet-link {
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0 4px;
+  margin: -4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.pc-check-add-packet-link:active:not(:disabled) {
+  opacity: 0.65;
+}
+
+.pc-check-add-packet-link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .pc-check-add-packet-btn {

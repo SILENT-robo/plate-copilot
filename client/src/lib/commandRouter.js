@@ -845,6 +845,141 @@ export function parseLocalCommand(text) {
   };
 }
 
+/**
+ * Normalize a macro word to canonical key ("kcal" | "protein" | "carbs" | "fat" | "all" | null).
+ * @param {unknown} raw
+ * @returns {"kcal" | "protein" | "carbs" | "fat" | "all" | null}
+ */
+export function normalizeMacroKey(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return null;
+  if (s === "all" || s === "macros" || s === "macro" || s === "everything") return "all";
+  if (s === "kcal" || s === "cal" || s === "cals" || s === "calorie" || s === "calories") return "kcal";
+  if (s === "protein" || s === "prot") return "protein";
+  if (s === "carb" || s === "carbs" || s === "carbohydrate" || s === "carbohydrates") return "carbs";
+  if (s === "fat" || s === "fats") return "fat";
+  return null;
+}
+
+/**
+ * Parse natural English / Hinglish macro questions:
+ * - "how much carbs left" -> { kind: "left", metric: "carbs", dayToken: "today" }
+ * - "fat yesterday" -> { kind: "eaten", metric: "fat", dayToken: "yesterday" }
+ * - "macros today" -> { kind: "eaten", metric: "all", dayToken: "today" }
+ * - "aaj kitna carbs hua" -> { kind: "eaten", metric: "carbs", dayToken: "today" }
+ * - "what's left" -> { kind: "left", metric: "all", dayToken: "today" }
+ * - "which day had the most fat" -> { kind: "extreme_day", metric: "fat", direction: "max" }
+ *
+ * @param {string} text
+ * @returns {object | null}
+ */
+export function parseMacroQuery(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return null;
+  const lower = raw.toLowerCase().replace(/[\u2018\u2019]/g, "'");
+
+  // 1. Extreme day query: "which day had the most fat" / "least carbs" / "sabse zyada fat"
+  const extremeRe =
+    /\b(?:which\s+day|what\s+day|kis\s+din)\b[\s\S]*?\b(most|highest|max|maximum|least|lowest|min|minimum|sabse\s+zyada|sabse\s+jyada|sabse\s+kam)\b[\s\S]*?\b(calories?|kcals?|cals?|protein|carbs?|carbohydrates?|fats?)\b|\b(most|highest|least|lowest|sabse\s+zyada|sabse\s+jyada|sabse\s+kam)\s+(calories?|kcals?|cals?|protein|carbs?|carbohydrates?|fats?)\s+(?:day|kis\s+din)\b/i;
+  const exMatch = extremeRe.exec(lower);
+  if (exMatch) {
+    const dirWord = (exMatch[1] || exMatch[3] || "").toLowerCase();
+    const metricWord = (exMatch[2] || exMatch[4] || "").toLowerCase();
+    const metric = normalizeMacroKey(metricWord);
+    if (metric && metric !== "all") {
+      const isMin = /\b(least|lowest|min|minimum|kam)\b/i.test(dirWord);
+      return {
+        kind: "extreme_day",
+        metric,
+        direction: isMin ? "min" : "max"
+      };
+    }
+  }
+
+  // Detect day token for day-scoped queries
+  const dayToken =
+    /\b(yesterday|beeta\s+kal)\b|बीता\s*कल/.test(lower)
+      ? "yesterday"
+      : /\b(tomorrow)\b/.test(lower)
+        ? "tomorrow"
+        : /\b(today|aaj|tonight)\b|आज/.test(lower)
+          ? "today"
+          : detectDayToken(raw) || "today";
+
+  // 2. "macros today" / "today's macros" / "aaj ke macros" / "macros yesterday"
+  if (/\bmacros?\b/.test(lower)) {
+    const isLeft = /\b(left|remaining|bach[ae]|baki|baaki)\b/.test(lower);
+    return {
+      kind: isLeft ? "left" : "eaten",
+      metric: "all",
+      dayToken
+    };
+  }
+
+  // 3. Detect explicit macro word
+  const hasKcal = /\b(calories?|kcals?|cals?)\b/.test(lower);
+  const hasProtein = /\b(protein|prot)\b/.test(lower);
+  const hasCarbs = /\b(carbs?|carbohydrates?)\b/.test(lower);
+  const hasFat = /\b(fats?)\b/.test(lower);
+  const count = [hasKcal, hasProtein, hasCarbs, hasFat].filter(Boolean).length;
+
+  const isLeft = /\b(left|remaining|bach[ae]|bachi|baki|baaki)\b/.test(lower);
+  const isEaten = /\b(hua|hui|hue|had|ate|eaten|logged|khaya|khai|tha|thi|the|total|intake|consumed|kitn[aei])\b/.test(lower);
+
+  if (count === 0) {
+    if (/\b(what(?:'s|\s+is|\s+are)?\s+left|how\s+much\s+(?:is\s+)?left|kitna\s+bach[ae]|kitna\s+baki)\b/.test(lower)) {
+      return { kind: "left", metric: "all", dayToken };
+    }
+    if (/\b(what(?:'s|\s+is)?\s+(?:my\s+)?total|how\s+much\s+(?:have\s+i|did\s+i)\s+(?:eaten|logged|had))\b/.test(lower)) {
+      return { kind: "eaten", metric: "all", dayToken };
+    }
+    return null;
+  }
+
+  const metric = count === 1
+    ? (hasKcal ? "kcal" : hasProtein ? "protein" : hasCarbs ? "carbs" : "fat")
+    : "all";
+
+  if (isLeft) {
+    return { kind: "left", metric, dayToken };
+  }
+  if (isEaten || dayToken === "yesterday" || dayToken === "today") {
+    return { kind: "eaten", metric, dayToken };
+  }
+  return null;
+}
+
+/**
+ * Detect dietary/macro plan constraints from natural text:
+ * - "plan dinner with less fat" -> "low_fat"
+ * - "high carb breakfast before exam" -> "high_carb"
+ * - "plan tomorrow with more protein" -> "high_protein"
+ * - "low carb dinner" -> "low_carb"
+ * - "light dinner" -> "light"
+ * @param {string} text
+ * @returns {"low_fat" | "high_carb" | "high_protein" | "low_carb" | "light" | null}
+ */
+export function parsePlanStyleConstraint(text) {
+  const lower = String(text || "").toLowerCase();
+  if (!lower) return null;
+  if (/\b(less\s+fat|low[\s-]+fat|lower[\s-]+fat|kam\s+fat|reduce\s+fat|without\s+much\s+fat|light\s+on\s+fat|less\s+oil|less\s+oily|kam\s+tel)\b/.test(lower)) {
+    return "low_fat";
+  }
+  if (/\b(high[\s-]+carbs?|more\s+carbs?|extra\s+carbs?|zyada\s+carbs?|jyada\s+carbs?|carb[\s-]+load|before\s+(?:my\s+|an?\s+)?exam)\b/.test(lower)) {
+    return "high_carb";
+  }
+  if (/\b(high[\s-]+protein|more\s+protein|extra\s+protein|zyada\s+protein|jyada\s+protein)\b/.test(lower)) {
+    return "high_protein";
+  }
+  if (/\b(low[\s-]+carbs?|less\s+carbs?|lower[\s-]+carbs?|kam\s+carbs?)\b/.test(lower)) {
+    return "low_carb";
+  }
+  if (/\b(light|lighter|halka|halki)\b/.test(lower)) {
+    return "light";
+  }
+  return null;
+}
+
 function getMealDayKey(meal) {
   if (!meal || typeof meal !== "object") return "";
   if (typeof meal.dayKey === "string" && meal.dayKey.trim()) return meal.dayKey.trim();

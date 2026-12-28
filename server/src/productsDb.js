@@ -441,9 +441,18 @@ export function inferUnitAndGrams(row) {
     return { unit: 'slice', gramsPerUnit: g, packGrams };
   }
 
+  // Chips / namkeen / bhujia / kurkure / banana chips — checked BEFORE chocolate/bar
+  // so names like "Kurkure Masala Munch" never match "munch" as a bar!
+  if (/\b(chips|crisps|kurkure|bhujia|namkeen|mixture|sev|nachos|popcorn|puff|munchies|rings|lay'?s|bingo|balaji|uncle\s*chipps?|too\s*yumm|haldiram|doritos|pringles|cruncho)\b/.test(text)) {
+    const g = packGrams && packGrams >= 15 && packGrams <= 60 ? packGrams : 50;
+    return { unit: 'packet', gramsPerUnit: g, packGrams: packGrams ?? g };
+  }
+
   // Chocolate / protein / chikki bars
+  const isMilkBeverage = /\bmilk\b/.test(text) && !/\b(dairy\s*milk|milkybar|chocolate|milk\s+chocolate|chikki|protein\s*bar|energy\s*bar)\b/.test(text);
   if (/\b(bar|bars|chocolate|dairy milk|kitkat|snickers|5\s*star|munch|perk|fuse|milkybar|bournville|chikki|granola bar|protein bar|energy bar)\b/.test(text)
-    && !/\b(powder|spread|syrup|sauce|drink|milk|shake|ice cream|cake|cookie|biscuit)\b/.test(text)) {
+    && !isMilkBeverage
+    && !/\b(powder|spread|syrup|sauce|drink|shake|ice cream|cake|cookie|biscuit|chips|crisps|kurkure|namkeen|bhujia)\b/.test(text)) {
     const maxSingleBar = /\b(protein bar|energy bar)\b/.test(text) ? 80 : 65;
     if (pieceGrams && pieceGrams >= 8 && pieceGrams <= maxSingleBar) {
       return { unit: 'bar', gramsPerUnit: pieceGrams, packGrams };
@@ -462,12 +471,6 @@ export function inferUnitAndGrams(row) {
         ? packGrams
         : 100;
     return { unit: 'cup', gramsPerUnit: g, packGrams };
-  }
-
-  // Chips / namkeen / bhujia / kurkure / banana chips
-  if (/\b(chips|crisps|kurkure|bhujia|namkeen|mixture|sev|nachos|popcorn|puff|munchies|rings|lay'?s|bingo|balaji|uncle\s*chipps?|too\s*yumm|haldiram|doritos|pringles|cruncho)\b/.test(text)) {
-    const g = packGrams && packGrams >= 15 && packGrams <= 60 ? packGrams : 50;
-    return { unit: 'packet', gramsPerUnit: g, packGrams: packGrams ?? g };
   }
 
   // Cake slice / pizza slice
@@ -505,6 +508,11 @@ export function rowToProductResult(row, barcode = null) {
     piece_g: row.piece_g,
   });
 
+  const toOptMacro = (v, isInt = false) =>
+    v !== null && v !== undefined && Number.isFinite(Number(v))
+      ? isInt ? Math.round(Number(v)) : round1(Number(v))
+      : null;
+
   return {
     id: `local:${row.id}`,
     name,
@@ -512,10 +520,10 @@ export function rowToProductResult(row, barcode = null) {
     displayName,
     india: Boolean(row.india),
     per100g: {
-      kcal: Math.round(Number(row.kcal) || 0),
-      protein: round1(Number(row.protein) || 0),
-      carbs: round1(Number(row.carbs) || 0),
-      fat: round1(Number(row.fat) || 0),
+      kcal: toOptMacro(row.kcal, true),
+      protein: toOptMacro(row.protein, false),
+      carbs: toOptMacro(row.carbs, false),
+      fat: toOptMacro(row.fat, false),
     },
     unit,
     gramsPerUnit,

@@ -21,7 +21,7 @@ Built for Gemini 4 Sprints. Deployed on Google Cloud Run. These rules win over a
 - Gemini through the official `@google/genai` SDK. Read its installed type definitions for option names; do not guess.
 - Never use Gemini's Google Search tool for nutrition values.
 - Packaged product data lives in read-only `data/products.sqlite.gz` (Open Food Facts, ODbL 1.0); never modify it. Remote Open Food Facts fallback sends only food words or validated barcodes, never personal details.
-- Plain code, never a model, works out totals, targets and nutrition sums.
+- Plain code, never a model, works out totals, targets and nutrition sums for all four values (calories, protein, carbs and fat). Missing packet macros stay `null` and are labelled as not on the packet; legacy meals without carbs/fat backfill from the dish table when known or note which foods are unknown.
 - No mock mode, sample results or hardcoded meals in the app. Fakes only inside automated tests.
 - No external fonts, images, CDNs or heavy UI libraries.
 - Work only inside this folder. Do not open, read or copy anything from the parent folder: this is a new build written from scratch.

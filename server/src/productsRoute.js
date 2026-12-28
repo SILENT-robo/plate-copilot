@@ -96,12 +96,17 @@ function stripUnitAndQuantityPrefix(rawQuery) {
 function computeTotalsFromPer100g(per100g, grams) {
   const safeGrams = Math.max(1, Math.min(5000, Number(grams) || 0));
   const factor = safeGrams / 100;
+  const optRound = (v, isInt = false) => {
+    if (v === null || v === undefined || !Number.isFinite(Number(v))) return null;
+    const scaled = factor * Number(v);
+    return isInt ? Math.round(scaled) : round1(scaled);
+  };
   return {
     grams: Math.round(safeGrams),
-    kcal: Math.round(factor * per100g.kcal),
-    protein: round1(factor * per100g.protein),
-    carbs: round1(factor * per100g.carbs),
-    fat: round1(factor * per100g.fat),
+    kcal: optRound(per100g?.kcal, true),
+    protein: optRound(per100g?.protein, false),
+    carbs: optRound(per100g?.carbs, false),
+    fat: optRound(per100g?.fat, false),
   };
 }
 
@@ -1108,6 +1113,7 @@ export function createProductResolver({
 
     const barcodeProduct = barcodeResult?.found ? barcodeResult.product : null;
     const printedPer100g = photoRead?.nutritionTable?.per100g || null;
+    const missingMacros = Array.isArray(photoRead?.missingMacros) ? photoRead.missingMacros : [];
 
     let product = null;
     let nutritionSource = null;
@@ -1137,6 +1143,7 @@ export function createProductResolver({
           displayName: buildShortDisplayName(name, brand),
           india: true,
           per100g: printedPer100g,
+          ...(missingMacros.length > 0 ? { missingMacros } : {}),
           unit,
           gramsPerUnit,
           packGrams,
@@ -1175,6 +1182,7 @@ export function createProductResolver({
           displayName: buildShortDisplayName(name, brand),
           india: true,
           per100g: printedPer100g || photoRead.nutritionTable.printed,
+          ...(missingMacros.length > 0 ? { missingMacros } : {}),
           unit,
           gramsPerUnit,
           packGrams,
@@ -1293,6 +1301,7 @@ export function createProductResolver({
     return {
       product,
       nutritionTable: photoRead?.nutritionTable || null,
+      ...(missingMacros.length > 0 ? { missingMacros } : {}),
       barcode: barcode || null,
       needsConfirm: Boolean(photoRead?.needsConfirm),
       plausibilityWarning: photoRead?.plausibilityWarning || null,

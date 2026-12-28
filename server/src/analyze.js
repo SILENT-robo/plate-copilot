@@ -269,10 +269,20 @@ function packetResultToAnalyzeResponse(packetRes) {
     )
   );
   const factor = grams / 100;
-  const kcal = Math.round(factor * (Number(per100g.kcal) || 0));
-  const protein = round1(factor * (Number(per100g.protein) || 0));
-  const carbs = round1(factor * (Number(per100g.carbs) || 0));
-  const fat = round1(factor * (Number(per100g.fat) || 0));
+  const optScaled = (v, isInt = false) => {
+    if (v === null || v === undefined || !Number.isFinite(Number(v))) return null;
+    const val = factor * Number(v);
+    return isInt ? Math.round(val) : round1(val);
+  };
+  const kcal = optScaled(per100g.kcal, true);
+  const protein = optScaled(per100g.protein, false);
+  const carbs = optScaled(per100g.carbs, false);
+  const fat = optScaled(per100g.fat, false);
+  const missingMacros = Array.isArray(packetRes.missingMacros)
+    ? packetRes.missingMacros
+    : Array.isArray(product.missingMacros)
+      ? product.missingMacros
+      : [];
   const brandMismatch = Boolean(packetRes.brandMismatch);
   const needsBrandChoice = Boolean(packetRes.needsBrandChoice);
   const item = {
@@ -288,6 +298,7 @@ function packetResultToAnalyzeResponse(packetRes) {
     carbs,
     fat,
     per100g: { ...per100g },
+    ...(missingMacros.length > 0 ? { missingMacros } : {}),
     confidence: packetRes.needsConfirm || brandMismatch ? 'medium' : 'high',
     nutritionSource: packetRes.nutritionSource || product.nutritionSource || 'from-packet',
     brand: product.brand || '',

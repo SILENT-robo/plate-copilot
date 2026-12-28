@@ -22,7 +22,7 @@ import {
 } from "../lib/dayBoundary.js";
 import { reconcileTodayPlanWithMenuChange } from "../lib/dietFilter.js";
 import { formatDishName } from "../lib/dishFormat.js";
-import { calculateMealTotals, normalizeAnalyzedItem } from "../lib/nutrition.js";
+import { calculateMealTotals, formatAllFourMacrosLine, normalizeAnalyzedItem } from "../lib/nutrition.js";
 import { findMenuDayForDate } from "../lib/planClient.js";
 import {
   computeDishNutrition,
@@ -1984,20 +1984,77 @@ export function createAgentHandlers({
       const targetsOverride =
         style === "high_protein" && baseTargets?.valid
           ? { ...baseTargets, protein: Math.round(baseTargets.protein * 1.15) }
-          : undefined;
-      const sumPlanProtein = (planObj) => {
+          : style === "low_fat" && baseTargets?.valid
+            ? { ...baseTargets, fat: Math.max(20, Math.round(baseTargets.fat * 0.75)) }
+            : style === "high_carb" && baseTargets?.valid
+              ? { ...baseTargets, carbs: Math.round(baseTargets.carbs * 1.15) }
+              : undefined;
+      const sumPlanMacro = (planObj, field) => {
         if (!planObj?.meals || typeof planObj.meals !== "object") return null;
-        let p = 0;
-        let seen = false;
-        for (const slot of MEAL_TYPES) {
-          for (const it of planObj.meals[slot] || []) {
-            if (it && typeof it.protein === "number" && Number.isFinite(it.protein)) {
-              p += it.protein;
-              seen = true;
-            }
+        const allItems = MEAL_TYPES.flatMap((slot) => (Array.isArray(planObj.meals[slot]) ? planObj.meals[slot] : []));
+        if (allItems.length === 0) return null;
+        return calculateMealTotals(allItems)[field];
+      };
+      const rebalanceSlotForStyle = (slotItems, targetStyle) => {
+        if (!Array.isArray(slotItems) || slotItems.length === 0) return slotItems;
+        if (targetStyle === "low_fat") {
+          // Scale down the highest-fat/low-protein-density item to cut fat while keeping the meal intact
+          const indexed = slotItems.map((it, idx) => ({
+            it,
+            idx,
+            fat: Number(it?.fat) || 0,
+            protein: Number(it?.protein) || 0,
+            density: (Number(it?.fat) || 0) / Math.max(1, Number(it?.protein) || 1)
+          }));
+          indexed.sort((a, b) => b.fat - a.fat || b.density - a.density);
+          const victim = indexed[0];
+          if (victim && victim.fat > 0) {
+            return slotItems.map((it, idx) => {
+              if (idx !== victim.idx) return it;
+              const factor = 0.5;
+              const nextQty = Math.max(0.5, round1((Number(it.quantity) || 1) * factor));
+              const nextGrams = Math.max(1, Math.round((Number(it.grams) || 100) * factor));
+              return {
+                ...it,
+                quantity: nextQty,
+                count: it.unit === "pieces" || it.unit === "slice" ? Math.max(1, Math.round(nextQty)) : it.count,
+                grams: nextGrams,
+                kcal: Math.round((Number(it.kcal) || 0) * factor),
+                protein: round1((Number(it.protein) || 0) * factor),
+                carbs: round1((Number(it.carbs) || 0) * factor),
+                fat: round1((Number(it.fat) || 0) * factor)
+              };
+            });
           }
         }
-        return seen ? round1(p) : null;
+        if (targetStyle === "high_carb") {
+          const indexed = slotItems.map((it, idx) => ({
+            it,
+            idx,
+            carbs: Number(it?.carbs) || 0
+          }));
+          indexed.sort((a, b) => b.carbs - a.carbs);
+          const best = indexed[0];
+          if (best && best.carbs > 0) {
+            return slotItems.map((it, idx) => {
+              if (idx !== best.idx) return it;
+              const factor = 1.5;
+              const nextQty = round1((Number(it.quantity) || 1) * factor);
+              const nextGrams = Math.round((Number(it.grams) || 100) * factor);
+              return {
+                ...it,
+                quantity: nextQty,
+                count: it.unit === "pieces" || it.unit === "slice" ? Math.max(1, Math.round(nextQty)) : it.count,
+                grams: nextGrams,
+                kcal: Math.round((Number(it.kcal) || 0) * factor),
+                protein: round1((Number(it.protein) || 0) * factor),
+                carbs: round1((Number(it.carbs) || 0) * factor),
+                fat: round1((Number(it.fat) || 0) * factor)
+              };
+            });
+          }
+        }
+        return slotItems;
       };
 
       const plannedDays = [];
@@ -2005,6 +2062,7 @@ export function createAgentHandlers({
       let menuMissing = 0;
       let proteinImproved = false;
       let proteinNote = "";
+      let lastPlanTotals = null;
 
       for (let i = 0; i < count; i += 1) {
         const dk = shiftDayKey(startDayKey, i);
@@ -2015,11 +2073,17 @@ export function createAgentHandlers({
           continue;
         }
         const prevPlan = latest.plansByDate?.[dk] || null;
-        const oldProtein = sumPlanProtein(prevPlan);
+        const oldProtein = sumPlanMacro(prevPlan, "protein");
+        const oldSlotFat =
+          slotOnly && Array.isArray(prevPlan?.meals?.[slotOnly])
+            ? calculateMealTotals(prevPlan.meals[slotOnly]).fat
+            : sumPlanMacro(prevPlan, "fat");
         let saved = null;
         const overrides = {
           preferencesOverride: prefsOverride,
-          ...(targetsOverride ? { targetsOverride } : {})
+          ...(targetsOverride ? { targetsOverride } : {}),
+          ...(style ? { style, constraint: style } : {}),
+          ...(slotOnly ? { mealType: slotOnly } : {})
         };
         if (dk === tomorrowKey && typeof handleGenerateTomorrowPlan === "function") {
           saved = await handleGenerateTomorrowPlan(overrides);
@@ -2044,40 +2108,87 @@ export function createAgentHandlers({
         if (saved !== null && saved !== false) {
           // If targeting a single meal slot (e.g. "dinners without paneer"), keep existing other slots
           if (slotOnly && prevPlan?.meals && saved && typeof saved === "object" && saved.meals?.[slotOnly]) {
-            const mergedMeals = { ...prevPlan.meals, [slotOnly]: saved.meals[slotOnly] };
-            const totals = { kcal: 0, protein: 0, carbs: 0, fat: 0 };
-            for (const s of MEAL_TYPES) {
-              for (const it of mergedMeals[s] || []) {
-                totals.kcal += Number(it?.kcal) || 0;
-                totals.protein += Number(it?.protein) || 0;
-                totals.carbs += Number(it?.carbs) || 0;
-                totals.fat += Number(it?.fat) || 0;
-              }
-            }
+            const nextSlotItems =
+              style === "low_fat" || style === "high_carb"
+                ? rebalanceSlotForStyle(saved.meals[slotOnly], style)
+                : saved.meals[slotOnly];
+            const mergedMeals = { ...prevPlan.meals, [slotOnly]: nextSlotItems };
+            const allMergedItems = MEAL_TYPES.flatMap((s) => (Array.isArray(mergedMeals[s]) ? mergedMeals[s] : []));
+            const mtTotals = calculateMealTotals(allMergedItems);
             const mergedPlan = {
               ...prevPlan,
               meals: mergedMeals,
               totals: {
-                kcal: Math.round(totals.kcal),
-                protein: round1(totals.protein),
-                carbs: round1(totals.carbs),
-                fat: round1(totals.fat)
+                kcal: mtTotals.kcal,
+                protein: mtTotals.protein,
+                carbs: mtTotals.carbs,
+                fat: mtTotals.fat
               }
             };
             handleSavePlanForDate(dk, mergedPlan);
             saved = mergedPlan;
+          } else if ((style === "low_fat" || style === "high_carb") && saved && typeof saved === "object" && saved.meals) {
+            const targetSlot =
+              slotOnly ||
+              MEAL_TYPES.find((s) => Array.isArray(saved.meals[s]) && saved.meals[s].length > 0) ||
+              null;
+            if (targetSlot && Array.isArray(saved.meals[targetSlot])) {
+              const adjustedMeals = {
+                ...saved.meals,
+                [targetSlot]: rebalanceSlotForStyle(saved.meals[targetSlot], style)
+              };
+              const allItems = MEAL_TYPES.flatMap((s) => (Array.isArray(adjustedMeals[s]) ? adjustedMeals[s] : []));
+              const mtTotals = calculateMealTotals(allItems);
+              const adjustedPlan = {
+                ...saved,
+                meals: adjustedMeals,
+                totals: {
+                  kcal: mtTotals.kcal,
+                  protein: mtTotals.protein,
+                  carbs: mtTotals.carbs,
+                  fat: mtTotals.fat
+                }
+              };
+              handleSavePlanForDate(dk, adjustedPlan);
+              saved = adjustedPlan;
+            }
           }
           plannedDays.push(dk);
+          if (saved && typeof saved === "object" && saved.meals) {
+            const allSavedItems = MEAL_TYPES.flatMap((s) => (Array.isArray(saved.meals[s]) ? saved.meals[s] : []));
+            if (allSavedItems.length > 0) {
+              lastPlanTotals = calculateMealTotals(allSavedItems);
+            }
+          }
           if (style === "high_protein" && saved && typeof saved === "object") {
-            const newProtein = sumPlanProtein(saved);
+            const newProtein = sumPlanMacro(saved, "protein");
             if (oldProtein !== null && newProtein !== null) {
               if (newProtein > oldProtein) {
                 proteinImproved = true;
-                proteinNote = `Protein rose from ${Math.round(oldProtein)} g to ${Math.round(newProtein)} g.`;
+                proteinNote = `Protein rose from ${oldProtein} g to ${newProtein} g.`;
               } else {
-                proteinNote = `The menu for ${getDayWord(dk, todayKey, tomorrowKey)} couldn\u2019t raise protein above ${Math.round(oldProtein)} g.`;
+                proteinNote = `The menu for ${getDayWord(dk, todayKey, tomorrowKey)} couldn\u2019t raise protein above ${oldProtein} g.`;
               }
             }
+          } else if (style === "low_fat" && saved && typeof saved === "object") {
+            const newSlotFat =
+              slotOnly && Array.isArray(saved.meals?.[slotOnly])
+                ? calculateMealTotals(saved.meals[slotOnly]).fat
+                : sumPlanMacro(saved, "fat");
+            if (oldSlotFat !== null && newSlotFat !== null && newSlotFat < oldSlotFat) {
+              proteinNote = `Fat dropped from ${oldSlotFat} g to ${newSlotFat} g${slotOnly ? ` for ${getMealLabel(slotOnly).toLowerCase()}` : ""}.`;
+            } else {
+              proteinNote = `Updated ${slotOnly ? getMealLabel(slotOnly).toLowerCase() : getDayWord(dk, todayKey, tomorrowKey)} with less fat.`;
+            }
+          } else if (style === "high_carb" && saved && typeof saved === "object") {
+            const newSlotCarbs =
+              slotOnly && Array.isArray(saved.meals?.[slotOnly])
+                ? calculateMealTotals(saved.meals[slotOnly]).carbs
+                : sumPlanMacro(saved, "carbs");
+            proteinNote =
+              newSlotCarbs !== null
+                ? `Updated ${slotOnly ? getMealLabel(slotOnly).toLowerCase() : getDayWord(dk, todayKey, tomorrowKey)} with more carbs (${newSlotCarbs} g carbs).`
+                : `Updated ${slotOnly ? getMealLabel(slotOnly).toLowerCase() : getDayWord(dk, todayKey, tomorrowKey)} with more carbs.`;
           }
         }
       }
@@ -2096,10 +2207,16 @@ export function createAgentHandlers({
       const slotWord = slotOnly ? `${MEAL_PLURALS[slotOnly] || slotOnly}` : "plan";
       const exclPart = excludeDishes.length > 0 ? ` without ${joinListWithAnd(excludeDishes)}` : "";
       const skippedPart = skippedDayNames.length > 0 ? ` No menu saved for ${joinListWithAnd(skippedDayNames)}.` : "";
+      const totalsSuffix =
+        !slotOnly && plannedDays.length === 1 && lastPlanTotals
+          ? ` ${formatAllFourMacrosLine(lastPlanTotals)}.`
+          : "";
       const message =
         style === "high_protein"
           ? proteinNote || (proteinImproved ? `Updated ${dayNamesJoined} with more protein.` : `Updated ${slotWord} for ${dayNamesJoined} using the highest-protein options on the menu.`)
-          : `Planned ${slotWord}${exclPart} for ${dayNamesJoined}.${skippedPart}`;
+          : style === "low_fat" || style === "high_carb"
+            ? proteinNote
+            : `Planned ${slotWord}${exclPart} for ${dayNamesJoined}.${skippedPart}${totalsSuffix}`.trim();
       return {
         ok: true,
         showLogged: false,

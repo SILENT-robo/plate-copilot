@@ -20,6 +20,8 @@ import {
   GOAL_TYPE_ENUM,
   inferCantDoCategory,
   isReadTool,
+  LEFT_MODE_ENUM,
+  MACRO_METRIC_ENUM,
   MEAL_TYPE_ENUM,
   MEDICAL_REFUSAL_TEXT,
   MENU_ITEM_TYPE_ENUM,
@@ -27,6 +29,7 @@ import {
   PROGRESS_SECTION_ENUM,
   resolveCanonicalPage,
   SENSITIVE_PAGE_ENUM,
+  SUPERLATIVE_ENUM,
   TOOL_TIERS,
   UNIT_ENUM,
   WEEK_METRIC_ENUM,
@@ -245,6 +248,16 @@ export function verifyAnswerNumbersAgainstToolResults(answerText, toolResults = 
       addNumberVariants(allowed, Math.round(res.targetProtein) - Math.round(res.eatenProtein));
       if (res.targetProtein > 0) addNumberVariants(allowed, (res.eatenProtein / res.targetProtein) * 100);
     }
+    if (typeof res.targetCarbs === 'number' && typeof res.eatenCarbs === 'number') {
+      addNumberVariants(allowed, res.targetCarbs - res.eatenCarbs);
+      addNumberVariants(allowed, Math.round(res.targetCarbs) - Math.round(res.eatenCarbs));
+      if (res.targetCarbs > 0) addNumberVariants(allowed, (res.eatenCarbs / res.targetCarbs) * 100);
+    }
+    if (typeof res.targetFat === 'number' && typeof res.eatenFat === 'number') {
+      addNumberVariants(allowed, res.targetFat - res.eatenFat);
+      addNumberVariants(allowed, Math.round(res.targetFat) - Math.round(res.eatenFat));
+      if (res.targetFat > 0) addNumberVariants(allowed, (res.eatenFat / res.targetFat) * 100);
+    }
     if (typeof res.ml === 'number' && typeof res.goalMl === 'number') {
       addNumberVariants(allowed, res.goalMl - res.ml);
       if (res.goalMl > 0) addNumberVariants(allowed, (res.ml / res.goalMl) * 100);
@@ -268,26 +281,111 @@ export function verifyAnswerNumbersAgainstToolResults(answerText, toolResults = 
   return { ok: badNumbers.length === 0, badNumbers, foundNumbers };
 }
 
+export function normalizeMacroKey(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return null;
+  if (s === 'all' || s === 'macros' || s === 'macro') return 'all';
+  if (s === 'kcal' || s === 'cal' || s === 'cals' || s === 'calorie' || s === 'calories') return 'kcal';
+  if (s === 'protein' || s === 'prot') return 'protein';
+  if (s === 'carb' || s === 'carbs' || s === 'carbohydrate' || s === 'carbohydrates') return 'carbs';
+  if (s === 'fat' || s === 'fats') return 'fat';
+  return null;
+}
+
+export function inferMacroQuery(text) {
+  const lower = String(text || '').toLowerCase().replace(/[\u2018\u2019]/g, "'").trim();
+  if (!lower) return null;
+  const exMatch =
+    /\b(?:which\s+day|what\s+day|kis\s+din)\b[\s\S]*?\b(most|highest|max|maximum|least|lowest|min|minimum|sabse\s+zyada|sabse\s+jyada|sabse\s+kam)\b[\s\S]*?\b(calories?|kcals?|cals?|protein|carbs?|carbohydrates?|fats?)\b/i.exec(
+      lower
+    );
+  if (exMatch) {
+    const metric = normalizeMacroKey(exMatch[2]);
+    if (metric && metric !== 'all') {
+      const superlative = /\b(least|lowest|min|minimum|kam)\b/i.test(exMatch[1]) ? 'least' : 'most';
+      return { kind: 'extreme_day', metric, superlative };
+    }
+  }
+  const day = /\byesterday\b/.test(lower) ? 'yesterday' : /\btomorrow\b/.test(lower) ? 'tomorrow' : 'today';
+  if (/\bmacros?\b/.test(lower)) {
+    const isLeft = /\b(left|remaining|bach[ae]|baki|baaki)\b/.test(lower);
+    return { kind: isLeft ? 'left' : 'eaten', metric: 'all', mode: isLeft ? 'left' : 'eaten', day };
+  }
+  const hasKcal = /\b(calories?|kcals?|cals?)\b/.test(lower);
+  const hasProtein = /\b(protein|prot)\b/.test(lower);
+  const hasCarbs = /\b(carbs?|carbohydrates?)\b/.test(lower);
+  const hasFat = /\b(fats?)\b/.test(lower);
+  const count = [hasKcal, hasProtein, hasCarbs, hasFat].filter(Boolean).length;
+  const isLeft = /\b(left|remaining|bach[ae]|bachi|baki|baaki)\b/.test(lower);
+  if (count === 0) {
+    if (/\b(what(?:'s|\s+is|\s+are)?\s+left|how\s+much\s+(?:is\s+)?left|kitna\s+bach[ae]|kitna\s+baki)\b/.test(lower)) {
+      return { kind: 'left', metric: 'all', mode: 'left', day };
+    }
+    return null;
+  }
+  const metric = count === 1 ? (hasKcal ? 'kcal' : hasProtein ? 'protein' : hasCarbs ? 'carbs' : 'fat') : 'all';
+  return { kind: isLeft ? 'left' : 'eaten', metric, mode: isLeft ? 'left' : 'eaten', day };
+}
+
+export function inferPlanStyleConstraint(text) {
+  const lower = String(text || '').toLowerCase();
+  if (!lower) return null;
+  if (/\b(less\s+fat|low[\s-]+fat|lower[\s-]+fat|kam\s+fat|reduce\s+fat|light\s+on\s+fat|less\s+oil|kam\s+tel)\b/.test(lower)) {
+    return 'low_fat';
+  }
+  if (/\b(high[\s-]+carbs?|more\s+carbs?|extra\s+carbs?|zyada\s+carbs?|jyada\s+carbs?|carb[\s-]+load|before\s+(?:my\s+|an?\s+)?exam)\b/.test(lower)) {
+    return 'high_carb';
+  }
+  if (/\b(high[\s-]+protein|more\s+protein|extra\s+protein|zyada\s+protein|jyada\s+protein)\b/.test(lower)) {
+    return 'high_protein';
+  }
+  if (/\b(low[\s-]+carbs?|less\s+carbs?|lower[\s-]+carbs?|kam\s+carbs?)\b/.test(lower)) {
+    return 'low_carb';
+  }
+  return null;
+}
+
+function fmtNum(n) {
+  return Math.round(Number(n) || 0).toLocaleString('en-US');
+}
+
+function fmtMacroVal(metric, val) {
+  const n = Math.max(0, Math.round(Number(val) || 0));
+  return metric === 'kcal' ? `${fmtNum(n)} kcal` : `${n} g ${metric}`;
+}
+
 /**
  * Deterministic plain-code fallback answer when the model fails number grounding twice.
  * @param {Array<{ name: string, result: object }>} toolResults
+ * @param {{ transcript?: string }} [options]
  * @returns {{ kind: 'user_data', heading: string, text: string, isEstimate: boolean }}
  */
-export function buildDeterministicDataFallback(toolResults = []) {
+export function buildDeterministicDataFallback(toolResults = [], options = {}) {
   const list = Array.isArray(toolResults) ? toolResults : [];
   const hasPersonal = list.some((tr) => tr?.name && tr.name !== 'get_dish_nutrition');
+  const query = inferMacroQuery(options?.transcript || '');
 
   const dayMeals = list.find((tr) => tr?.name === 'get_day_meals')?.result;
   if (dayMeals && typeof dayMeals === 'object') {
     if ((dayMeals.mealCount || 0) === 0) {
       return { kind: 'user_data', heading: '', text: 'Nothing logged for that day.', isEstimate: false };
     }
-    const kcal = Math.round(Number(dayMeals.totals?.kcal) || 0);
-    const protein = Math.round((Number(dayMeals.totals?.protein) || 0) * 10) / 10;
+    if (query?.metric && query.metric !== 'all') {
+      return {
+        kind: 'user_data',
+        heading: '',
+        text: `${fmtMacroVal(query.metric, dayMeals.totals?.[query.metric])} logged.`,
+        isEstimate: false,
+      };
+    }
+    const kcal = fmtNum(dayMeals.totals?.kcal);
+    const protein = Math.round(Number(dayMeals.totals?.protein) || 0);
+    const carbs = Math.round(Number(dayMeals.totals?.carbs) || 0);
+    const fat = Math.round(Number(dayMeals.totals?.fat) || 0);
     return {
       kind: 'user_data',
       heading: '',
-      text: `${kcal} kcal and ${protein} g of protein logged.`,
+      text: `${kcal} kcal, ${protein} g protein, ${carbs} g carbs, ${fat} g fat logged.`,
       isEstimate: false,
     };
   }
@@ -303,15 +401,38 @@ export function buildDeterministicDataFallback(toolResults = []) {
 
   const left = list.find((tr) => tr?.name === 'get_targets_left')?.result;
   if (left && typeof left === 'object') {
+    if (query?.metric && query.metric !== 'all') {
+      const key =
+        query.metric === 'kcal'
+          ? 'Kcal'
+          : query.metric.charAt(0).toUpperCase() + query.metric.slice(1);
+      if (query.mode === 'eaten' || !left.hasTargets) {
+        return {
+          kind: 'user_data',
+          heading: '',
+          text: `${fmtMacroVal(query.metric, left[`eaten${key}`])} logged.`,
+          isEstimate: false,
+        };
+      }
+      return {
+        kind: 'user_data',
+        heading: '',
+        text: `${fmtMacroVal(query.metric, left[`left${key}`])} left.`,
+        isEstimate: false,
+      };
+    }
     if (!left.hasTargets) {
-      const kcal = Math.round(Number(left.eatenKcal) || 0);
-      const protein = Math.round((Number(left.eatenProtein) || 0) * 10) / 10;
-      return { kind: 'user_data', heading: '', text: `${kcal} kcal and ${protein} g of protein logged.`, isEstimate: false };
+      return {
+        kind: 'user_data',
+        heading: '',
+        text: `${fmtNum(left.eatenKcal)} kcal, ${Math.round(Number(left.eatenProtein) || 0)} g protein, ${Math.round(Number(left.eatenCarbs) || 0)} g carbs, ${Math.round(Number(left.eatenFat) || 0)} g fat logged.`,
+        isEstimate: false,
+      };
     }
     return {
       kind: 'user_data',
       heading: '',
-      text: `${Math.round(Number(left.leftKcal) || 0)} kcal and ${Math.round(Number(left.leftProtein) || 0)} g of protein left.`,
+      text: `${fmtNum(left.leftKcal)} kcal, ${Math.round(Number(left.leftProtein) || 0)} g protein, ${Math.round(Number(left.leftCarbs) || 0)} g carbs, ${Math.round(Number(left.leftFat) || 0)} g fat left.`,
       isEstimate: false,
     };
   }
@@ -366,6 +487,9 @@ const PLAN_STYLE_SET = new Set(PLAN_STYLE_ENUM);
 const SENSITIVE_PAGE_SET = new Set(SENSITIVE_PAGE_ENUM);
 const EXPLAIN_TOPIC_SET = new Set(EXPLAIN_TOPIC_ENUM);
 const WEEK_METRIC_SET = new Set(WEEK_METRIC_ENUM);
+const MACRO_METRIC_SET = new Set(MACRO_METRIC_ENUM);
+const LEFT_MODE_SET = new Set(LEFT_MODE_ENUM);
+const SUPERLATIVE_SET = new Set(SUPERLATIVE_ENUM);
 const PROGRESS_SECTION_SET = new Set(PROGRESS_SECTION_ENUM);
 const DRAFT_STEP_OP_SET = new Set(DRAFT_STEP_OP_ENUM);
 
@@ -1427,7 +1551,13 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
         args.days = daysVal;
       }
       assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
-      assignIfPresent(args, 'style', cleanEnum(argsIn.style, PLAN_STYLE_SET));
+      const rawStyle = cleanEnum(argsIn.style, PLAN_STYLE_SET);
+      const inferredStyle = inferPlanStyleConstraint(transcript);
+      const effectiveStyle =
+        rawStyle && rawStyle !== 'balanced' && rawStyle !== 'normal'
+          ? rawStyle
+          : inferredStyle || rawStyle;
+      assignIfPresent(args, 'style', effectiveStyle);
       assignIfPresent(args, 'excludeDishes', cleanStringArray(argsIn.excludeDishes, 10, 48));
       assignIfPresent(args, 'note', cleanStr(argsIn.note, 160));
       return { type: name, tier, args };
@@ -1540,6 +1670,15 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     case 'what_is_left': {
       const args = {};
       assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      const macroQ = inferMacroQuery(transcript);
+      const rawMetric = cleanEnum(argsIn.metric, MACRO_METRIC_SET);
+      const resolvedMetric = rawMetric
+        ? normalizeMacroKey(rawMetric) || rawMetric
+        : macroQ?.metric || null;
+      const rawMode = cleanEnum(argsIn.mode, LEFT_MODE_SET);
+      const resolvedMode = rawMode || macroQ?.mode || null;
+      assignIfPresent(args, 'metric', resolvedMetric);
+      assignIfPresent(args, 'mode', resolvedMode);
       return { type: name, tier: 'answer', args };
     }
 
@@ -1563,7 +1702,15 @@ export function validateSingleToolCall(name, rawArgs, options = {}) {
     case 'week_summary':
     case 'compare_weeks': {
       const args = {};
-      assignIfPresent(args, 'metric', cleanEnum(argsIn.metric, WEEK_METRIC_SET));
+      const macroQ = inferMacroQuery(transcript);
+      const rawMetric = cleanEnum(argsIn.metric, WEEK_METRIC_SET);
+      const metricVal = rawMetric || (macroQ?.metric && macroQ.metric !== 'all' ? macroQ.metric : macroQ?.metric === 'all' ? 'all' : null);
+      assignIfPresent(args, 'metric', metricVal);
+      if (name === 'week_summary') {
+        assignIfPresent(args, 'day', cleanDay(argsIn.day));
+        const rawSup = cleanEnum(argsIn.superlative, SUPERLATIVE_SET);
+        assignIfPresent(args, 'superlative', rawSup || (macroQ?.kind === 'extreme_day' ? macroQ.superlative : null));
+      }
       return { type: name, tier: 'answer', args };
     }
 

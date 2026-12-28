@@ -1,3 +1,4 @@
+import { findDishSpec } from "../../../data/dishesTable.js";
 import {
   CUP_GRAMS,
   GLASS_GRAMS,
@@ -152,6 +153,7 @@ export function normalizeAnalyzedItem(rawItem, id) {
     ...(Array.isArray(rawItem.packSizesG) ? { packSizesG: [...rawItem.packSizesG] } : {}),
     ...(Array.isArray(rawItem.allergens) ? { allergens: [...rawItem.allergens] } : {}),
     ...(typeof rawItem.allergensKnown === "boolean" ? { allergensKnown: rawItem.allergensKnown } : {}),
+    ...(Array.isArray(rawItem.missingMacros) ? { missingMacros: rawItem.missingMacros.filter((m) => ["kcal", "protein", "carbs", "fat"].includes(m)) } : {}),
     ...(typeof rawItem.isPackaged === "boolean" ? { isPackaged: rawItem.isPackaged } : {}),
     ...(typeof rawItem.needsBrandChoice === "boolean" ? { needsBrandChoice: rawItem.needsBrandChoice } : {}),
     ...(typeof rawItem.brandResolved === "boolean" ? { brandResolved: rawItem.brandResolved } : {}),
@@ -357,50 +359,202 @@ export function stepItemPortion(item, direction) {
   return recalculateItemFromGrams(item, nextGrams);
 }
 
-/**
- * Deterministically compute meal totals.
- * Protein, carbs, and fat are rounded to whole grams in totals.
- * Items with null kcal or protein are never invented/coerced to 0;
- * instead they are tracked in uncountedCount.
- * @param {Array<object>} items
- * @returns {{ kcal: number, protein: number, carbs: number, fat: number, uncountedCount: number }}
- */
-export function calculateMealTotals(items) {
-  if (!Array.isArray(items) || items.length === 0) {
-    return { kcal: 0, protein: 0, carbs: 0, fat: 0, uncountedCount: 0 };
-  }
+const MACRO_KEYS = ["kcal", "protein", "carbs", "fat"];
+const MACRO_LABELS = { kcal: "calories", protein: "protein", carbs: "carbs", fat: "fat" };
 
-  let kcal = 0;
-  let protein = 0;
-  let carbs = 0;
-  let fat = 0;
-  let uncountedCount = 0;
+function isFiniteMacroNumber(value) {
+  return typeof value === "number" && Number.isFinite(value);
+}
 
-  for (const item of items) {
-    if (!item || typeof item !== "object") continue;
+function posInt(value) {
+  return isFiniteMacroNumber(value) && value > 0 ? Math.round(value) : 0;
+}
 
-    const hasKcal = typeof item.kcal === "number" && Number.isFinite(item.kcal);
-    const hasProtein = typeof item.protein === "number" && Number.isFinite(item.protein);
-    const hasCarbs = typeof item.carbs === "number" && Number.isFinite(item.carbs);
-    const hasFat = typeof item.fat === "number" && Number.isFinite(item.fat);
-
-    if (hasKcal) kcal += item.kcal;
-    if (hasProtein) protein += item.protein;
-    if (hasCarbs) carbs += item.carbs;
-    if (hasFat) fat += item.fat;
-
-    if (!hasKcal || !hasProtein) {
-      uncountedCount += 1;
+function fillFromPer100g(vals, per100g, grams) {
+  let filled = false;
+  if (!per100g || typeof per100g !== "object" || !(grams > 0)) return false;
+  for (const k of MACRO_KEYS) {
+    if (vals[k] === null && isFiniteMacroNumber(per100g[k])) {
+      vals[k] = (grams * per100g[k]) / 100;
+      filled = true;
     }
   }
+  return filled;
+}
 
+/**
+ * Resolve all four macros for an item.
+ * - For `nutritionSource === "from-packet"`, NEVER fabricate missing macros from the dish table; leave them null.
+ * - Otherwise, backfill any missing macro from `item.per100g` (when `grams > 0`) or `findDishSpec`.
+ * @param {object} item
+ */
+export function resolveItemMacros(item) {
+  const vals = { kcal: null, protein: null, carbs: null, fat: null };
+  let backfilled = false;
+  if (item && typeof item === "object") {
+    for (const k of MACRO_KEYS) {
+      if (isFiniteMacroNumber(item[k])) vals[k] = item[k];
+    }
+    if (item.nutritionSource !== "from-packet" && MACRO_KEYS.some((k) => vals[k] === null)) {
+      const itemGrams = isFiniteMacroNumber(item.grams) && item.grams > 0 ? item.grams : 0;
+      if (fillFromPer100g(vals, item.per100g, itemGrams)) backfilled = true;
+      if (MACRO_KEYS.some((k) => vals[k] === null)) {
+        const lookupName = item.item || item.dish || item.name;
+        const spec = lookupName ? findDishSpec(lookupName) : null;
+        if (spec?.per100g) {
+          const qty = isFiniteMacroNumber(item.quantity) && item.quantity > 0
+            ? item.quantity
+            : isFiniteMacroNumber(item.count) && item.count > 0
+              ? item.count
+              : 1;
+          const grams = itemGrams > 0
+            ? itemGrams
+            : isFiniteMacroNumber(spec.gramsPerUnit) && spec.gramsPerUnit > 0
+              ? spec.gramsPerUnit * qty
+              : 0;
+          if (fillFromPer100g(vals, spec.per100g, grams)) backfilled = true;
+        }
+      }
+    }
+  }
   return {
-    kcal: Math.round(kcal),
-    protein: Math.round(protein),
-    carbs: Math.round(carbs),
-    fat: Math.round(fat),
-    uncountedCount
+    ...vals,
+    missingKcal: vals.kcal === null,
+    missingProtein: vals.protein === null,
+    missingCarbs: vals.carbs === null,
+    missingFat: vals.fat === null,
+    backfilled
   };
+}
+
+/**
+ * Format missing carbs/fat notice for legacy or unknown items.
+ */
+export function formatMissingMacrosNotice({ missingCarbsCount = 0, missingFatCount = 0, missingCarbsAndFatCount = 0 } = {}) {
+  const c = posInt(missingCarbsCount);
+  const f = posInt(missingFatCount);
+  const both = posInt(missingCarbsAndFatCount);
+  if (!c && !f) return "";
+  const w = (n) => (n === 1 ? "1 food" : `${n} foods`);
+  if (c && f && c === f && both === c) return `carbs and fat not known for ${w(c)}`;
+  return [c ? `carbs not known for ${w(c)}` : "", f ? `fat not known for ${w(f)}` : ""].filter(Boolean).join(", ");
+}
+
+/**
+ * Format note listing missing macros on a packet photo item (never invents them).
+ */
+export function formatPacketMissingMacroNote(item) {
+  if (!item || typeof item !== "object" || item.nutritionSource !== "from-packet") return "";
+  const missing = MACRO_KEYS.filter((k) => !isFiniteMacroNumber(item[k])).map((k) => MACRO_LABELS[k]);
+  if (!missing.length) return "";
+  const joined = missing.length === 1
+    ? missing[0]
+    : `${missing.slice(0, -1).join(", ")} and ${missing[missing.length - 1]}`;
+  return `${joined[0].toUpperCase()}${joined.slice(1)}: not on the packet`;
+}
+
+/**
+ * Deterministically compute meal totals from resolved items, rounding ONCE at the end.
+ */
+export function calculateMealTotals(items) {
+  const sum = { kcal: 0, protein: 0, carbs: 0, fat: 0 };
+  let uncountedCount = 0;
+  let missingCarbsCount = 0;
+  let missingFatCount = 0;
+  let missingCarbsAndFatCount = 0;
+  if (Array.isArray(items)) {
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+      const r = resolveItemMacros(item);
+      for (const k of MACRO_KEYS) if (r[k] !== null) sum[k] += r[k];
+      if (r.missingKcal || r.missingProtein) uncountedCount += 1;
+      if (r.missingCarbs) missingCarbsCount += 1;
+      if (r.missingFat) missingFatCount += 1;
+      if (r.missingCarbs && r.missingFat) missingCarbsAndFatCount += 1;
+    }
+  }
+  return {
+    kcal: Math.round(sum.kcal),
+    protein: Math.round(sum.protein),
+    carbs: Math.round(sum.carbs),
+    fat: Math.round(sum.fat),
+    uncountedCount,
+    missingCarbsCount,
+    missingFatCount,
+    missingCarbsAndFatCount,
+    missingMacrosNotice: formatMissingMacrosNotice({ missingCarbsCount, missingFatCount, missingCarbsAndFatCount })
+  };
+}
+
+/**
+ * Single source of truth for eaten, left, over, and target across all four macros.
+ */
+export function computeMacroSummary({ items, meals, totals, targets } = {}) {
+  let base;
+  if (Array.isArray(items)) {
+    base = calculateMealTotals(items);
+  } else if (Array.isArray(meals)) {
+    base = calculateMealTotals(meals.flatMap((m) => (Array.isArray(m?.items) ? m.items : [])));
+  } else if (totals && typeof totals === "object") {
+    const counts = {
+      missingCarbsCount: posInt(totals.missingCarbsCount),
+      missingFatCount: posInt(totals.missingFatCount),
+      missingCarbsAndFatCount: posInt(totals.missingCarbsAndFatCount)
+    };
+    base = {
+      kcal: isFiniteMacroNumber(totals.kcal) ? Math.round(totals.kcal) : 0,
+      protein: isFiniteMacroNumber(totals.protein) ? Math.round(totals.protein) : 0,
+      carbs: isFiniteMacroNumber(totals.carbs) ? Math.round(totals.carbs) : 0,
+      fat: isFiniteMacroNumber(totals.fat) ? Math.round(totals.fat) : 0,
+      uncountedCount: posInt(totals.uncountedCount),
+      ...counts,
+      missingMacrosNotice: typeof totals.missingMacrosNotice === "string"
+        ? totals.missingMacrosNotice
+        : formatMissingMacrosNotice(counts)
+    };
+  } else {
+    base = calculateMealTotals([]);
+  }
+
+  const eaten = { kcal: base.kcal, protein: base.protein, carbs: base.carbs, fat: base.fat };
+  const target = {};
+  const left = {};
+  const over = {};
+  for (const k of MACRO_KEYS) {
+    const t = isFiniteMacroNumber(targets?.[k]) && targets[k] > 0 ? Math.round(targets[k]) : null;
+    target[k] = t;
+    left[k] = t !== null ? Math.max(0, t - eaten[k]) : null;
+    over[k] = t !== null && eaten[k] > t;
+  }
+  const anyMacroOver = over.protein || over.carbs || over.fat;
+  return {
+    eaten,
+    target,
+    left,
+    over,
+    anyMacroOver,
+    anyOver: over.kcal || anyMacroOver,
+    hasTargets: MACRO_KEYS.some((k) => target[k] !== null),
+    uncountedCount: base.uncountedCount,
+    missingCarbsCount: base.missingCarbsCount,
+    missingFatCount: base.missingFatCount,
+    missingCarbsAndFatCount: base.missingCarbsAndFatCount,
+    missingMacrosNotice: base.missingMacrosNotice
+  };
+}
+
+export function formatMacroLine(macros, { compact = false, nbsp = true } = {}) {
+  const sp = nbsp ? "\u00A0" : " ";
+  const p = formatNumber(isFiniteMacroNumber(macros?.protein) ? macros.protein : 0);
+  const c = formatNumber(isFiniteMacroNumber(macros?.carbs) ? macros.carbs : 0);
+  const f = formatNumber(isFiniteMacroNumber(macros?.fat) ? macros.fat : 0);
+  return compact ? `P ${p}${sp}g, C ${c}${sp}g, F ${f}${sp}g` : `${p}${sp}g protein, ${c}${sp}g carbs, ${f}${sp}g fat`;
+}
+
+export function formatAllFourMacrosLine(macros, { nbsp = true } = {}) {
+  const sp = nbsp ? "\u00A0" : " ";
+  const k = formatNumber(isFiniteMacroNumber(macros?.kcal) ? macros.kcal : 0);
+  return `${k}${sp}kcal, ${formatMacroLine(macros, { nbsp })}`;
 }
 
 /**

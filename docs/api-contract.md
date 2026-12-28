@@ -439,7 +439,7 @@ Plain ES module (zero Node builtins), imported by both server and client:
 - `GET /api/products/search?q=<q>&limit=<n>&remote=<0|1>` -> `{ items: ProductResult[], source: 'local'|'open-food-facts'|'none', elapsedMs }`. Live typing passes `remote=0` (local SQLite only, `< 50 ms`). `remote=1` hits `https://search.openfoodfacts.org/search` (generic `User-Agent`, 3 s timeout, 8 calls/min global cap, 24 h cache, food words only).
 - `GET /api/products/barcode/:code` -> `{ found, product, nutritionSource }` (400 when GS1 Mod-10 check digit fails).
 - `POST /api/products/resolve` `{ query, quantity?, unit?, includeShape?, allowGemini?, savedProducts? }` -> `{ product, item, nutritionSource, candidates, needsBrandChoice, shapeRecipe }`. Computes all kcal/macros strictly in plain code.
-- `POST /api/products/packet-photo` (multipart `photo` + optional `barcode`) -> `{ product, nutritionTable, barcode, needsConfirm, plausibilityWarning, nutritionSource, candidates }`. Photos stay in memory only and are never logged. Implausible printed values return `needsConfirm: true`.
+- `POST /api/products/packet-photo` (multipart `photo` + optional `barcode`) -> `{ product, nutritionTable, missingMacros?, barcode, needsConfirm, plausibilityWarning, nutritionSource, candidates }`. Photos stay in memory only and are never logged. Omitted packet macros stay `null` (never coerced to `0`), are listed in `missingMacros`, and pass partial plausibility checks when present macros do not exceed `kcal * 1.25`. Implausible printed values return `needsConfirm: true`.
 - `POST /api/food-shape` `{ name, category? }` -> `{ recipe: ShapeRecipe, cached: boolean }`. Uses `data/foodShapeRecipes.js` (29 handmade recipes, 0 Gemini calls) or 24 h cache or 1 `gemini-3.1-flash-lite` call (no Google Search tool) with fallback never brown curry.
 
 ### Read Tool Addition (`data/actionRegistry.js`)
@@ -450,8 +450,21 @@ Plain ES module (zero Node builtins), imported by both server and client:
 - `{ baseShape, sizeCm: { width, height, depth }, colors: string[], surface, toppings, placement, source }`. Sizes clamped to `[0.5, 24]` cm; 1–3 `#RRGGBB` colors; 0–3 toppings; `placement` derived in code; all text/code/URLs/brand names/logos stripped.
 
 ### Client Storage Additions (`client/src/lib/storage.js`)
-- `rememberedProducts` (max 80) and `recentOutsideFoods` (max 20) persisted on phone under `plate_copilot_state` v4 (backward-compatible with v1–v4 migrations).
+- `rememberedProducts` (max 80, preserving `null` macros and `missingMacros`), `recentOutsideFoods` (max 20), and `weekMacro` (`"kcal" | "protein" | "carbs" | "fat"`, default `"protein"`) persisted on phone under `plate_copilot_state` v4 (backward-compatible with v1–v4 migrations).
 - Validated `shapeRecipe` objects are preserved inside `meals[].items[]` and `mealDraft.items[]` so each new food costs at most one shape call once.
+
+## Four-Macro Shared Contract (Calories, Protein, Carbs, Fat)
+
+### `client/src/lib/nutrition.js`
+- `resolveItemMacros(item)` -> `{ kcal, protein, carbs, fat, missingKcal, missingProtein, missingCarbs, missingFat, backfilled }`. Items with `nutritionSource === "from-packet"` never backfill from the dish table; other items missing any macro backfill from `item.per100g` (when `grams > 0`) or `findDishSpec`.
+- `calculateMealTotals(items)` -> `{ kcal, protein, carbs, fat, uncountedCount, missingCarbsCount, missingFatCount, missingCarbsAndFatCount, missingMacrosNotice }`, summing raw resolved values and rounding once at the end.
+- `computeMacroSummary({ items, meals, totals, targets } = {})` -> `{ eaten, target, left, over, anyMacroOver, anyOver, hasTargets, uncountedCount, missingCarbsCount, missingFatCount, missingCarbsAndFatCount, missingMacrosNotice }` (single source of truth for eaten, left, over, and target across all four values).
+- `formatMissingMacrosNotice(...)`, `formatPacketMissingMacroNote(item)`, `formatMacroLine(macros, { compact, nbsp })`, and `formatAllFourMacrosLine(macros, { nbsp })`.
+
+### Fat-Aware Planning & Suggestions
+- `calculateDayPlan` (`server/src/calculate.js`) and `adjustRemainingPlan` (`client/src/lib/planAdjust.js`) consider all four targets (`kcal`, `protein`, `carbs`, `fat`), keeping fat `<= targets.fat * 1.15` when the menu allows it while respecting meal minimums, `MEAL_MAX_SHARE`, `max_per_meal`, and 40 g spread caps.
+- `computeNextBestBite` (`client/src/lib/nextBestBite.js`) requires `protein >= 5` g, `kcal <= remainingKcal`, and `dayTotals.fat + nutrition.fat <= targets.fat` when `targets.fat > 0`.
+- `inferUnitAndGrams` (`server/src/productsDb.js`) checks chips/Kurkure/crisps/namkeen before chocolate/bars so snacks like `"Kurkure Masala Munch"` always return `unit: "packet"`, never `"bar"`.
 
 ### Open Food Facts Licence
 Contains information from [Open Food Facts](https://world.openfoodfacts.org), made available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/) and [Database Contents License (DbCL) 1.0](https://opendatacommons.org/licenses/dbcl/1-0/).

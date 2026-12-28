@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { getLogicalDayKey } from "../lib/dayBoundary.js";
+import { formatAllFourMacrosLine } from "../lib/nutrition.js";
 import * as TrayMod from "../tray/index.js";
 import {
   Button,
@@ -127,7 +128,7 @@ export function ReportScreen({
 
   return (
     <div className="pc-report-screen-bg">
-      <ScreenFrame screenKey="report" className="pc-report-screen" gap="20px">
+      <ScreenFrame screenKey="report" className="pc-report-screen">
         <TopBar
           title="Mess report card"
           right={
@@ -218,6 +219,12 @@ export function ReportScreen({
                 <dd className="pc-report-stat-value">{model.friedSnackEvenings}</dd>
               </div>
             </dl>
+
+            {model.dailyAverages && (
+              <p className="pc-report-averages">
+                Averages a day: {formatAllFourMacrosLine(model.dailyAverages)}
+              </p>
+            )}
 
             <footer className="pc-footer" style={{ paddingTop: "8px" }}>
               <Button variant="primary" onClick={handleShare} disabled={isSharing}>

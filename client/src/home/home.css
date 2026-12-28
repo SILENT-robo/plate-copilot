@@ -482,6 +482,48 @@
   text-wrap: pretty;
 }
 
+.pc-home-macro-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: none;
+}
+
+.pc-home-macro-line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pc-home-macro-sub {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.32;
+  font-weight: 500;
+  color: var(--muted, #5A655F);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pc-home-macro-sub--over {
+  font-size: 12px;
+  letter-spacing: -0.2px;
+}
+
+.pc-home-macro-missing {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.3;
+  font-weight: 500;
+  color: var(--muted, #5A655F);
+}
+
+.pc-macro-compact {
+  display: none;
+}
+
 .pc-home-sentence--sm {
   font-size: 15px;
 }
@@ -729,6 +771,10 @@
     line-height: 1.35;
   }
 
+  .pc-home-macro-sub {
+    font-size: 12px;
+  }
+
   .pc-home-sentence--lg {
     font-size: 16px;
   }
@@ -841,6 +887,28 @@
 
   .pc-home-progress-btn {
     font-size: 13.5px;
+  }
+
+  .pc-home-macro-sub--over {
+    font-size: 11px;
+    letter-spacing: -0.25px;
+  }
+}
+
+/* Compact 320px macro labels with full aria-label on parent */
+@media (max-width: 340px) {
+  .pc-macro-full {
+    display: none;
+  }
+
+  .pc-macro-compact {
+    display: inline;
+  }
+
+  .pc-home-macro-sub,
+  .pc-home-macro-sub--over {
+    font-size: 11.5px;
+    letter-spacing: 0;
   }
 }
 

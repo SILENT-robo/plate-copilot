@@ -439,3 +439,45 @@ test("computeNextBestBite never suggests rice, chapati/roti/breads, or sweets ev
   assert.ok(curdPick);
   assert.equal(curdPick.dish, "Curd");
 });
+
+test("computeNextBestBite never pushes fat over targets.fat when targets.fat > 0", () => {
+  const menu = makeMenu([
+    { id: "l1", dish: "Paneer Butter Masala", type: "veg" }, // 11.3g P, 25.5g F
+    { id: "l2", dish: "Yellow Dal", type: "veg" } // 9g P, 4.5g F
+  ]);
+  const meal = makeMeal([
+    { id: "i1", item: "Steamed Rice", kcal: 300, protein: 6, carbs: 65, fat: 50 }
+  ]);
+
+  // Remaining fat = 58 - 50 = 8 -> Paneer Butter Masala (25.5g F) exceeds, Yellow Dal (4.5g F) fits!
+  const pick = computeNextBestBite({
+    meal,
+    dayMeals: [meal],
+    menu,
+    targets: { kcal: 2200, protein: 80, carbs: 280, fat: 58 },
+    diet: "veg"
+  });
+  assert.ok(pick);
+  assert.equal(pick.dish, "Yellow Dal");
+  assert.ok(50 + pick.fat <= 58);
+
+  // Remaining fat = 3 -> neither fits within fat target -> returns null
+  const noFit = computeNextBestBite({
+    meal,
+    dayMeals: [meal],
+    menu,
+    targets: { kcal: 2200, protein: 80, carbs: 280, fat: 53 },
+    diet: "veg"
+  });
+  assert.equal(noFit, null);
+
+  // When targets.fat is absent/0, fat cap is not applied
+  const noFatTarget = computeNextBestBite({
+    meal,
+    dayMeals: [meal],
+    menu,
+    targets: { kcal: 2200, protein: 80 },
+    diet: "veg"
+  });
+  assert.equal(noFatTarget.dish, "Paneer Butter Masala");
+});

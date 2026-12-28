@@ -82,7 +82,7 @@ test("Point 9: Home top bar has 44px underlined Tomorrow/Today toggle fitting be
 
 test("Point 10: Canteen prices in MoreScreen, dotted underline on Check screen, DayScreen disclaimer once, hidden sample untouched", () => {
   const moreSrc = fs.readFileSync(path.join(clientRoot, "src/pages/MoreScreen.jsx"), "utf8");
-  const routerSrc = fs.readFileSync(path.join(clientRoot, "src/app/AppRouter.jsx"), "utf8");
+  const routerSrc = fs.readFileSync(path.join(clientRoot, "src/app/SecondaryRoutes.jsx"), "utf8");
   const checkSrc = fs.readFileSync(path.join(clientRoot, "src/photo/CheckLogScreen.jsx"), "utf8");
   const photoCss = fs.readFileSync(path.join(clientRoot, "src/photo/photo.css"), "utf8");
   const daySrc = fs.readFileSync(path.join(clientRoot, "src/week/DayScreen.jsx"), "utf8");
@@ -132,10 +132,11 @@ test("Point 11: Home, Bar, Progress, Check screen, and Report card all show iden
     dayTotals: totals,
     targets
   });
-  assert.match(homeLine, /18\u00A0g left for today/);
+  assert.match(homeLine, /18\u00A0g protein/);
+  assert.match(homeLine, /Left today: 18\u00A0g protein/);
 
   const doneLine = buildDoneSummary({ dayTotals: totals, targets });
-  assert.match(doneLine, /18\u00A0g left for today/);
+  assert.match(doneLine, /Left today: 18\u00A0g protein/);
 
   // 2. Bar (readTools + answerBuilder)
   const toolLeft = executeReadTool("get_targets_left", { day: "today" }, { meals, targets }, { todayKey });
@@ -143,21 +144,22 @@ test("Point 11: Home, Bar, Progress, Check screen, and Report card all show iden
   assert.equal(toolLeft.leftProtein, 18);
 
   const barAns = buildCodeAnswer({ type: "what_is_left", args: {} }, { dayMeals: meals, targets, todayKey });
-  assert.match(barAns.heading, /18\u00A0g protein left/);
+  assert.match(barAns.heading, /18\u00A0g protein/);
 
   // 3. Progress
   const progressModel = buildProgressModel({ meals, targets, todayKey });
   assert.equal(progressModel.today.totals.protein, 64);
   assert.equal(progressModel.today.remaining.protein, 18);
 
-  // 4. Check screen (e.g. adding 18 g more hits 82 g target exactly)
+  // 4. Check screen (e.g. adding 18 g more hits 82 g target exactly; no removed praise phrase)
   const checkMsg = buildCheckLogSummary({
-    items: [{ id: "i2", item: "Egg", kcal: 200, protein: 18 }],
+    items: [{ id: "i2", item: "Egg", kcal: 200, protein: 18, carbs: 1, fat: 14 }],
     dayTotals: totals,
     targets,
     mode: "draft"
   });
-  assert.match(checkMsg, /That’s your protein done for today/);
+  assert.equal(checkMsg, "200\u00A0kcal. 18\u00A0g protein, 1\u00A0g carbs, 14\u00A0g fat.");
+  assert.doesNotMatch(checkMsg, /done for today|finishes today['’]s target/i);
 
   // 5. Report card
   const rc = computeMessReportCard({ meals, targets, todayKey });

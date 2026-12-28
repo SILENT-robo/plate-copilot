@@ -16,8 +16,10 @@ import { isDishAllowedForDiet } from "../lib/dietFilter.js";
 import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
 import {
   calculateMealTotals,
-  computeRemainingTarget,
+  formatMacroLine,
+  formatMissingMacrosNotice,
   formatNumber,
+  formatPacketMissingMacroNote,
   formatUncountedNotice,
   normalizeAnalyzedItem,
   recalculateItemFromGrams
@@ -72,6 +74,7 @@ export {
   applyProductToItem,
   buildFavouriteSignature,
   buildTypicalProductForFood,
+  formatPacketMissingMacroNote,
   formatTrustSourceLabel,
   getAteOutsideChoices,
   getBrandAskKey,
@@ -208,52 +211,53 @@ export function formatSecondaryButtonLabel(source = "photo", mode = "draft") {
 }
 
 /**
- * Build the live total sentence (e.g. "56 g protein, 1,200 kcal.").
- * Uses non-breaking spaces before units via formatNumberUnit.
- * Never falsely claims "That finishes today's target" when day protein is already at/over target;
- * instead states the truthful day total (e.g. "107 of 82 g today.").
- * @param {{
- *   items?: Array<object>,
- *   mealTotals?: { kcal?: number, protein?: number, uncountedCount?: number } | null,
- *   dayTotals?: { kcal?: number, protein?: number } | null,
- *   targets?: { kcal?: number, protein?: number } | null,
- *   mode?: "draft" | "edit"
- * }} params
- * @returns {string}
+ * Build live structured summary parts for CheckLogScreen:
+ * - kcalLine: "1,329 kcal" (shown in Sentence size="lg")
+ * - macroLine: "36 g protein, 180 g carbs, 42 g fat" (shown right under it)
+ * - missingMacrosNotice: "carbs and fat not known for 1 food" when applicable
+ * - uncountedNotice: "1 item not counted" when applicable
+ * Never includes praise or blame copy.
+ */
+export function buildCheckLogSummaryParts({
+  items = [],
+  mealTotals = null
+} = {}) {
+  const totals = mealTotals || calculateMealTotals(items);
+  const mealKcal = Math.round(Number(totals?.kcal) || 0);
+  const kcalLine = formatNumberUnit(formatNumber(mealKcal), "kcal");
+  const macroLine = formatMacroLine({
+    protein: totals?.protein,
+    carbs: totals?.carbs,
+    fat: totals?.fat
+  });
+  const missingMacrosNotice =
+    typeof totals?.missingMacrosNotice === "string" && totals.missingMacrosNotice
+      ? totals.missingMacrosNotice
+      : formatMissingMacrosNotice(totals);
+  const uncountedNotice = formatUncountedNotice(totals?.uncountedCount || 0);
+
+  return {
+    kcalLine,
+    macroLine,
+    missingMacrosNotice,
+    uncountedNotice,
+    totals
+  };
+}
+
+/**
+ * Build the live single-string summary for CheckLogScreen (backwards-compatible).
+ * Uses shared calculateMealTotals and formatMacroLine. Never includes praise/blame.
  */
 export function buildCheckLogSummary({
   items = [],
-  mealTotals = null,
-  dayTotals = null,
-  targets = null,
-  mode = "draft"
+  mealTotals = null
 } = {}) {
-  const totals = mealTotals || calculateMealTotals(items);
-  const mealProtein = Math.round(Number(totals?.protein) || 0);
-  const mealKcal = Math.round(Number(totals?.kcal) || 0);
-
-  const parts = [
-    `${formatNumberUnit(mealProtein, "g")} protein, ${formatNumberUnit(formatNumber(mealKcal), "kcal")}.`
-  ];
-
-  const targetProtein = Math.round(Number(targets?.protein) || 0);
-  const existingDayProtein = Math.round(Number(dayTotals?.protein) || 0);
-
-  if (mode === "draft" && targetProtein > 0 && mealProtein > 0) {
-    const projectedDayProtein = existingDayProtein + mealProtein;
-    if (existingDayProtein >= targetProtein) {
-      parts.push(`${projectedDayProtein} of ${formatNumberUnit(targetProtein, "g")} today.`);
-    } else if (computeRemainingTarget(targetProtein, projectedDayProtein) === 0) {
-      parts.push("That’s your protein done for today.");
-    }
-  }
-
-  const uncounted = formatUncountedNotice(totals?.uncountedCount || 0);
-  if (uncounted) {
-    parts.push(`${uncounted}.`);
-  }
-
-  return parts.join(" ");
+  const parts = buildCheckLogSummaryParts({ items, mealTotals });
+  const out = [`${parts.kcalLine}.`, `${parts.macroLine}.`];
+  if (parts.missingMacrosNotice) out.push(`${parts.missingMacrosNotice}.`);
+  if (parts.uncountedNotice) out.push(`${parts.uncountedNotice}.`);
+  return out.join(" ");
 }
 
 /**
@@ -1024,6 +1028,19 @@ export function buildPacketProductFromResponse(packetResult, existingItem = null
     const basis = table.basis === "per_serving" ? "per_serving" : "per_100g";
     const servingG = Number(table.servingGrams) > 0 ? Number(table.servingGrams) : 100;
     const scale = basis === "per_serving" ? 100 / servingG : 1;
+    const scaleVal = (val, roundFn) => {
+      if (val === null || val === undefined || val === "") return null;
+      const num = Number(val);
+      return Number.isFinite(num) ? roundFn(num * scale) : null;
+    };
+    const preservedGrams =
+      Number(existingItem?.packGrams) > 0
+        ? Number(existingItem.packGrams)
+        : Number(existingItem?.gramsPerPiece) > 0
+          ? Number(existingItem.gramsPerPiece)
+          : Number(existingItem?.grams) > 0
+            ? Number(existingItem.grams)
+            : 30;
     return {
       id: packetResult.barcode ? `packet:${packetResult.barcode}` : `packet:${generateUuidV4()}`,
       name: table.productName || existingItem?.item || "Packet food",
@@ -1031,14 +1048,14 @@ export function buildPacketProductFromResponse(packetResult, existingItem = null
       displayName: table.productName || existingItem?.item || "Packet food",
       india: true,
       per100g: {
-        kcal: Math.round((Number(table.kcal) || 0) * scale),
-        protein: Math.round((Number(table.protein) || 0) * scale * 10) / 10,
-        carbs: Math.round((Number(table.carbs) || 0) * scale * 10) / 10,
-        fat: Math.round((Number(table.fat) || 0) * scale * 10) / 10
+        kcal: scaleVal(table.kcal, (n) => Math.round(n)),
+        protein: scaleVal(table.protein, (n) => Math.round(n * 10) / 10),
+        carbs: scaleVal(table.carbs, (n) => Math.round(n * 10) / 10),
+        fat: scaleVal(table.fat, (n) => Math.round(n * 10) / 10)
       },
       unit: basis === "per_serving" ? "packet" : existingItem?.unit || "pieces",
-      gramsPerUnit: basis === "per_serving" ? servingG : existingItem?.gramsPerPiece || 30,
-      packGrams: basis === "per_serving" ? servingG : null,
+      gramsPerUnit: basis === "per_serving" ? servingG : preservedGrams,
+      packGrams: basis === "per_serving" ? servingG : (existingItem?.unit === "packet" ? preservedGrams : null),
       packSizesG: basis === "per_serving" ? [servingG] : [],
       allergens: Array.isArray(table.allergens) ? table.allergens : [],
       allergensKnown: Boolean(table.allergensKnown),

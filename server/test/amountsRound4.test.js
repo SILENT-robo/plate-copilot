@@ -674,20 +674,23 @@ test('Item 20: two bowls of the same dal produce ONE line with 2 katori (~300 g)
   assert.deepEqual(merged.items[0].boxes_2d, [bowl1, bowl2]);
 });
 
-test('Item 21: truthful meal protein sentence when target is already met/exceeded for the day', () => {
+test('Item 21: truthful meal macro sentence when target is already met/exceeded for the day', () => {
   const breakfastLoggedAfterDinner = buildMealSentence({
     mealType: 'breakfast',
     isLogged: true,
     mealItems: [
-      { dish: 'Aloo Paratha', kcal: 370, protein: 8 },
-      { dish: 'Curd', kcal: 90, protein: 5 },
-      { dish: 'Tea', kcal: 83, protein: 2 },
+      { dish: 'Aloo Paratha', kcal: 370, protein: 8, carbs: 40, fat: 12 },
+      { dish: 'Curd', kcal: 90, protein: 5, carbs: 4, fat: 3 },
+      { dish: 'Tea', kcal: 83, protein: 2, carbs: 1, fat: 0 },
     ],
     dayTotals: { kcal: 2400, protein: 107 },
     targets: { kcal: 2400, protein: 82 },
     hasMenu: true,
   });
 
-  assert.equal(breakfastLoggedAfterDinner, '15\u00A0g protein here. 107 of 82\u00A0g today.');
-  assert.equal(breakfastLoggedAfterDinner.includes('finishes'), false);
+  assert.equal(
+    breakfastLoggedAfterDinner,
+    '15\u00A0g protein, 45\u00A0g carbs, 15\u00A0g fat Today: 107 of 82\u00A0g protein'
+  );
+  assert.doesNotMatch(breakfastLoggedAfterDinner, /finishes today['’]s target|protein done for today/i);
 });

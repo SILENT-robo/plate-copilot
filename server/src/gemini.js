@@ -543,8 +543,9 @@ const PLAN_SYSTEM_INSTRUCTION = [
   '2. Optionally select up to 3 canteenAddOns ONLY from canteenItems, assigning each to breakfast, lunch, snacks, or dinner.',
   '3. Allowed units ONLY: "pieces", "katori", "cup", "glass", "slice", "tablespoon", "handful", "serving".',
   '4. Aim for meal calorie shares of 25% breakfast, 32% lunch, 13% snacks, 30% dinner while meeting mealMinKcal.',
-  '5. Never assign more than 40 grams in a single item of butter, jam, pickle, or peanut butter.',
-  '6. Provide realistic cooked-and-served grams (integer 1..2000), quantity (> 0), and per-100g nutrition estimates.',
+  '5. Consider all four targets (kcal, protein, carbs, fat): stay close to targets.kcal, aim to reach targets.protein, balance carbs, and avoid going over targets.fat by more than 15% when the menu allows it.',
+  '6. Never assign more than 40 grams in a single item of butter, jam, pickle, or peanut butter.',
+  '7. Provide realistic cooked-and-served grams (integer 1..2000), quantity (> 0), and per-100g nutrition estimates.',
 ].join('\n');
 
 export const TEXT_LOG_SCHEMA = {
