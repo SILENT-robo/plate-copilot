@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef } from "react";
+import { getDefaultSheetHistory } from "../lib/sheetHistory.js";
 import { CloseIcon } from "./Icons.jsx";
 
 const FOCUSABLE_SELECTOR = [
@@ -11,8 +12,6 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
   '[contenteditable="true"]'
 ].join(", ");
-
-let nextSheetToken = 1;
 
 function getFocusableElements(container) {
   if (!container) return [];
@@ -36,7 +35,8 @@ function resolveElement(target) {
 
 /**
  * Reusable accessible bottom-sheet / modal dialog wrapper.
- * - Closes on Escape, browser Back (popstate), backdrop click, and Close button (aria-label="Close").
+ * - Closes on Escape, browser Back (popstate), backdrop click, and Close button.
+ * - Coordinates sheet history entries across hand-overs, StrictMode, and quick taps.
  * - Traps Tab / Shift+Tab focus inside the sheet panel.
  * - Restores focus to the triggering element on close.
  */
@@ -44,8 +44,10 @@ export function AccessibleSheet({
   isOpen = true,
   onClose,
   title,
+  subtitle,
   titleId: titleIdProp,
   ariaLabel,
+  closeAriaLabel = "Close",
   children,
   className = "",
   showHandle = true,
@@ -58,6 +60,10 @@ export function AccessibleSheet({
   const panelRef = useRef(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const initialFocusRefRef = useRef(initialFocusRef);
+  initialFocusRefRef.current = initialFocusRef;
+  const restoreFocusToRef = useRef(restoreFocusTo);
+  restoreFocusToRef.current = restoreFocusTo;
 
   useEffect(() => {
     if (!isOpen || typeof document === "undefined") {
@@ -65,30 +71,17 @@ export function AccessibleSheet({
     }
 
     const triggerElement =
-      resolveElement(restoreFocusTo) ||
+      resolveElement(restoreFocusToRef.current) ||
       (document.activeElement instanceof HTMLElement ? document.activeElement : null);
 
-    const token = `sheet-${nextSheetToken++}`;
-    let pushedHistory = false;
-    let closedByPopstate = false;
-
-    if (typeof window !== "undefined" && window.history?.pushState) {
-      try {
-        const nextState =
-          window.history.state && typeof window.history.state === "object"
-            ? { ...window.history.state, __plateCopilotSheet: token }
-            : { __plateCopilotSheet: token };
-        window.history.pushState(nextState, "");
-        pushedHistory = true;
-      } catch {
-        pushedHistory = false;
-      }
-    }
+    const historyHandle = getDefaultSheetHistory().openSheet(() => {
+      onCloseRef.current?.();
+    });
 
     const focusInitialElement = () => {
       const panel = panelRef.current;
       if (!panel) return;
-      const explicitTarget = resolveElement(initialFocusRef);
+      const explicitTarget = resolveElement(initialFocusRefRef.current);
       if (explicitTarget && panel.contains(explicitTarget) && typeof explicitTarget.focus === "function") {
         explicitTarget.focus();
         return;
@@ -112,6 +105,11 @@ export function AccessibleSheet({
     const handleKeyDown = (event) => {
       const panel = panelRef.current;
       if (!panel) return;
+
+      const openPanels = document.querySelectorAll(".sheet-panel");
+      if (openPanels.length > 1 && openPanels[openPanels.length - 1] !== panel) {
+        return;
+      }
 
       if (event.key === "Escape") {
         event.preventDefault();
@@ -144,35 +142,14 @@ export function AccessibleSheet({
       }
     };
 
-    const handlePopState = () => {
-      if (!pushedHistory) return;
-      const currentToken = window.history.state?.__plateCopilotSheet;
-      if (currentToken !== token) {
-        closedByPopstate = true;
-        onCloseRef.current?.();
-      }
-    };
-
     document.addEventListener("keydown", handleKeyDown, true);
-    if (typeof window !== "undefined" && pushedHistory) {
-      window.addEventListener("popstate", handlePopState);
-    }
 
     return () => {
       if (rafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
         window.cancelAnimationFrame(rafId);
       }
       document.removeEventListener("keydown", handleKeyDown, true);
-      if (typeof window !== "undefined" && pushedHistory) {
-        window.removeEventListener("popstate", handlePopState);
-        if (!closedByPopstate && window.history.state?.__plateCopilotSheet === token) {
-          try {
-            window.history.back();
-          } catch {
-            // Ignore history errors on teardown
-          }
-        }
-      }
+      historyHandle.close();
 
       if (
         triggerElement &&
@@ -186,7 +163,7 @@ export function AccessibleSheet({
         }
       }
     };
-  }, [isOpen, initialFocusRef, restoreFocusTo]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -212,16 +189,25 @@ export function AccessibleSheet({
 
         <div className="sheet-header">
           {title ? (
-            <h2 id={titleId} className="sheet-title">
-              {title}
-            </h2>
+            subtitle ? (
+              <div>
+                <h2 id={titleId} className="sheet-title">
+                  {title}
+                </h2>
+                <span className="section-meta">{subtitle}</span>
+              </div>
+            ) : (
+              <h2 id={titleId} className="sheet-title">
+                {title}
+              </h2>
+            )
           ) : (
             <span />
           )}
           <button
             type="button"
             className="btn btn-secondary"
-            aria-label="Close"
+            aria-label={closeAriaLabel}
             onClick={() => onClose?.()}
             style={{ minWidth: "44px", minHeight: "44px", padding: "8px" }}
           >

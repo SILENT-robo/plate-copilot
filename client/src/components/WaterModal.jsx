@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { formatDayKey } from "../lib/dayBoundary.js";
 import { formatNumber } from "../lib/nutrition.js";
-import { CloseIcon, MinusIcon, RefreshIcon, WaterDropIcon } from "./Icons.jsx";
+import { AccessibleSheet } from "./AccessibleSheet.jsx";
+import { MinusIcon, RefreshIcon, WaterDropIcon } from "./Icons.jsx";
 
 const DEFAULT_GOAL_ML = 2500;
 const MIN_GOAL_ML = 500;
@@ -21,17 +22,12 @@ export function WaterModal({ isOpen, dayKey, waterEntry, onClose, onUpdateWater 
       : DEFAULT_GOAL_ML;
 
   useEffect(() => {
-    if (!isOpen) return undefined;
+    if (!isOpen) return;
     setGoalDraft(String(currentGoal));
     setEditingGoal(false);
     setCustomMl("");
     setError("");
-    const onKeyDown = (e) => {
-      if (e.key === "Escape") onClose?.();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, currentGoal, onClose]);
+  }, [isOpen, currentGoal]);
 
   if (!isOpen) return null;
 
@@ -67,33 +63,14 @@ export function WaterModal({ isOpen, dayKey, waterEntry, onClose, onUpdateWater 
   };
 
   return (
-    <div
-      className="sheet-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="water-modal-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose?.();
-      }}
+    <AccessibleSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Water"
+      titleId="water-modal-title"
+      subtitle={formatDayKey(dayKey)}
+      closeAriaLabel="Close water tracker"
     >
-      <div className="sheet-panel">
-        <div className="sheet-handle" aria-hidden="true" />
-        <div className="sheet-header">
-          <div>
-            <h2 id="water-modal-title" className="sheet-title">
-              Water
-            </h2>
-            <span className="section-meta">{formatDayKey(dayKey)}</span>
-          </div>
-          <button
-            type="button"
-            className="btn-icon"
-            aria-label="Close water tracker"
-            onClick={onClose}
-          >
-            <CloseIcon size={18} />
-          </button>
-        </div>
 
         <div
           className="mfp-card"
@@ -213,7 +190,6 @@ export function WaterModal({ isOpen, dayKey, waterEntry, onClose, onUpdateWater 
             <span>Reset</span>
           </button>
         </div>
-      </div>
-    </div>
+    </AccessibleSheet>
   );
 }

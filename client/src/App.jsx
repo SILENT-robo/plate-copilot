@@ -19,6 +19,7 @@ import {
   getLogicalDayKey,
   shiftDayKey
 } from "./lib/dayBoundary.js";
+import { filterMenuForDiet } from "./lib/dietFilter.js";
 import { preparePhotoForUpload } from "./lib/imageResize.js";
 import { calculateMealTotals, normalizeAnalyzedItem } from "./lib/nutrition.js";
 import {
@@ -747,10 +748,22 @@ export function App() {
   const activeDayTotals = calculateMealTotals(activeDayMeals.flatMap((m) => m.items || []));
   const todayMeals = getMealsForLogicalDay(appState.meals, todayKey);
   const hasPlanForQuickLog = canUseAteAsPlanned(todayPlan, todayMeals, quickLogMealType, new Date());
-  const hasLastLogForQuickLog = Boolean(
-    findSameAsLastTimeCandidate(appState.meals, quickLogMealType, todayKey)
+  const lastLogCandidate = findSameAsLastTimeCandidate(
+    appState.meals,
+    quickLogMealType,
+    todayKey
   );
+  const hasLastLogForQuickLog = Boolean(lastLogCandidate);
+  const lastLogLabelForQuickLog = lastLogCandidate?.label || "";
   const quickLogMenuDishes = getMenuDishNames(appState.menu, todayKey, quickLogMealType);
+  const quickLogFilteredMenuDishes = todayMenuDay
+    ? filterMenuForDiet(
+        todayMenuDay,
+        [],
+        appState.profile?.diet || "nonveg",
+        safePreferences.dislikes
+      ).meals[quickLogMealType] || []
+    : [];
   const latestWeightKg = getLatestWeightKg(safeWeightLog);
 
   return (
@@ -969,6 +982,10 @@ export function App() {
             onChangeMealType={setQuickLogMealType}
             hasPlanForMeal={hasPlanForQuickLog}
             hasLastLogForMeal={hasLastLogForQuickLog}
+            lastLogLabel={lastLogLabelForQuickLog}
+            hasMenuForMeal={quickLogFilteredMenuDishes.length > 0}
+            todayMenuDishes={quickLogFilteredMenuDishes}
+            favourites={safeFavourites}
             onClose={() => setQuickLogOpen(false)}
             onPickPhoto={handlePickPhotoFromSheet}
             onPickHinglish={(mealType) => {
@@ -993,6 +1010,10 @@ export function App() {
             onSameAsLastTime={(mealType) => {
               setQuickLogOpen(false);
               handleSameAsLastTime(mealType);
+            }}
+            onLogFavourite={(mealType, fav) => {
+              setQuickLogOpen(false);
+              handleLogFavourite(fav, mealType);
             }}
             onPickWater={() => {
               setQuickLogOpen(false);
