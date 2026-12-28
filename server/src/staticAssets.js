@@ -5,6 +5,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { formatErrorBody } from './errors.js';
 
 const COMPRESSIBLE_EXTENSIONS = new Set([
@@ -68,6 +69,173 @@ const MIME_TYPES = Object.freeze({
 const HASHED_ASSET_BASENAME_RE = /-[A-Za-z0-9_-]{6,}\.[a-z0-9]+$/i;
 const NO_CACHE_PATHS = new Set(['/', '/index.html', '/boot.js']);
 const ENCODED_TRAVERSAL_RE = /%2e%2e|%5c|%00/i;
+const SAFE_HOST_RE =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:]+\])(?::\d{1,5})?$/i;
+const MAX_INDEX_CACHE_ENTRIES = 16;
+const indexRawCache = new Map();
+const indexVariantCache = new Map();
+
+/**
+ * Escape a string for safe inclusion inside an HTML attribute value.
+ * @param {string} value
+ * @returns {string}
+ */
+export function escapeHtmlAttribute(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/**
+ * Derive a validated HTTP(S) origin from the request headers (respecting trust proxy).
+ * Returns '' when the host header is missing or fails strict validation.
+ * @param {import('express').Request} req
+ * @returns {string}
+ */
+export function deriveRequestOrigin(req) {
+  if (!req || typeof req.get !== 'function') return '';
+
+  const reqProto = typeof req.protocol === 'string' ? req.protocol.toLowerCase() : '';
+  let proto = reqProto === 'http' || reqProto === 'https' ? reqProto : '';
+  if (!proto) {
+    const fwdProto = req.get('x-forwarded-proto');
+    const firstProto =
+      typeof fwdProto === 'string' ? fwdProto.split(',')[0].trim().toLowerCase() : '';
+    if (firstProto === 'http' || firstProto === 'https') {
+      proto = firstProto;
+    } else {
+      proto = req.secure ? 'https' : 'http';
+    }
+  }
+
+  const trustProxy = Boolean(req.app?.get?.('trust proxy'));
+  const fwdHost = trustProxy ? req.get('x-forwarded-host') : undefined;
+  const rawHost =
+    typeof fwdHost === 'string' && fwdHost.trim() ? fwdHost : req.get('host');
+  if (typeof rawHost !== 'string') return '';
+
+  const firstHost = rawHost.split(',')[0].trim();
+  if (!firstHost || firstHost.length > 260 || !SAFE_HOST_RE.test(firstHost)) {
+    return '';
+  }
+
+  try {
+    const parsed = new URL(`${proto}://${firstHost}`);
+    if (parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== '/') {
+      return '';
+    }
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Rewrite relative Open Graph / Twitter share URLs in index.html to full absolute URLs
+ * using a safely escaped origin string.
+ * @param {string} html
+ * @param {string} origin
+ * @returns {string}
+ */
+export function injectIndexHtmlOrigin(html, origin) {
+  if (typeof html !== 'string' || typeof origin !== 'string' || !origin) {
+    return html;
+  }
+  const normalizedOrigin = origin.replace(/\/+$/, '');
+  if (!normalizedOrigin) return html;
+  const safeOrigin = escapeHtmlAttribute(normalizedOrigin);
+
+  return html.replace(/<meta\b[^>]*>/gi, (tag) => {
+    if (/\b(?:property|name)=(["'])(?:og:image|twitter:image)\1/i.test(tag)) {
+      return tag.replace(/\bcontent=(["'])\/share\.png\1/i, (_m, q) => `content=${q}${safeOrigin}/share.png${q}`);
+    }
+    if (/\bproperty=(["'])og:url\1/i.test(tag)) {
+      return tag.replace(/\bcontent=(["'])\/\1/i, (_m, q) => `content=${q}${safeOrigin}/${q}`);
+    }
+    return tag;
+  });
+}
+
+function getCachedIndexHtml(realPath, stat) {
+  const key = `${realPath}|${stat.mtimeMs}|${stat.size}`;
+  const cached = indexRawCache.get(key);
+  if (cached !== undefined) return cached;
+  const html = fs.readFileSync(realPath, 'utf8');
+  if (indexRawCache.size >= MAX_INDEX_CACHE_ENTRIES) {
+    indexRawCache.clear();
+    indexVariantCache.clear();
+  }
+  indexRawCache.set(key, html);
+  return html;
+}
+
+function sendIndexHtmlWithOrigin(req, res, distRootReal, realPath, filePath) {
+  let stat;
+  try {
+    stat = fs.statSync(realPath);
+  } catch {
+    return false;
+  }
+
+  const rawHtml = getCachedIndexHtml(realPath, stat);
+  const origin = deriveRequestOrigin(req);
+  const rewritten = injectIndexHtmlOrigin(rawHtml, origin);
+  if (rewritten === rawHtml) {
+    return false;
+  }
+
+  const variantKey = `${realPath}|${stat.mtimeMs}|${stat.size}|${origin}`;
+  let entry = indexVariantCache.get(variantKey);
+  if (!entry) {
+    if (indexVariantCache.size >= MAX_INDEX_CACHE_ENTRIES) {
+      const oldestKey = indexVariantCache.keys().next().value;
+      if (oldestKey !== undefined) indexVariantCache.delete(oldestKey);
+    }
+    entry = { raw: Buffer.from(rewritten, 'utf8'), br: null, gz: null };
+    indexVariantCache.set(variantKey, entry);
+  }
+
+  res.vary('Accept-Encoding');
+  const accepted = parseAcceptEncoding(req.get('accept-encoding'));
+  let encoding = null;
+  let payload = entry.raw;
+
+  for (const candidateEncoding of accepted) {
+    const ext = candidateEncoding === 'br' ? '.br' : '.gz';
+    const compressedCheck = resolveRegularFileInsideRoot(`${filePath}${ext}`, distRootReal);
+    if (compressedCheck.status === 'ok') {
+      encoding = candidateEncoding;
+      if (candidateEncoding === 'br') {
+        if (!entry.br) {
+          entry.br = zlib.brotliCompressSync(entry.raw, {
+            params: {
+              [zlib.constants.BROTLI_PARAM_QUALITY]: 6,
+              [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+            },
+          });
+        }
+        payload = entry.br;
+      } else {
+        if (!entry.gz) {
+          entry.gz = zlib.gzipSync(entry.raw, { level: 6 });
+        }
+        payload = entry.gz;
+      }
+      break;
+    }
+  }
+
+  res.setHeader('Content-Type', getMimeType(filePath));
+  res.setHeader('Cache-Control', getCacheControlForPath('/index.html'));
+  if (encoding) {
+    res.setHeader('Content-Encoding', encoding);
+  }
+  res.status(200).send(payload);
+  return true;
+}
 
 /**
  * Parse an RFC 9110 Accept-Encoding header and return accepted encodings
@@ -297,6 +465,12 @@ function sendStaticFile(req, res, distRoot, filePath, normalizedPath) {
 
   if (check.status !== 'ok') {
     return false;
+  }
+
+  if (normalizedPath === '/index.html') {
+    if (sendIndexHtmlWithOrigin(req, res, distRootReal, check.realPath, filePath)) {
+      return true;
+    }
   }
 
   const contentType = getMimeType(filePath);

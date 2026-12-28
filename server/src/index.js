@@ -2,6 +2,7 @@
  * HTTP entrypoint for Plate Copilot server.
  */
 
+import './sqliteWarning.js';
 import { createApp } from './app.js';
 import { isBackupConfigured, isGeminiConfigured, loadConfig } from './config.js';
 

@@ -8,8 +8,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
+import { suppressSqliteExperimentalWarning } from './sqliteWarning.js';
+
+suppressSqliteExperimentalWarning();
+const require = createRequire(import.meta.url);
+const { DatabaseSync } = require('node:sqlite');
 import {
   fixBrandMisspellingsAndCase,
   titleCaseProductName,

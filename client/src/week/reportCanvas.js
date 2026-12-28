@@ -93,6 +93,17 @@ function drawFallbackPlate(ctx, cx, cy) {
   ctx.restore();
 }
 
+const REPORT_CARD_APP_NAME = "Plate Copilot";
+const REPORT_CARD_TAGLINE = "Built by a hostel student, for hostel students";
+
+function measureTextWidth(ctx, text, fontPx) {
+  if (typeof ctx.measureText === "function") {
+    const measured = ctx.measureText(text);
+    if (measured && Number.isFinite(measured.width)) return measured.width;
+  }
+  return String(text).length * fontPx * 0.55;
+}
+
 /**
  * Render a privacy-safe 1080×1350 shareable PNG of the Mess report card.
  * STRICT privacy: only allowlisted fields (never weight, targets, allergies, email, or notes).
@@ -172,8 +183,8 @@ export async function renderReportCardCanvasBlob({ reportCard, breadStackDataUrl
     ["Fried snack evenings", String(safeData.friedSnackEvenings || "0 of 7")]
   ];
 
-  let rowY = 890;
-  const rowStep = 76;
+  let rowY = 875;
+  const rowStep = 72;
   for (const [label, value] of rows) {
     ctx.fillStyle = "#17201C";
     ctx.font = `500 36px ${fontStack}`;
@@ -187,11 +198,41 @@ export async function renderReportCardCanvasBlob({ reportCard, breadStackDataUrl
     rowY += rowStep;
   }
 
+  // Subtle divider above brand + privacy footer
+  ctx.fillStyle = "rgba(23, 32, 28, 0.16)";
+  ctx.fillRect(PAD, HEIGHT - 156, WIDTH - PAD * 2, 2);
+
+  // Brand name and small tagline beside it
+  const brandY = HEIGHT - 132;
+  const sepText = " · ";
+  const brandFont = `700 26px ${fontStack}`;
+  const tagFont = `500 22px ${fontStack}`;
+
+  ctx.textAlign = "left";
+  ctx.font = brandFont;
+  const brandW = measureTextWidth(ctx, REPORT_CARD_APP_NAME, 26);
+  ctx.font = tagFont;
+  const sepW = measureTextWidth(ctx, sepText, 22);
+  const tagW = measureTextWidth(ctx, REPORT_CARD_TAGLINE, 22);
+  const totalW = brandW + sepW + tagW;
+  const startX = Math.max(PAD, (WIDTH - totalW) / 2);
+
+  ctx.fillStyle = "#17201C";
+  ctx.font = brandFont;
+  ctx.fillText(REPORT_CARD_APP_NAME, startX, brandY);
+
+  ctx.font = tagFont;
+  ctx.fillStyle = "rgba(23, 32, 28, 0.55)";
+  ctx.fillText(sepText, startX + brandW, brandY + 3);
+
+  ctx.fillStyle = "rgba(23, 32, 28, 0.78)";
+  ctx.fillText(REPORT_CARD_TAGLINE, startX + brandW + sepW, brandY + 3);
+
   // Footer privacy statement
   ctx.textAlign = "center";
   ctx.fillStyle = "#17201C";
-  ctx.font = `600 26px ${fontStack}`;
-  ctx.fillText("No weight, targets or allergies in the picture.", WIDTH / 2, HEIGHT - 76);
+  ctx.font = `600 24px ${fontStack}`;
+  ctx.fillText("No weight, targets or allergies in the picture.", WIDTH / 2, HEIGHT - 72);
 
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {

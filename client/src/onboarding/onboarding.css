@@ -1,16 +1,16 @@
 /* Onboarding screens — exact storyboard flat look, zero cards/shadows/gradients/pills */
 
 :root {
-  --pc-onb-welcome-w: 342px;
-  --pc-onb-welcome-h: 256px;
+  --pc-onb-welcome-w: 312px;
+  --pc-onb-welcome-h: 234px;
   --pc-onb-ask-w: 330px;
   --pc-onb-ask-h: 247px;
 }
 
 @media (max-height: 760px) {
   :root {
-    --pc-onb-welcome-w: 270px;
-    --pc-onb-welcome-h: 202px;
+    --pc-onb-welcome-w: 248px;
+    --pc-onb-welcome-h: 186px;
     --pc-onb-ask-w: 258px;
     --pc-onb-ask-h: 194px;
   }
@@ -18,8 +18,8 @@
 
 @media (max-height: 660px) {
   :root {
-    --pc-onb-welcome-w: 224px;
-    --pc-onb-welcome-h: 168px;
+    --pc-onb-welcome-w: 196px;
+    --pc-onb-welcome-h: 147px;
     --pc-onb-ask-w: 212px;
     --pc-onb-ask-h: 159px;
   }
@@ -40,13 +40,35 @@
 }
 
 /* Headings sized precisely to storyboard */
+.pc-onb-welcome-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .pc-onb-h1-welcome {
-  font-size: 34px;
+  font-size: 30px;
   line-height: 1.12;
   font-weight: 800;
   letter-spacing: -0.9px;
   margin: 0;
   text-wrap: balance;
+}
+
+.pc-onb-byline {
+  margin: 0;
+  font-size: var(--pc-sentence-size, 16px);
+  line-height: 1.42;
+  font-weight: 500;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.pc-onb-welcome-age {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: none;
 }
 
 .pc-onb-h1-ask {
@@ -469,8 +491,16 @@
     gap: 14px;
   }
 
+  .pc-onb-welcome-copy {
+    gap: 6px;
+  }
+
+  .pc-onb-welcome-age {
+    gap: 10px;
+  }
+
   .pc-onb-h1-welcome {
-    font-size: 28px;
+    font-size: 26px;
   }
 
   .pc-onb-h1-ask {
@@ -494,8 +524,20 @@
 }
 
 @media (max-height: 660px) {
+  .pc-onb-body {
+    gap: 10px;
+  }
+
+  .pc-onb-welcome-copy {
+    gap: 4px;
+  }
+
+  .pc-onb-welcome-age {
+    gap: 8px;
+  }
+
   .pc-onb-h1-welcome {
-    font-size: 25px;
+    font-size: 22px;
   }
 
   .pc-onb-h1-ask {

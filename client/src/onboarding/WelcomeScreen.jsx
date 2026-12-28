@@ -19,19 +19,24 @@ export function WelcomeScreen({
           height="var(--pc-onb-welcome-h, 256px)"
           animationTrigger="load"
         />
-        <h1 className="pc-onb-h1-welcome">
-          Know what to take before you reach the counter.
-        </h1>
+        <div className="pc-onb-welcome-copy">
+          <h1 className="pc-onb-h1-welcome">
+            Living in a hostel? Know what to take before you join the mess line.
+          </h1>
+          <p className="pc-onb-byline">Built by a hostel student, for hostel students.</p>
+        </div>
         <div className="pc-spacer" />
-        <h2 className="pc-onb-h2">Are you 18 or older?</h2>
-        <ButtonRow>
-          <Button variant="primary" onClick={onConfirmAdult}>
-            Yes, I am
-          </Button>
-          <Button variant="secondary" onClick={onDeclineAdult}>
-            No
-          </Button>
-        </ButtonRow>
+        <div className="pc-onb-welcome-age">
+          <h2 className="pc-onb-h2">Are you 18 or older?</h2>
+          <ButtonRow>
+            <Button variant="primary" onClick={onConfirmAdult}>
+              Yes, I am
+            </Button>
+            <Button variant="secondary" onClick={onDeclineAdult}>
+              No
+            </Button>
+          </ButtonRow>
+        </div>
       </div>
       <Disclaimer />
     </ScreenFrame>

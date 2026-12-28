@@ -1,7 +1,7 @@
 {
   "name": "Plate Copilot",
   "short_name": "Plate Copilot",
-  "description": "Plan and log Indian hostel mess meals from your weekly menu and tray photos.",
+  "description": "Living in a hostel? Know what to take before you join the mess line. Log a plate from one photo.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
