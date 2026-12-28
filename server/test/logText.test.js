@@ -103,10 +103,10 @@ test('POST /api/log-text parses Hinglish meal, uses dishes.csv typical-value and
 
   const [chapati, dal, sabzi] = body.items;
   assert.equal(chapati.nutritionSource, 'typical-value');
-  assert.equal(chapati.kcal, 180);
-  assert.equal(chapati.protein, 6);
-  assert.equal(chapati.carbs, 32);
-  assert.equal(chapati.fat, 2.6);
+  assert.equal(chapati.kcal, 240);
+  assert.equal(chapati.protein, 8);
+  assert.equal(chapati.carbs, 42.6);
+  assert.equal(chapati.fat, 3.5);
   assert.deepEqual(chapati.per100g, { kcal: 300, protein: 10, carbs: 53.3, fat: 4.4 });
 
   assert.equal(dal.nutritionSource, 'typical-value');
@@ -123,10 +123,10 @@ test('POST /api/log-text parses Hinglish meal, uses dishes.csv typical-value and
   assert.equal(sabzi.confidence, 'low');
 
   assert.deepEqual(body.totals, {
-    kcal: 490,
-    protein: 19.5,
-    carbs: 66.5,
-    fat: 15.6,
+    kcal: 550,
+    protein: 21.5,
+    carbs: 77.1,
+    fat: 16.5,
   });
 });
 

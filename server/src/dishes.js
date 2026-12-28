@@ -2,31 +2,22 @@
  * In-memory catalog and lookup/search for data/dishes.csv.
  * - Exact cleaned-name match ONLY for /api/analyze and /api/plan.
  * - Ranked exact/prefix/substring search for GET /api/foods?q=.
+ * Portion sizes and limits come from data/dishes.csv / data/dishesTable.js.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  cleanDishName,
+  findDishSpec,
+  KATORI_GRAMS,
+} from '../../data/dishesTable.js';
+
+export { cleanDishName };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_DISHES_CSV_PATH = path.resolve(__dirname, '../../data/dishes.csv');
-
-/**
- * Normalizes a dish name by trimming, lowercasing, stripping basic punctuation
- * `()[].,'"-`, and collapsing whitespace.
- * @param {unknown} name
- * @returns {string}
- */
-export function cleanDishName(name) {
-  if (typeof name !== 'string') {
-    return '';
-  }
-  return name
-    .toLowerCase()
-    .replace(/[()[\].,'"-]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
 
 function parseCsvLine(line) {
   const fields = [];
@@ -53,64 +44,6 @@ function parseCsvLine(line) {
   return fields;
 }
 
-function inferDefaultPortion(cleanedDish) {
-  if (/^(butter|fruit jam|peanut butter|mango pickle|coconut chutney|green chutney|tamarind chutney|tomato ketchup)$/.test(cleanedDish)) {
-    return { defaultUnit: 'tablespoon', defaultGrams: 15 };
-  }
-  if (/^(bread slice|butter toast|jam toast|cheese slice)$/.test(cleanedDish)) {
-    return {
-      defaultUnit: 'slice',
-      defaultGrams: cleanedDish === 'cheese slice' ? 20 : 35,
-    };
-  }
-  if (/^(tea|coffee|black tea|black coffee|milk)$/.test(cleanedDish)) {
-    return { defaultUnit: 'cup', defaultGrams: 150 };
-  }
-  if (/^(cold coffee|buttermilk|sweet lassi|banana shake|mango shake|nimbu pani)$/.test(cleanedDish)) {
-    return { defaultUnit: 'glass', defaultGrams: 200 };
-  }
-  if (/^(chapati|butter chapati|tandoori roti|missi roti|puri)$/.test(cleanedDish)) {
-    return { defaultUnit: 'pieces', defaultGrams: 30 };
-  }
-  if (/^(plain naan|butter naan|plain paratha|aloo paratha|paneer paratha|gobi paratha|onion paratha|methi paratha|laccha paratha|bhatura|kulcha|bhakri)$/.test(cleanedDish)) {
-    return { defaultUnit: 'pieces', defaultGrams: 70 };
-  }
-  if (/^(idli|medu vada|gulab jamun|rasgulla)$/.test(cleanedDish)) {
-    return { defaultUnit: 'pieces', defaultGrams: 40 };
-  }
-  if (/^(boiled egg)$/.test(cleanedDish)) {
-    return { defaultUnit: 'pieces', defaultGrams: 50 };
-  }
-  if (/^(samosa|kachori|bread pakora|onion pakora|aloo bonda|veg cutlet)$/.test(cleanedDish)) {
-    return { defaultUnit: 'pieces', defaultGrams: 65 };
-  }
-  if (/^(plain dosa|masala dosa|uttapam|besan chilla|moong dal chilla|plain omelette|bread omelette)$/.test(cleanedDish)) {
-    return { defaultUnit: 'pieces', defaultGrams: 100 };
-  }
-  if (/^(veg sandwich|cheese sandwich|paneer sandwich|veg burger|paneer tikka roll|chicken roll|egg roll)$/.test(cleanedDish)) {
-    return { defaultUnit: 'pieces', defaultGrams: 140 };
-  }
-  if (/^(papad|fried papad)$/.test(cleanedDish)) {
-    return { defaultUnit: 'pieces', defaultGrams: 15 };
-  }
-  if (/^(banana|apple)$/.test(cleanedDish)) {
-    return { defaultUnit: 'pieces', defaultGrams: cleanedDish === 'banana' ? 110 : 150 };
-  }
-  if (/^(veg momos)$/.test(cleanedDish)) {
-    return { defaultUnit: 'pieces', defaultGrams: 120 };
-  }
-  if (/^(besan laddu|boondi laddu)$/.test(cleanedDish)) {
-    return { defaultUnit: 'pieces', defaultGrams: 45 };
-  }
-  if (/^(rice kheer|suji halwa|gajar halwa|vermicelli kheer|custard|ice cream|jalebi)$/.test(cleanedDish)) {
-    return { defaultUnit: 'katori', defaultGrams: 100 };
-  }
-  if (/^(green salad|sprouts salad)$/.test(cleanedDish)) {
-    return { defaultUnit: 'katori', defaultGrams: 80 };
-  }
-  return { defaultUnit: 'katori', defaultGrams: 150 };
-}
-
 export const CANONICAL_ALLERGENS = [
   'milk',
   'egg',
@@ -125,6 +58,15 @@ export const CANONICAL_ALLERGENS = [
 ];
 
 const CANONICAL_ALLERGEN_SET = new Set(CANONICAL_ALLERGENS);
+
+const VALID_UNITS = new Set([
+  'pieces',
+  'katori',
+  'cup',
+  'glass',
+  'slice',
+  'tablespoon',
+]);
 
 function parseAllergens(rawValue, dishName) {
   if (typeof rawValue !== 'string' || !rawValue.trim()) {
@@ -146,6 +88,39 @@ function parseAllergens(rawValue, dishName) {
     }
   }
   return allergens;
+}
+
+function parsePortionColumns(cols, hasPortionCols, dish) {
+  if (hasPortionCols) {
+    const unit = (cols[7] ?? '').trim().toLowerCase();
+    const gramsPerUnit = Number(cols[8]);
+    const maxPerMeal = Number(cols[9]);
+    if (!VALID_UNITS.has(unit)) {
+      throw new Error(`Invalid unit "${unit}" for dish "${dish}"`);
+    }
+    if (!Number.isFinite(gramsPerUnit) || gramsPerUnit <= 0) {
+      throw new Error(`Invalid grams_per_unit "${cols[8]}" for dish "${dish}"`);
+    }
+    if (!Number.isFinite(maxPerMeal) || maxPerMeal <= 0) {
+      throw new Error(`Invalid max_per_meal "${cols[9]}" for dish "${dish}"`);
+    }
+    return { unit, gramsPerUnit, maxPerMeal };
+  }
+
+  // Fallback for minimal 6/7-column test CSV fixtures: reuse the single table.
+  const spec = findDishSpec(dish);
+  if (spec) {
+    return {
+      unit: spec.unit,
+      gramsPerUnit: spec.gramsPerUnit,
+      maxPerMeal: spec.maxPerMeal,
+    };
+  }
+  return {
+    unit: 'katori',
+    gramsPerUnit: KATORI_GRAMS,
+    maxPerMeal: 2,
+  };
 }
 
 /**
@@ -174,7 +149,17 @@ export function parseDishesCsv(csvText) {
   ) {
     throw new Error('Invalid dishes.csv header');
   }
+  if (
+    header.length >= 8 &&
+    (header.length < 10 ||
+      header[7] !== 'unit' ||
+      header[8] !== 'grams_per_unit' ||
+      header[9] !== 'max_per_meal')
+  ) {
+    throw new Error('Invalid dishes.csv portion header');
+  }
   const hasAllergensCol = header.length >= 7 && header[6] === 'allergens';
+  const hasPortionCols = header.length >= 10;
 
   const entries = [];
   for (let i = 1; i < lines.length; i += 1) {
@@ -211,7 +196,7 @@ export function parseDishesCsv(csvText) {
     }
 
     const allergens = hasAllergensCol ? parseAllergens(cols[6] ?? '', dish) : [];
-    const { defaultUnit, defaultGrams } = inferDefaultPortion(cleanedDish);
+    const { unit, gramsPerUnit, maxPerMeal } = parsePortionColumns(cols, hasPortionCols, dish);
 
     entries.push({
       dish,
@@ -219,8 +204,11 @@ export function parseDishesCsv(csvText) {
       otherNames,
       cleanedOtherNames,
       per100g: { kcal, protein, carbs, fat },
-      defaultUnit,
-      defaultGrams,
+      unit,
+      gramsPerUnit,
+      maxPerMeal,
+      defaultUnit: unit,
+      defaultGrams: gramsPerUnit,
       nutritionSource: 'typical-value',
       allergens,
     });
@@ -270,6 +258,9 @@ export function createDishCatalog(options = {}) {
     return {
       dish: hit.dish,
       per100g: { ...hit.per100g },
+      unit: hit.unit,
+      gramsPerUnit: hit.gramsPerUnit,
+      maxPerMeal: hit.maxPerMeal,
       defaultUnit: hit.defaultUnit,
       defaultGrams: hit.defaultGrams,
       nutritionSource: 'typical-value',
@@ -335,6 +326,9 @@ export function createDishCatalog(options = {}) {
       dish: entry.dish,
       otherNames: [...entry.otherNames],
       per100g: { ...entry.per100g },
+      unit: entry.unit,
+      gramsPerUnit: entry.gramsPerUnit,
+      maxPerMeal: entry.maxPerMeal,
       defaultUnit: entry.defaultUnit,
       defaultGrams: entry.defaultGrams,
       nutritionSource: 'typical-value',

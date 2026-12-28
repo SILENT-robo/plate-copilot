@@ -1,3 +1,4 @@
+import { buildCommandContext } from "../agent/privacyGuard.js";
 import { sanitizeAnalyzeHints } from "./analyzeClient.js";
 import { resolveFoods } from "./foodsResolveClient.js";
 
@@ -15,10 +16,12 @@ export class CommandError extends Error {
 
 /**
  * Send a voice recording (audioBlob) or text command to POST /api/command.
+ * Context is strictly allowlisted via buildCommandContext() so PII never leaves the browser.
  * @param {{
  *   text?: string,
  *   audioBlob?: Blob | null,
  *   hints?: Array<string>,
+ *   context?: object | null,
  *   deviceId?: string,
  *   signal?: AbortSignal,
  *   fetchImpl?: typeof fetch
@@ -28,11 +31,13 @@ export async function sendVoiceOrTextCommand({
   text = "",
   audioBlob = null,
   hints = [],
+  context = null,
   deviceId = "",
   signal,
   fetchImpl = globalThis.fetch
 } = {}) {
   const safeHints = sanitizeAnalyzeHints(hints);
+  const safeContext = context ? buildCommandContext(context, context.targets) : null;
   const headers = {};
   if (deviceId) {
     headers["X-Device-Id"] = deviceId;
@@ -45,13 +50,20 @@ export async function sendVoiceOrTextCommand({
     if (safeHints.length > 0) {
       formData.append("hints", JSON.stringify(safeHints));
     }
+    if (safeContext) {
+      formData.append("context", JSON.stringify(safeContext));
+    }
     body = formData;
   } else {
     headers["Content-Type"] = "application/json";
-    body = JSON.stringify({
+    const payload = {
       text: String(text || "").trim().slice(0, MAX_COMMAND_TEXT_LENGTH),
       hints: safeHints
-    });
+    };
+    if (safeContext) {
+      payload.context = safeContext;
+    }
+    body = JSON.stringify(payload);
   }
 
   let response;

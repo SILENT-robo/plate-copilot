@@ -147,8 +147,8 @@ test('Fix 0.3: calculateDayPlan excludes canteenAddOns from mealTotals, totals, 
       canteenItems: [{ name: 'Boiled Egg', priceRupees: 15, type: 'egg' }],
     }
   );
-  // 80 + 240 = 320 kcal (canteen 620 kcal is excluded!)
-  assert.equal(fixedUnscalable.totals.kcal, 320);
+  // Green Salad (max 2 katori = 160g -> 40 kcal) + Rasam (max 2 katori = 300g -> 120 kcal) = 160 kcal (canteen 620 kcal is excluded!)
+  assert.equal(fixedUnscalable.totals.kcal, 160);
   assert.equal(fixedUnscalable.offTarget, true);
 });
 
@@ -185,7 +185,7 @@ test('POST /api/foods/resolve resolves dishes.csv in plain code without Gemini, 
     dish: 'Chapati',
     per100g: { kcal: 300, protein: 10, carbs: 53.3, fat: 4.4 },
     defaultUnit: 'pieces',
-    defaultGrams: 30,
+    defaultGrams: 40,
     nutritionSource: 'typical-value',
     allergens: ['wheat'],
   });
@@ -361,11 +361,11 @@ test('POST /api/describe JSON mode handles Hinglish/Devanagari, corrections, unt
   assert.equal(body.items.length, 2);
   assert.equal(body.items[0].item, 'Chapati');
   assert.equal(body.items[0].nutritionSource, 'typical-value');
-  assert.equal(body.items[0].kcal, 180);
+  assert.equal(body.items[0].kcal, 240);
   assert.equal(body.items[1].item, 'Curd');
   assert.equal(body.items[1].nutritionSource, 'typical-value');
   assert.equal(body.items[1].kcal, 60);
-  assert.deepEqual(body.totals, { kcal: 240, protein: 9.5, carbs: 36.7, fat: 5.6 });
+  assert.deepEqual(body.totals, { kcal: 300, protein: 11.5, carbs: 47.3, fat: 6.5 });
 
   // Reject > 500 trimmed chars and personal body fields
   const badBodies = [

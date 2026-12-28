@@ -399,8 +399,88 @@ test("Fix 0.1 adjustRemainingPlan never changes past/earlier meals, can raise or
   assert.ok(downRes.nextPlan.mealTotals.dinner.kcal < plan.mealTotals.dinner.kcal);
   assert.equal(detectMealDeviation(downRes.nextPlan, highMeals, noon).shouldOffer, false);
 
-  // Case B: very small breakfast (150 kcal) at 9 AM -> remaining meals raise portions toward 2200, keeping Peanut Butter <= 40 g
+  // Case B: very small breakfast (150 kcal) at 9 AM -> remaining meals raise portions toward 2200
+  // while respecting per-meal max_per_meal, MEAL_MAX_SHARE, and 40 g Peanut Butter cap.
   const morning = new Date(2026, 11, 28, 9, 0);
+  const growablePlan = makeSamplePlan();
+  growablePlan.meals.lunch = [
+    {
+      dish: "Yellow Dal",
+      quantity: 1,
+      unit: "katori",
+      grams: 150,
+      kcal: 165,
+      protein: 9,
+      carbs: 22.5,
+      fat: 4.5,
+      per100g: { kcal: 110, protein: 6, carbs: 15, fat: 3 },
+      nutritionSource: "typical-value"
+    },
+    {
+      dish: "Chapati",
+      quantity: 2,
+      unit: "pieces",
+      grams: 80,
+      kcal: 240,
+      protein: 8,
+      carbs: 42.6,
+      fat: 3.5,
+      per100g: { kcal: 300, protein: 10, carbs: 53.3, fat: 4.4 },
+      nutritionSource: "typical-value"
+    }
+  ];
+  growablePlan.meals.snacks = [
+    {
+      dish: "Samosa",
+      quantity: 1,
+      unit: "pieces",
+      grams: 65,
+      kcal: 179,
+      protein: 2.9,
+      carbs: 20.8,
+      fat: 9.2,
+      per100g: { kcal: 275, protein: 4.5, carbs: 32, fat: 14.2 },
+      nutritionSource: "typical-value"
+    },
+    {
+      dish: "Peanut Butter",
+      quantity: 1,
+      unit: "tablespoon",
+      grams: 15,
+      kcal: 89,
+      protein: 3.8,
+      carbs: 3,
+      fat: 6.9,
+      per100g: { kcal: 595, protein: 25, carbs: 20, fat: 46 },
+      nutritionSource: "typical-value"
+    }
+  ];
+  growablePlan.meals.dinner = [
+    {
+      dish: "Steamed Rice",
+      quantity: 1,
+      unit: "katori",
+      grams: 150,
+      kcal: 195,
+      protein: 4.1,
+      carbs: 42.3,
+      fat: 0.5,
+      per100g: { kcal: 130, protein: 2.7, carbs: 28.2, fat: 0.3 },
+      nutritionSource: "typical-value"
+    },
+    {
+      dish: "Paneer Butter Masala",
+      quantity: 1,
+      unit: "katori",
+      grams: 150,
+      kcal: 323,
+      protein: 11.3,
+      carbs: 12.3,
+      fat: 25.5,
+      per100g: { kcal: 215, protein: 7.5, carbs: 8.2, fat: 17 },
+      nutritionSource: "typical-value"
+    }
+  ];
   const lowMeals = [
     {
       id: "m-b",
@@ -410,19 +490,20 @@ test("Fix 0.1 adjustRemainingPlan never changes past/earlier meals, can raise or
     }
   ];
 
-  const upRes = adjustRemainingPlan(plan, lowMeals, morning);
+  const upRes = adjustRemainingPlan(growablePlan, lowMeals, morning);
   assert.equal(upRes.adjusted, true);
-  const remainingBefore = plan.mealTotals.lunch.kcal + plan.mealTotals.snacks.kcal + plan.mealTotals.dinner.kcal;
+  const remainingBefore = 165 + 240 + 179 + 89 + 195 + 323; // 1191
   const remainingAfter =
     upRes.nextPlan.mealTotals.lunch.kcal +
     upRes.nextPlan.mealTotals.snacks.kcal +
     upRes.nextPlan.mealTotals.dinner.kcal;
-  assert.ok(remainingAfter > 0);
-  assert.ok(Math.abs(150 + remainingAfter - 2200) <= Math.abs(150 + remainingBefore - 2200));
+  assert.ok(remainingAfter > remainingBefore);
+  assert.ok(Math.abs(150 + remainingAfter - 2200) < Math.abs(150 + remainingBefore - 2200));
 
   const peanutButter = upRes.nextPlan.meals.snacks.find((i) => i.dish === "Peanut Butter");
   assert.ok(peanutButter);
   assert.ok(peanutButter.grams <= 40, `Expected <= 40g, got ${peanutButter.grams}`);
+  assert.ok(peanutButter.quantity <= 2, `Expected <= 2 tbsp, got ${peanutButter.quantity}`);
 });
 
 test("Fix 0.2 multiple logs of the same meal (two lunches) are summed together in loggedByType", () => {
@@ -530,12 +611,7 @@ test("Fix 0.3 canteen add-ons are formatted cleanly and excluded from plan total
   assert.equal(adj.nextPlan.canteenAddOns[0].quantity, 2);
   const messDinnerAndSnacks =
     adj.nextPlan.mealTotals.snacks.kcal + adj.nextPlan.mealTotals.dinner.kcal;
-  assert.equal(
-    adj.nextPlan.totals.kcal,
-    adj.nextPlan.mealTotals.breakfast.kcal +
-      adj.nextPlan.mealTotals.lunch.kcal +
-      messDinnerAndSnacks
-  );
+  assert.equal(adj.nextPlan.totals.kcal, 1600 + messDinnerAndSnacks);
   // 10% offTarget check on adjusted plan
   const expectedOffTarget =
     Math.abs(adj.nextPlan.totals.kcal - plan.targets.kcal) / plan.targets.kcal > 0.1;
@@ -667,4 +743,154 @@ test("Point 2 guard: detectMealDeviation and adjustRemainingPlan filter allergie
   assert.deepEqual(dinnerDishes, ["Steamed Rice"]);
   const snacksDishes = adjusted.nextPlan.meals.snacks.map((d) => d.dish);
   assert.equal(snacksDishes.includes("Samosa"), false);
+});
+
+test("Round 1 real case: goal 3,220 kcal, no breakfast, 698 kcal lunch, 2:30 PM caps dishes and dinner, sums eaten + still to come only", () => {
+  const plan = {
+    dateKey: "2026-12-28",
+    createdAt: 1000,
+    targets: { kcal: 3220, protein: 120, carbs: 380, fat: 90 },
+    meals: {
+      breakfast: [
+        {
+          dish: "Poha",
+          quantity: 2,
+          unit: "katori",
+          grams: 300,
+          kcal: 420,
+          protein: 9,
+          carbs: 75,
+          fat: 9.6,
+          per100g: { kcal: 140, protein: 3, carbs: 25, fat: 3.2 }
+        }
+      ],
+      lunch: [
+        {
+          dish: "Steamed Rice",
+          quantity: 2,
+          unit: "katori",
+          grams: 300,
+          kcal: 390,
+          protein: 8.1,
+          carbs: 84.6,
+          fat: 0.9,
+          per100g: { kcal: 130, protein: 2.7, carbs: 28.2, fat: 0.3 }
+        }
+      ],
+      snacks: [
+        {
+          dish: "Samosa",
+          quantity: 1,
+          unit: "pieces",
+          grams: 65,
+          kcal: 179,
+          protein: 2.9,
+          carbs: 20.8,
+          fat: 9.2,
+          per100g: { kcal: 275, protein: 4.5, carbs: 32, fat: 14.2 }
+        },
+        {
+          dish: "Tea",
+          quantity: 1,
+          unit: "cup",
+          grams: 150,
+          kcal: 83,
+          protein: 2.7,
+          carbs: 11.3,
+          fat: 3,
+          per100g: { kcal: 55, protein: 1.8, carbs: 7.5, fat: 2 }
+        }
+      ],
+      dinner: [
+        {
+          dish: "Chapati",
+          quantity: 3,
+          unit: "pieces",
+          grams: 120,
+          kcal: 360,
+          protein: 12,
+          carbs: 64,
+          fat: 5.3,
+          per100g: { kcal: 300, protein: 10, carbs: 53.3, fat: 4.4 }
+        },
+        {
+          dish: "Egg Curry",
+          quantity: 1.5,
+          unit: "katori",
+          grams: 225,
+          kcal: 349,
+          protein: 21.4,
+          carbs: 14.6,
+          fat: 22.5,
+          per100g: { kcal: 155, protein: 9.5, carbs: 6.5, fat: 10 }
+        },
+        {
+          dish: "Yellow Dal",
+          quantity: 1,
+          unit: "katori",
+          grams: 150,
+          kcal: 165,
+          protein: 9,
+          carbs: 22.5,
+          fat: 4.5,
+          per100g: { kcal: 110, protein: 6, carbs: 15, fat: 3 }
+        }
+      ]
+    },
+    canteenAddOns: [],
+    mealTotals: {
+      breakfast: { kcal: 420, protein: 9, carbs: 75, fat: 10 },
+      lunch: { kcal: 390, protein: 8, carbs: 85, fat: 1 },
+      snacks: { kcal: 262, protein: 6, carbs: 32, fat: 12 },
+      dinner: { kcal: 874, protein: 42, carbs: 101, fat: 32 }
+    },
+    totals: { kcal: 1946, protein: 65, carbs: 293, fat: 55 },
+    offTarget: true
+  };
+
+  const twoThirtyPm = new Date(2026, 11, 28, 14, 30, 0);
+  const todayMeals = [
+    {
+      id: "lunch-1",
+      mealType: "lunch",
+      timestamp: twoThirtyPm.getTime(),
+      items: [{ id: "i1", item: "Mess lunch", kcal: 698, protein: 28, carbs: 90, fat: 22 }]
+    }
+  ];
+
+  const res = adjustRemainingPlan(plan, todayMeals, twoThirtyPm);
+  assert.equal(res.adjusted, true);
+
+  // Per-meal caps from MEAL_MAX_SHARE
+  assert.equal(res.mealCaps.breakfast, 966);
+  assert.equal(res.mealCaps.lunch, 1288);
+  assert.equal(res.mealCaps.snacks, 644);
+  assert.equal(res.mealCaps.dinner, 1288);
+  assert.ok(res.nextPlan.mealTotals.dinner.kcal <= 1288, `Dinner was ${res.nextPlan.mealTotals.dinner.kcal}`);
+  assert.ok(res.nextPlan.mealTotals.snacks.kcal <= 644, `Snacks was ${res.nextPlan.mealTotals.snacks.kcal}`);
+
+  // No dish above its max_per_meal limit (never 3 servings of egg curry!)
+  const eggCurry = res.nextPlan.meals.dinner.find((d) => d.dish === "Egg Curry");
+  const chapati = res.nextPlan.meals.dinner.find((d) => d.dish === "Chapati");
+  const dal = res.nextPlan.meals.dinner.find((d) => d.dish === "Yellow Dal");
+  const samosa = res.nextPlan.meals.snacks.find((d) => d.dish === "Samosa");
+  const tea = res.nextPlan.meals.snacks.find((d) => d.dish === "Tea");
+  assert.ok(eggCurry.quantity <= 1.5, `Egg curry was ${eggCurry.quantity}`);
+  assert.ok(chapati.quantity <= 4, `Chapati was ${chapati.quantity}`);
+  assert.ok(dal.quantity <= 2, `Dal was ${dal.quantity}`);
+  assert.ok(samosa.quantity <= 2, `Samosa was ${samosa.quantity}`);
+  assert.ok(tea.quantity <= 2, `Tea was ${tea.quantity}`);
+
+  // Total is STRICTLY eaten + still to come (excludes missed breakfast and planned lunch)
+  const expectedTotal =
+    698 + res.nextPlan.mealTotals.snacks.kcal + res.nextPlan.mealTotals.dinner.kcal;
+  assert.equal(res.nextPlan.totals.kcal, expectedTotal);
+
+  // Goal cannot be reached within healthy limits -> stop kindly
+  assert.equal(res.reachedGoal, false);
+  assert.equal(res.shortfallKcal, 3220 - expectedTotal);
+  assert.ok(res.shortfallKcal > 0);
+  assert.ok(typeof res.kindMessage === "string" && res.kindMessage.length > 0);
+  assert.ok(typeof res.changesSummary === "string" && res.changesSummary.includes("Dinner:"));
+  assert.ok(res.itemDiffs.dinner.length > 0);
 });

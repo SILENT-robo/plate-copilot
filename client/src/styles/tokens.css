@@ -1,49 +1,85 @@
+@import "@fontsource-variable/schibsted-grotesk";
+@import "@fontsource/mukta/400.css";
+@import "@fontsource/mukta/500.css";
+@import "@fontsource/mukta/600.css";
+@import "@fontsource/mukta/700.css";
+
 :root {
-  /* Palette: Minimalist Steel Thali — pure white, ink #1A1A1A, warm yellow #F6DC43 */
-  --color-bg-canvas: #ffffff;
-  --color-bg-surface: #ffffff;
-  --color-bg-muted: #f4f4f4;
-  --color-bg-steel: #ebebeb;
-  --color-bg-steel-muted: #f2f2f2;
-  --color-bg-steel-sheen: #f7f7f7;
-  --color-bg-header: #1a1a1a;
+  /* Storyboard palette — exact approved tokens */
+  --ink: #17201C;
+  --muted: #5A655F;
+  --line: #DCE1DE;
+  --soft: #F0F3F1;
+  --page: #FFFFFF;
+  --danger: #A92A1E;
+  --marker: #FFE04D;
+
+  /* Self-hosted typography */
+  --font-sans: 'Schibsted Grotesk Variable', 'Schibsted Grotesk', 'Mukta', system-ui, sans-serif;
+
+  /* Responsive storyboard layout metrics (390x844 default) */
+  --pc-max-w: 430px;
+  --pc-pad-top: 40px;
+  --pc-pad-x: 24px;
+  --pc-pad-bottom: 18px;
+  --pc-gap: 22px;
+  --pc-body-gap: 12px;
+  --pc-footer-gap: 9px;
+  --pc-tray-w: 306px;
+  --pc-tray-h: 229px;
+  --pc-row-min-h: 44px;
+  --pc-dish-size: 21px;
+  --pc-btn-h: 54px;
+  --pc-bar-h: 56px;
+  --pc-bar-font: 17px;
+  --pc-tab-size: 16px;
+  --pc-heading-size: 32px;
+  --pc-sentence-size: 16px;
+
+  /* Legacy aliases mapped cleanly to storyboard palette for existing Round 2 tabs */
+  --color-bg-canvas: var(--page);
+  --color-bg-surface: var(--page);
+  --color-bg-muted: var(--soft);
+  --color-bg-steel: #e6eae8;
+  --color-bg-steel-muted: var(--soft);
+  --color-bg-steel-sheen: #f7f9f8;
+  --color-bg-header: var(--ink);
   --color-bg-warm: #fff8cc;
   --color-bg-success-soft: #eef7f0;
   --color-bg-danger-soft: #fdecec;
 
-  --color-text-primary: #1a1a1a;
-  --color-text-secondary: #5a5f66;
-  --color-text-on-dark: #ffffff;
-  --color-text-on-accent: #ffffff;
+  --color-text-primary: var(--ink);
+  --color-text-secondary: var(--muted);
+  --color-text-on-dark: var(--page);
+  --color-text-on-accent: var(--page);
 
-  /* Ink primary accent, warm yellow highlight, macro palette, semantic status */
-  --color-accent: #1a1a1a;
-  --color-accent-hover: #333333;
+  --color-accent: var(--ink);
+  --color-accent-hover: #293530;
   --color-accent-soft: #fff8cc;
-  --color-accent-pill: #f6dc43;
+  --color-accent-pill: var(--marker);
 
-  --color-highlight: #f6dc43;
-  --color-highlight-hover: #ebd02e;
+  --color-highlight: var(--marker);
+  --color-highlight-hover: #f0d036;
   --color-highlight-soft: #fff8cc;
 
-  --color-carbs: #6b7280;
-  --color-fat: #d4a700;
-  --color-protein: #1a1a1a;
+  --color-carbs: var(--muted);
+  --color-fat: #c9a200;
+  --color-protein: var(--ink);
 
-  --color-haldi: #f6dc43;
+  --color-haldi: var(--marker);
   --color-haldi-soft: #fff8cc;
-  --color-haldi-text: #1a1a1a;
+  --color-haldi-text: var(--ink);
   --color-coriander: #1f6b3a;
   --color-coriander-soft: #eef7f0;
 
   --color-success: #1f6b3a;
   --color-warning: #7a5c00;
-  --color-danger: #b3261e;
-  --color-danger-hover: #8f1d17;
+  --color-danger: var(--danger);
+  --color-danger-hover: #892117;
 
-  --color-border-steel: #e0e0e0;
-  --color-border-subtle: #ebebeb;
-  --color-focus-ring: #1a1a1a;
+  --color-border-steel: var(--line);
+  --color-border-subtle: var(--line);
+  --color-focus-ring: var(--ink);
 
   /* Spacing scale */
   --space-1: 4px;
@@ -54,8 +90,7 @@
   --space-6: 24px;
   --space-8: 32px;
 
-  /* Typography */
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  /* Typography scale */
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
   --text-base: 1rem;
@@ -63,17 +98,61 @@
   --text-xl: 1.375rem;
   --text-2xl: 1.75rem;
 
-  /* Radii & Shadows (minimalist hairline aesthetic, zero heavy drop shadows) */
+  /* Radii & flat surfaces */
   --radius-sm: 8px;
   --radius-md: 12px;
-  --radius-lg: 16px;
+  --radius-lg: 14px;
   --radius-pill: 999px;
 
   --shadow-card: none;
-  --shadow-toast: 0 4px 16px rgba(26, 26, 26, 0.16);
+  --shadow-toast: none;
   --shadow-nav: none;
 
   /* Touch target minimum */
   --touch-min: 44px;
   --container-max: 600px;
+}
+
+/* Short phones: 360x740 class — tray shrinks first so 4 dishes + button + bar fit */
+@media (max-height: 760px) {
+  :root {
+    --pc-pad-top: 18px;
+    --pc-pad-bottom: 12px;
+    --pc-gap: 12px;
+    --pc-body-gap: 8px;
+    --pc-footer-gap: 6px;
+    --pc-tray-w: 235px;
+    --pc-tray-h: 176px;
+    --pc-row-min-h: 38px;
+    --pc-dish-size: 19px;
+    --pc-heading-size: 28px;
+    --pc-sentence-size: 15px;
+  }
+}
+
+/* Very short phones: 320x640 class */
+@media (max-height: 660px) {
+  :root {
+    --pc-pad-top: 12px;
+    --pc-pad-bottom: 10px;
+    --pc-gap: 10px;
+    --pc-body-gap: 6px;
+    --pc-footer-gap: 5px;
+    --pc-tray-w: 181px;
+    --pc-tray-h: 136px;
+    --pc-row-min-h: 35px;
+    --pc-dish-size: 18px;
+    --pc-heading-size: 25px;
+    --pc-sentence-size: 14px;
+  }
+}
+
+/* Narrow phones: 320px width */
+@media (max-width: 350px) {
+  :root {
+    --pc-pad-x: 16px;
+    --pc-dish-size: 18px;
+    --pc-bar-font: 15px;
+    --pc-tab-size: 14px;
+  }
 }

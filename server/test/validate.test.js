@@ -172,20 +172,21 @@ test('calculateMealNutrition computes totals, rounds macros, uses lower confiden
 
   assert.equal(meal.items.length, 2);
   // Existing item takes lower of FIND ('low') and PORTION ('high')
+  // Chapati is countable: 3 * 40 g = 120 g -> 360 kcal, 12 g protein, 64 g carbs, 5.3 g fat
   assert.equal(meal.items[0].confidence, 'low');
-  assert.equal(meal.items[0].kcal, 270);
-  assert.equal(meal.items[0].protein, 9);
-  assert.equal(meal.items[0].carbs, 48);
-  assert.equal(meal.items[0].fat, 4);
+  assert.equal(meal.items[0].kcal, 360);
+  assert.equal(meal.items[0].protein, 12);
+  assert.equal(meal.items[0].carbs, 64);
+  assert.equal(meal.items[0].fat, 5.3);
   assert.equal(meal.items[0].nutritionSource, 'typical-value');
 
   // Added unknown item during PORTION keeps PORTION confidence ('medium') and uses Gemini estimate
   assert.equal(meal.items[1].confidence, 'medium');
   assert.equal(meal.items[1].nutritionSource, 'gemini-estimate');
   assert.deepEqual(meal.totals, {
-    kcal: 330,
-    protein: 12.5,
-    carbs: 52.7,
-    fat: 7,
+    kcal: 420,
+    protein: 15.5,
+    carbs: 68.7,
+    fat: 8.3,
   });
 });

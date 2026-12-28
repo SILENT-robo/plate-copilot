@@ -1,0 +1,79 @@
+.pc-tray-box {
+  position: relative;
+  display: block;
+  flex: none;
+  margin: 0 auto;
+  overflow: visible;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pc-tray-fallback {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+  transition: opacity 160ms ease;
+}
+
+.pc-tray-fallback--hidden {
+  opacity: 0;
+}
+
+.pc-tray-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  outline: none;
+}
+
+.pc-tray-canvas--interactive {
+  cursor: grab;
+}
+
+.pc-tray-canvas--interactive:active {
+  cursor: grabbing;
+}
+
+.pc-tray-canvas--home {
+  touch-action: pan-y;
+}
+
+.pc-tray-canvas--full {
+  touch-action: none;
+}
+
+.pc-tray-screen-stage {
+  position: relative;
+  width: 100%;
+  max-width: 342px;
+  height: 300px;
+  margin: 0 auto;
+  flex: none;
+}
+
+.pc-tray-screen-heading {
+  margin: 0;
+  font-size: 30px;
+  line-height: 1.12;
+  font-weight: 800;
+  letter-spacing: -0.9px;
+  text-wrap: balance;
+}
+
+@media (max-height: 760px) {
+  .pc-tray-screen-stage {
+    height: 240px;
+  }
+}
+
+@media (max-height: 660px) {
+  .pc-tray-screen-stage {
+    height: 190px;
+  }
+}

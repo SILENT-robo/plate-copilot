@@ -1,7 +1,13 @@
+import { MEAL_MAX_SHARE, findDishSpec } from "../../../data/dishesTable.js";
 import { DAY_START_HOUR, MEAL_TYPES } from "./dayBoundary.js";
 import { filterPlanForPreferences } from "./dietFilter.js";
 import { calculateMealTotals, capitalizeFoodName, formatNumber } from "./nutrition.js";
-import { formatFractionNumber, round1 } from "./portions.js";
+import {
+  computeNutritionFromGrams,
+  formatFractionNumber,
+  getMaxPerMeal,
+  round1
+} from "./portions.js";
 
 export const DEVIATION_THRESHOLD_KCAL = 150;
 
@@ -25,6 +31,13 @@ export const MEAL_END_LOGICAL_HOUR = {
 
 const CONDIMENT_CAP_RE = /\b(butter|jam|pickle|achaa?r|peanut\s*butter)\b/i;
 const MAX_CONDIMENT_GRAMS = 40;
+
+const MEAL_LABELS = {
+  breakfast: "Breakfast",
+  lunch: "Lunch",
+  snacks: "Snacks",
+  dinner: "Dinner"
+};
 
 function toLogicalHour(now = new Date()) {
   const d = now instanceof Date ? now : new Date(now ?? Date.now());
@@ -75,8 +88,7 @@ function getMinQuantity(unit) {
 }
 
 function getMaxQuantity(item) {
-  const baseQty = typeof item.baseQuantity === "number" ? item.baseQuantity : item.quantity || 1;
-  return Math.max(baseQty * 2.5, isWholeUnit(item.unit) ? 4 : 3);
+  return getMaxPerMeal(item);
 }
 
 /**
@@ -149,19 +161,28 @@ function getLoggedSignature(todayMeals) {
 function scaleItemToQuantity(item, nextQty) {
   const oldQty = Number(item.quantity) || 1;
   const oldGrams = Number(item.grams) || 0;
-  const gramsPerUnit = oldQty > 0 ? oldGrams / oldQty : 0;
+  const spec = findDishSpec(item.dish || item.name || "");
+  const isCanonicalCountable =
+    spec && isWholeUnit(spec.unit) && item.unit === spec.unit;
+  const gramsPerUnit = isCanonicalCountable
+    ? spec.gramsPerUnit
+    : oldQty > 0
+      ? oldGrams / oldQty
+      : spec?.gramsPerUnit || 0;
   const grams = round1(Math.max(0, nextQty * gramsPerUnit));
 
-  const per100g = item.per100g;
+  const per100g = spec?.per100g || item.per100g;
   if (per100g && typeof per100g.kcal === "number") {
+    const macros = computeNutritionFromGrams(per100g, grams);
     return {
       ...item,
       quantity: round1(nextQty),
       grams,
-      kcal: Math.round((grams * per100g.kcal) / 100),
-      protein: round1((grams * (per100g.protein || 0)) / 100),
-      carbs: round1((grams * (per100g.carbs || 0)) / 100),
-      fat: round1((grams * (per100g.fat || 0)) / 100)
+      kcal: macros.kcal,
+      protein: macros.protein,
+      carbs: macros.carbs,
+      fat: macros.fat,
+      per100g: { ...per100g }
     };
   }
 
@@ -182,6 +203,79 @@ function isCondimentCapped(item, nextGrams) {
   return CONDIMENT_CAP_RE.test(name) && nextGrams > MAX_CONDIMENT_GRAMS;
 }
 
+function numberToWord(n) {
+  const rounded = Math.round(n * 2) / 2;
+  const words = {
+    0.5: "half",
+    1: "one",
+    1.5: "one and a half",
+    2: "two",
+    2.5: "two and a half",
+    3: "three",
+    4: "four"
+  };
+  return words[rounded] || String(rounded);
+}
+
+function formatDiffPhrase(diff) {
+  const delta = round1(diff.newQuantity - diff.oldQuantity);
+  if (Math.abs(delta) < 0.01) return "";
+  const absDelta = Math.abs(delta);
+  const directionWord = delta > 0 ? "more" : isWholeUnit(diff.unit) ? "fewer" : "less";
+  const dishLower = String(diff.dish || "").toLowerCase();
+
+  if (isWholeUnit(diff.unit)) {
+    const qtyWord = numberToWord(absDelta);
+    if (diff.unit === "slice") {
+      return `${qtyWord} ${directionWord} ${absDelta === 1 ? "slice" : "slices"} of ${dishLower}`;
+    }
+    return `${qtyWord} ${directionWord} ${dishLower}`;
+  }
+
+  const unitLabel =
+    diff.unit === "tablespoon"
+      ? "tbsp"
+      : diff.unit === "cup"
+        ? absDelta > 1 ? "cups" : "cup"
+        : diff.unit === "glass"
+          ? absDelta > 1 ? "glasses" : "glass"
+          : diff.unit || "serving";
+  const qtyWord =
+    absDelta === 0.5 ? `half a ${unitLabel}` : `${numberToWord(absDelta)} ${unitLabel}`;
+  return `${qtyWord} ${directionWord} ${dishLower}`;
+}
+
+function buildChangesSummary(itemDiffs, stillToComeMealTypes) {
+  const sentences = [];
+  for (const mealType of stillToComeMealTypes) {
+    const diffs = itemDiffs[mealType] || [];
+    const phrases = diffs.map(formatDiffPhrase).filter(Boolean);
+    if (phrases.length === 0) continue;
+    sentences.push(`${MEAL_LABELS[mealType] || mealType}: ${phrases.join(", ")}`);
+  }
+  return sentences.join(". ");
+}
+
+function buildKindMessage({ triggerMealType, totalsKcal, targetKcal, shortfallKcal, reachedGoal }) {
+  if (reachedGoal) {
+    return "You're set to land right around your goal today.";
+  }
+
+  if (shortfallKcal > 0) {
+    const formatted = formatNumber(shortfallKcal);
+    if (triggerMealType === "lunch") {
+      return `Lunch was light, so dinner grew a little. You'll end about ${formatted} kcal under, and that's fine for one day.`;
+    }
+    if (triggerMealType === "breakfast") {
+      return `Breakfast was light, so we bumped the rest of the day within comfortable limits. You'll end about ${formatted} kcal under, and that's fine for one day.`;
+    }
+    return `We kept every dish at a comfortable amount. You'll end about ${formatted} kcal under, and that's fine for one day.`;
+  }
+
+  const overKcal = Math.max(0, Math.round(totalsKcal - targetKcal));
+  return `We trimmed what's left a little. You'll end about ${formatNumber(overKcal)} kcal over, and that's fine for one day.`;
+}
+
 /**
  * Return planned meal types that are genuinely still to come:
  * 1. NOT logged in todayMeals
@@ -191,12 +285,6 @@ function isCondimentCapped(item, nextGrams) {
  * @param {object | null} plan
  * @param {Array<object>} todayMeals
  * @param {Date | number | string} [now]
- * @returns {{
- *   stillToComeMealTypes: Array<string>,
- *   loggedByType: Map<string, number>,
- *   totalLoggedKcal: number,
- *   latestLoggedIdx: number
- * }}
  */
 export function getStillToComeMeals(plan, todayMeals, now = new Date()) {
   const loggedByType = new Map();
@@ -241,20 +329,7 @@ export function getStillToComeMeals(plan, todayMeals, now = new Date()) {
  * @param {object | null} plan
  * @param {Array<object>} todayMeals
  * @param {Date | number | string} [now]
- * @returns {{
- *   shouldOffer: boolean,
- *   triggerMealType: string | null,
- *   deviationKcal: number,
- *   projectedKcal: number,
- *   targetKcal: number,
- *   eatenKcal: number,
- *   stillToComeKcal: number,
- *   stillToComeMealTypes: Array<string>,
- *   uneatenMealTypes: Array<string>,
- *   desiredRemainingKcal: number,
- *   currentRemainingKcal: number,
- *   loggedByType: Record<string, number>
- * }}
+ * @param {object | null} [filterOptions]
  */
 export function detectMealDeviation(plan, todayMeals, now = new Date(), filterOptions = null) {
   const activePlan = filterOptions && plan ? filterPlanForPreferences(plan, filterOptions).plan : plan;
@@ -345,29 +420,65 @@ export function detectMealDeviation(plan, todayMeals, now = new Date(), filterOp
 
 /**
  * Adjust only still-to-come meals in the day plan toward (targetKcal - loggedKcal),
- * never changing past or earlier meals, never dropping any meal below its minimum
- * (250/350/100/350 when target allows), never scaling butter/jam/pickle/peanut butter
- * above 40 g, and excluding optional canteen add-ons from plan totals.
- * May raise portions as well as lower them.
+ * strictly enforcing:
+ * 1. Per-dish `max_per_meal` from data/dishesTable.js (never 3 servings of egg curry).
+ * 2. Per-meal share caps `MEAL_MAX_SHARE` (breakfast 30%, lunch 40%, snacks 20%, dinner 40%).
+ * 3. Meal minimums (250/350/100/350 when target and caps allow).
+ * 4. Spread/pickle 40 g cap.
+ * 5. Day total = eaten + still to come ONLY (never missed or already-eaten planned meals).
+ *
+ * When the goal cannot be reached within these limits, stops kindly and reports
+ * shortfallKcal, reachedGoal: false, kindMessage, changesSummary, itemDiffs, and mealCaps.
  *
  * @param {object} plan
  * @param {Array<object>} todayMeals
  * @param {Date | number | string} [now]
- * @returns {{ adjusted: boolean, nextPlan: object, previousPlan: object | null }}
+ * @param {object | null} [filterOptions]
  */
 export function adjustRemainingPlan(plan, todayMeals, now = new Date(), filterOptions = null) {
   const activePlan = filterOptions && plan ? filterPlanForPreferences(plan, filterOptions).plan : plan;
   if (!activePlan || !activePlan.meals) {
-    return { adjusted: false, nextPlan: plan, previousPlan: null };
-  }
-
-  const { stillToComeMealTypes, totalLoggedKcal } = getStillToComeMeals(activePlan, todayMeals, now);
-
-  if (stillToComeMealTypes.length === 0) {
-    return { adjusted: false, nextPlan: activePlan, previousPlan: null };
+    return {
+      adjusted: false,
+      nextPlan: plan,
+      previousPlan: null,
+      shortfallKcal: 0,
+      reachedGoal: false,
+      kindMessage: "",
+      changesSummary: "",
+      itemDiffs: {},
+      mealCaps: {}
+    };
   }
 
   const targetKcal = Number(activePlan.targets?.kcal) || 1500;
+  const mealCaps = {};
+  for (const type of MEAL_TYPES) {
+    mealCaps[type] = Math.round(targetKcal * MEAL_MAX_SHARE[type]);
+  }
+
+  const { stillToComeMealTypes, totalLoggedKcal, latestLoggedIdx } = getStillToComeMeals(
+    activePlan,
+    todayMeals,
+    now
+  );
+
+  if (stillToComeMealTypes.length === 0) {
+    const shortfallKcal = Math.max(0, Math.round(targetKcal - totalLoggedKcal));
+    const reachedGoal = Math.abs(totalLoggedKcal - targetKcal) < DEVIATION_THRESHOLD_KCAL;
+    return {
+      adjusted: false,
+      nextPlan: activePlan,
+      previousPlan: null,
+      shortfallKcal,
+      reachedGoal,
+      kindMessage: "",
+      changesSummary: "",
+      itemDiffs: {},
+      mealCaps
+    };
+  }
+
   const totalMinimumsSum = MEAL_TYPES.reduce((s, t) => s + MEAL_MIN_KCAL[t], 0);
   const enforceMinimums = targetKcal >= totalMinimumsSum;
 
@@ -387,25 +498,77 @@ export function adjustRemainingPlan(plan, todayMeals, now = new Date(), filterOp
   );
 
   if (currentRemainingKcal <= 0) {
-    return { adjusted: false, nextPlan: activePlan, previousPlan: null };
+    const shortfallKcal = Math.max(0, Math.round(targetKcal - totalLoggedKcal));
+    const reachedGoal = Math.abs(totalLoggedKcal - targetKcal) < DEVIATION_THRESHOLD_KCAL;
+    return {
+      adjusted: false,
+      nextPlan: activePlan,
+      previousPlan: null,
+      shortfallKcal,
+      reachedGoal,
+      kindMessage: "",
+      changesSummary: "",
+      itemDiffs: {},
+      mealCaps
+    };
   }
 
   const desiredRemainingKcal = Math.max(0, targetKcal - totalLoggedKcal);
   const ratio = desiredRemainingKcal / currentRemainingKcal;
+  const itemDiffs = {};
 
   for (const type of stillToComeMealTypes) {
+    const originalItems = activePlan.meals[type] || [];
     const mealItems = nextMeals[type];
     const combined = mealItems.map((item, idx) => ({ idx, item }));
 
-    const initialKcal = computePlannedMealTotals(mealItems).kcal;
-    const minMealKcal = enforceMinimums ? Math.min(initialKcal, MEAL_MIN_KCAL[type]) : 0;
-    const desiredMealKcal = Math.max(minMealKcal, Math.round(initialKcal * ratio));
+    // Normalize canonical countable dishes (e.g. legacy 30g chapati -> 40g) and
+    // clamp any dish that started above its max_per_meal limit.
+    for (const entry of combined) {
+      const spec = findDishSpec(entry.item.dish || entry.item.name || "");
+      const maxQty = getMaxQuantity(entry.item);
+      const currentQty = Number(entry.item.quantity) || 0;
+      const targetQty = currentQty > maxQty ? maxQty : currentQty;
+      const needsCountableSync =
+        spec &&
+        isWholeUnit(spec.unit) &&
+        entry.item.unit === spec.unit &&
+        Math.abs((Number(entry.item.grams) || 0) - targetQty * spec.gramsPerUnit) > 0.5;
+      if (targetQty !== currentQty || needsCountableSync) {
+        entry.item = scaleItemToQuantity(entry.item, targetQty);
+      }
+    }
+
+    const mealCap = mealCaps[type];
+    const initialKcal = combined.reduce((sum, entry) => sum + (Number(entry.item.kcal) || 0), 0);
+    const minMealKcal = enforceMinimums ? Math.min(initialKcal, MEAL_MIN_KCAL[type], mealCap) : 0;
+    const rawDesiredMealKcal = Math.max(minMealKcal, Math.round(initialKcal * ratio));
+    const desiredMealKcal = Math.min(mealCap, rawDesiredMealKcal);
 
     const getCurrentKcal = () =>
       combined.reduce((sum, entry) => sum + (Number(entry.item.kcal) || 0), 0);
 
-    // Step down if current > desired
+    // First trim if meal exceeds its MEAL_MAX_SHARE cap.
     let guard = 0;
+    while (getCurrentKcal() > mealCap && guard < 40) {
+      guard += 1;
+      let bestCandidate = null;
+      for (const entry of combined) {
+        const step = getQuantityStep(entry.item.unit);
+        const minQty = getMinQuantity(entry.item.unit);
+        const nextQty = round1((entry.item.quantity || 0) - step);
+        if (nextQty < minQty - 1e-4) continue;
+        const scaled = scaleItemToQuantity(entry.item, nextQty);
+        if (!bestCandidate || scaled.kcal < bestCandidate.scaled.kcal) {
+          bestCandidate = { entry, scaled };
+        }
+      }
+      if (!bestCandidate) break;
+      bestCandidate.entry.item = bestCandidate.scaled;
+    }
+
+    // Step down if current > desired
+    guard = 0;
     while (getCurrentKcal() > desiredMealKcal + 20 && guard < 40) {
       guard += 1;
       const current = getCurrentKcal();
@@ -433,7 +596,7 @@ export function adjustRemainingPlan(plan, todayMeals, now = new Date(), filterOp
       bestCandidate.entry.item = bestCandidate.scaled;
     }
 
-    // Step up if current < desired
+    // Step up if current < desired (strictly respecting max_per_meal, 40g condiment cap, and mealCap)
     guard = 0;
     while (getCurrentKcal() < desiredMealKcal - 20 && guard < 40) {
       guard += 1;
@@ -451,6 +614,8 @@ export function adjustRemainingPlan(plan, todayMeals, now = new Date(), filterOp
         if (isCondimentCapped(scaled, scaled.grams)) continue;
 
         const candidateMealKcal = current - entry.item.kcal + scaled.kcal;
+        if (candidateMealKcal > mealCap) continue;
+
         const err = Math.abs(candidateMealKcal - desiredMealKcal);
         if (err < bestError) {
           bestError = err;
@@ -462,9 +627,22 @@ export function adjustRemainingPlan(plan, todayMeals, now = new Date(), filterOp
       bestCandidate.entry.item = bestCandidate.scaled;
     }
 
+    const diffs = [];
     for (const entry of combined) {
       nextMeals[type][entry.idx] = entry.item;
+      const orig = originalItems[entry.idx];
+      const oldQty = round1(Number(orig?.quantity) || 0);
+      const newQty = round1(Number(entry.item.quantity) || 0);
+      if (Math.abs(newQty - oldQty) >= 0.01) {
+        diffs.push({
+          dish: entry.item.dish || entry.item.name || "",
+          oldQuantity: oldQty,
+          newQuantity: newQty,
+          unit: entry.item.unit || "serving"
+        });
+      }
     }
+    itemDiffs[type] = diffs;
   }
 
   const nextMealTotals = {};
@@ -472,15 +650,43 @@ export function adjustRemainingPlan(plan, todayMeals, now = new Date(), filterOp
     nextMealTotals[type] = computePlannedMealTotals(nextMeals[type]);
   }
 
+  // Day total = eaten (actual logged meals) + still to come (planned remaining meals) ONLY.
+  const eatenTotals = calculateMealTotals(
+    (todayMeals || []).flatMap((m) => (Array.isArray(m?.items) ? m.items : []))
+  );
   const totals = {
-    kcal: MEAL_TYPES.reduce((s, t) => s + nextMealTotals[t].kcal, 0),
-    protein: MEAL_TYPES.reduce((s, t) => s + nextMealTotals[t].protein, 0),
-    carbs: MEAL_TYPES.reduce((s, t) => s + nextMealTotals[t].carbs, 0),
-    fat: MEAL_TYPES.reduce((s, t) => s + nextMealTotals[t].fat, 0)
+    kcal: Math.round(
+      eatenTotals.kcal +
+        stillToComeMealTypes.reduce((s, t) => s + nextMealTotals[t].kcal, 0)
+    ),
+    protein: Math.round(
+      eatenTotals.protein +
+        stillToComeMealTypes.reduce((s, t) => s + nextMealTotals[t].protein, 0)
+    ),
+    carbs: Math.round(
+      eatenTotals.carbs +
+        stillToComeMealTypes.reduce((s, t) => s + nextMealTotals[t].carbs, 0)
+    ),
+    fat: Math.round(
+      eatenTotals.fat +
+        stillToComeMealTypes.reduce((s, t) => s + nextMealTotals[t].fat, 0)
+    )
   };
 
+  const shortfallKcal = Math.max(0, Math.round(targetKcal - totals.kcal));
+  const reachedGoal = Math.abs(totals.kcal - targetKcal) < DEVIATION_THRESHOLD_KCAL;
   const offTarget =
     targetKcal > 0 ? Math.abs(totals.kcal - targetKcal) / targetKcal > 0.1 : false;
+
+  const triggerMealType = latestLoggedIdx >= 0 ? MEAL_TYPES[latestLoggedIdx] : null;
+  const kindMessage = buildKindMessage({
+    triggerMealType,
+    totalsKcal: totals.kcal,
+    targetKcal,
+    shortfallKcal,
+    reachedGoal
+  });
+  const changesSummary = buildChangesSummary(itemDiffs, stillToComeMealTypes);
 
   const nextPlan = {
     ...activePlan,
@@ -493,5 +699,15 @@ export function adjustRemainingPlan(plan, todayMeals, now = new Date(), filterOp
     adjustedLoggedSignature: getLoggedSignature(todayMeals)
   };
 
-  return { adjusted: true, nextPlan, previousPlan };
+  return {
+    adjusted: true,
+    nextPlan,
+    previousPlan,
+    shortfallKcal,
+    reachedGoal,
+    kindMessage,
+    changesSummary,
+    itemDiffs,
+    mealCaps
+  };
 }

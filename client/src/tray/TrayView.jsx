@@ -1,0 +1,155 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { buildTrayAriaLabel } from "./dishMapper.js";
+import "./tray.css";
+
+function isSaveDataEnabled() {
+  if (typeof navigator === "undefined") return false;
+  return Boolean(navigator.connection?.saveData);
+}
+
+function hasWebGLSupport() {
+  if (typeof document === "undefined") return false;
+  try {
+    const test = document.createElement("canvas");
+    const gl = test.getContext("webgl2") || test.getContext("webgl") || test.getContext("experimental-webgl");
+    return Boolean(gl);
+  } catch {
+    return false;
+  }
+}
+
+function buildItemsKey(items, suggestedDish) {
+  const safe = Array.isArray(items) ? items : [];
+  const parts = safe.map((it) => {
+    const name = String(it?.dish || it?.item || it?.name || "").trim().toLowerCase();
+    const qty = Number(it?.count ?? it?.quantity ?? 1);
+    const sug = it?.suggested ? "1" : "0";
+    return `${name}:${Number.isFinite(qty) ? qty : 1}:${sug}`;
+  });
+  return `${parts.join("|")}__${String(suggestedDish || "").trim().toLowerCase()}`;
+}
+
+export function TrayView({
+  items = [],
+  suggestedDish = "",
+  animationTrigger = "load",
+  height = "var(--pc-tray-h, 229px)",
+  width = "var(--pc-tray-w, 306px)",
+  onTapTray,
+  interactive = true,
+  allowVerticalDrag = false,
+  className = "",
+  style
+}) {
+  const canvasRef = useRef(null);
+  const controllerRef = useRef(null);
+  const latestPropsRef = useRef({ items, suggestedDish, animationTrigger, onTapTray });
+  latestPropsRef.current = { items, suggestedDish, animationTrigger, onTapTray };
+
+  const [ready, setReady] = useState(false);
+  const [fallback, setFallback] = useState(() => isSaveDataEnabled() || !hasWebGLSupport());
+
+  const ariaLabel = useMemo(() => buildTrayAriaLabel(items), [items]);
+  const itemsKey = useMemo(() => buildItemsKey(items, suggestedDish), [items, suggestedDish]);
+  const prevKeyRef = useRef(itemsKey);
+  const prevTriggerRef = useRef(animationTrigger);
+
+  // Lazy-load Three.js controller after first paint so `three` splits into its own async chunk
+  useEffect(() => {
+    if (fallback) return undefined;
+    let cancelled = false;
+    let rafId = 0;
+
+    rafId = requestAnimationFrame(() => {
+      import("./trayController.js")
+        .then(({ mountTrayController }) => {
+          if (cancelled || !canvasRef.current) return;
+          const p = latestPropsRef.current;
+          prevKeyRef.current = buildItemsKey(p.items, p.suggestedDish);
+          prevTriggerRef.current = p.animationTrigger;
+          controllerRef.current = mountTrayController(canvasRef.current, {
+            items: p.items,
+            suggestedDish: p.suggestedDish,
+            animationTrigger: p.animationTrigger,
+            interactive,
+            allowVerticalDrag,
+            onReady: () => {
+              if (!cancelled) setReady(true);
+            },
+            onFallback: () => {
+              if (!cancelled) {
+                setReady(false);
+                setFallback(true);
+              }
+            },
+            onTap: () => {
+              latestPropsRef.current.onTapTray?.();
+            }
+          });
+        })
+        .catch(() => {
+          if (!cancelled) setFallback(true);
+        });
+    });
+
+    return () => {
+      cancelled = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      if (controllerRef.current) {
+        controllerRef.current.dispose();
+        controllerRef.current = null;
+      }
+      setReady(false);
+    };
+  }, [fallback, interactive, allowVerticalDrag]);
+
+  // Update tray food only when items, suggestedDish, or animationTrigger genuinely changes
+  useEffect(() => {
+    const ctrl = controllerRef.current;
+    if (!ctrl) {
+      prevKeyRef.current = itemsKey;
+      prevTriggerRef.current = animationTrigger;
+      return;
+    }
+    const keyChanged = prevKeyRef.current !== itemsKey;
+    const triggerChanged = prevTriggerRef.current !== animationTrigger;
+    if (!keyChanged && !triggerChanged) return;
+    prevKeyRef.current = itemsKey;
+    prevTriggerRef.current = animationTrigger;
+    const trigger = animationTrigger ?? (keyChanged ? "load" : null);
+    ctrl.update(items, suggestedDish, trigger);
+  }, [itemsKey, items, suggestedDish, animationTrigger]);
+
+  const touchClass = allowVerticalDrag ? "pc-tray-canvas--full" : "pc-tray-canvas--home";
+  const boxStyle = {
+    width,
+    height,
+    maxWidth: "100%",
+    ...style
+  };
+
+  return (
+    <div
+      className={`pc-tray-box ${className}`.trim()}
+      style={boxStyle}
+      role="img"
+      aria-label={ariaLabel}
+      onClick={!ready && onTapTray ? onTapTray : undefined}
+    >
+      <img
+        src="/tray/empty.webp"
+        alt=""
+        aria-hidden="true"
+        className={`pc-tray-fallback ${ready && !fallback ? "pc-tray-fallback--hidden" : ""}`.trim()}
+        draggable={false}
+      />
+      {!fallback && (
+        <canvas
+          ref={canvasRef}
+          className={`pc-tray-canvas ${touchClass} ${interactive ? "pc-tray-canvas--interactive" : ""}`.trim()}
+          aria-hidden="true"
+        />
+      )}
+    </div>
+  );
+}

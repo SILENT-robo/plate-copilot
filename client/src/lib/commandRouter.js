@@ -9,10 +9,13 @@ import { isDishAllowedForDiet } from "./dietFilter.js";
 import { lookupTypicalDish } from "./nextBestBite.js";
 import {
   classifyPortionType,
+  computeDishNutrition,
+  CUP_GRAMS,
   formatFractionNumber,
   formatPortionAmount,
   GLASS_GRAMS,
   KATORI_GRAMS,
+  lookupDishPortion,
   round1
 } from "./portions.js";
 
@@ -30,8 +33,6 @@ const SWAP_ENGLISH_RE =
 const SWAP_HINGLISH_RE =
   /^(.+?)\s+(?:ki\s+jagah|ke\s+badle|ke\s+jagah)\s+(.+)$/i;
 
-const CUP_DEFAULT_GRAMS = 150;
-
 function stripLeadingAbout(text) {
   return String(text || "").replace(/^about\s+/i, "").trim();
 }
@@ -43,10 +44,13 @@ function getItemDisplayName(item) {
 
 function getWholeCount(item) {
   const grams = typeof item.grams === "number" && Number.isFinite(item.grams) ? item.grams : null;
+  const spec = !item.gramsPerPiece ? lookupDishPortion(getItemDisplayName(item)) : null;
   const gpp =
     typeof item.gramsPerPiece === "number" && Number.isFinite(item.gramsPerPiece) && item.gramsPerPiece > 0
       ? item.gramsPerPiece
-      : null;
+      : spec?.gramsPerUnit > 0
+        ? spec.gramsPerUnit
+        : null;
 
   if (grams !== null && gpp !== null) {
     if (grams <= 0) return 0;
@@ -106,7 +110,7 @@ export function formatCleanPortion(item) {
       qty !== null
         ? Math.max(0.5, Math.round(qty * 2) / 2)
         : grams !== null && grams > 0
-          ? Math.max(0.5, Math.round((grams / CUP_DEFAULT_GRAMS) * 2) / 2)
+          ? Math.max(0.5, Math.round((grams / CUP_GRAMS) * 2) / 2)
           : 1;
     const label = `${formatFractionNumber(ratio)} ${ratio <= 1 ? "cup" : "cups"}`;
     return `${prefix}${label}`;
@@ -446,23 +450,26 @@ export function resolvePlanSwap({
       ? oldItem.quantity
       : 1;
   const unit = typeof oldItem.unit === "string" && oldItem.unit ? oldItem.unit : "katori";
+  const spec = lookupDishPortion(candidateName) || lookupDishPortion(safeTo);
+  const localFallback = lookupTypicalDish(candidateName) || lookupTypicalDish(safeTo);
+  const fallbackPer100g =
+    resolvedFood?.per100g && typeof resolvedFood.per100g.kcal === "number"
+      ? { ...resolvedFood.per100g }
+      : spec?.per100g
+        ? { ...spec.per100g }
+        : localFallback?.per100g
+          ? { ...localFallback.per100g }
+          : null;
+
+  const computed = computeDishNutrition(candidateName, quantity, unit, fallbackPer100g);
   const grams =
     typeof oldItem.grams === "number" && Number.isFinite(oldItem.grams) && oldItem.grams > 0
       ? oldItem.grams
-      : unit === "katori"
-        ? round1(quantity * KATORI_GRAMS)
-        : KATORI_GRAMS;
+      : computed.grams || (unit === "katori" ? round1(quantity * KATORI_GRAMS) : KATORI_GRAMS);
 
-  const localFallback = lookupTypicalDish(candidateName) || lookupTypicalDish(safeTo);
-  const per100g =
-    resolvedFood?.per100g && typeof resolvedFood.per100g.kcal === "number"
-      ? { ...resolvedFood.per100g }
-      : localFallback?.per100g
-        ? { ...localFallback.per100g }
-        : null;
-
+  const per100g = fallbackPer100g || computed.per100g || null;
   const displayName = capitalizeDishLabel(
-    resolvedFood?.dish || localFallback?.dish || safeTo
+    resolvedFood?.dish || spec?.dish || localFallback?.dish || safeTo
   );
 
   const newItem = {
@@ -479,7 +486,7 @@ export function resolvePlanSwap({
     fat: per100g && typeof per100g.fat === "number" ? round1((grams * per100g.fat) / 100) : null,
     nutritionSource: resolvedFood?.per100g
       ? resolvedFood.nutritionSource || "typical-value"
-      : localFallback
+      : spec || localFallback
         ? "typical-value"
         : "unknown"
   };

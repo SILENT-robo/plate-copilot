@@ -19,6 +19,7 @@ import {
 } from './auth.js';
 import { MAX_AUDIO_BYTES, validateWavBuffer } from './audioValidation.js';
 import { calculateDayPlan, calculateMealNutrition } from './calculate.js';
+import { createCommandHandler } from './commandRoute.js';
 import { isGeminiConfigured, loadConfig } from './config.js';
 import { getDefaultDishCatalog } from './dishes.js';
 import { AppError, formatErrorBody, isAbortError, mapToAppError } from './errors.js';
@@ -815,6 +816,17 @@ export function createApp(options = {}) {
     }
   );
 
+  const handleCommand = createCommandHandler({
+    aiClient,
+    analyzer,
+    useLegacyAnalyzer: Boolean(options.analyzer && !options.aiClient),
+    geminiConfigured,
+    textLogModel: config.textLogModel,
+    dishCatalog,
+    baseTimeoutMs: options.baseTimeoutMs,
+    bindAbortController,
+  });
+
   app.post(
     '/api/command',
     (req, res, next) => {
@@ -847,113 +859,7 @@ export function createApp(options = {}) {
           )
         );
     },
-    async (req, res) => {
-      let commandParams;
-
-      if (req.is('multipart/form-data')) {
-        const file = req.file;
-        const wavCheck = validateWavBuffer(file?.buffer);
-        if (!wavCheck.valid) {
-          res.status(400).json(formatErrorBody('INVALID_FILE', wavCheck.reason));
-          return;
-        }
-        if (!geminiConfigured) {
-          res
-            .status(503)
-            .json(
-              formatErrorBody(
-                'NOT_CONFIGURED',
-                'Meal logging is not configured on this server yet.'
-              )
-            );
-          return;
-        }
-        commandParams = {
-          audioBase64: file.buffer.toString('base64'),
-          mimeType: 'audio/wav',
-          hints: parseAnalyzeHints(req.body?.hints),
-        };
-      } else {
-        let input;
-        try {
-          input = validateLogTextRequest(req.body);
-        } catch (err) {
-          const appErr = err instanceof AppError ? err : mapToAppError(err);
-          res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
-          return;
-        }
-        if (!geminiConfigured) {
-          res
-            .status(503)
-            .json(
-              formatErrorBody(
-                'NOT_CONFIGURED',
-                'Meal logging is not configured on this server yet.'
-              )
-            );
-          return;
-        }
-        commandParams = {
-          text: input.text,
-          hints: input.hints,
-        };
-      }
-
-      const { abortController, cleanup } = bindAbortController(res);
-      try {
-        const rawText = await analyzer.parseCommand({
-          ...commandParams,
-          signal: abortController.signal,
-        });
-
-        if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
-          return;
-        }
-
-        const parsed = parseModelJson(rawText);
-        const validated = validateCommandOutput(parsed);
-
-        if (validated.intent === 'log_meal') {
-          const nutrition = calculateMealNutrition(validated.items, [], { dishCatalog });
-          res.status(200).json({
-            intent: 'log_meal',
-            transcript: validated.transcript,
-            items: nutrition.items,
-            totals: nutrition.totals,
-          });
-          return;
-        }
-
-        if (validated.intent === 'swap_plan') {
-          res.status(200).json({
-            intent: 'swap_plan',
-            transcript: validated.transcript,
-            day: validated.day,
-            mealType: validated.mealType,
-            fromDish: validated.fromDish,
-            toDish: validated.toDish,
-          });
-          return;
-        }
-
-        res.status(200).json({
-          intent: 'delete_meal',
-          transcript: validated.transcript,
-          day: validated.day,
-          mealType: validated.mealType,
-        });
-      } catch (err) {
-        if (abortController.signal.aborted && isAbortError(err)) {
-          return;
-        }
-        const appErr = err instanceof AppError ? err : mapToAppError(err);
-        if (!res.headersSent) {
-          res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
-        }
-      } finally {
-        cleanup();
-      }
-    }
+    handleCommand
   );
 
   // --- Account & Cloud Sync Routes ---

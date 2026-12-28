@@ -1,0 +1,852 @@
+import React, { useMemo, useRef, useState } from "react";
+import {
+  ALLERGY_BANNER_TEXT,
+  cleanDishName,
+  getDishAllergenInfo,
+  normalizeAllergies
+} from "../lib/allergens.js";
+import {
+  formatDayKey,
+  getMealLabel,
+  MEAL_TYPES
+} from "../lib/dayBoundary.js";
+import { formatMenuDate, isMenuStale } from "../lib/dietFilter.js";
+import { capitalizeFoodName } from "../lib/nutrition.js";
+import { TrayView } from "../tray/index.js";
+import {
+  Button,
+  ButtonRow,
+  CheckIcon,
+  CommandBar,
+  DishRow,
+  MenuIcon,
+  Sentence
+} from "../ui/index.js";
+import {
+  buildDoneSummary,
+  buildMealSentence,
+  classifyAllergyMenuDishes,
+  formatDiffPortion,
+  formatWaterToast,
+  getShortDishButtonLabel,
+  rebalanceMealWithAddedDish,
+  sortDishesProteinFirst
+} from "./homeLogic.js";
+import "./home.css";
+
+function getEntryName(entry) {
+  if (!entry) return "";
+  if (typeof entry === "string") return entry.trim();
+  return String(entry.dish || entry.item || entry.name || "").trim();
+}
+
+function getNormalizedMenuList(menuDay, mealType) {
+  const raw = Array.isArray(menuDay?.meals?.[mealType]) ? menuDay.meals[mealType] : [];
+  const seen = new Set();
+  const list = [];
+  for (const entry of raw) {
+    const name = getEntryName(entry);
+    if (!name) continue;
+    const key = cleanDishName(name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    list.push(capitalizeFoodName(name));
+  }
+  return list;
+}
+
+function isTouchInsideTray(target) {
+  if (!target || typeof target.closest !== "function") return false;
+  return Boolean(target.closest(".pc-home-tray-wrap, .pc-tray-box, canvas"));
+}
+
+export function HomeView({
+  selectedDayKey,
+  todayKey,
+  tomorrowKey,
+  activeMealType = "dinner",
+  onChangeMealType,
+  onSelectDayKey,
+  onOpenWeek,
+  onOpenMore,
+  onOpenTray,
+  onOpenAsk,
+  onStartListening,
+  onOpenCamera,
+  onOpenFixDish,
+  onAtePlannedMeal,
+  onUndoMeal,
+  onAcceptNextBite,
+  onDismissNextBite,
+  onAcceptAdjust,
+  onUndoAdjust,
+  onUpdatePlanMeal,
+  onOpenMenuUpload,
+  onGeneratePlan,
+  dayMeals = [],
+  activePlan = null,
+  menuDay = null,
+  menuUploadedAt = null,
+  hasMenu = false,
+  hasTargets = false,
+  targets = null,
+  dayTotals = { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+  allergies = [],
+  dislikes = [],
+  diet = "nonveg",
+  isOffline = false,
+  isGeneratingPlan = false,
+  planError = "",
+  activeAddBite = null,
+  activeAdjust = null,
+  waterToast = null,
+  onUndoWater,
+  onDismissWaterToast,
+  isCommandBusy = false,
+  commandBusyLabel = "",
+  commandError = "",
+  onDismissCommandError
+}) {
+  const [swapState, setSwapState] = useState(null);
+  const [oldMenuDismissed, setOldMenuDismissed] = useState(false);
+  const [trayAnim, setTrayAnim] = useState("load");
+  const [manualSlotView, setManualSlotView] = useState(false);
+  const swipeRef = useRef(null);
+
+  const isTomorrow = Boolean(tomorrowKey && selectedDayKey === tomorrowKey);
+  const normalizedAllergies = useMemo(() => normalizeAllergies(allergies), [allergies]);
+  const hasAllergies = normalizedAllergies.length > 0;
+
+  const loggedSlotSet = useMemo(() => {
+    const set = new Set();
+    for (const meal of dayMeals || []) {
+      if (meal?.mealType) set.add(meal.mealType);
+    }
+    return set;
+  }, [dayMeals]);
+
+  const allFourLogged = !isTomorrow && MEAL_TYPES.every((t) => loggedSlotSet.has(t));
+
+  const activeMealLogs = useMemo(
+    () => (dayMeals || []).filter((meal) => meal?.mealType === activeMealType),
+    [dayMeals, activeMealType]
+  );
+
+  const latestActiveMeal = activeMealLogs.length > 0 ? activeMealLogs[activeMealLogs.length - 1] : null;
+  const isMealLogged = !isTomorrow && activeMealLogs.length > 0;
+
+  const activeLoggedItems = useMemo(() => {
+    const out = [];
+    for (const meal of activeMealLogs) {
+      for (const item of meal?.items || []) {
+        out.push({ ...item, _mealRecord: meal });
+      }
+    }
+    return out;
+  }, [activeMealLogs]);
+
+  const rawPlannedItems = useMemo(
+    () => (Array.isArray(activePlan?.meals?.[activeMealType]) ? activePlan.meals[activeMealType] : []),
+    [activePlan, activeMealType]
+  );
+
+  const safePlannedItems = useMemo(() => {
+    const sorted = sortDishesProteinFirst(rawPlannedItems);
+    if (!hasAllergies) return sorted;
+    return sorted.filter((it) => {
+      const info = getDishAllergenInfo(getEntryName(it), normalizedAllergies);
+      return info.matchedAllergens.length === 0 && !info.isUnknownIngredients;
+    });
+  }, [rawPlannedItems, hasAllergies, normalizedAllergies]);
+
+  const menuDishes = useMemo(
+    () => getNormalizedMenuList(menuDay, activeMealType),
+    [menuDay, activeMealType]
+  );
+
+  const alsoOnMenuDishes = useMemo(() => {
+    if (menuDishes.length === 0) return [];
+    const currentSet = new Set(safePlannedItems.map((it) => cleanDishName(getEntryName(it))));
+    return menuDishes.filter((name) => {
+      const clean = cleanDishName(name);
+      if (currentSet.has(clean)) return false;
+      if (hasAllergies) {
+        const info = getDishAllergenInfo(name, normalizedAllergies);
+        if (info.matchedAllergens.length > 0 || info.isUnknownIngredients) return false;
+      }
+      return true;
+    });
+  }, [menuDishes, safePlannedItems, hasAllergies, normalizedAllergies]);
+
+  const allergyGroups = useMemo(
+    () => classifyAllergyMenuDishes(menuDishes, safePlannedItems, normalizedAllergies),
+    [menuDishes, safePlannedItems, normalizedAllergies]
+  );
+
+  const showAdd = Boolean(activeAddBite && !isTomorrow);
+  const showAdjust = Boolean(activeAdjust && !showAdd && !isTomorrow);
+  const showSwap = Boolean(swapState && swapState.mealType === activeMealType && !showAdd && !showAdjust);
+  const showDone = Boolean(allFourLogged && !showAdd && !showAdjust && !showSwap && !manualSlotView);
+  const showOldMenu = Boolean(
+    hasMenu &&
+    !isTomorrow &&
+    !isMealLogged &&
+    !showAdd &&
+    !showAdjust &&
+    !showSwap &&
+    !showDone &&
+    !oldMenuDismissed &&
+    menuUploadedAt &&
+    isMenuStale({ uploadedAt: menuUploadedAt })
+  );
+
+  const adjustDiffMap = useMemo(() => {
+    const map = new Map();
+    if (!showAdjust) return map;
+    const list = activeAdjust?.itemDiffs?.[activeMealType] || [];
+    for (const diff of list) {
+      map.set(cleanDishName(diff.dish), diff);
+    }
+    return map;
+  }, [showAdjust, activeAdjust, activeMealType]);
+
+  const tomorrowTotals = useMemo(() => {
+    if (!isTomorrow || !activePlan) return null;
+    if (activePlan.totals && (activePlan.totals.kcal > 0 || activePlan.totals.protein > 0)) {
+      return activePlan.totals;
+    }
+    let kcal = 0;
+    let protein = 0;
+    for (const type of MEAL_TYPES) {
+      for (const it of activePlan?.meals?.[type] || []) {
+        kcal += Number(it?.kcal) || 0;
+        protein += Number(it?.protein) || 0;
+      }
+    }
+    return { kcal: Math.round(kcal), protein: Math.round(protein) };
+  }, [isTomorrow, activePlan]);
+
+  // Determine active tray items & animation trigger
+  const trayItems = useMemo(() => {
+    if (showDone) return [];
+    if (showAdd) {
+      const mealItems = Array.isArray(activeAddBite?.loggedItems)
+        ? activeAddBite.loggedItems
+        : activeLoggedItems;
+      const biteItem = {
+        dish: activeAddBite.dish,
+        quantity: activeAddBite.quantity || 1,
+        unit: activeAddBite.unit,
+        suggested: true
+      };
+      return [...mealItems, biteItem];
+    }
+    if (showSwap) return swapState.items;
+    if (showAdjust) {
+      const adjustedMeal = activeAdjust?.nextPlan?.meals?.[activeMealType];
+      return Array.isArray(adjustedMeal) ? sortDishesProteinFirst(adjustedMeal) : safePlannedItems;
+    }
+    if (isMealLogged) return activeLoggedItems;
+    return safePlannedItems;
+  }, [
+    showDone,
+    showAdd,
+    showSwap,
+    showAdjust,
+    activeAddBite,
+    activeLoggedItems,
+    swapState,
+    activeAdjust,
+    activeMealType,
+    isMealLogged,
+    safePlannedItems
+  ]);
+
+  const handleSelectTab = (mealType) => {
+    setSwapState(null);
+    setManualSlotView(true);
+    setTrayAnim("load");
+    if (typeof onChangeMealType === "function") {
+      onChangeMealType(mealType);
+    }
+  };
+
+  const handleSwipeStart = (e) => {
+    if (showAdd || e.touches.length !== 1) return;
+    if (isTouchInsideTray(e.target)) {
+      swipeRef.current = null;
+      return;
+    }
+    const touch = e.touches[0];
+    swipeRef.current = { x: touch.clientX, y: touch.clientY };
+  };
+
+  const handleSwipeEnd = (e) => {
+    if (!swipeRef.current || e.changedTouches.length !== 1) return;
+    const start = swipeRef.current;
+    swipeRef.current = null;
+    const touch = e.changedTouches[0];
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+
+    if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+
+    const currentIdx = Math.max(0, MEAL_TYPES.indexOf(activeMealType));
+    if (dx < 0) {
+      // Swipe left -> next meal; past Dinner -> Tomorrow
+      if (currentIdx < MEAL_TYPES.length - 1) {
+        handleSelectTab(MEAL_TYPES[currentIdx + 1]);
+      } else if (!isTomorrow && tomorrowKey && typeof onSelectDayKey === "function") {
+        setSwapState(null);
+        setManualSlotView(false);
+        setTrayAnim("load");
+        onSelectDayKey(tomorrowKey);
+        if (typeof onChangeMealType === "function") onChangeMealType("breakfast");
+      }
+    } else {
+      // Swipe right -> previous meal; before Breakfast on Tomorrow -> Today Dinner
+      if (currentIdx > 0) {
+        handleSelectTab(MEAL_TYPES[currentIdx - 1]);
+      } else if (isTomorrow && todayKey && typeof onSelectDayKey === "function") {
+        setSwapState(null);
+        setManualSlotView(true);
+        setTrayAnim("load");
+        onSelectDayKey(todayKey);
+        if (typeof onChangeMealType === "function") onChangeMealType("dinner");
+      }
+    }
+  };
+
+  const handleTapAlsoDish = (dishName) => {
+    const result = rebalanceMealWithAddedDish({
+      currentItems: safePlannedItems,
+      addedDish: dishName,
+      mealType: activeMealType,
+      dailyTargetKcal: Number(targets?.kcal) || 0,
+      diet,
+      allergies: normalizedAllergies,
+      dislikes
+    });
+    setTrayAnim("swap");
+    setSwapState({
+      mealType: activeMealType,
+      addedDish: dishName,
+      ...result
+    });
+  };
+
+  const handlePutItBack = () => {
+    setTrayAnim("swap");
+    setSwapState(null);
+  };
+
+  const handleAteThis = () => {
+    const rawItems = showSwap ? swapState.items : safePlannedItems;
+    const itemsToLog = rawItems.map(({ _isAdded, _mealRecord, ...rest }) => rest);
+    if (showSwap && typeof onUpdatePlanMeal === "function") {
+      onUpdatePlanMeal(selectedDayKey, activeMealType, itemsToLog);
+    }
+    setTrayAnim("ate");
+    setSwapState(null);
+    setManualSlotView(false);
+    if (typeof onAtePlannedMeal === "function") {
+      onAtePlannedMeal(activeMealType, itemsToLog);
+    }
+  };
+
+  const handleKeepAdjust = () => {
+    setTrayAnim("load");
+    if (typeof onAcceptAdjust === "function") {
+      onAcceptAdjust(activeAdjust);
+    }
+  };
+
+  const handleUndoAdjust = () => {
+    setTrayAnim("load");
+    if (typeof onUndoAdjust === "function") {
+      onUndoAdjust();
+    }
+  };
+
+  const handleSeeTomorrow = () => {
+    setSwapState(null);
+    setManualSlotView(false);
+    setTrayAnim("load");
+    if (tomorrowKey && typeof onSelectDayKey === "function") {
+      onSelectDayKey(tomorrowKey);
+    }
+    if (typeof onChangeMealType === "function") {
+      onChangeMealType("breakfast");
+    }
+  };
+
+  const handleBackToToday = () => {
+    setSwapState(null);
+    setManualSlotView(false);
+    setTrayAnim("load");
+    if (todayKey && typeof onSelectDayKey === "function") {
+      onSelectDayKey(todayKey);
+    }
+  };
+
+  const modeModifier = showAdd
+    ? "pc-home--add"
+    : showAdjust
+      ? "pc-home--adjust"
+      : showSwap
+        ? "pc-home--swap"
+        : showDone
+          ? "pc-home--done"
+          : showOldMenu
+            ? "pc-home--oldmenu"
+            : hasAllergies && !isTomorrow && !isMealLogged
+              ? "pc-home--allergy"
+              : isOffline
+                ? "pc-home--offline"
+                : waterToast
+                  ? "pc-home--water"
+                  : isTomorrow
+                    ? "pc-home--tomorrow"
+                    : "";
+
+  const dateLabel = formatDayKey(selectedDayKey || todayKey);
+  const waterBannerText = waterToast ? formatWaterToast(waterToast) : "";
+
+  const displaySentence = showSwap
+    ? swapState.sentence
+    : isOffline
+      ? "You’re offline. Tapping still works. Photos and typing need internet."
+      : buildMealSentence({
+          mealType: activeMealType,
+          isLogged: isMealLogged,
+          mealItems: isMealLogged ? activeLoggedItems : safePlannedItems,
+          dayTotals,
+          targets,
+          activeAdjust: showAdjust ? activeAdjust : null,
+          isTomorrow,
+          hasMenu,
+          tomorrowTotals
+        });
+
+  const adjustItems = showAdjust
+    ? (Array.isArray(activeAdjust?.nextPlan?.meals?.[activeMealType])
+        ? sortDishesProteinFirst(activeAdjust.nextPlan.meals[activeMealType])
+        : safePlannedItems)
+    : [];
+
+  return (
+    <div
+      className={`pc-home ${modeModifier}`.trim()}
+      onTouchStart={handleSwipeStart}
+      onTouchEnd={handleSwipeEnd}
+    >
+      {/* Header */}
+      {showAdd ? (
+        <header className="pc-home-header">
+          <div className="pc-home-topbar">
+            <span className="pc-home-topbar-title">
+              {getMealLabel(activeAddBite.mealType || activeMealType)} logged
+            </span>
+            <button
+              type="button"
+              className="pc-home-undo-link"
+              onClick={() => onUndoMeal?.(activeAddBite.mealId || latestActiveMeal?.id)}
+            >
+              Undo
+            </button>
+          </div>
+        </header>
+      ) : (
+        <header className="pc-home-header">
+          <div className="pc-home-topbar">
+            <button
+              type="button"
+              className="pc-home-date-btn"
+              onClick={onOpenWeek}
+            >
+              {dateLabel}
+            </button>
+            <button
+              type="button"
+              className="pc-home-menu-btn"
+              aria-label="Everything else"
+              onClick={onOpenMore}
+            >
+              <MenuIcon />
+            </button>
+          </div>
+          <nav className="pc-home-tabs" aria-label="Meals">
+            {MEAL_TYPES.map((type) => {
+              const isActive = type === activeMealType && !showDone;
+              const isTabActive = type === activeMealType;
+              const isChecked = !isTomorrow && loggedSlotSet.has(type);
+              return (
+                <button
+                  key={type}
+                  type="button"
+                  className={`pc-home-tab ${isTabActive ? "pc-home-tab--active" : ""}`.trim()}
+                  aria-current={isActive ? "true" : undefined}
+                  onClick={() => handleSelectTab(type)}
+                >
+                  <span>{getMealLabel(type)}</span>
+                  {isChecked ? <CheckIcon size={15} /> : null}
+                </button>
+              );
+            })}
+          </nav>
+        </header>
+      )}
+
+      {/* Main body */}
+      <main className="pc-home-main">
+        <div className="pc-home-scroll">
+          <div className="pc-home-tray-wrap">
+            <TrayView
+              items={trayItems}
+              suggestedDish={showAdd ? activeAddBite.dish : ""}
+              animationTrigger={trayAnim}
+              width="var(--pc-home-tray-w)"
+              height="var(--pc-home-tray-h)"
+              onTapTray={onOpenTray}
+            />
+          </div>
+
+          {showDone ? (
+            <>
+              <h1 className="pc-home-done-title">That’s today done.</h1>
+              <p className="pc-home-sentence pc-home-sentence--lg">
+                {buildDoneSummary({ dayTotals, targets })}
+              </p>
+            </>
+          ) : showAdd ? (
+            <>
+              <div className="pc-home-dishes">
+                {(Array.isArray(activeAddBite?.loggedItems) ? activeAddBite.loggedItems : activeLoggedItems).map((item, idx) => (
+                  <DishRow
+                    key={`add-logged-${idx}-${getEntryName(item)}`}
+                    name={capitalizeFoodName(getEntryName(item))}
+                    portion={formatDiffPortion(item)}
+                    marked={false}
+                    muted={false}
+                    onClick={
+                      onOpenFixDish
+                        ? () => onOpenFixDish(getEntryName(item), item._mealRecord || latestActiveMeal, idx)
+                        : undefined
+                    }
+                  />
+                ))}
+                <DishRow
+                  name={capitalizeFoodName(activeAddBite.dish)}
+                  portion={formatDiffPortion(activeAddBite, { asTake: true })}
+                  marked
+                  onClick={
+                    onOpenFixDish
+                      ? () => onOpenFixDish(activeAddBite.dish, latestActiveMeal, -1)
+                      : undefined
+                  }
+                />
+              </div>
+              <Sentence size="lg">
+                {activeAddBite.sentence || activeAddBite.text}
+              </Sentence>
+            </>
+          ) : showAdjust ? (
+            <>
+              <div className="pc-home-dishes">
+                {adjustItems.map((item, idx) => {
+                  const name = getEntryName(item);
+                  const diff = adjustDiffMap.get(cleanDishName(name));
+                  return (
+                    <DishRow
+                      key={`adj-${idx}-${name}`}
+                      name={capitalizeFoodName(name)}
+                      portion={formatDiffPortion(item, { oldQty: diff?.oldQuantity })}
+                      marked
+                      onClick={
+                        onOpenFixDish
+                          ? () => onOpenFixDish(name, activeAdjust?.nextPlan || activePlan, idx)
+                          : undefined
+                      }
+                    />
+                  );
+                })}
+              </div>
+              <p className="pc-home-sentence">{displaySentence}</p>
+            </>
+          ) : showSwap ? (
+            <>
+              <div className="pc-home-dishes">
+                {swapState.items.map((item, idx) => {
+                  const name = getEntryName(item);
+                  const clean = cleanDishName(name);
+                  const isAdded = Boolean(item._isAdded) || clean === cleanDishName(swapState.addedDish);
+                  const oldQty = swapState.oldQuantities?.[clean];
+                  return (
+                    <DishRow
+                      key={`swap-${idx}-${name}`}
+                      name={capitalizeFoodName(name)}
+                      portion={formatDiffPortion(item, { oldQty, isAdded })}
+                      marked
+                      onClick={
+                        onOpenFixDish
+                          ? () => onOpenFixDish(name, { mealType: activeMealType, items: swapState.items }, idx)
+                          : undefined
+                      }
+                    />
+                  );
+                })}
+              </div>
+              <p className="pc-home-sentence pc-home-sentence--sm">{displaySentence}</p>
+            </>
+          ) : isMealLogged ? (
+            <>
+              <div className="pc-home-dishes">
+                {activeLoggedItems.map((item, idx) => (
+                  <DishRow
+                    key={`logged-${idx}-${getEntryName(item)}`}
+                    name={capitalizeFoodName(getEntryName(item))}
+                    portion={formatDiffPortion(item)}
+                    marked={false}
+                    onClick={
+                      onOpenFixDish
+                        ? () => onOpenFixDish(getEntryName(item), item._mealRecord || latestActiveMeal, idx)
+                        : undefined
+                    }
+                  />
+                ))}
+              </div>
+              <p className="pc-home-sentence">{displaySentence}</p>
+            </>
+          ) : !hasMenu ? (
+            <div className="pc-home-empty">
+              <h1 className="pc-home-empty-title">Add your mess menu.</h1>
+              <p className="pc-home-sentence pc-home-sentence--muted">
+                One photo of the weekly chart and we will show what to take for each meal.
+              </p>
+              {planError ? (
+                <p className="pc-home-sentence pc-home-sentence--sm pc-home-sentence--danger">
+                  {planError}
+                </p>
+              ) : null}
+            </div>
+          ) : safePlannedItems.length === 0 ? (
+            <div className="pc-home-empty">
+              <p className="pc-home-sentence">
+                {planError || (hasTargets ? `No ${getMealLabel(activeMealType).toLowerCase()} plan yet.` : "Set your daily target to get portion picks.")}
+              </p>
+              {menuDishes.length > 0 ? (
+                <div className="pc-home-dishes">
+                  {menuDishes.map((dishName) => (
+                    <button
+                      key={`menu-${dishName}`}
+                      type="button"
+                      className="pc-home-dish-row"
+                      onClick={() => handleTapAlsoDish(dishName)}
+                    >
+                      <span className="pc-home-dish-name pc-home-dish-name--unmarked">{dishName}</span>
+                      <span className="pc-home-dish-portion pc-home-dish-portion--muted">Add</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <>
+              <div className="pc-home-dishes">
+                {safePlannedItems.map((item, idx) => {
+                  const name = getEntryName(item);
+                  return (
+                    <DishRow
+                      key={`plan-${idx}-${name}`}
+                      name={capitalizeFoodName(name)}
+                      portion={formatDiffPortion(item)}
+                      marked
+                      onClick={
+                        onOpenFixDish
+                          ? () => onOpenFixDish(name, activePlan, idx)
+                          : undefined
+                      }
+                    />
+                  );
+                })}
+
+                {hasAllergies && !isTomorrow ? (
+                  <>
+                    {allergyGroups.containsRows.map((row) => (
+                      <div key={`alg-${row.label}`} className="pc-home-dish-row">
+                        <span className="pc-home-dish-name pc-home-dish-name--muted">{row.label}</span>
+                        <span className="pc-home-dish-portion pc-home-dish-portion--danger">{row.reason}</span>
+                      </div>
+                    ))}
+                    {allergyGroups.unknownRows.map((row) => (
+                      <div key={`unk-${row.label}`} className="pc-home-dish-row">
+                        <span className="pc-home-dish-name pc-home-dish-name--muted">{row.label}</span>
+                        <span className="pc-home-dish-portion pc-home-dish-portion--danger">{row.reason}</span>
+                      </div>
+                    ))}
+                  </>
+                ) : alsoOnMenuDishes.length > 0 && !showOldMenu && !waterToast ? (
+                  <div className="pc-home-also">
+                    <span>Also on the menu:</span>
+                    {alsoOnMenuDishes.map((dishName, idx) => (
+                      <button
+                        key={`also-${dishName}`}
+                        type="button"
+                        className="pc-home-also-btn"
+                        onClick={() => handleTapAlsoDish(dishName)}
+                      >
+                        {dishName.toLowerCase()}
+                        {idx < alsoOnMenuDishes.length - 1 ? "," : ""}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+
+              {showOldMenu ? (
+                <div className="pc-home-oldmenu">
+                  <p className="pc-home-sentence pc-home-sentence--md">
+                    This menu is from {formatMenuDate(menuUploadedAt)}. Has it changed?
+                  </p>
+                  <ButtonRow>
+                    <Button variant="secondary" onClick={onOpenMenuUpload}>
+                      Photograph new
+                    </Button>
+                    <Button variant="secondary" onClick={() => setOldMenuDismissed(true)}>
+                      Still the same
+                    </Button>
+                  </ButtonRow>
+                </div>
+              ) : hasAllergies && !isTomorrow && !waterToast ? (
+                <p className="pc-home-sentence pc-home-sentence--sm pc-home-sentence--muted">
+                  {ALLERGY_BANNER_TEXT}
+                </p>
+              ) : !waterToast ? (
+                <p className={`pc-home-sentence ${isTomorrow ? "pc-home-sentence--sm" : ""}`.trim()}>
+                  {displaySentence}
+                </p>
+              ) : null}
+            </>
+          )}
+        </div>
+
+        {/* Inline Water toast banner above buttons/command bar */}
+        {waterToast && waterBannerText ? (
+          <div className="pc-home-water-banner" role="status">
+            <span className="pc-home-water-text">{waterBannerText}</span>
+            <button
+              type="button"
+              className="pc-home-water-undo"
+              onClick={() => {
+                if (typeof onUndoWater === "function") onUndoWater();
+                if (typeof onDismissWaterToast === "function") onDismissWaterToast();
+              }}
+            >
+              Undo
+            </button>
+          </div>
+        ) : null}
+
+        {/* Command error notice */}
+        {commandError ? (
+          <div className="pc-home-cmd-error" role="alert">
+            <span>{commandError}</span>
+            {onDismissCommandError ? (
+              <button
+                type="button"
+                className="pc-home-cmd-error-dismiss"
+                onClick={onDismissCommandError}
+              >
+                Dismiss
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Primary / Secondary Action Buttons */}
+        {showDone ? (
+          <ButtonRow className="pc-home-actions">
+            <Button variant="secondary" onClick={handleSeeTomorrow}>
+              See tomorrow’s breakfast
+            </Button>
+          </ButtonRow>
+        ) : showAdd ? (
+          <ButtonRow className="pc-home-actions">
+            <Button variant="primary" onClick={() => onAcceptNextBite?.(activeAddBite)}>
+              {getShortDishButtonLabel(activeAddBite.dish)}
+            </Button>
+            <Button variant="secondary" onClick={() => onDismissNextBite?.()}>
+              Not today
+            </Button>
+          </ButtonRow>
+        ) : showAdjust ? (
+          <ButtonRow className="pc-home-actions">
+            <Button variant="primary" onClick={handleKeepAdjust}>
+              Keep it
+            </Button>
+            <Button variant="secondary" onClick={handleUndoAdjust}>
+              Undo
+            </Button>
+          </ButtonRow>
+        ) : showSwap ? (
+          <ButtonRow className="pc-home-actions">
+            <Button variant="primary" onClick={handleAteThis}>
+              I ate this
+            </Button>
+            <Button variant="secondary" onClick={handlePutItBack}>
+              Put it back
+            </Button>
+          </ButtonRow>
+        ) : isTomorrow ? (
+          <ButtonRow className="pc-home-actions">
+            <Button
+              variant="secondary"
+              disabled={isGeneratingPlan}
+              onClick={onGeneratePlan}
+            >
+              {isGeneratingPlan ? "Planning…" : "Plan it again"}
+            </Button>
+            <Button variant="secondary" onClick={handleBackToToday}>
+              Back to today
+            </Button>
+          </ButtonRow>
+        ) : !hasMenu ? (
+          <ButtonRow className="pc-home-actions">
+            <Button variant="primary" onClick={onOpenMenuUpload}>
+              Add menu photo
+            </Button>
+          </ButtonRow>
+        ) : !isMealLogged && safePlannedItems.length > 0 && !waterToast ? (
+          <ButtonRow className="pc-home-actions">
+            <Button variant="primary" onClick={handleAteThis}>
+              I ate this
+            </Button>
+          </ButtonRow>
+        ) : !isMealLogged && safePlannedItems.length === 0 && hasTargets && !waterToast ? (
+          <ButtonRow className="pc-home-actions">
+            <Button
+              variant="primary"
+              disabled={isGeneratingPlan}
+              onClick={onGeneratePlan}
+            >
+              {isGeneratingPlan ? "Planning…" : "Plan today"}
+            </Button>
+          </ButtonRow>
+        ) : null}
+      </main>
+
+      {/* Bottom Command Bar + Camera + Disclaimer */}
+      <footer className="pc-home-bottom">
+        <CommandBar
+          mode="idle"
+          placeholder={isOffline ? "Offline" : "Say or type anything"}
+          busy={isCommandBusy}
+          busyLabel={commandBusyLabel || "Working…"}
+          onOpenAsk={onOpenAsk}
+          onMic={onStartListening}
+          onCamera={onOpenCamera}
+        />
+      </footer>
+    </div>
+  );
+}

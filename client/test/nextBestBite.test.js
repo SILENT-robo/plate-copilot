@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { computeNextBestBite, formatNextBestBiteText } from "../src/lib/nextBestBite.js";
+import { computeNextBestBite, formatNextBestBiteText, lookupTypicalDish } from "../src/lib/nextBestBite.js";
 
 function makeMenu(lunchDishes) {
   return {
@@ -245,4 +245,18 @@ test("computeNextBestBite respects remaining calorie cap and returns null when o
     diet: "veg"
   });
   assert.equal(noMenu, null);
+});
+
+test("lookupTypicalDish reads canonical values directly from data/dishesTable.js", () => {
+  const chapati = lookupTypicalDish("roti");
+  assert.ok(chapati);
+  assert.equal(chapati.dish, "Chapati");
+  assert.equal(chapati.unit, "pieces");
+  assert.equal(chapati.gramsPerUnit, 40);
+  assert.equal(chapati.defaultGrams, 40);
+  assert.equal(chapati.maxPerMeal, 4);
+
+  const eggCurry = lookupTypicalDish("Egg Curry");
+  assert.equal(eggCurry.maxPerMeal, 1.5);
+  assert.equal(eggCurry.gramsPerUnit, 150);
 });

@@ -188,7 +188,7 @@ test('analyze streams stages via NDJSON and returns plain JSON otherwise', async
   assert.equal(jsonBody.items.length, 2);
   assert.equal(jsonBody.items[0].confidence, 'medium');
   assert.equal(jsonBody.items[1].confidence, 'low');
-  assert.equal(jsonBody.totals.kcal, 435);
+  assert.equal(jsonBody.totals.kcal, 525);
 
   // Streaming NDJSON
   const ndjsonRes = await fetch(`${baseUrl}/api/analyze`, {
@@ -213,9 +213,13 @@ test('analyze streams stages via NDJSON and returns plain JSON otherwise', async
     type: 'stage',
     stage: 'estimating',
     message: 'Estimating amounts',
+    foundItems: [
+      { item: 'Chapati', count: 3, confidence: 'high' },
+      { item: 'Yellow Dal', count: 1, confidence: 'low' },
+    ],
   });
   assert.equal(lines[2].type, 'result');
-  assert.equal(lines[2].data.totals.kcal, 435);
+  assert.equal(lines[2].data.totals.kcal, 525);
 });
 
 test('empty FIND result skips PORTION and omits estimating stage in NDJSON', async (t) => {

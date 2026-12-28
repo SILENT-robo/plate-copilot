@@ -57,7 +57,7 @@ export function sanitizeAnalyzeHints(hints) {
  *   deviceId: string,
  *   hints?: Array<string>,
  *   signal?: AbortSignal,
- *   onStage?: (stage: { stage: string, message: string }) => void,
+ *   onStage?: (stage: { stage: string, message: string, foundItems?: Array<object> }) => void,
  *   fetchImpl?: typeof fetch
  * }} params
  * @returns {Promise<{ items: Array<object>, totals: object }>}
@@ -123,7 +123,11 @@ export async function analyzePlatePhoto({
     const handleEvent = (evt) => {
       if (!evt || typeof evt !== "object") return;
       if (evt.type === "stage") {
-        onStage?.({ stage: evt.stage, message: evt.message });
+        const stagePayload = { stage: evt.stage, message: evt.message };
+        if (Array.isArray(evt.foundItems)) {
+          stagePayload.foundItems = evt.foundItems;
+        }
+        onStage?.(stagePayload);
       } else if (evt.type === "result") {
         finalResult = evt.data;
       } else if (evt.type === "error") {

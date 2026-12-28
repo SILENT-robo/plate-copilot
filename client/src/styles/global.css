@@ -12,8 +12,8 @@ html {
 body {
   margin: 0;
   font-family: var(--font-sans);
-  color: var(--color-text-primary);
-  background-color: var(--color-bg-canvas);
+  color: var(--ink);
+  background-color: var(--page);
   line-height: 1.45;
   overflow-x: hidden;
 }
@@ -468,14 +468,14 @@ button {
 }
 
 .btn-primary {
-  background-color: #1a1a1a;
+  background-color: var(--ink);
   color: #ffffff;
-  border-radius: 12px;
+  border-radius: 14px;
   min-height: 48px;
 }
 
 .btn-primary:hover:not(:disabled) {
-  background-color: #333333;
+  background-color: #293530;
 }
 
 .btn-primary:focus-visible {
@@ -483,15 +483,15 @@ button {
 }
 
 .btn-secondary {
-  background-color: #f0f0f0;
-  color: #1a1a1a;
+  background-color: var(--soft);
+  color: var(--ink);
   border-color: transparent;
-  border-radius: 12px;
+  border-radius: 14px;
   min-height: 48px;
 }
 
 .btn-secondary:hover:not(:disabled) {
-  background-color: #e4e4e4;
+  background-color: #e4e9e6;
 }
 
 .btn-danger-ghost {
@@ -574,7 +574,7 @@ button {
   border-radius: var(--radius-md);
   overflow: hidden;
   border: 1px solid var(--color-border-steel);
-  background-color: #16202a;
+  background-color: var(--ink);
   max-height: 220px;
   display: flex;
   align-items: center;
@@ -704,7 +704,7 @@ button {
 
 .totals-unit {
   font-size: var(--text-sm);
-  color: #d6dde4;
+  color: var(--line);
 }
 
 .totals-secondary {
@@ -713,7 +713,7 @@ button {
   gap: var(--space-3);
   margin-top: 4px;
   font-size: var(--text-xs);
-  color: #d6dde4;
+  color: var(--line);
 }
 
 .totals-uncounted {
@@ -1182,7 +1182,7 @@ button {
   min-height: 56px;
   min-width: var(--touch-min);
   padding: 6px 12px;
-  border: 1px solid #1a1a1a;
+  border: 1px solid var(--ink);
   border-radius: var(--radius-md);
   background-color: var(--color-accent);
   color: var(--color-text-on-accent);
@@ -1266,7 +1266,7 @@ button {
 
 .btn-toast-close {
   background: transparent;
-  color: #d6dde4;
+  color: var(--line);
   border: 0;
   min-width: var(--touch-min);
   min-height: var(--touch-min);
@@ -1303,7 +1303,7 @@ button {
 }
 
 /* =====================================================================
-   MFP Cobalt Layout Classes (Dashboard, Diary, Progress, Quick-Log Sheet)
+   Legacy Round 2 Tab Layout Classes (MenuTab, WorkoutTab, ProgressTab, YouTab)
    ===================================================================== */
 
 textarea {
@@ -2018,7 +2018,7 @@ button.habit-row:hover {
   position: fixed;
   inset: 0;
   z-index: 60;
-  background-color: rgba(15, 23, 42, 0.48);
+  background-color: rgba(23, 32, 28, 0.48);
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -2030,9 +2030,10 @@ button.habit-row:hover {
   max-height: 88dvh;
   overflow-y: auto;
   background-color: var(--color-bg-surface);
+  border-top: 1px solid var(--line);
   border-radius: 20px 20px 0 0;
   padding: var(--space-2) var(--space-4) max(var(--space-5), env(safe-area-inset-bottom));
-  box-shadow: 0 -8px 30px rgba(15, 23, 42, 0.22);
+  box-shadow: none;
 }
 
 .sheet-handle {
@@ -2151,7 +2152,7 @@ button.habit-row:hover {
 }
 
 .diet-dot-unknown {
-  background-color: #94a3b8;
+  background-color: var(--muted);
 }
 
 /* Modal Inputs, Voice Button & Pickers */

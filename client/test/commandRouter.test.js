@@ -8,6 +8,7 @@ import {
 } from "../src/lib/commandRouter.js";
 
 test("formatCleanPortion formats countable items concisely and supports isSuggestion", () => {
+  assert.equal(formatCleanPortion({ item: "Chapati", grams: 120 }), "3");
   assert.equal(formatCleanPortion({ item: "Chapati", grams: 90, gramsPerPiece: 30 }), "3");
   assert.equal(formatCleanPortion({ item: "Boiled Egg", count: 2 }), "2");
   assert.equal(formatCleanPortion({ item: "Banana", count: 1 }), "1");

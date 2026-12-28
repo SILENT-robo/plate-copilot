@@ -1,6 +1,18 @@
+import {
+  CUP_GRAMS,
+  GLASS_GRAMS,
+  KATORI_GRAMS,
+  MEAL_MAX_SHARE,
+  TBSP_GRAMS,
+  findDishSpec
+} from "../../../data/dishesTable.js";
+
+export { CUP_GRAMS, GLASS_GRAMS, KATORI_GRAMS, MEAL_MAX_SHARE, TBSP_GRAMS };
+
 const VALID_PORTION_TYPES = new Set([
   "countable",
   "katori",
+  "cup",
   "glass",
   "tbsp",
   "grams",
@@ -15,6 +27,8 @@ const EXPLICIT_CURRY_END_RE = /\b(curry|gravy|sab[zj]i|masala)\b/i;
 const COUNTABLE_SNACK_OR_BREAD_RE =
   /\b(chapat+i|roti|phulka|fulka|parath?a|thepla|bhakri|poori|puri|bhatur[ae]|naan|kulcha|idli|vada|dosa|uttapam|samosa|kachori|pakor[ae]|bhajji|bonda|cutlet|tikki|pattice|patties|roll|frankie|sandwich|momo|momos|papad|papadum|pav|bun|toast|slice|biscuit|cookie|omelet+e?|gulab\s+jamun|rasgulla|jalebi|lad+oo|laddu|barfi|peda)s?\b/i;
 
+const CUP_DRINK_RE = /\b(tea|chai|coffee|milk)\b/i;
+
 const DRINK_RE =
   /\b(tea|chai|coffee|milk|lassi|chaas|chhaas|buttermilk|juice|shake|milkshake|smoothie|sharbat|lemonade|nimbu\s+pani|soda|cola|drink|beverage)s?\b/i;
 
@@ -26,11 +40,9 @@ const FAT_CONDIMENT_RE = /\b(butter|ghee)\b/i;
 const SINGLE_COUNTABLE_RE =
   /\b(eggs?|bananas?|apples?|oranges?|mangoe?s?|guavas?|pears?|bread)\b/i;
 
-export const KATORI_GRAMS = 150;
 export const KATORI_STEP_GRAMS = 75;
-export const GLASS_GRAMS = 200;
+export const CUP_STEP_GRAMS = 75;
 export const GLASS_STEP_GRAMS = 100;
-export const TBSP_GRAMS = 15;
 export const TBSP_STEP_GRAMS = 7.5;
 export const DEFAULT_STEP_GRAMS = 25;
 
@@ -43,10 +55,181 @@ export function round1(value) {
   return Math.round(value * 10) / 10;
 }
 
+function unitToPortionType(unit) {
+  switch (unit) {
+    case "pieces":
+    case "slice":
+      return "countable";
+    case "katori":
+      return "katori";
+    case "cup":
+      return "cup";
+    case "glass":
+      return "glass";
+    case "tablespoon":
+    case "tbsp":
+      return "tbsp";
+    default:
+      return null;
+  }
+}
+
+/**
+ * Look up a dish's canonical portion specification and typical nutrition
+ * from the shared table (data/dishesTable.js).
+ * @param {string} name
+ * @returns {{ dish: string, unit: string, gramsPerUnit: number, maxPerMeal: number, per100g: { kcal: number, protein: number, carbs: number, fat: number }, allergens: string[] } | null}
+ */
+export function lookupDishPortion(name) {
+  const spec = findDishSpec(name);
+  if (!spec) return null;
+  return {
+    dish: spec.dish,
+    unit: spec.unit,
+    gramsPerUnit: spec.gramsPerUnit,
+    maxPerMeal: spec.maxPerMeal,
+    per100g: { ...spec.per100g },
+    allergens: [...spec.allergens]
+  };
+}
+
+/**
+ * Return the per-meal serving limit for a dish name or item object.
+ * Falls back safely when a dish is not in the table.
+ * @param {object | string} itemOrName
+ * @returns {number}
+ */
+export function getMaxPerMeal(itemOrName) {
+  const name =
+    typeof itemOrName === "string"
+      ? itemOrName
+      : itemOrName?.dish || itemOrName?.item || itemOrName?.name || "";
+  const spec = findDishSpec(name);
+  if (spec && Number.isFinite(spec.maxPerMeal) && spec.maxPerMeal > 0) {
+    return spec.maxPerMeal;
+  }
+
+  const unit =
+    typeof itemOrName === "object" && itemOrName
+      ? String(itemOrName.unit || "").trim().toLowerCase()
+      : "";
+  if (unit === "pieces" || unit === "slice") return 4;
+  if (unit === "tablespoon" || unit === "tbsp") return 2;
+  if (unit === "cup" || unit === "glass") return 2;
+  return 1.5;
+}
+
+/**
+ * Compute deterministic nutrition values from per100g and grams.
+ * @param {{ kcal: number, protein?: number, carbs?: number, fat?: number }} per100g
+ * @param {number} grams
+ * @returns {{ kcal: number, protein: number, carbs: number, fat: number }}
+ */
+export function computeNutritionFromGrams(per100g, grams) {
+  const safeGrams = typeof grams === "number" && Number.isFinite(grams) ? Math.max(0, grams) : 0;
+  const factor = safeGrams / 100;
+  return {
+    kcal: Math.round(factor * (Number(per100g?.kcal) || 0)),
+    protein: round1(factor * (Number(per100g?.protein) || 0)),
+    carbs: round1(factor * (Number(per100g?.carbs) || 0)),
+    fat: round1(factor * (Number(per100g?.fat) || 0))
+  };
+}
+
+function normalizeUnitString(rawUnit) {
+  const u = typeof rawUnit === "string" ? rawUnit.trim().toLowerCase() : "";
+  if (u === "piece") return "pieces";
+  if (u === "slices") return "slice";
+  if (u === "cups") return "cup";
+  if (u === "glasses") return "glass";
+  if (u === "tbsp" || u === "tablespoons") return "tablespoon";
+  if (u === "g" || u === "gram" || u === "grams") return "grams";
+  return u;
+}
+
+/**
+ * Compute canonical grams and nutrition for a dish + quantity + unit across
+ * every route (text, voice, search, picker, plan, commands, nextBestBite).
+ *
+ * Rules:
+ * - Countable foods use `quantity * spec.gramsPerUnit`.
+ * - Explicitly requested `"katori"` uses `KATORI_GRAMS` (150 g).
+ * - Explicitly requested `"cup"` uses `CUP_GRAMS` (150 g).
+ * - Explicitly requested `"glass"` uses `GLASS_GRAMS` (200 g).
+ * - Explicitly requested `"tablespoon"` uses `TBSP_GRAMS` (15 g).
+ * - When `unit` is omitted, uses the dish's table `unit` and `gramsPerUnit`.
+ *
+ * @param {string} name
+ * @param {number} [quantity=1]
+ * @param {string} [unit]
+ * @param {{ kcal: number, protein?: number, carbs?: number, fat?: number } | null} [fallbackPer100g]
+ */
+export function computeDishNutrition(name, quantity = 1, unit = undefined, fallbackPer100g = null) {
+  const spec = findDishSpec(name);
+  const safeQty = typeof quantity === "number" && Number.isFinite(quantity) && quantity >= 0 ? quantity : 1;
+  const requestedUnit = normalizeUnitString(unit);
+  const resolvedUnit = requestedUnit || spec?.unit || "katori";
+
+  let grams = 0;
+  if (resolvedUnit === "grams") {
+    grams = round1(safeQty);
+  } else if (resolvedUnit === "pieces" || resolvedUnit === "slice") {
+    const perUnit =
+      spec && (spec.unit === "pieces" || spec.unit === "slice")
+        ? spec.gramsPerUnit
+        : resolvedUnit === "slice"
+          ? 35
+          : 40;
+    grams = round1(safeQty * perUnit);
+  } else if (resolvedUnit === "katori") {
+    const perUnit = requestedUnit ? KATORI_GRAMS : spec?.gramsPerUnit ?? KATORI_GRAMS;
+    grams = round1(safeQty * perUnit);
+  } else if (resolvedUnit === "cup") {
+    grams = round1(safeQty * CUP_GRAMS);
+  } else if (resolvedUnit === "glass") {
+    grams = round1(safeQty * GLASS_GRAMS);
+  } else if (resolvedUnit === "tablespoon") {
+    grams = round1(safeQty * TBSP_GRAMS);
+  } else if (spec) {
+    grams = round1(safeQty * spec.gramsPerUnit);
+  } else {
+    grams = round1(safeQty * KATORI_GRAMS);
+  }
+
+  const per100g = spec
+    ? { ...spec.per100g }
+    : fallbackPer100g && typeof fallbackPer100g.kcal === "number"
+      ? {
+          kcal: Math.round(fallbackPer100g.kcal),
+          protein: round1(fallbackPer100g.protein || 0),
+          carbs: round1(fallbackPer100g.carbs || 0),
+          fat: round1(fallbackPer100g.fat || 0)
+        }
+      : null;
+
+  const macros = per100g
+    ? computeNutritionFromGrams(per100g, grams)
+    : { kcal: 0, protein: 0, carbs: 0, fat: 0 };
+
+  return {
+    grams,
+    unit: resolvedUnit,
+    quantity: round1(safeQty),
+    per100g,
+    kcal: macros.kcal,
+    protein: macros.protein,
+    carbs: macros.carbs,
+    fat: macros.fat,
+    maxPerMeal: spec ? spec.maxPerMeal : getMaxPerMeal({ name, unit: resolvedUnit }),
+    nutritionSource: spec ? "typical-value" : "gemini-estimate"
+  };
+}
+
 /**
  * Classify an item into its natural portion unit category.
+ * Checks the shared portion table (data/dishesTable.js) first.
  * @param {object} item
- * @returns {"countable" | "katori" | "glass" | "tbsp" | "grams" | "custom"}
+ * @returns {"countable" | "katori" | "cup" | "glass" | "tbsp" | "grams" | "custom"}
  */
 export function classifyPortionType(item) {
   if (!item || typeof item !== "object") return "grams";
@@ -55,7 +238,17 @@ export function classifyPortionType(item) {
     return "custom";
   }
 
-  const name = typeof item.item === "string" ? item.item.trim() : "";
+  const name = typeof item.item === "string"
+    ? item.item.trim()
+    : typeof item.dish === "string"
+      ? item.dish.trim()
+      : "";
+
+  const spec = findDishSpec(name);
+  if (spec) {
+    const mapped = unitToPortionType(spec.unit);
+    if (mapped) return mapped;
+  }
 
   if (Number(item.count) > 1) {
     return "countable";
@@ -63,6 +256,9 @@ export function classifyPortionType(item) {
 
   if (COUNTABLE_SNACK_OR_BREAD_RE.test(name) && !EXPLICIT_CURRY_END_RE.test(name)) {
     return "countable";
+  }
+  if (CUP_DRINK_RE.test(name) && !/\b(cold\s+coffee|iced\s+coffee|shake|milkshake|lassi|buttermilk)\b/i.test(name)) {
+    return "cup";
   }
   if (DRINK_RE.test(name)) {
     return "glass";
@@ -90,18 +286,25 @@ export function classifyPortionType(item) {
  */
 export function getPortionStepGrams(item) {
   const type = classifyPortionType(item);
+  const name = item?.item || item?.dish || item?.name || "";
   switch (type) {
     case "countable": {
-      if (typeof item.gramsPerPiece === "number" && item.gramsPerPiece > 0) {
+      const spec = findDishSpec(name);
+      if (spec && (spec.unit === "pieces" || spec.unit === "slice") && spec.gramsPerUnit > 0) {
+        return spec.gramsPerUnit;
+      }
+      if (typeof item?.gramsPerPiece === "number" && item.gramsPerPiece > 0) {
         return item.gramsPerPiece;
       }
-      if (typeof item.count === "number" && item.count > 0 && typeof item.grams === "number" && item.grams > 0) {
+      if (typeof item?.count === "number" && item.count > 0 && typeof item?.grams === "number" && item.grams > 0) {
         return round1(item.grams / item.count);
       }
-      return 30;
+      return 40;
     }
     case "katori":
       return KATORI_STEP_GRAMS;
+    case "cup":
+      return CUP_STEP_GRAMS;
     case "glass":
       return GLASS_STEP_GRAMS;
     case "tbsp":
@@ -182,6 +385,15 @@ export function formatPortionAmount(item) {
       const ratio = Math.max(0.5, Math.round((grams / KATORI_GRAMS) * 2) / 2);
       return `about ${formatFractionNumber(ratio)} katori`;
     }
+    case "cup": {
+      if (grams === 0) return "0 cups";
+      if (grams < CUP_STEP_GRAMS) {
+        return `about ${Math.round(grams)} g`;
+      }
+      const ratio = Math.max(0.5, Math.round((grams / CUP_GRAMS) * 2) / 2);
+      const unit = ratio <= 1 ? "cup" : "cups";
+      return `about ${formatFractionNumber(ratio)} ${unit}`;
+    }
     case "glass": {
       if (grams === 0) return "0 glasses";
       if (grams < GLASS_STEP_GRAMS) {
@@ -204,6 +416,82 @@ export function formatPortionAmount(item) {
       if (grams === 0) return "0 g";
       return `about ${Math.round(grams)} g`;
   }
+}
+
+/**
+ * Storyboard concise portion label:
+ * "3", "1 katori", "1½ katori", "½ katori", "1 cup", "1 glass", "1 tbsp", "take 2"
+ * @param {object} item
+ * @returns {string}
+ */
+export function formatStoryPortion(item) {
+  if (!item || typeof item !== "object") return "";
+  const name = item.dish || item.item || item.name || "";
+  const spec = findDishSpec(name);
+
+  let unit = normalizeUnitString(item.unit);
+  let qty = typeof item.quantity === "number" && Number.isFinite(item.quantity) ? item.quantity : null;
+
+  if (!unit && spec) {
+    unit = spec.unit;
+  }
+  if (qty === null) {
+    if (typeof item.count === "number" && Number.isFinite(item.count) && (unit === "pieces" || unit === "slice")) {
+      qty = item.count;
+    } else if (typeof item.grams === "number" && Number.isFinite(item.grams)) {
+      const denom =
+        unit === "katori"
+          ? KATORI_GRAMS
+          : unit === "cup"
+            ? CUP_GRAMS
+            : unit === "glass"
+              ? GLASS_GRAMS
+              : unit === "tablespoon"
+                ? TBSP_GRAMS
+                : spec?.gramsPerUnit || KATORI_GRAMS;
+      qty = denom > 0 ? item.grams / denom : 1;
+    } else {
+      qty = typeof item.count === "number" && Number.isFinite(item.count) ? item.count : 1;
+    }
+  }
+
+  if (item.asTake === true) {
+    return `take ${formatFractionNumber(qty)}`;
+  }
+
+  if (unit === "pieces" || unit === "slice") {
+    return String(Math.max(0, Math.round(qty)));
+  }
+
+  if (unit === "cup") {
+    const frac = formatFractionNumber(qty);
+    return `${frac} ${qty <= 1 ? "cup" : "cups"}`;
+  }
+
+  if (unit === "glass") {
+    const frac = formatFractionNumber(qty);
+    return `${frac} ${qty <= 1 ? "glass" : "glasses"}`;
+  }
+
+  if (unit === "tablespoon") {
+    const frac = formatFractionNumber(qty);
+    return `${frac} tbsp`;
+  }
+
+  if (unit === "katori") {
+    return `${formatFractionNumber(qty)} katori`;
+  }
+
+  if (unit === "grams") {
+    return `${Math.round(qty)} g`;
+  }
+
+  const type = classifyPortionType(item);
+  if (type === "countable") return String(Math.max(0, Math.round(qty)));
+  if (type === "cup") return `${formatFractionNumber(qty)} ${qty <= 1 ? "cup" : "cups"}`;
+  if (type === "glass") return `${formatFractionNumber(qty)} ${qty <= 1 ? "glass" : "glasses"}`;
+  if (type === "tbsp") return `${formatFractionNumber(qty)} tbsp`;
+  return `${formatFractionNumber(qty)} katori`;
 }
 
 /**

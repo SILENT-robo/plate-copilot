@@ -53,6 +53,7 @@ export async function analyzeTrayPhoto({
     type: 'stage',
     stage: 'estimating',
     message: 'Estimating amounts',
+    foundItems: findItems,
   });
 
   const portionRawText = await analyzer.estimatePortions({

@@ -1,0 +1,612 @@
+/**
+ * Strict validator and response builder for Gemini command function calls.
+ * Never mutates state. Drops unknown/invalid calls, caps proposed actions at 3,
+ * enforces authoritative TOOL_TIERS, resolves log_meal nutrition deterministically
+ * via calculateMealNutrition + dishCatalog, and keeps legacy response fields populated.
+ */
+
+import { calculateMealNutrition } from './calculate.js';
+import { getDefaultDishCatalog } from './dishes.js';
+import {
+  ACTIVITY_ENUM,
+  DIET_ENUM,
+  EXPLAIN_TOPIC_ENUM,
+  GOAL_TYPE_ENUM,
+  MEAL_TYPE_ENUM,
+  PLAN_STYLE_ENUM,
+  SAFE_PAGE_ENUM,
+  SENSITIVE_PAGE_ENUM,
+  TOOL_TIERS,
+  UNIT_ENUM,
+  WEEK_METRIC_ENUM,
+} from './commandTools.js';
+import {
+  MAX_COMMAND_TRANSCRIPT_LENGTH,
+  MAX_GRAMS,
+  MAX_ITEMS,
+  MAX_KCAL_PER_100G,
+  MAX_MACRO_PER_100G,
+  MAX_NAME_LENGTH,
+  MIN_GRAMS,
+} from './validate.js';
+
+export const MAX_PROPOSED_ACTIONS = 3;
+
+const MEAL_TYPE_SET = new Set(MEAL_TYPE_ENUM);
+const DIET_SET = new Set(DIET_ENUM);
+const ACTIVITY_SET = new Set(ACTIVITY_ENUM);
+const UNIT_SET = new Set(UNIT_ENUM);
+const CONFIDENCE_SET = new Set(['high', 'medium', 'low']);
+const GOAL_TYPE_SET = new Set(GOAL_TYPE_ENUM);
+const PLAN_STYLE_SET = new Set(PLAN_STYLE_ENUM);
+const SAFE_PAGE_SET = new Set(SAFE_PAGE_ENUM);
+const SENSITIVE_PAGE_SET = new Set(SENSITIVE_PAGE_ENUM);
+const EXPLAIN_TOPIC_SET = new Set(EXPLAIN_TOPIC_ENUM);
+const WEEK_METRIC_SET = new Set(WEEK_METRIC_ENUM);
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const RELATIVE_DAY_SET = new Set(['today', 'tomorrow', 'yesterday']);
+const SAFE_SOURCE_DAY_RE = /^[a-z0-9\s-]{2,32}$/i;
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function cleanStr(value, maxLen = MAX_NAME_LENGTH) {
+  if (typeof value !== 'string') return null;
+  const cleaned = value.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return null;
+  return cleaned.slice(0, maxLen).trim() || null;
+}
+
+function cleanEnum(value, allowedSet) {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  return allowedSet.has(normalized) ? normalized : null;
+}
+
+function cleanDay(value) {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  if (RELATIVE_DAY_SET.has(normalized)) return normalized;
+  if (ISO_DAY_RE.test(normalized)) return normalized;
+  return null;
+}
+
+function cleanSourceDay(value) {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  if (RELATIVE_DAY_SET.has(normalized) || ISO_DAY_RE.test(normalized)) {
+    return normalized;
+  }
+  if (SAFE_SOURCE_DAY_RE.test(normalized)) {
+    return normalized.replace(/\s+/g, ' ');
+  }
+  return null;
+}
+
+function cleanIntInRange(value, min, max) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value)) {
+    return null;
+  }
+  if (value < min || value > max) return null;
+  return value;
+}
+
+function cleanNumInRange(value, min, max, decimals = 2) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return null;
+  }
+  if (value < min || value > max) return null;
+  const factor = 10 ** decimals;
+  return Math.round(value * factor) / factor;
+}
+
+function validateLogItems(rawItems) {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) return null;
+  const valid = [];
+
+  for (const raw of rawItems) {
+    if (!isPlainObject(raw)) continue;
+    const item = cleanStr(raw.item, MAX_NAME_LENGTH);
+    const confidence = cleanEnum(raw.confidence, CONFIDENCE_SET) ?? 'medium';
+    const count = cleanIntInRange(raw.count, 1, 50);
+    const grams = cleanIntInRange(raw.grams, MIN_GRAMS, MAX_GRAMS);
+    const low = cleanIntInRange(raw.low, 0, MAX_GRAMS);
+    const high = cleanIntInRange(raw.high, MIN_GRAMS, MAX_GRAMS * 2);
+    const kcalPer100g = cleanIntInRange(raw.kcalPer100g, 0, MAX_KCAL_PER_100G);
+    const proteinPer100g = cleanNumInRange(raw.proteinPer100g, 0, MAX_MACRO_PER_100G, 1);
+    const carbsPer100g = cleanNumInRange(raw.carbsPer100g, 0, MAX_MACRO_PER_100G, 1);
+    const fatPer100g = cleanNumInRange(raw.fatPer100g, 0, MAX_MACRO_PER_100G, 1);
+
+    if (
+      !item ||
+      count === null ||
+      grams === null ||
+      low === null ||
+      high === null ||
+      low > grams ||
+      grams > high ||
+      kcalPer100g === null ||
+      proteinPer100g === null ||
+      carbsPer100g === null ||
+      fatPer100g === null
+    ) {
+      continue;
+    }
+
+    const entry = {
+      item,
+      count,
+      grams,
+      low,
+      high,
+      kcalPer100g,
+      proteinPer100g,
+      carbsPer100g,
+      fatPer100g,
+      confidence,
+    };
+
+    const unit = cleanEnum(raw.unit, UNIT_SET);
+    if (unit) entry.unit = unit;
+    const quantity = cleanNumInRange(raw.quantity, 0.1, 20, 2);
+    if (quantity !== null) entry.quantity = quantity;
+
+    valid.push(entry);
+    if (valid.length >= MAX_ITEMS) break;
+  }
+
+  return valid.length > 0 ? valid : null;
+}
+
+function assignIfPresent(target, key, value) {
+  if (value !== null && value !== undefined) {
+    target[key] = value;
+  }
+}
+
+/**
+ * Validates a single function call and returns a normalized descriptor or null if invalid.
+ * @param {string} name
+ * @param {unknown} rawArgs
+ * @param {{ dishCatalog?: ReturnType<typeof getDefaultDishCatalog> }} [options]
+ */
+export function validateSingleToolCall(name, rawArgs, options = {}) {
+  if (typeof name !== 'string' || !Object.hasOwn(TOOL_TIERS, name)) {
+    return null;
+  }
+  const tier = TOOL_TIERS[name];
+  const argsIn = isPlainObject(rawArgs) ? rawArgs : {};
+  const dishCatalog = options.dishCatalog ?? getDefaultDishCatalog();
+
+  switch (name) {
+    // --- do ---
+    case 'log_meal': {
+      const validItems = validateLogItems(argsIn.items);
+      if (!validItems) return null;
+
+      // Resolve nutrition deterministically using calculateMealNutrition + dishCatalog
+      const nutrition = calculateMealNutrition(validItems, [], { dishCatalog });
+      const args = {};
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      return {
+        type: name,
+        tier,
+        args,
+        nutrition: {
+          items: nutrition.items,
+          totals: nutrition.totals,
+        },
+      };
+    }
+
+    case 'log_planned_meal': {
+      const args = {};
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      return { type: name, tier, args };
+    }
+
+    case 'log_favourite': {
+      const favName = cleanStr(argsIn.name);
+      if (!favName) return null;
+      const args = { name: favName };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      return { type: name, tier, args };
+    }
+
+    case 'repeat_meal': {
+      const sourceDay = cleanSourceDay(argsIn.sourceDay);
+      if (!sourceDay) return null;
+      const args = { sourceDay };
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      assignIfPresent(args, 'targetDay', cleanDay(argsIn.targetDay));
+      return { type: name, tier, args };
+    }
+
+    case 'edit_logged_item': {
+      const item = cleanStr(argsIn.item);
+      if (!item) return null;
+      const args = { item };
+      assignIfPresent(args, 'count', cleanIntInRange(argsIn.count, 1, 50));
+      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.1, 20, 2));
+      assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET));
+      assignIfPresent(args, 'grams', cleanIntInRange(argsIn.grams, MIN_GRAMS, MAX_GRAMS));
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      if (
+        args.count === undefined &&
+        args.quantity === undefined &&
+        args.grams === undefined
+      ) {
+        return null;
+      }
+      return { type: name, tier, args };
+    }
+
+    case 'move_meal': {
+      const toMealType = cleanEnum(argsIn.toMealType, MEAL_TYPE_SET);
+      if (!toMealType) return null;
+      const args = { toMealType };
+      assignIfPresent(args, 'fromMealType', cleanEnum(argsIn.fromMealType, MEAL_TYPE_SET));
+      assignIfPresent(args, 'fromDay', cleanDay(argsIn.fromDay));
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      return { type: name, tier, args };
+    }
+
+    case 'add_water': {
+      const amountMl = cleanIntInRange(argsIn.amountMl, 50, 5000);
+      if (amountMl === null) return null;
+      return { type: name, tier, args: { amountMl } };
+    }
+
+    case 'log_workout': {
+      const workoutName = cleanStr(argsIn.name, 80);
+      if (!workoutName) return null;
+      const args = { name: workoutName };
+      assignIfPresent(args, 'durationMin', cleanIntInRange(argsIn.durationMin, 1, 360));
+      assignIfPresent(args, 'kcalBurned', cleanIntInRange(argsIn.kcalBurned, 0, 3000));
+      assignIfPresent(args, 'notes', cleanStr(argsIn.notes, 240));
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      return { type: name, tier, args };
+    }
+
+    case 'save_favourite': {
+      const favName = cleanStr(argsIn.name);
+      if (!favName) return null;
+      const args = { name: favName };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      return { type: name, tier, args };
+    }
+
+    case 'add_note': {
+      const text = cleanStr(argsIn.text, 240);
+      if (!text) return null;
+      const args = { text };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      return { type: name, tier, args };
+    }
+
+    case 'open_page': {
+      const page = cleanEnum(argsIn.page, SAFE_PAGE_SET);
+      if (!page) return null;
+      return { type: name, tier, args: { page } };
+    }
+
+    // --- confirm ---
+    case 'swap_dish': {
+      const fromDish = cleanStr(argsIn.fromDish);
+      const toDish = cleanStr(argsIn.toDish);
+      if (!fromDish || !toDish) return null;
+      const args = { fromDish, toDish };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      return { type: name, tier, args };
+    }
+
+    case 'add_dish_to_plan': {
+      const dish = cleanStr(argsIn.dish);
+      if (!dish) return null;
+      const args = { dish };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      assignIfPresent(args, 'quantity', cleanNumInRange(argsIn.quantity, 0.25, 10, 2));
+      assignIfPresent(args, 'unit', cleanEnum(argsIn.unit, UNIT_SET));
+      return { type: name, tier, args };
+    }
+
+    case 'remove_dish_from_plan': {
+      const dish = cleanStr(argsIn.dish);
+      if (!dish) return null;
+      const args = { dish };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      return { type: name, tier, args };
+    }
+
+    case 'plan_day': {
+      const args = {};
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      assignIfPresent(args, 'style', cleanEnum(argsIn.style, PLAN_STYLE_SET));
+      assignIfPresent(args, 'note', cleanStr(argsIn.note, 160));
+      return { type: name, tier, args };
+    }
+
+    case 'set_goal': {
+      const args = {};
+      assignIfPresent(args, 'kcal', cleanIntInRange(argsIn.kcal, 1500, 6000));
+      assignIfPresent(args, 'protein', cleanIntInRange(argsIn.protein, 30, 350));
+      assignIfPresent(args, 'goalType', cleanEnum(argsIn.goalType, GOAL_TYPE_SET));
+      if (Object.keys(args).length === 0) return null;
+      return { type: name, tier, args };
+    }
+
+    case 'set_diet': {
+      const diet = cleanEnum(argsIn.diet, DIET_SET);
+      if (!diet) return null;
+      return { type: name, tier, args: { diet } };
+    }
+
+    case 'set_activity': {
+      const activity = cleanEnum(argsIn.activity, ACTIVITY_SET);
+      if (!activity) return null;
+      return { type: name, tier, args: { activity } };
+    }
+
+    case 'add_dislike':
+    case 'remove_dislike': {
+      const dish = cleanStr(argsIn.dish);
+      if (!dish) return null;
+      return { type: name, tier, args: { dish } };
+    }
+
+    case 'edit_menu_dish': {
+      const oldDish = cleanStr(argsIn.oldDish);
+      const newDish = cleanStr(argsIn.newDish);
+      if (!oldDish || !newDish) return null;
+      const args = { oldDish, newDish };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      return { type: name, tier, args };
+    }
+
+    case 'rename_favourite': {
+      const oldName = cleanStr(argsIn.oldName);
+      const newName = cleanStr(argsIn.newName);
+      if (!oldName || !newName) return null;
+      return { type: name, tier, args: { oldName, newName } };
+    }
+
+    // --- delete (always tier "delete") ---
+    case 'delete_meal': {
+      const args = {};
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      assignIfPresent(args, 'item', cleanStr(argsIn.item));
+      return { type: name, tier: 'delete', args };
+    }
+
+    case 'delete_workout': {
+      const args = {};
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'name', cleanStr(argsIn.name));
+      return { type: name, tier: 'delete', args };
+    }
+
+    case 'delete_favourite': {
+      const favName = cleanStr(argsIn.name);
+      if (!favName) return null;
+      return { type: name, tier: 'delete', args: { name: favName } };
+    }
+
+    case 'delete_note': {
+      const args = {};
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'noteId', cleanStr(argsIn.noteId, 64));
+      assignIfPresent(args, 'matchText', cleanStr(argsIn.matchText, 120));
+      return { type: name, tier: 'delete', args };
+    }
+
+    case 'clear_day': {
+      const day = cleanDay(argsIn.day);
+      if (!day) return null;
+      return { type: name, tier: 'delete', args: { day } };
+    }
+
+    // --- answer ---
+    case 'suggest_meal': {
+      const args = {};
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      assignIfPresent(args, 'constraint', cleanStr(argsIn.constraint, 120));
+      assignIfPresent(args, 'timeAvailableMin', cleanIntInRange(argsIn.timeAvailableMin, 0, 720));
+      assignIfPresent(args, 'budgetRupees', cleanNumInRange(argsIn.budgetRupees, 0, 5000, 2));
+      return { type: name, tier: 'answer', args };
+    }
+
+    case 'what_is_left': {
+      const args = {};
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      return { type: name, tier: 'answer', args };
+    }
+
+    case 'explain_number': {
+      const topic = cleanEnum(argsIn.topic, EXPLAIN_TOPIC_SET);
+      if (!topic) return null;
+      const args = { topic };
+      assignIfPresent(args, 'day', cleanDay(argsIn.day));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      return { type: name, tier: 'answer', args };
+    }
+
+    case 'canteen_options': {
+      const args = {};
+      assignIfPresent(args, 'budgetRupees', cleanNumInRange(argsIn.budgetRupees, 0, 5000, 2));
+      assignIfPresent(args, 'mealType', cleanEnum(argsIn.mealType, MEAL_TYPE_SET));
+      assignIfPresent(args, 'goal', cleanStr(argsIn.goal, 80));
+      return { type: name, tier: 'answer', args };
+    }
+
+    case 'week_summary': {
+      const args = {};
+      assignIfPresent(args, 'metric', cleanEnum(argsIn.metric, WEEK_METRIC_SET));
+      return { type: name, tier: 'answer', args };
+    }
+
+    // --- open_sensitive_page (always tier "open_sensitive_page") ---
+    case 'open_sensitive_page': {
+      const page = cleanEnum(argsIn.page, SENSITIVE_PAGE_SET);
+      if (!page) return null;
+      return { type: name, tier: 'open_sensitive_page', args: { page } };
+    }
+
+    // --- meta ---
+    case 'ask_clarification': {
+      const question = cleanStr(argsIn.question, 160);
+      if (!question || !Array.isArray(argsIn.options)) return null;
+      const optionsList = [];
+      const seen = new Set();
+      for (const opt of argsIn.options) {
+        const cleaned = cleanStr(opt, 64);
+        if (!cleaned) continue;
+        const key = cleaned.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        optionsList.push(cleaned);
+        if (optionsList.length >= 5) break;
+      }
+      if (optionsList.length < 2) return null;
+      return { type: name, tier: 'meta', clarify: { question, options: optionsList } };
+    }
+
+    case 'cant_do': {
+      const message = cleanStr(argsIn.message, 220);
+      if (!message) return null;
+      const nearestLabel = cleanStr(argsIn.nearestLabel, 80);
+      const rawNearestType = cleanStr(argsIn.nearestActionType, 64);
+      const nearestActionType =
+        rawNearestType && Object.hasOwn(TOOL_TIERS, rawNearestType) && rawNearestType !== 'cant_do'
+          ? rawNearestType
+          : null;
+      return {
+        type: name,
+        tier: 'meta',
+        cantDo: {
+          message,
+          nearest:
+            nearestLabel && nearestActionType
+              ? { label: nearestLabel, actionType: nearestActionType }
+              : null,
+        },
+      };
+    }
+
+    default:
+      return null;
+  }
+}
+
+const ZERO_TOTALS = Object.freeze({ kcal: 0, protein: 0, carbs: 0, fat: 0 });
+
+/**
+ * Validates an ordered list of raw Gemini FunctionCalls and builds the full
+ * POST /api/command JSON response (including legacy fields for backward compatibility).
+ *
+ * @param {{
+ *   functionCalls?: Array<{ name?: string, args?: unknown }>,
+ *   transcript?: string,
+ *   dishCatalog?: ReturnType<typeof getDefaultDishCatalog>
+ * }} params
+ */
+export function buildCommandResponse({
+  functionCalls = [],
+  transcript = '',
+  dishCatalog = getDefaultDishCatalog(),
+} = {}) {
+  const safeTranscript =
+    typeof transcript === 'string'
+      ? transcript.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_COMMAND_TRANSCRIPT_LENGTH).trim()
+      : '';
+
+  const actions = [];
+  let clarify = null;
+  let cantDo = null;
+
+  if (Array.isArray(functionCalls)) {
+    for (const call of functionCalls) {
+      if (!call || typeof call !== 'object') continue;
+      const validated = validateSingleToolCall(call.name, call.args, { dishCatalog });
+      if (!validated) continue;
+
+      if (validated.tier === 'meta') {
+        if (validated.clarify && !clarify) {
+          clarify = validated.clarify;
+        } else if (validated.cantDo && !cantDo) {
+          cantDo = validated.cantDo;
+        }
+        continue;
+      }
+
+      if (actions.length >= MAX_PROPOSED_ACTIONS) {
+        continue;
+      }
+
+      const actionObj = {
+        id: `act-${actions.length + 1}`,
+        type: validated.type,
+        tier: validated.tier,
+        args: validated.args,
+      };
+      if (validated.nutrition) {
+        actionObj.nutrition = validated.nutrition;
+      }
+      actions.push(actionObj);
+    }
+  }
+
+  // Legacy fields populated strictly from the primary action when matching
+  let intent = 'agent';
+  let items = [];
+  let totals = { ...ZERO_TOTALS };
+  let day = null;
+  let mealType = null;
+  let fromDish = null;
+  let toDish = null;
+
+  if (actions.length > 0) {
+    const primary = actions[0];
+    const pDay = primary.args?.day;
+    day = pDay === 'today' || pDay === 'tomorrow' ? pDay : null;
+    mealType = typeof primary.args?.mealType === 'string' ? primary.args.mealType : null;
+
+    if (primary.type === 'log_meal') {
+      intent = 'log_meal';
+      items = primary.nutrition?.items ?? [];
+      totals = primary.nutrition?.totals ? { ...primary.nutrition.totals } : { ...ZERO_TOTALS };
+    } else if (primary.type === 'swap_dish') {
+      intent = 'swap_plan';
+      fromDish = primary.args?.fromDish ?? null;
+      toDish = primary.args?.toDish ?? null;
+    } else if (primary.type === 'delete_meal') {
+      intent = 'delete_meal';
+    }
+  }
+
+  return {
+    transcript: safeTranscript,
+    actions,
+    clarify,
+    cantDo,
+    intent,
+    items,
+    totals,
+    day,
+    mealType,
+    fromDish,
+    toDish,
+  };
+}

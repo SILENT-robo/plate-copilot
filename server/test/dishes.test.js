@@ -1,11 +1,23 @@
+import fs from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {
+  DISH_ROWS,
+  MEAL_MAX_SHARE,
+  KATORI_GRAMS,
+  CUP_GRAMS,
+  GLASS_GRAMS,
+  TBSP_GRAMS,
+  findDishSpec,
+} from '../../data/dishesTable.js';
 import { createApp } from '../src/app.js';
 import {
   CANONICAL_ALLERGENS,
+  DEFAULT_DISHES_CSV_PATH,
   cleanDishName,
   createDishCatalog,
   getDefaultDishCatalog,
+  parseDishesCsv,
 } from '../src/dishes.js';
 
 async function startTestServer(t, appOptions = {}) {
@@ -112,4 +124,58 @@ test('GET /api/foods?q= searches data/dishes.csv without calling Gemini', async 
   assert.equal(kelaRes.status, 200);
   const kelaBody = await kelaRes.json();
   assert.equal(kelaBody.items[0].dish, 'Banana');
+});
+
+test('data/dishesTable.js matches data/dishes.csv row-for-row with valid portion units and limits', () => {
+  const csvText = fs.readFileSync(DEFAULT_DISHES_CSV_PATH, 'utf8');
+  const parsed = parseDishesCsv(csvText);
+
+  assert.equal(DISH_ROWS.length, parsed.length, 'Row count mismatch between dishesTable.js and dishes.csv');
+  assert.deepEqual(MEAL_MAX_SHARE, { breakfast: 0.30, lunch: 0.40, snacks: 0.20, dinner: 0.40 });
+  assert.equal(KATORI_GRAMS, 150);
+  assert.equal(CUP_GRAMS, 150);
+  assert.equal(GLASS_GRAMS, 200);
+  assert.equal(TBSP_GRAMS, 15);
+
+  const validUnits = new Set(['pieces', 'katori', 'cup', 'glass', 'slice', 'tablespoon']);
+
+  for (let i = 0; i < parsed.length; i += 1) {
+    const csvRow = parsed[i];
+    const tableRow = DISH_ROWS[i];
+
+    assert.equal(tableRow.dish, csvRow.dish, `Row ${i} dish mismatch`);
+    assert.deepEqual([...tableRow.otherNames], csvRow.otherNames, `Row ${i} (${csvRow.dish}) otherNames mismatch`);
+    assert.deepEqual({ ...tableRow.per100g }, csvRow.per100g, `Row ${i} (${csvRow.dish}) per100g mismatch`);
+    assert.deepEqual([...tableRow.allergens], csvRow.allergens, `Row ${i} (${csvRow.dish}) allergens mismatch`);
+    assert.ok(validUnits.has(tableRow.unit), `Invalid unit on ${tableRow.dish}: ${tableRow.unit}`);
+    assert.equal(tableRow.unit, csvRow.unit, `Row ${i} (${csvRow.dish}) unit mismatch`);
+    assert.equal(tableRow.gramsPerUnit, csvRow.gramsPerUnit, `Row ${i} (${csvRow.dish}) gramsPerUnit mismatch`);
+    assert.equal(tableRow.maxPerMeal, csvRow.maxPerMeal, `Row ${i} (${csvRow.dish}) maxPerMeal mismatch`);
+    assert.ok(tableRow.gramsPerUnit > 0, `gramsPerUnit must be > 0 on ${tableRow.dish}`);
+    assert.ok(tableRow.maxPerMeal > 0, `maxPerMeal must be > 0 on ${tableRow.dish}`);
+  }
+
+  // Spot-check key Round 1 requirements
+  const chapati = findDishSpec('Chapati');
+  assert.equal(chapati.unit, 'pieces');
+  assert.equal(chapati.gramsPerUnit, 40);
+  assert.equal(chapati.maxPerMeal, 4);
+  assert.equal(Math.round((chapati.gramsPerUnit * chapati.per100g.kcal) / 100), 120);
+
+  assert.equal(findDishSpec('Egg Curry').maxPerMeal, 1.5);
+  assert.equal(findDishSpec('Paneer Butter Masala').maxPerMeal, 1.5);
+  assert.equal(findDishSpec('Yellow Dal').maxPerMeal, 2);
+  assert.equal(findDishSpec('Steamed Rice').maxPerMeal, 2);
+  assert.equal(findDishSpec('Boiled Egg').maxPerMeal, 3);
+  assert.equal(findDishSpec('Plain Omelette').maxPerMeal, 3);
+  assert.equal(findDishSpec('Gulab Jamun').maxPerMeal, 2);
+  assert.equal(findDishSpec('Samosa').maxPerMeal, 2);
+  assert.equal(findDishSpec('Curd').maxPerMeal, 2);
+  assert.equal(findDishSpec('Tea').unit, 'cup');
+  assert.equal(findDishSpec('Tea').gramsPerUnit, 150);
+  assert.equal(findDishSpec('Sweet Lassi').unit, 'glass');
+  assert.equal(findDishSpec('Sweet Lassi').gramsPerUnit, 200);
+  assert.equal(findDishSpec('Green Chutney').unit, 'tablespoon');
+  assert.equal(findDishSpec('Green Chutney').gramsPerUnit, 15);
+  assert.equal(findDishSpec('Green Chutney').maxPerMeal, 2);
 });
