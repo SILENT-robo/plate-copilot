@@ -36,3 +36,4 @@ Thumbs.db
 .vscode/
 .idea/
 !docs/images/*.png
+!docs/documentation/figures/*.jpg
