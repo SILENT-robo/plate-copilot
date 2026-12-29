@@ -32,6 +32,7 @@ import {
   formatMonthTitle,
   getDaysInMonth,
   getMonthFirstWeekdayMonFirst,
+  restoreMonthReturnScroll,
   saveMonthViewReturnState,
   shiftMonthKey
 } from "../src/week/monthLogic.js";
@@ -909,5 +910,206 @@ describe("Month view rendered screens (SSR + handlers) & layout/style guards", (
         }
       }
     }
+  });
+
+  it("enforces DayScreen flex-no-shrink, scrolling, scrollbar clearance, and no extra dash on unlogged meals", () => {
+    const weekCss = readFileSync(path.join(weekDir, "week.css"), "utf8");
+    const uiCss = readFileSync(path.resolve(clientRoot, "src/ui/ui.css"), "utf8");
+
+    const extractRule = (css, selector) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = css.match(new RegExp(`(?:^|\\r?\\n)${escaped}\\s*\\{([^}]*)\\}`));
+      return match ? match[1] : "";
+    };
+    const extractIndentedRule = (css, selector) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+      return match ? match[1] : "";
+    };
+    const getProp = (block, prop) => {
+      const match = block.match(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`));
+      return match ? match[1].trim() : null;
+    };
+
+    // Real layout rules: DayScreen body scrolls and never shrinks children
+    const uiBodyRule = extractRule(uiCss, ".pc-body");
+    assert.equal(getProp(uiBodyRule, "overflow-y"), "auto");
+    assert.equal(getProp(uiBodyRule, "min-height"), "0");
+
+    const dayBodyRule = extractRule(weekCss, ".pc-day-body");
+    assert.equal(getProp(dayBodyRule, "overflow-y"), "auto");
+    assert.equal(getProp(dayBodyRule, "scrollbar-gutter"), "stable");
+    assert.ok(Number.parseFloat(getProp(dayBodyRule, "padding-right")) >= 10);
+
+    const dayBodyChildrenRule = extractRule(weekCss, ".pc-day-body > :not(.pc-spacer)");
+    assert.equal(getProp(dayBodyChildrenRule, "flex"), "0 0 auto");
+
+    const narrowBlockMatch = weekCss.match(/@media\s*\(max-width:\s*350px\)\s*\{([\s\S]*?)\n\}/);
+    const narrowDayBodyRule = extractIndentedRule(narrowBlockMatch ? narrowBlockMatch[1] : "", ".pc-day-body");
+    assert.ok(Number.parseFloat(getProp(narrowDayBodyRule, "padding-right")) >= 8);
+
+    // Every meal row takes its full height with no shrink, no fixed height, and no overflow: hidden
+    const slotRule = extractRule(weekCss, ".pc-day-slot");
+    assert.match(getProp(slotRule, "flex") || "", /^0\s+0\s+auto$/);
+    assert.equal(getProp(slotRule, "flex-shrink"), "0");
+    assert.equal(getProp(slotRule, "height"), "auto");
+    assert.doesNotMatch(slotRule, /overflow\s*:\s*hidden/i);
+    assert.doesNotMatch(slotRule, /(?:^|;)\s*height\s*:\s*\d/i);
+
+    const slotMainRule = extractRule(weekCss, ".pc-day-slot-main");
+    assert.doesNotMatch(slotMainRule, /overflow\s*:\s*hidden/i);
+    assert.doesNotMatch(slotMainRule, /(?:^|;)\s*height\s*:\s*\d/i);
+
+    const dishesRule = extractRule(weekCss, ".pc-day-slot-dishes");
+    assert.equal(getProp(dishesRule, "overflow-wrap"), "anywhere");
+
+    const kcalRule = extractRule(weekCss, ".pc-day-slot-protein,\n.pc-day-slot-kcal");
+    assert.equal(getProp(kcalRule, "flex"), "none");
+    assert.equal(getProp(kcalRule, "white-space"), "nowrap");
+    assert.equal(getProp(kcalRule, "padding-top"), "1.375em");
+
+    // SSR checks for 1, 2, 3 (4 long dishes each + unlogged Dinner), and 4 meals
+    const dayKey = "2026-12-12";
+    const makeDishes = (prefix) => [
+      { item: `${prefix} Whole Wheat Tandoori Butter Roti Chapati`, count: 3, portionType: "countable", kcal: 300, protein: 10, carbs: 54, fat: 6 },
+      { item: `${prefix} Slow-Cooked Creamy Dal Makhani Masala`, count: 1, kcal: 240, protein: 11, carbs: 28, fat: 9 },
+      { item: `${prefix} Stir-Fried Cauliflower Potato Aloo Gobi`, count: 1, kcal: 160, protein: 4, carbs: 20, fat: 7 },
+      { item: `${prefix} Roasted Jeera Cucumber Curd Raita Bowl`, count: 1, kcal: 95, protein: 5, carbs: 8, fat: 4 }
+    ];
+    const allSlots = [
+      { id: "d-b", dayKey, mealType: "breakfast", items: makeDishes("Morning") },
+      { id: "d-l", dayKey, mealType: "lunch", items: makeDishes("Afternoon") },
+      { id: "d-s", dayKey, mealType: "snacks", items: makeDishes("Evening") },
+      { id: "d-d", dayKey, mealType: "dinner", items: makeDishes("Night") }
+    ];
+
+    for (const count of [1, 2, 3, 4]) {
+      const subset = allSlots.slice(0, count);
+      const html = renderToStaticMarkup(
+        React.createElement(DayScreen, {
+          dayKey,
+          meals: subset,
+          onBack: () => {},
+          onOpenMeal: () => {},
+          onAddMeal: () => {}
+        })
+      );
+      const text = stripTags(html);
+
+      // Tray container sits above meal slots, and note sits after meal slots
+      const bodyIdx = html.indexOf("pc-day-body");
+      const trayIdx = html.indexOf("pc-day-tray-wrap");
+      const firstSlotIdx = html.indexOf("pc-day-slot");
+      const noteIdx = html.indexOf("New meals added here log to");
+      assert.ok(bodyIdx > -1 && bodyIdx < trayIdx && trayIdx < firstSlotIdx && firstSlotIdx < noteIdx);
+      assert.ok(text.includes("New meals added here log to Sat 12 Dec."));
+
+      // All logged meals render all dishes and kcal
+      for (const m of subset) {
+        assert.ok(text.includes("795 kcal"));
+        assert.ok(text.includes(m.items[0].item.toLowerCase()) || text.includes(m.items[0].item));
+      }
+
+      // Unlogged slots say "Not logged" without the extra dash
+      const expectedUnlogged = 4 - count;
+      assert.equal((text.match(/Not logged/g) || []).length, expectedUnlogged);
+      assert.equal(text.includes("—"), false, `Unexpected extra dash with ${count} logged meals`);
+      assert.equal(html.includes("pc-spacer"), false);
+    }
+  });
+
+  it("saves and restores Month scroll position on Back and phone popstate, with Week/Month switch fallback", () => {
+    // 1. Round-trip scrollTop in memory
+    clearMonthViewReturnState();
+    saveMonthViewReturnState({
+      period: "month",
+      monthKey: "2026-12",
+      selectedDayKey: "2026-12-12",
+      scrollTop: 642.4
+    });
+    const memRestored = consumeMonthViewReturnState();
+    assert.deepEqual(memRestored, {
+      period: "month",
+      monthKey: "2026-12",
+      selectedDayKey: "2026-12-12",
+      scrollTop: 642
+    });
+
+    // 2. Round-trip scrollTop via sessionStorage fallback
+    const prevWindow = globalThis.window;
+    const store = new Map();
+    globalThis.window = {
+      sessionStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: (k) => store.delete(k)
+      }
+    };
+    try {
+      saveMonthViewReturnState({
+        period: "month",
+        monthKey: "2026-11",
+        selectedDayKey: "2026-11-20",
+        scrollTop: 510
+      });
+      const raw = store.get("plate_copilot_month_return_state");
+      assert.ok(raw);
+      assert.equal(JSON.parse(raw).scrollTop, 510);
+      assert.deepEqual(consumeMonthViewReturnState(), {
+        period: "month",
+        monthKey: "2026-11",
+        selectedDayKey: "2026-11-20",
+        scrollTop: 510
+      });
+    } finally {
+      globalThis.window = prevWindow;
+    }
+
+    // 3. restoreMonthReturnScroll restores exact scrollTop
+    let scrolledTo = null;
+    const containerOk = { scrollTop: 0, scrollHeight: 1600, clientHeight: 700 };
+    const switchEl = { scrollIntoView: (opts) => { scrolledTo = opts; } };
+    assert.equal(
+      restoreMonthReturnScroll({ scrollContainer: containerOk, periodSwitchEl: switchEl, scrollTop: 640 }),
+      "restored"
+    );
+    assert.equal(containerOk.scrollTop, 640);
+    assert.equal(scrolledTo, null);
+
+    // 4. Clamps when content shrunk
+    const containerShort = { scrollTop: 0, scrollHeight: 1000, clientHeight: 700 };
+    assert.equal(
+      restoreMonthReturnScroll({ scrollContainer: containerShort, periodSwitchEl: switchEl, scrollTop: 640 }),
+      "restored"
+    );
+    assert.equal(containerShort.scrollTop, 300);
+
+    // 5. Falls back to Week/Month switch when scrollTop is missing/0/unscrollable
+    const containerZero = { scrollTop: 0, scrollHeight: 700, clientHeight: 700 };
+    assert.equal(
+      restoreMonthReturnScroll({ scrollContainer: containerZero, periodSwitchEl: switchEl, scrollTop: 400 }),
+      "fallback"
+    );
+    assert.deepEqual(scrolledTo, { behavior: "auto", block: "start" });
+
+    scrolledTo = null;
+    assert.equal(
+      restoreMonthReturnScroll({ scrollContainer: containerOk, periodSwitchEl: switchEl, scrollTop: null }),
+      "fallback"
+    );
+    assert.deepEqual(scrolledTo, { behavior: "auto", block: "start" });
+
+    // 6. Verify WeekScreen, ScreenFrame, and App.jsx phone popstate wiring
+    const weekSrc = readFileSync(path.join(weekDir, "WeekScreen.jsx"), "utf8");
+    const frameSrc = readFileSync(path.resolve(clientRoot, "src/ui/ScreenFrame.jsx"), "utf8");
+    const appSrc = readFileSync(path.resolve(clientRoot, "src/App.jsx"), "utf8");
+    assert.match(weekSrc, /ref=\{progressBodyRef\}/);
+    assert.match(weekSrc, /ref=\{periodTabsRef\}/);
+    assert.match(weekSrc, /resetScroll=\{!isReturningToMonth\}/);
+    assert.match(weekSrc, /restoreMonthReturnScroll\(/);
+    assert.match(weekSrc, /scrollTop[\s\S]*saveMonthViewReturnState\(/);
+    assert.match(frameSrc, /resetScroll\s*=\s*true/);
+    assert.match(appSrc, /window\.addEventListener\("popstate",\s*onPopState\)/);
+    assert.match(appSrc, /popOne\(\);/);
   });
 });

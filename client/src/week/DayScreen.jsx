@@ -116,7 +116,7 @@ export function DayScreen({
         </div>
       </header>
 
-      <div className="pc-body" style={{ gap: "20px" }}>
+      <div className="pc-body pc-day-body">
         <h1 className="pc-week-sr-only" tabIndex={-1} data-screen-heading="">
           {fullDateLabel}
         </h1>
@@ -135,7 +135,7 @@ export function DayScreen({
         )}
 
         {hasAnyMeals && allDayItems.length > 0 && (
-          <div style={{ alignSelf: "center", width: "100%", maxWidth: "342px", flex: "none" }}>
+          <div className="pc-day-tray-wrap">
             <TrayView items={allDayItems} interactive={true} height={200} width="100%" />
           </div>
         )}
@@ -204,7 +204,6 @@ export function DayScreen({
                   Not logged
                 </span>
               </span>
-              <span className="pc-day-slot-protein pc-day-slot-empty">—</span>
             </div>
           );
         })}
@@ -218,8 +217,6 @@ export function DayScreen({
         <p className="pc-sentence pc-sentence--muted" style={{ fontSize: "14px" }}>
           New meals added here log to {fullDateLabel}.
         </p>
-
-        <div className="pc-spacer" />
       </div>
 
       <footer className="pc-footer">

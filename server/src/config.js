@@ -38,6 +38,7 @@ export function loadConfig(env = process.env) {
   const apiKey = trimOrEmpty(env.GEMINI_API_KEY);
   const backupApiKey = trimOrEmpty(env.GEMINI_BACKUP_API_KEY);
   const spareApiKey = trimOrEmpty(env.GEMINI_SPARE_API_KEY);
+  const backupKeyIsFree = trimOrEmpty(env.GEMINI_BACKUP_KEY_IS_FREE).toLowerCase() === 'true';
 
   return {
     port: parsePositiveInt(env.PORT, DEFAULT_PORT),
@@ -47,6 +48,7 @@ export function loadConfig(env = process.env) {
     apiKey,
     backupApiKey,
     spareApiKey,
+    backupKeyIsFree,
     findModel: trimOrEmpty(env.GEMINI_FIND_MODEL) || DEFAULT_FIND_MODEL,
     portionModel: trimOrEmpty(env.GEMINI_PORTION_MODEL) || DEFAULT_PORTION_MODEL,
     menuModel: trimOrEmpty(env.GEMINI_MENU_MODEL) || DEFAULT_MENU_MODEL,
@@ -72,6 +74,15 @@ export function loadConfig(env = process.env) {
  */
 export function isBackupConfigured(config) {
   return Boolean(config?.backupApiKey);
+}
+
+/**
+ * Returns true when a free Gemini API service key can be used
+ * (GEMINI_SPARE_API_KEY is set, or GEMINI_BACKUP_KEY_IS_FREE=true).
+ * @param {ReturnType<typeof loadConfig>} config
+ */
+export function isFreeGeminiServiceConfigured(config) {
+  return Boolean(config?.spareApiKey) || Boolean(config?.backupKeyIsFree);
 }
 
 /**

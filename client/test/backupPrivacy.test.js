@@ -39,14 +39,15 @@ after(async () => {
   if (vite) await vite.close();
 });
 
-test("fetchServerHealth reads backupConfigured and returns null cleanly on failure", async () => {
+test("fetchServerHealth reads backupConfigured and freeGeminiConfigured and returns null cleanly on failure", async () => {
   const ok = await fetchServerHealth({
     fetchImpl: async () => ({
       ok: true,
-      json: async () => ({ ok: true, backupConfigured: true, careful: "key" })
+      json: async () => ({ ok: true, backupConfigured: true, freeGeminiConfigured: false, careful: "key" })
     })
   });
   assert.equal(ok.backupConfigured, true);
+  assert.equal(ok.freeGeminiConfigured, false);
   assert.equal(ok.careful, "key");
 
   const failed = await fetchServerHealth({
@@ -176,36 +177,52 @@ test("runParallelPhotoFlow clears 'Checking the names…' silently when checkedB
   assert.equal(flowState.items[0].item, "Yellow Dal");
 });
 
-test("Free-key privacy text appears on Camera, Account (signed out & in), and Sources ONLY when backupConfigured is true", () => {
+test("Free-key privacy text appears on Camera, Account (signed out & in), and Sources ONLY when freeGeminiConfigured is true (hidden when only paid first key is set)", () => {
   const esc = (s) => s.replace(/'/g, "&#x27;");
+  const hasFreeAccountText = (html) =>
+    html.includes(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT) ||
+    html.includes(esc(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT));
 
   // CameraScreen
-  const camOff = renderToStaticMarkup(React.createElement(CameraScreen, { backupConfigured: false }));
+  const camOff = renderToStaticMarkup(React.createElement(CameraScreen, { backupConfigured: false, freeGeminiConfigured: false }));
   assert.equal(camOff.includes(FREE_GEMINI_CAMERA_PRIVACY_TEXT), false);
-  const camOn = renderToStaticMarkup(React.createElement(CameraScreen, { backupConfigured: true }));
-  assert.equal(camOn.includes(FREE_GEMINI_CAMERA_PRIVACY_TEXT), true);
+  const camPaidOnly = renderToStaticMarkup(React.createElement(CameraScreen, { backupConfigured: true, freeGeminiConfigured: false }));
+  assert.equal(camPaidOnly.includes(FREE_GEMINI_CAMERA_PRIVACY_TEXT), false);
+  const camFreeOn = renderToStaticMarkup(React.createElement(CameraScreen, { backupConfigured: true, freeGeminiConfigured: true }));
+  assert.equal(camFreeOn.includes(FREE_GEMINI_CAMERA_PRIVACY_TEXT), true);
 
   // AccountScreen (signed out)
-  const accOutOff = renderToStaticMarkup(React.createElement(AccountScreen, { backupConfigured: false }));
-  assert.equal(accOutOff.includes(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT) || accOutOff.includes(esc(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT)), false);
-  const accOutOn = renderToStaticMarkup(React.createElement(AccountScreen, { backupConfigured: true }));
-  assert.equal(accOutOn.includes(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT) || accOutOn.includes(esc(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT)), true);
+  const accOutOff = renderToStaticMarkup(React.createElement(AccountScreen, { backupConfigured: false, freeGeminiConfigured: false }));
+  assert.equal(hasFreeAccountText(accOutOff), false);
+  const accOutPaidOnly = renderToStaticMarkup(React.createElement(AccountScreen, { backupConfigured: true, freeGeminiConfigured: false }));
+  assert.equal(hasFreeAccountText(accOutPaidOnly), false);
+  assert.equal(accOutPaidOnly.includes("None of your private details"), true);
+  const accOutFreeOn = renderToStaticMarkup(React.createElement(AccountScreen, { backupConfigured: true, freeGeminiConfigured: true }));
+  assert.equal(hasFreeAccountText(accOutFreeOn), true);
 
   // AccountScreen (signed in)
   const accInOff = renderToStaticMarkup(
-    React.createElement(AccountScreen, { user: { email: "u@example.com" }, isSignedIn: true, backupConfigured: false })
+    React.createElement(AccountScreen, { user: { email: "u@example.com" }, isSignedIn: true, backupConfigured: false, freeGeminiConfigured: false })
   );
-  assert.equal(accInOff.includes(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT) || accInOff.includes(esc(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT)), false);
-  const accInOn = renderToStaticMarkup(
-    React.createElement(AccountScreen, { user: { email: "u@example.com" }, isSignedIn: true, backupConfigured: true })
+  assert.equal(hasFreeAccountText(accInOff), false);
+  const accInPaidOnly = renderToStaticMarkup(
+    React.createElement(AccountScreen, { user: { email: "u@example.com" }, isSignedIn: true, backupConfigured: true, freeGeminiConfigured: false })
   );
-  assert.equal(accInOn.includes(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT) || accInOn.includes(esc(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT)), true);
+  assert.equal(hasFreeAccountText(accInPaidOnly), false);
+  assert.equal(accInPaidOnly.includes("never go to Gemini"), true);
+  const accInFreeOn = renderToStaticMarkup(
+    React.createElement(AccountScreen, { user: { email: "u@example.com" }, isSignedIn: true, backupConfigured: true, freeGeminiConfigured: true })
+  );
+  assert.equal(hasFreeAccountText(accInFreeOn), true);
 
   // SourcesScreen
-  const srcOff = renderToStaticMarkup(React.createElement(SourcesScreen, { backupConfigured: false }));
-  assert.equal(srcOff.includes(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT) || srcOff.includes(esc(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT)), false);
-  const srcOn = renderToStaticMarkup(React.createElement(SourcesScreen, { backupConfigured: true }));
-  assert.equal(srcOn.includes(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT) || srcOn.includes(esc(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT)), true);
+  const srcOff = renderToStaticMarkup(React.createElement(SourcesScreen, { backupConfigured: false, freeGeminiConfigured: false }));
+  assert.equal(hasFreeAccountText(srcOff), false);
+  const srcPaidOnly = renderToStaticMarkup(React.createElement(SourcesScreen, { backupConfigured: true, freeGeminiConfigured: false }));
+  assert.equal(hasFreeAccountText(srcPaidOnly), false);
+  assert.equal(srcPaidOnly.includes("Without an account, these details stay on this phone"), true);
+  const srcFreeOn = renderToStaticMarkup(React.createElement(SourcesScreen, { backupConfigured: true, freeGeminiConfigured: true }));
+  assert.equal(hasFreeAccountText(srcFreeOn), true);
 
   // CSS matches existing small text style and handles 320 px narrow viewport cleanly
   const photoCss = fs.readFileSync(path.join(clientRoot, "src/photo/photo.css"), "utf8");

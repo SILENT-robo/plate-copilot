@@ -37,6 +37,7 @@ export const HYDROGEN_FAILURE_THRESHOLD = 3;
 export const HYDROGEN_COOLDOWN_MS = 5 * 60 * 1000;
 export const CAREFUL_PHOTO_PURPOSE = 'careful_photo';
 export const VERTEX_CAREFUL_BYPASS_MS = 2 * 60 * 1000;
+export const BACKUP_KEY_BILLING_RETRY_MS = 60 * 60 * 1000;
 export const DEFAULT_DEVELOPER_MODEL_MAP = Object.freeze({});
 
 export const FIND_SCHEMA = {
@@ -726,6 +727,8 @@ const VERTEX_DISABLED_RE =
 const VERTEX_NO_CREDS_RE =
   /could not load the default credentials|unable to detect a project id|no credentials|missing credentials|default credentials|metadata\s+server|METADATA_SERVER|invalid_grant|ENOTFOUND\s+metadata\.google\.internal|failed to retrieve[^.\n]{0,40}token|unauthorized_client/i;
 
+const BACKUP_KEY_BILLING_RE =
+  /\bbilling\b|BILLING_DISABLED|BILLING_NOT_ACTIVE|\bprepaid\b|\bprepayment\b|\bpayment[\s_-]+required\b|\bcredits?\b[^.\n]{0,30}\b(?:depleted|exhausted|run\s+out)\b|\b(?:depleted|exhausted)\b[^.\n]{0,30}\bcredits?\b|CREDITS?_(?:DEPLETED|EXHAUSTED)/i;
 const DEAD_KEY_RATE_LIMIT_RE =
   /RESOURCE_EXHAUSTED|RATE_LIMIT_EXCEEDED|QUOTA_EXCEEDED|QuotaFailure|GenerateRequestsPer(?:Day|Minute)|quota\s+exceeded|too\s+many\s+requests/i;
 const DEAD_KEY_RE =
@@ -741,12 +744,52 @@ export function isKeyRateLimitError(err) {
 }
 
 /**
+ * Returns true when a paid API key error indicates prepaid credits ran out or billing is off
+ * (HTTP 402, or 400/403/429 whose text/status mentions billing, prepaid, prepayment,
+ * credits depleted/exhausted, or payment required).
+ * Plain rate limits or daily quotas ALWAYS return false.
+ * @param {unknown} err
+ */
+export function isBackupKeyBillingError(err) {
+  if (!err || typeof err !== 'object' || isAbortError(err)) {
+    return false;
+  }
+  const status = getUpstreamStatus(err);
+  if (status === 402) {
+    return true;
+  }
+  if (status !== 400 && status !== 403 && status !== 429 && status !== undefined) {
+    return false;
+  }
+  const text = [
+    err.message,
+    err.code,
+    err.name,
+    err.reason,
+    typeof err.status === 'string' ? err.status : '',
+    typeof err.statusText === 'string' ? err.statusText : '',
+    collectErrorText(err.error),
+    collectErrorText(err.details),
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return Boolean(text && BACKUP_KEY_BILLING_RE.test(text));
+}
+
+/**
  * Returns true only when an API key is invalid, revoked, expired, or its project/service is disabled.
- * NEVER returns true for rate/quota limits (429 / RESOURCE_EXHAUSTED / quota exceeded).
+ * NEVER returns true for rate/quota limits (429 / RESOURCE_EXHAUSTED / quota exceeded)
+ * or billing/prepaid errors (handled temporarily via isBackupKeyBillingError).
  * @param {unknown} err
  */
 export function isBackupKeyDeadError(err) {
-  if (!err || typeof err !== 'object' || isAbortError(err) || isKeyRateLimitError(err)) {
+  if (
+    !err ||
+    typeof err !== 'object' ||
+    isAbortError(err) ||
+    isBackupKeyBillingError(err) ||
+    isKeyRateLimitError(err)
+  ) {
     return false;
   }
   const text = [
@@ -891,14 +934,16 @@ function markBackupAttempted(err) {
 }
 
 /**
- * Wraps a primary client (Vertex AI or API key) with optional free backup and spare API keys.
+ * Wraps a primary client (Vertex AI or API key) with optional paid backup and free spare API keys.
  * - Backup key is used ONLY for `purpose: CAREFUL_PHOTO_PURPOSE` calls after Vertex refuses that call.
  *   (Exception: when no primary client is configured and only the backup key is set, all calls use it.)
  * - Remembers a Vertex careful-photo refusal for 2 minutes, then tries Vertex once again.
- * - Skips the backup/spare key on 429/RESOURCE_EXHAUSTED (per-minute: retry delay or 60s;
- *   per-day: next midnight in America/Los_Angeles with DST).
- * - Switches permanently to spareClient ONLY when the backup key is invalid/revoked/expired/disabled,
- *   NEVER on rate or quota limits.
+ * - Skips the backup/spare key on plain 429/RESOURCE_EXHAUSTED (per-minute: retry delay or 60s;
+ *   per-day: next midnight in America/Los_Angeles with DST). Plain rate/quota limits NEVER switch to spare.
+ * - Fails over to spareClient for 1 hour (then retries backup once) when backupClient's prepaid credit
+ *   runs out or billing is off (402, or 400/403/429 mentioning billing/prepaid/prepayment/credits depleted
+ *   or exhausted/payment required).
+ * - Switches permanently to spareClient ONLY when the backup key is invalid/revoked/expired/disabled.
  * - Strips the internal `purpose` flag before forwarding requests to any SDK client.
  * @param {object} options
  * @param {object | null} [options.primaryClient]
@@ -907,6 +952,7 @@ function markBackupAttempted(err) {
  * @param {object | null} [options.spareClient]
  * @param {() => number} [options.now]
  * @param {number} [options.vertexCarefulBypassMs]
+ * @param {number} [options.backupKeyBillingRetryMs]
  * @param {Record<string, string>} [options.modelMap]
  * @param {string[]} [options.secrets]
  */
@@ -917,24 +963,45 @@ export function createFailoverGenAIClient({
   spareClient = null,
   now = () => Date.now(),
   vertexCarefulBypassMs = VERTEX_CAREFUL_BYPASS_MS,
+  backupKeyBillingRetryMs = BACKUP_KEY_BILLING_RETRY_MS,
   modelMap = DEFAULT_DEVELOPER_MODEL_MAP,
   secrets = [],
 }) {
   let vertexCarefulBypassUntil = 0;
   let vertexCarefulRefused = false;
-  let keySkipUntil = 0;
-  let activeKeySlot = backupClient ? 'backup' : null;
+  let backupKeySkipUntil = 0;
+  let spareKeySkipUntil = 0;
+  let backupKeyBillingBypassUntil = 0;
+  let spareKeyBillingBypassUntil = 0;
   let backupKeyDead = false;
   let spareKeyDead = false;
 
-  function getActiveKeyClient() {
-    if (activeKeySlot === 'backup' && backupClient && !backupKeyDead) {
-      return { slot: 'backup', client: backupClient };
+  function selectKeySlot(ts) {
+    if (backupClient && !backupKeyDead) {
+      if (ts < backupKeyBillingBypassUntil) {
+        if (spareClient && !spareKeyDead) {
+          return {
+            slot: 'spare',
+            client: spareClient,
+            paused: ts < spareKeySkipUntil || ts < spareKeyBillingBypassUntil,
+          };
+        }
+        return { slot: null, client: null, paused: true };
+      }
+      return {
+        slot: 'backup',
+        client: backupClient,
+        paused: ts < backupKeySkipUntil,
+      };
     }
-    if (activeKeySlot === 'spare' && spareClient && !spareKeyDead) {
-      return { slot: 'spare', client: spareClient };
+    if (spareClient && !spareKeyDead) {
+      return {
+        slot: 'spare',
+        client: spareClient,
+        paused: ts < spareKeySkipUntil || ts < spareKeyBillingBypassUntil,
+      };
     }
-    return null;
+    return { slot: null, client: null, paused: true };
   }
 
   function makeCarefulPausedError() {
@@ -944,12 +1011,8 @@ export function createFailoverGenAIClient({
   }
 
   async function invokeKeyClient(cleanRequest, { isCarefulPhoto }) {
-    if (isCarefulPhoto && now() < keySkipUntil) {
-      throw makeCarefulPausedError();
-    }
-
-    const active = getActiveKeyClient();
-    if (!active) {
+    const selected = selectKeySlot(now());
+    if (!selected.client || (isCarefulPhoto && selected.paused)) {
       if (isCarefulPhoto) {
         throw makeCarefulPausedError();
       }
@@ -960,49 +1023,74 @@ export function createFailoverGenAIClient({
 
     const mappedModel = mapModelForDeveloperApi(cleanRequest?.model, modelMap);
     try {
-      return await active.client.models.generateContent({
+      const response = await selected.client.models.generateContent({
         ...cleanRequest,
         model: mappedModel,
       });
+      if (selected.slot === 'backup') {
+        backupKeyBillingBypassUntil = 0;
+      }
+      return response;
     } catch (err) {
       const safeErr = sanitizeErrorSecrets(err, secrets);
       if (cleanRequest?.config?.abortSignal?.aborted || isAbortError(err)) {
         throw safeErr;
       }
 
-      // Rate/quota limit: NEVER switch to spare key.
-      if (isKeyRateLimitError(err)) {
+      // 1. Billing / prepaid credit exhausted: bypass for 1 hour (try backup again after 1 hour).
+      if (isBackupKeyBillingError(err)) {
+        const nextBillingRetryAt = now() + backupKeyBillingRetryMs;
+        if (selected.slot === 'backup') {
+          backupKeyBillingBypassUntil = Math.max(backupKeyBillingBypassUntil, nextBillingRetryAt);
+          if (spareClient && !spareKeyDead) {
+            return invokeKeyClient(cleanRequest, { isCarefulPhoto });
+          }
+          if (isCarefulPhoto) {
+            throw makeCarefulPausedError();
+          }
+          throw markBackupAttempted(safeErr);
+        }
+        spareKeyBillingBypassUntil = Math.max(spareKeyBillingBypassUntil, nextBillingRetryAt);
         if (isCarefulPhoto) {
-          const ts = now();
-          const parsed = parseGemini429(err, ts);
-          const nextUntil =
-            parsed.kind === 'day'
-              ? getNextMidnightPacificMs(ts)
-              : ts + (parsed.retryAfterMs !== null && parsed.retryAfterMs > 0
-                  ? parsed.retryAfterMs
-                  : DEFAULT_MINUTE_SKIP_MS);
-          keySkipUntil = Math.max(keySkipUntil, nextUntil);
           throw makeCarefulPausedError();
         }
         throw markBackupAttempted(safeErr);
       }
 
-      // Invalid/revoked/expired/disabled key: permanently switch to spare if available.
+      // 2. Plain rate/quota limit: NEVER switch to spare key.
+      if (isKeyRateLimitError(err)) {
+        const ts = now();
+        const parsed = parseGemini429(err, ts);
+        const nextUntil =
+          parsed.kind === 'day'
+            ? getNextMidnightPacificMs(ts)
+            : ts + (parsed.retryAfterMs !== null && parsed.retryAfterMs > 0
+                ? parsed.retryAfterMs
+                : DEFAULT_MINUTE_SKIP_MS);
+        if (selected.slot === 'backup') {
+          backupKeySkipUntil = Math.max(backupKeySkipUntil, nextUntil);
+        } else {
+          spareKeySkipUntil = Math.max(spareKeySkipUntil, nextUntil);
+        }
+        if (isCarefulPhoto) {
+          throw makeCarefulPausedError();
+        }
+        throw markBackupAttempted(safeErr);
+      }
+
+      // 3. Invalid/revoked/expired/disabled key: permanently switch to spare if available.
       if (isBackupKeyDeadError(err)) {
-        if (active.slot === 'backup') {
+        if (selected.slot === 'backup') {
           backupKeyDead = true;
           if (spareClient && !spareKeyDead) {
-            activeKeySlot = 'spare';
             return invokeKeyClient(cleanRequest, { isCarefulPhoto });
           }
-          activeKeySlot = null;
           if (isCarefulPhoto) {
             throw makeCarefulPausedError();
           }
           throw markBackupAttempted(safeErr);
         }
         spareKeyDead = true;
-        activeKeySlot = null;
         if (isCarefulPhoto) {
           throw makeCarefulPausedError();
         }
@@ -1028,7 +1116,8 @@ export function createFailoverGenAIClient({
     },
     getCarefulMode() {
       if (!primaryClient && backupClient) {
-        const keyUsable = Boolean(getActiveKeyClient()) && now() >= keySkipUntil;
+        const selected = selectKeySlot(now());
+        const keyUsable = Boolean(selected.client) && !selected.paused;
         return keyUsable ? 'key' : 'paused';
       }
       if (primaryClient && !backupClient) {
@@ -1038,7 +1127,8 @@ export function createFailoverGenAIClient({
         return 'paused';
       }
       const ts = now();
-      const keyUsable = Boolean(getActiveKeyClient()) && ts >= keySkipUntil;
+      const selected = selectKeySlot(ts);
+      const keyUsable = Boolean(selected.client) && !selected.paused;
       if (ts < vertexCarefulBypassUntil) {
         return keyUsable ? 'key' : 'paused';
       }

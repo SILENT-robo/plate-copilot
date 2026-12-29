@@ -8,7 +8,16 @@ import "./pages.css";
  * SourcesScreen — explains where dish nutrition values, portion sizes,
  * per-meal limits, target formulas, and privacy boundaries come from.
  */
-export function SourcesScreen({ onBack, isSignedIn = false, backupConfigured = false }) {
+export function SourcesScreen({
+  onBack,
+  isSignedIn = false,
+  backupConfigured = false,
+  freeGeminiConfigured
+}) {
+  const showFreeGeminiPrivacy =
+    typeof freeGeminiConfigured === "boolean"
+      ? freeGeminiConfigured
+      : Boolean(backupConfigured);
   return (
     <ScreenFrame screenKey="sources">
       <TopBar
@@ -182,7 +191,7 @@ export function SourcesScreen({ onBack, isSignedIn = false, backupConfigured = f
               ? "Your private details never go to Gemini. A copy is in your private backup."
               : "Without an account, these details stay on this phone and never go to Gemini."}
           </p>
-          {backupConfigured ? (
+          {showFreeGeminiPrivacy ? (
             <p className="pc-pages-meta" style={{ marginTop: "6px" }}>
               {FREE_GEMINI_ACCOUNT_PRIVACY_TEXT}
             </p>

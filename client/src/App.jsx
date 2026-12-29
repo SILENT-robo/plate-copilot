@@ -266,6 +266,7 @@ export function App() {
   // Account & GCS cloud sync state
   const [accountUser, setAccountUser] = useState(null);
   const [backupConfigured, setBackupConfigured] = useState(false);
+  const [freeGeminiConfigured, setFreeGeminiConfigured] = useState(false);
   const [syncStatus, setSyncStatus] = useState("idle");
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [syncConflict, setSyncConflict] = useState(null);
@@ -538,8 +539,15 @@ export function App() {
       .catch(() => {});
     fetchServerHealth()
       .then((health) => {
-        if (!active || typeof health?.backupConfigured !== "boolean") return;
-        setBackupConfigured(health.backupConfigured);
+        if (!active || !health) return;
+        if (typeof health.backupConfigured === "boolean") {
+          setBackupConfigured(health.backupConfigured);
+        }
+        if (typeof health.freeGeminiConfigured === "boolean") {
+          setFreeGeminiConfigured(health.freeGeminiConfigured);
+        } else if (typeof health.backupConfigured === "boolean") {
+          setFreeGeminiConfigured(health.backupConfigured);
+        }
       })
       .catch(() => {});
     return () => { active = false; };
@@ -2264,6 +2272,7 @@ export function App() {
         deviceId={appState.deviceId}
         isOffline={isOffline}
         backupConfigured={backupConfigured}
+        freeGeminiConfigured={freeGeminiConfigured}
         initialSelectedIndex={photoFlow.initialSelectedIndex}
         onSelectFile={handleSelectPhotoFlowFile}
         onChooseAnother={() => {
@@ -2557,7 +2566,7 @@ export function App() {
         activeDayMeals={activeDayMeals}
         activeDayTotals={activeDayTotals} activePlatePlan={activePlatePlan} activePlateMenuDay={activePlateMenuDay}
         messReportCard={null} currentTrayItems={currentTrayItems}
-        accountUser={accountUser} backupConfigured={backupConfigured} syncStatus={syncStatus} lastSyncedAt={lastSyncedAt} isOffline={isOffline}
+        accountUser={accountUser} backupConfigured={backupConfigured} freeGeminiConfigured={freeGeminiConfigured} syncStatus={syncStatus} lastSyncedAt={lastSyncedAt} isOffline={isOffline}
         syncConflict={syncConflict} onResolveSyncConflict={handleResolveSyncConflict}
         externalTargetChange={externalTargetChange}
         menuPlanNeedsRefresh={menuPlanNeedsRefresh}

@@ -21,7 +21,13 @@ import {
 import { MAX_AUDIO_BYTES, validateWavBuffer } from './audioValidation.js';
 import { calculateDayPlan, calculateMealNutrition } from './calculate.js';
 import { createCommandHandler } from './commandRoute.js';
-import { getGeminiMode, isBackupConfigured, isGeminiConfigured, loadConfig } from './config.js';
+import {
+  getGeminiMode,
+  isBackupConfigured,
+  isFreeGeminiServiceConfigured,
+  isGeminiConfigured,
+  loadConfig,
+} from './config.js';
 import { getDefaultDishCatalog } from './dishes.js';
 import { AppError, formatErrorBody, isAbortError, isTimeoutError, mapToAppError } from './errors.js';
 import { createFoodShapeHandler } from './foodShapeRoute.js';
@@ -326,6 +332,7 @@ export function createApp(options = {}) {
       geminiConfigured,
       geminiMode,
       backupConfigured: isBackupConfigured(config),
+      freeGeminiConfigured: isFreeGeminiServiceConfigured(config),
       careful,
       limitActive,
       activeLimits,

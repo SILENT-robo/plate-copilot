@@ -42,6 +42,7 @@ export function PhotoFlow({
   deviceId = "",
   isOffline = false,
   backupConfigured = false,
+  freeGeminiConfigured,
   onSelectFile,
   onChooseAnother,
   onTypeInstead,
@@ -88,6 +89,7 @@ export function PhotoFlow({
         onChooseAnother={onChooseAnother}
         isWrongFile={isWrongFile}
         backupConfigured={backupConfigured}
+        freeGeminiConfigured={freeGeminiConfigured}
         onCancel={onCancel}
         errorMessage={errorMessage}
       />

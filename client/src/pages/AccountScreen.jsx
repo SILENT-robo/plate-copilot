@@ -118,6 +118,7 @@ export function AccountScreen({
   user = null,
   isSignedIn = false,
   backupConfigured = false,
+  freeGeminiConfigured,
   syncStatus = "idle",
   lastSyncedAt = null,
   syncConflict = null,
@@ -138,6 +139,10 @@ export function AccountScreen({
   const passwordId = useId();
 
   const signedIn = Boolean(user) || Boolean(isSignedIn);
+  const showFreeGeminiPrivacy =
+    typeof freeGeminiConfigured === "boolean"
+      ? freeGeminiConfigured
+      : Boolean(backupConfigured);
 
   useEffect(() => {
     return () => {
@@ -259,7 +264,7 @@ export function AccountScreen({
             your private backup.
           </Sentence>
 
-          {backupConfigured ? (
+          {showFreeGeminiPrivacy ? (
             <p className="pc-pages-meta">{FREE_GEMINI_ACCOUNT_PRIVACY_TEXT}</p>
           ) : null}
 
@@ -322,7 +327,7 @@ export function AccountScreen({
             None of your private details (weight, height, age, sex, allergies or dislikes) ever go
             to Gemini.
           </p>
-          {backupConfigured ? (
+          {showFreeGeminiPrivacy ? (
             <p className="pc-pages-meta">{FREE_GEMINI_ACCOUNT_PRIVACY_TEXT}</p>
           ) : null}
         </div>

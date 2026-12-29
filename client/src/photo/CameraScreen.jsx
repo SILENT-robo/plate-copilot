@@ -32,8 +32,13 @@ export function CameraScreen({
   errorMessage,
   isWrongFile = false,
   backupConfigured = false,
+  freeGeminiConfigured,
   onChooseAnother
 }) {
+  const showFreeGeminiPrivacy =
+    typeof freeGeminiConfigured === "boolean"
+      ? freeGeminiConfigured
+      : Boolean(backupConfigured);
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const cameraInputRef = useRef(null);
@@ -340,7 +345,7 @@ export function CameraScreen({
           Type it instead
         </button>
 
-        {backupConfigured ? (
+        {showFreeGeminiPrivacy ? (
           <p className="pc-camera-privacy-note">{FREE_GEMINI_CAMERA_PRIVACY_TEXT}</p>
         ) : null}
       </div>

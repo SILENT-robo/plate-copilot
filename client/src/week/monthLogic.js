@@ -205,17 +205,23 @@ export function computeMonthCalendarFillPct(day, targetKcal, monthMaxKcal = 0) {
   return Math.min(100, Math.max(15, Math.round((kcal / maxRef) * 100)));
 }
 
+function normalizeScrollTop(value) {
+  const num = Number(value);
+  return Number.isFinite(num) && num >= 0 ? Math.round(num) : null;
+}
+
 /**
  * Save Month view return state before navigating to DayScreen so Back restores
- * the exact same month and selected day.
- * @param {{ period?: string, monthKey?: string, selectedDayKey?: string | null }} state
+ * the exact same month, selected day, and scroll position.
+ * @param {{ period?: string, monthKey?: string, selectedDayKey?: string | null, scrollTop?: number | null }} state
  */
 export function saveMonthViewReturnState(state) {
   const next = state && typeof state === "object"
     ? {
         period: state.period === "month" ? "month" : "week",
         monthKey: typeof state.monthKey === "string" ? state.monthKey : "",
-        selectedDayKey: typeof state.selectedDayKey === "string" ? state.selectedDayKey : null
+        selectedDayKey: typeof state.selectedDayKey === "string" ? state.selectedDayKey : null,
+        scrollTop: normalizeScrollTop(state.scrollTop)
       }
     : null;
   inMemoryReturnState = next;
@@ -234,7 +240,7 @@ export function saveMonthViewReturnState(state) {
 
 /**
  * Consume (read once and clear) saved Month view return state.
- * @returns {{ period: string, monthKey: string, selectedDayKey: string | null } | null}
+ * @returns {{ period: string, monthKey: string, selectedDayKey: string | null, scrollTop: number | null } | null}
  */
 export function consumeMonthViewReturnState() {
   let result = inMemoryReturnState;
@@ -249,7 +255,8 @@ export function consumeMonthViewReturnState() {
           result = {
             period: "month",
             monthKey: typeof parsed.monthKey === "string" ? parsed.monthKey : "",
-            selectedDayKey: typeof parsed.selectedDayKey === "string" ? parsed.selectedDayKey : null
+            selectedDayKey: typeof parsed.selectedDayKey === "string" ? parsed.selectedDayKey : null,
+            scrollTop: normalizeScrollTop(parsed.scrollTop)
           };
         }
       }
@@ -258,6 +265,43 @@ export function consumeMonthViewReturnState() {
     // Ignore storage access errors
   }
   return result;
+}
+
+/**
+ * Restore saved scrollTop on the progress scroll container, or fall back to
+ * scrolling the Week/Month switch (or week section) to the top.
+ * @param {{ scrollContainer?: HTMLElement | null, periodSwitchEl?: HTMLElement | null, weekSectionEl?: HTMLElement | null, scrollTop?: number | null }} params
+ * @returns {"restored" | "fallback" | "none"}
+ */
+export function restoreMonthReturnScroll({
+  scrollContainer = null,
+  periodSwitchEl = null,
+  weekSectionEl = null,
+  scrollTop = null
+} = {}) {
+  const saved = normalizeScrollTop(scrollTop);
+  if (scrollContainer && saved !== null && saved > 0) {
+    const scrollHeight = Number(scrollContainer.scrollHeight);
+    const clientHeight = Number(scrollContainer.clientHeight);
+    const hasMetrics =
+      Number.isFinite(scrollHeight) &&
+      scrollHeight > 0 &&
+      Number.isFinite(clientHeight) &&
+      clientHeight > 0;
+    const maxScroll = hasMetrics ? Math.max(0, scrollHeight - clientHeight) : null;
+    if (maxScroll === null || maxScroll > 0) {
+      scrollContainer.scrollTop = maxScroll !== null ? Math.min(saved, maxScroll) : saved;
+      if (!hasMetrics || Number(scrollContainer.scrollTop) > 0) {
+        return "restored";
+      }
+    }
+  }
+  const fallbackEl = periodSwitchEl || weekSectionEl;
+  if (fallbackEl && typeof fallbackEl.scrollIntoView === "function") {
+    fallbackEl.scrollIntoView({ behavior: "auto", block: "start" });
+    return "fallback";
+  }
+  return "none";
 }
 
 /**

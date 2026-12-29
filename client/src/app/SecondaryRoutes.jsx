@@ -142,6 +142,7 @@ export function SecondaryRoutes(props) {
     currentTrayItems,
     accountUser,
     backupConfigured = false,
+    freeGeminiConfigured,
     syncStatus,
     lastSyncedAt,
     syncConflict,
@@ -464,6 +465,7 @@ export function SecondaryRoutes(props) {
             <SourcesScreen
               isSignedIn={isSignedIn}
               backupConfigured={backupConfigured}
+              freeGeminiConfigured={freeGeminiConfigured}
               onBack={popOne}
             />
           </PageWithCommandBar>
@@ -482,6 +484,7 @@ export function SecondaryRoutes(props) {
               user={accountUser}
               isSignedIn={isSignedIn}
               backupConfigured={backupConfigured}
+              freeGeminiConfigured={freeGeminiConfigured}
               syncStatus={syncStatus}
               lastSyncedAt={lastSyncedAt}
               syncConflict={syncConflict}

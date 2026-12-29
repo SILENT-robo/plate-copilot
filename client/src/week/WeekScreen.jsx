@@ -16,6 +16,7 @@ import {
 import {
   consumeMonthViewReturnState,
   getMonthKeyFromDayKey,
+  restoreMonthReturnScroll,
   saveMonthViewReturnState
 } from "./monthLogic.js";
 import { MonthSection } from "./MonthSection.jsx";
@@ -119,6 +120,10 @@ export function WeekScreen({
       initialPeriod === undefined ? consumeMonthViewReturnState() : null;
   }
   const returnState = returnStateRef.current;
+  const isReturningToMonth = returnState?.period === "month";
+
+  const progressBodyRef = useRef(null);
+  const periodTabsRef = useRef(null);
 
   const [activePeriod, setActivePeriod] = useState(() => {
     if (initialPeriod === "month" || initialPeriod === "week") return initialPeriod;
@@ -151,10 +156,16 @@ export function WeekScreen({
   };
 
   const handleOpenDayFromMonth = (dayKey) => {
+    const rawScrollTop = progressBodyRef.current?.scrollTop;
+    const scrollTop =
+      typeof rawScrollTop === "number" && Number.isFinite(rawScrollTop) && rawScrollTop >= 0
+        ? Math.round(rawScrollTop)
+        : null;
     saveMonthViewReturnState({
       period: "month",
       monthKey,
-      selectedDayKey: dayKey
+      selectedDayKey: dayKey,
+      scrollTop
     });
     onSelectDay?.(dayKey);
   };
@@ -199,6 +210,49 @@ export function WeekScreen({
   const weekSectionRef = useRef(null);
 
   useEffect(() => {
+    if (isReturningToMonth) {
+      const container = progressBodyRef.current;
+      let cancelled = false;
+      const cancelOnUserInput = () => {
+        cancelled = true;
+      };
+      const restore = () => {
+        if (cancelled) return;
+        restoreMonthReturnScroll({
+          scrollContainer: progressBodyRef.current,
+          periodSwitchEl: periodTabsRef.current,
+          weekSectionEl: weekSectionRef.current,
+          scrollTop: returnState?.scrollTop ?? null
+        });
+      };
+      if (container && typeof container.addEventListener === "function") {
+        container.addEventListener("wheel", cancelOnUserInput, { once: true, passive: true });
+        container.addEventListener("touchstart", cancelOnUserInput, { once: true, passive: true });
+        container.addEventListener("pointerdown", cancelOnUserInput, { once: true, passive: true });
+      }
+      restore();
+      const rafId =
+        typeof window !== "undefined" &&
+        typeof window.requestAnimationFrame === "function"
+          ? window.requestAnimationFrame(restore)
+          : null;
+      return () => {
+        cancelled = true;
+        if (container && typeof container.removeEventListener === "function") {
+          container.removeEventListener("wheel", cancelOnUserInput);
+          container.removeEventListener("touchstart", cancelOnUserInput);
+          container.removeEventListener("pointerdown", cancelOnUserInput);
+        }
+        if (
+          rafId !== null &&
+          typeof window !== "undefined" &&
+          typeof window.cancelAnimationFrame === "function"
+        ) {
+          window.cancelAnimationFrame(rafId);
+        }
+      };
+    }
+
     if (initialSection !== "week" || model.isEmpty) return undefined;
     const scrollToWeek = () => {
       weekSectionRef.current?.scrollIntoView?.({
@@ -221,7 +275,7 @@ export function WeekScreen({
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [initialSection, model.isEmpty]);
+  }, [initialSection, model.isEmpty, isReturningToMonth, returnState?.scrollTop]);
 
   const handleSelectPeriod = (nextPeriod) => {
     if (nextPeriod === "month" || nextPeriod === "week") {
@@ -241,10 +295,11 @@ export function WeekScreen({
   return (
     <ScreenFrame
       screenKey={model.isEmpty ? "progress-empty" : `progress-${initialSection}`}
+      resetScroll={!isReturningToMonth}
     >
       <TopBar onBack={onBack} backLabel="Back to home" title="Your progress" />
 
-      <div className="pc-body pc-progress-body">
+      <div ref={progressBodyRef} className="pc-body pc-progress-body">
         {/* ── Today ─────────────────────────────────────────── */}
         <section
           id="progress-today"
@@ -391,6 +446,7 @@ export function WeekScreen({
           aria-labelledby="progress-week-heading"
         >
           <div
+            ref={periodTabsRef}
             className="pc-progress-period-tabs"
             role="tablist"
             aria-label="Choose week or month"

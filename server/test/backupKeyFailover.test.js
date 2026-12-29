@@ -5,10 +5,12 @@ import { ApiError } from '@google/genai';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import {
+  BACKUP_KEY_BILLING_RETRY_MS,
   CAREFUL_PHOTO_PURPOSE,
   createFailoverGenAIClient,
   createGeminiAnalyzer,
   createGenAIClient,
+  isBackupKeyBillingError,
   isBackupKeyDeadError,
   isKeyRateLimitError,
   VERTEX_CAREFUL_BYPASS_MS,
@@ -691,5 +693,198 @@ test('Rule 4: spare key takes over permanently on invalid/revoked/expired/disabl
       () => client.models.generateContent({ model: 'gemini-3.1-flash-lite' }),
       (err) => !err.message.includes(backupSecret) && !err.message.includes(spareSecret)
     );
+  }
+});
+
+test('Rule 5: prepaid credit depletion or billing off fails over to free spare key and retries paid first key after 1 hour; plain rate/daily limits never switch', async (t) => {
+  const billingErrors = [
+    Object.assign(new Error('Payment required'), { status: 402 }),
+    Object.assign(new Error('BILLING_DISABLED: Billing must be enabled'), { status: 400 }),
+    Object.assign(new Error('Prepaid credits depleted for account'), { status: 403 }),
+    Object.assign(new Error('Prepayment balance exhausted'), { status: 429 }),
+    Object.assign(new Error('Your credits have been exhausted'), { status: 429 }),
+    Object.assign(new Error('Payment required to continue'), { status: 403 }),
+    Object.assign(new Error('BILLING_NOT_ACTIVE'), { status: 400 }),
+  ];
+
+  for (const bErr of billingErrors) {
+    assert.equal(isBackupKeyBillingError(bErr), true, `Expected billing error: ${bErr.message}`);
+    assert.equal(isBackupKeyDeadError(bErr), false, `Billing error must NOT mark key permanently dead: ${bErr.message}`);
+  }
+
+  // Plain rate/daily limits, plain 400/403/503, and abort must NOT be treated as billing errors
+  const nonBillingErrors = [
+    makeRateLimitError({ kind: 'minute', retryDelay: '30s' }),
+    makeRateLimitError({ kind: 'day' }),
+    Object.assign(new Error('RESOURCE_EXHAUSTED: quota exceeded'), { code: 'RESOURCE_EXHAUSTED' }),
+    Object.assign(new Error('Invalid JSON schema'), { status: 400 }),
+    Object.assign(new Error('PERMISSION_DENIED: caller lacks role'), { status: 403 }),
+    Object.assign(new Error('Service unavailable'), { status: 503 }),
+    Object.assign(new Error('aborted'), { name: 'AbortError' }),
+  ];
+
+  for (const err of nonBillingErrors) {
+    assert.equal(isBackupKeyBillingError(err), false, `Must NOT treat as billing error: ${err.message}`);
+  }
+
+  // 1-hour bypass window + recovery + independent spare rate-limit pause
+  {
+    let fakeNow = Date.parse('2026-08-01T10:00:00Z');
+    let backupCalls = 0;
+    let spareCalls = 0;
+    let backupOutOfCredits = true;
+    let spareRateLimited = false;
+
+    const client = createFailoverGenAIClient({
+      now: () => fakeNow,
+      primaryClient: {
+        models: { async generateContent() { throw new ApiError({ status: 429, message: 'vertex refused' }); } },
+      },
+      backupClient: {
+        models: {
+          async generateContent() {
+            backupCalls += 1;
+            if (backupOutOfCredits) {
+              throw Object.assign(new Error('Prepaid credits depleted'), { status: 402 });
+            }
+            return { text: '{"from":"paid-backup"}' };
+          },
+        },
+      },
+      spareClient: {
+        models: {
+          async generateContent() {
+            spareCalls += 1;
+            if (spareRateLimited) {
+              throw makeRateLimitError({ kind: 'day' });
+            }
+            return { text: '{"from":"free-spare"}' };
+          },
+        },
+      },
+    });
+
+    // 1. Paid first key returns 402 -> immediately fails over to free spare key
+    assert.deepEqual(
+      await client.models.generateContent({ model: 'gemini-4-hydrogen', purpose: CAREFUL_PHOTO_PURPOSE }),
+      { text: '{"from":"free-spare"}' }
+    );
+    assert.equal(backupCalls, 1);
+    assert.equal(spareCalls, 1);
+
+    // 2. Inside 1-hour window -> goes straight to spare without calling paid first key
+    fakeNow += BACKUP_KEY_BILLING_RETRY_MS - 1;
+    assert.deepEqual(
+      await client.models.generateContent({ model: 'gemini-4-hydrogen', purpose: CAREFUL_PHOTO_PURPOSE }),
+      { text: '{"from":"free-spare"}' }
+    );
+    assert.equal(backupCalls, 1);
+    assert.equal(spareCalls, 2);
+
+    // 3. After 1 hour -> tries paid first key again; still depleted -> bypasses for another 1 hour
+    fakeNow += 1;
+    assert.deepEqual(
+      await client.models.generateContent({ model: 'gemini-4-hydrogen', purpose: CAREFUL_PHOTO_PURPOSE }),
+      { text: '{"from":"free-spare"}' }
+    );
+    assert.equal(backupCalls, 2);
+    assert.equal(spareCalls, 3);
+
+    // 4. Spare hits daily limit -> paused inside the 1-hour window, does NOT block retrying paid key after 1 hour
+    spareRateLimited = true;
+    await assert.rejects(
+      () => client.models.generateContent({ model: 'gemini-4-hydrogen', purpose: CAREFUL_PHOTO_PURPOSE }),
+      (err) => err.code === 'CAREFUL_PAUSED'
+    );
+    assert.equal(backupCalls, 2);
+    assert.equal(spareCalls, 4);
+
+    // 5. After another 1 hour -> paid first key is tried again and succeeds even while spare is paused
+    fakeNow += BACKUP_KEY_BILLING_RETRY_MS;
+    backupOutOfCredits = false;
+    assert.deepEqual(
+      await client.models.generateContent({ model: 'gemini-4-hydrogen', purpose: CAREFUL_PHOTO_PURPOSE }),
+      { text: '{"from":"paid-backup"}' }
+    );
+    assert.equal(backupCalls, 3);
+    assert.equal(spareCalls, 4);
+  }
+
+  // When neither key works, /api/analyze keeps the quick reading silently with no secret leak
+  {
+    const paidSecret = 'FAKE_PAID_KEY_999';
+    const freeSecret = 'FAKE_FREE_KEY_888';
+    const client = createFailoverGenAIClient({
+      primaryClient: {
+        models: {
+          async generateContent(req) {
+            if (req.model === 'gemini-4-hydrogen') {
+              throw new ApiError({ status: 429, message: 'vertex refused hydrogen' });
+            }
+            const prompt = JSON.stringify(req.contents || []);
+            if (prompt.includes('untrusted_candidate_items_json')) return { text: VALID_PORTION_JSON };
+            return { text: VALID_FIND_JSON };
+          },
+        },
+      },
+      backupClient: {
+        models: {
+          async generateContent() {
+            throw Object.assign(new Error(`Billing disabled key=${paidSecret}`), { status: 402 });
+          },
+        },
+      },
+      spareClient: {
+        models: {
+          async generateContent() {
+            throw Object.assign(new Error(`Service down key=${freeSecret}`), { status: 503 });
+          },
+        },
+      },
+      secrets: [paidSecret, freeSecret],
+    });
+
+    const baseUrl = await startServer(t, {
+      config: loadConfig({
+        GOOGLE_GENAI_USE_VERTEXAI: 'true',
+        GOOGLE_CLOUD_PROJECT: 'demo-proj',
+        GEMINI_BACKUP_API_KEY: paidSecret,
+        GEMINI_SPARE_API_KEY: freeSecret,
+      }),
+      aiClient: client,
+      sleep: async () => {},
+    });
+
+    const res = await fetch(`${baseUrl}/api/analyze`, {
+      method: 'POST',
+      headers: { 'X-Device-Id': '44444444-4444-4444-8444-444444444444' },
+      body: makePhotoForm(Buffer.concat([TINY_JPEG, Buffer.from([9])])),
+    });
+    assert.equal(res.status, 200);
+    const raw = await res.text();
+    const parsed = JSON.parse(raw);
+    assert.equal(parsed.checked, false);
+    assert.equal(parsed.checkedByHydrogen, false);
+    assert.equal(parsed.items.length, 1);
+    assert.equal(raw.includes(paidSecret), false);
+    assert.equal(raw.includes(freeSecret), false);
+  }
+});
+
+test('Rule 6: /api/health reports freeGeminiConfigured accurately across all 4 key combinations', async (t) => {
+  const cases = [
+    { env: {}, expectedBackup: false, expectedFree: false },
+    { env: { GEMINI_BACKUP_API_KEY: 'paid-key' }, expectedBackup: true, expectedFree: false },
+    { env: { GEMINI_BACKUP_API_KEY: 'paid-key', GEMINI_SPARE_API_KEY: 'free-spare' }, expectedBackup: true, expectedFree: true },
+    { env: { GEMINI_BACKUP_API_KEY: 'free-first', GEMINI_BACKUP_KEY_IS_FREE: 'true' }, expectedBackup: true, expectedFree: true },
+  ];
+
+  for (const tc of cases) {
+    const baseUrl = await startServer(t, { config: loadConfig(tc.env) });
+    const res = await fetch(`${baseUrl}/api/health`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.backupConfigured, tc.expectedBackup);
+    assert.equal(body.freeGeminiConfigured, tc.expectedFree);
   }
 });

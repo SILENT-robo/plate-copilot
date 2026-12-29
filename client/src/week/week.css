@@ -377,6 +377,7 @@
   font-weight: 500;
   color: var(--muted);
   font-variant-numeric: proportional-nums;
+  overflow-wrap: break-word;
 }
 
 .pc-progress-meal-notice {
@@ -385,6 +386,7 @@
   line-height: 1.3;
   font-weight: 500;
   color: var(--muted);
+  overflow-wrap: break-word;
 }
 
 .pc-progress-meal-protein,
@@ -508,6 +510,10 @@
     padding-right: 8px;
   }
 
+  .pc-day-body {
+    padding-right: 10px;
+  }
+
   .pc-progress-section-title,
   .pc-progress-week-heading {
     font-size: 24px;
@@ -533,10 +539,32 @@
 }
 
 /* ── DayScreen ────────────────────────────────────────────── */
+.pc-day-body {
+  gap: 20px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-bottom: 16px;
+  padding-right: 12px;
+  scrollbar-gutter: stable;
+}
+
+.pc-day-body > :not(.pc-spacer) {
+  flex: 0 0 auto;
+}
+
+.pc-day-tray-wrap {
+  align-self: center;
+  width: 100%;
+  max-width: 342px;
+  flex: 0 0 auto;
+}
+
 .pc-day-summary {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  flex: 0 0 auto;
+  min-width: 0;
 }
 
 .pc-day-summary-line {
@@ -546,11 +574,17 @@
   font-weight: 600;
   color: var(--ink);
   font-variant-numeric: proportional-nums;
+  overflow-wrap: break-word;
 }
 
 .pc-day-slot {
   width: 100%;
+  height: auto;
   min-height: 48px;
+  min-width: 0;
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  box-sizing: border-box;
   padding: 2px 0;
   border: 0;
   background: transparent;
@@ -604,9 +638,10 @@ button.pc-day-slot:active {
   flex: none;
   font-size: 16px;
   font-weight: 600;
-  padding-top: 22px;
+  padding-top: 1.375em;
   color: var(--ink);
   white-space: nowrap;
+  text-align: right;
   font-variant-numeric: proportional-nums;
 }
 

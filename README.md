@@ -89,8 +89,9 @@ Everything except Gemini access is optional.
 | Variable | Default | What it does |
 |---|---|---|
 | `GEMINI_API_KEY` | none | Gemini access with a key |
-| `GEMINI_BACKUP_API_KEY` | none | Free backup key used only for the second, careful photo reading (`gemini-4-hydrogen`) after Vertex AI refuses that call (or for all calls when neither Vertex AI nor `GEMINI_API_KEY` is set) |
-| `GEMINI_SPARE_API_KEY` | none | Optional spare key; takes over only if `GEMINI_BACKUP_API_KEY` is invalid, revoked, expired, or its project is disabled (never on rate limits) |
+| `GEMINI_BACKUP_API_KEY` | none | Paid backup key used only for the second, careful photo reading (`gemini-4-hydrogen`) after Vertex AI refuses that call (or for all calls when neither Vertex AI nor `GEMINI_API_KEY` is set) |
+| `GEMINI_BACKUP_KEY_IS_FREE` | `false` | Set to `true` only if `GEMINI_BACKUP_API_KEY` is a free key, so the free-service privacy notice is shown |
+| `GEMINI_SPARE_API_KEY` | none | Optional free spare key; takes over permanently if `GEMINI_BACKUP_API_KEY` is invalid, revoked, expired, or its project is disabled, or for 1 hour if its prepaid credit runs out or billing is off (never on plain rate limits or daily quota). Shows the free-service privacy notice while set |
 | `GOOGLE_GENAI_USE_VERTEXAI` | `false` | Set to `true` to use Vertex AI instead |
 | `GOOGLE_CLOUD_PROJECT` | none | Your project ID, needed with Vertex AI |
 | `GOOGLE_CLOUD_LOCATION` | `global` | Vertex AI location |
@@ -107,7 +108,7 @@ Everything except Gemini access is optional.
 
 - Age, sex, weight, height, allergies and dislikes are never sent to Gemini.
 - Photos, menus and voice clips go to Gemini to be read. The server doesn't save them.
-- When `GEMINI_BACKUP_API_KEY` is configured, plate photos can go to Google's free Gemini service, which may use them to improve its products, and people may review them. Don't photograph faces or personal papers.
+- When `GEMINI_SPARE_API_KEY` is set or `GEMINI_BACKUP_KEY_IS_FREE=true`, plate photos can go to Google's free Gemini service, which may use them to improve its products, and people may review them. Don't photograph faces or personal papers.
 - Menu link: opened by the server once, never stored or logged.
 - If a packaged product isn't in the app, its name or barcode is looked up on Open Food Facts.
 - Your meal history stays in the browser unless you sign in for a backup.
