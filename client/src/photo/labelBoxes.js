@@ -158,6 +158,10 @@ export function normalizePhotoItemForDisplay(item) {
     return item;
   }
   const name = item.item || item.dish || item.name || "";
+  const explicitUnit = String(item.unit || "").trim().toLowerCase();
+  if (item.customGrams === true && (explicitUnit === "grams" || explicitUnit === "ml")) {
+    return item;
+  }
   if (isCondimentDishName(name)) {
     return {
       ...item,
@@ -167,7 +171,6 @@ export function normalizePhotoItemForDisplay(item) {
       gramsPerPiece: null
     };
   }
-  const explicitUnit = String(item.unit || "").trim().toLowerCase();
   if (explicitUnit === "plate" && !isPlateUnitDish(name)) {
     return normalizeItemUnitAndAmount(item, { isMealItem: true }).item;
   }

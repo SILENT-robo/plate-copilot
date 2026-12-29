@@ -181,9 +181,15 @@ export function CheckLogScreen({
   const [barDraft, setBarDraft] = useState("");
   const [openSizeIndex, setOpenSizeIndex] = useState(null);
   const [dismissedAutoPackKeys, setDismissedAutoPackKeys] = useState(() => new Set());
-  const [typingGrams, setTypingGrams] = useState(false);
-  const [typedGramsText, setTypedGramsText] = useState("");
+  const [weightDraft, setWeightDraft] = useState({ rowKey: null, text: "" });
   const [gramsError, setGramsError] = useState("");
+  const draftItemsRef = useRef(draftItems);
+  draftItemsRef.current = draftItems;
+  const weightInputRef = useRef(null);
+  const weightJustFocusedRef = useRef(false);
+  const baselineWeightRef = useRef(null);
+  const typedGramsTextRef = useRef("");
+  const activeSizeRowKeyRef = useRef(null);
 
   const [containerSize, setContainerSize] = useState(DEFAULT_HERO_SIZE);
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
@@ -215,11 +221,12 @@ export function CheckLogScreen({
     }
     if (incoming !== lastEmittedItemsRef.current) {
       const normalized = incoming.map(normalizePhotoItemForDisplay);
-      setDraftItems(
+      const nextInitial =
         mode === "draft"
           ? applyAutoRememberedPrepToItems(normalized, dishMemory, allergies).items
-          : normalized
-      );
+          : normalized;
+      draftItemsRef.current = nextInitial;
+      setDraftItems(nextInitial);
     }
     lastEmittedItemsRef.current = null;
   }, [items, resetScopeKey]);
@@ -405,6 +412,22 @@ export function CheckLogScreen({
     return { index: null, isAutoPackOpen: false, rowKey: null, config: null };
   }, [draftItems, openSizeIndex, dismissedAutoPackKeys, renamingIndex, addOpen, mealPickerOpen]);
 
+  const activeInitialWeight = activeSizeInfo.config?.currentWeight ?? null;
+  const activeInitialWeightText =
+    typeof activeInitialWeight === "number" && Number.isFinite(activeInitialWeight)
+      ? String(activeInitialWeight)
+      : "";
+  const displayedGramsText =
+    activeSizeInfo.rowKey && weightDraft.rowKey === activeSizeInfo.rowKey
+      ? weightDraft.text
+      : activeInitialWeightText;
+
+  if (activeSizeRowKeyRef.current !== activeSizeInfo.rowKey) {
+    activeSizeRowKeyRef.current = activeSizeInfo.rowKey;
+    baselineWeightRef.current = activeInitialWeight;
+    typedGramsTextRef.current = activeInitialWeightText;
+  }
+
   const closeSizeRow = () => {
     if (activeSizeInfo.isAutoPackOpen && activeSizeInfo.rowKey) {
       const rk = activeSizeInfo.rowKey;
@@ -416,9 +439,11 @@ export function CheckLogScreen({
       });
     }
     setOpenSizeIndex(null);
-    setTypingGrams(false);
-    setTypedGramsText("");
+    setWeightDraft({ rowKey: null, text: "" });
     setGramsError("");
+    activeSizeRowKeyRef.current = null;
+    baselineWeightRef.current = null;
+    typedGramsTextRef.current = "";
   };
 
   const handleToggleSizeRow = (idx, rowKey, isCurrentlyOpen) => {
@@ -427,8 +452,7 @@ export function CheckLogScreen({
     setAddOpen(false);
     setAddQuery("");
     setMealPickerOpen(false);
-    setTypingGrams(false);
-    setTypedGramsText("");
+    setWeightDraft({ rowKey: null, text: "" });
     setGramsError("");
     if (isCurrentlyOpen) {
       if (activeSizeInfo.isAutoPackOpen && activeSizeInfo.rowKey === rowKey) {
@@ -439,8 +463,20 @@ export function CheckLogScreen({
         });
       }
       setOpenSizeIndex(null);
+      activeSizeRowKeyRef.current = null;
+      baselineWeightRef.current = null;
+      typedGramsTextRef.current = "";
       return;
     }
+    const targetItem = draftItemsRef.current[idx];
+    const targetCfg = targetItem ? getItemSizePickerConfig(targetItem) : null;
+    const initWeight = targetCfg?.currentWeight ?? null;
+    const initText =
+      typeof initWeight === "number" && Number.isFinite(initWeight) ? String(initWeight) : "";
+    activeSizeRowKeyRef.current = rowKey;
+    baselineWeightRef.current = initWeight;
+    typedGramsTextRef.current = initText;
+    setWeightDraft({ rowKey, text: initText });
     setOpenSizeIndex(idx);
   };
 
@@ -450,18 +486,22 @@ export function CheckLogScreen({
     const handleOutsideClick = (e) => {
       const target = e.target;
       if (!target || typeof target.closest !== "function") return;
-      if (target.closest(".pc-check-pack-row, .pc-check-step-amount-btn")) return;
+      if (target.closest(".pc-check-pack-row, .pc-check-step-amount-btn, .pc-footer")) return;
+      if (weightInputRef.current && document.activeElement === weightInputRef.current) return;
+      if (gramsError) return;
       closeSizeRow();
     };
     document.addEventListener("pointerdown", handleOutsideClick);
     return () => document.removeEventListener("pointerdown", handleOutsideClick);
-  }, [activeSizeInfo.index, activeSizeInfo.isAutoPackOpen, activeSizeInfo.rowKey]);
+  }, [activeSizeInfo.index, activeSizeInfo.isAutoPackOpen, activeSizeInfo.rowKey, gramsError]);
 
   const handleStep = (index, direction) => {
     closeSizeRow();
-    const targetItem = draftItems[index];
+    const currentItems = draftItemsRef.current;
+    const targetItem = currentItems[index];
     pushEditHistory();
-    const result = stepCheckLogItem(draftItems, index, direction);
+    const result = stepCheckLogItem(currentItems, index, direction);
+    draftItemsRef.current = result.items;
     setDraftItems(result.items);
     if (result.removed) {
       setRemovedUndo(result.removed);
@@ -504,7 +544,11 @@ export function CheckLogScreen({
     if (editHistory.length > 0) {
       const previous = editHistory[editHistory.length - 1];
       setEditHistory((prev) => prev.slice(0, -1));
+      draftItemsRef.current = previous;
       setDraftItems(previous);
+      setGramsError("");
+      setWeightDraft({ rowKey: null, text: "" });
+      activeSizeRowKeyRef.current = null;
       emitDraftChange(draftMealType, previous);
       return;
     }
@@ -724,7 +768,8 @@ export function CheckLogScreen({
   };
 
   const handleSelectSizeOption = (index, opt) => {
-    const current = draftItems[index];
+    const currentItems = draftItemsRef.current;
+    const current = currentItems[index];
     if (!current || !opt) return;
     pushEditHistory();
     let updated = current;
@@ -733,14 +778,22 @@ export function CheckLogScreen({
     } else if (opt.kind === "pack_size") {
       updated = applyPackSizeToItem(current, opt.grams);
     } else if (opt.kind === "amount") {
-      updated = applyAmountChoiceToItem(current, opt.qty);
+      updated = applyAmountChoiceToItem(current, opt.qty, opt.unit);
     } else if (opt.kind === "custom_grams") {
       updated = applyCustomGramsToItem(current, opt.grams);
     }
-    const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
+    const nextItems = currentItems.map((it, i) => (i === index ? updated : it));
+    const nextCfg = getItemSizePickerConfig(updated);
+    const nextWeight = nextCfg.currentWeight ?? null;
+    const nextWeightText =
+      typeof nextWeight === "number" && Number.isFinite(nextWeight) ? String(nextWeight) : "";
+    const rk = getRowKey(updated, index);
+    draftItemsRef.current = nextItems;
+    activeSizeRowKeyRef.current = rk;
+    baselineWeightRef.current = nextWeight;
+    typedGramsTextRef.current = nextWeightText;
     setDraftItems(nextItems);
-    setTypingGrams(false);
-    setTypedGramsText("");
+    setWeightDraft({ rowKey: rk, text: nextWeightText });
     setGramsError("");
     emitDraftChange(draftMealType, nextItems, {
       type: "change",
@@ -748,23 +801,65 @@ export function CheckLogScreen({
     });
   };
 
-  const handleSubmitTypedGrams = (index, unitSuffix = "g") => {
-    const check = validateTypedGramsInput(typedGramsText, unitSuffix);
+  const commitTypedGrams = (index, sizeConfig, { allowEmptyIfNoBaseline = false, blurInput = false } = {}) => {
+    const rawText = typedGramsTextRef.current;
+    const trimmed = String(rawText ?? "").trim();
+    const baseline = baselineWeightRef.current;
+    const unitSuffix = sizeConfig?.unitSuffix || "g";
+    const rk = activeSizeInfo.rowKey || activeSizeRowKeyRef.current;
+
+    if (!trimmed && baseline === null && allowEmptyIfNoBaseline) {
+      setGramsError("");
+      return { ok: true, changed: false, items: draftItemsRef.current };
+    }
+
+    const check = validateTypedGramsInput(trimmed, unitSuffix);
     if (!check.ok) {
       setGramsError(check.error);
-      return;
+      return { ok: false, changed: false, items: draftItemsRef.current };
     }
-    const current = draftItems[index];
-    if (!current) return;
+
+    if (baseline !== null && Math.abs(check.value - baseline) < 1e-6) {
+      setGramsError("");
+      const canonicalText = String(baseline);
+      if (typedGramsTextRef.current !== canonicalText) {
+        typedGramsTextRef.current = canonicalText;
+        setWeightDraft({ rowKey: rk, text: canonicalText });
+      }
+      if (blurInput) {
+        weightInputRef.current?.blur?.();
+      }
+      return { ok: true, changed: false, items: draftItemsRef.current };
+    }
+
+    const currentItems = draftItemsRef.current;
+    const current = currentItems[index];
+    if (!current) {
+      return { ok: false, changed: false, items: currentItems };
+    }
+
     pushEditHistory();
     const updated = normalizePhotoItemForDisplay(applyCustomGramsToItem(current, check.value));
-    const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
+    const nextItems = currentItems.map((it, i) => (i === index ? updated : it));
+    const nextText = String(check.value);
+    const nextRk = getRowKey(updated, index);
+
+    draftItemsRef.current = nextItems;
+    activeSizeRowKeyRef.current = nextRk;
+    baselineWeightRef.current = check.value;
+    typedGramsTextRef.current = nextText;
+
     setDraftItems(nextItems);
-    closeSizeRow();
+    setWeightDraft({ rowKey: nextRk, text: nextText });
+    setGramsError("");
+    if (blurInput) {
+      weightInputRef.current?.blur?.();
+    }
     emitDraftChange(draftMealType, nextItems, {
       type: "change",
       itemId: current.id || null
     });
+    return { ok: true, changed: true, items: nextItems };
   };
 
   const resolveProductViaHandlerOrClient = async (query, itemContext = null) => {
@@ -1139,8 +1234,16 @@ export function CheckLogScreen({
   };
 
   const handleSubmit = () => {
-    if (hasUnresolvedLookupItems(draftItems)) return;
-    const rawClean = sanitizeCheckLogItems(draftItems);
+    let workingItems = draftItemsRef.current;
+    if (activeSizeInfo.index !== null && activeSizeInfo.config) {
+      const commitResult = commitTypedGrams(activeSizeInfo.index, activeSizeInfo.config, {
+        allowEmptyIfNoBaseline: true
+      });
+      if (!commitResult.ok) return;
+      workingItems = commitResult.items;
+    }
+    if (hasUnresolvedLookupItems(workingItems)) return;
+    const rawClean = sanitizeCheckLogItems(workingItems);
     const cleanItems = rawClean.map((it, i) => {
       const q = openQuestions.get(i);
       if (!q) return it;
@@ -1436,7 +1539,11 @@ export function CheckLogScreen({
           {draftItems.map((item, idx) => {
             const displayName = formatItemDisplayName(item) || "Item";
             const portionParts = formatCheckLogPortionParts(item);
-            const portionText = portionParts.text;
+            const ariaAmount = (
+              portionParts.size
+                ? `${portionParts.primary}, ${portionParts.size}`
+                : portionParts.primary
+            ).replace(/\u00A0/g, " ");
             const isLow = item.confidence === "low" || item.notSure === true;
             const isRenaming = renamingIndex === idx;
             const rowKey = item.id || `${displayName}-${idx}`;
@@ -1521,12 +1628,14 @@ export function CheckLogScreen({
                       type="button"
                       className={`pc-check-step-amount pc-check-step-amount-btn${portionParts.size ? " pc-check-step-amount-two-line" : ""}`}
                       aria-expanded={isSizeRowOpen}
-                      aria-label={`Change ${displayName} amount: ${portionText}`}
+                      aria-label={`Change ${displayName} amount: ${ariaAmount}`}
                       onClick={() => handleToggleSizeRow(idx, rowKey, isSizeRowOpen)}
                     >
                       {portionParts.size ? (
                         <span className="pc-check-step-amount-stack">
-                          <span className="pc-check-step-amount-primary">{portionParts.primary}</span>
+                          <span className="pc-check-step-amount-primary pc-check-step-amount-tappable">
+                            {portionParts.primary}
+                          </span>
                           <span className="pc-check-step-amount-size pc-check-step-amount-tappable">
                             {portionParts.size}
                           </span>
@@ -1604,66 +1713,75 @@ export function CheckLogScreen({
                   </div>
                 ) : null}
 
-                {isSizeRowOpen && sizeConfig && sizeConfig.options.length > 0 ? (
+                {isSizeRowOpen && sizeConfig ? (
                   <div className="pc-check-pack-row" role="group" aria-label={`${sizeRowLabel.replace(":", "")} for ${displayName}`}>
-                    <div className="pc-check-pack-line">
-                      <span className="pc-check-pack-label">{sizeRowLabel}</span>
-                      {sizeConfig.options.map((opt) => (
-                        <button
-                          key={opt.key || opt.grams || opt.qty}
-                          type="button"
-                          aria-pressed={Boolean(opt.active)}
-                          className={`pc-check-which-btn${opt.active ? " pc-check-which-btn--active" : ""}`}
-                          onClick={() => handleSelectSizeOption(idx, opt)}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                      {sizeConfig.showTypeGrams ? (
-                        <button
-                          type="button"
-                          className="pc-check-which-link"
-                          aria-expanded={typingGrams}
-                          onClick={() => {
-                            setTypingGrams((prev) => !prev);
-                            setTypedGramsText("");
-                            setGramsError("");
-                          }}
-                        >
-                          {sizeConfig.typeAmountLabel || (sizeConfig.unitSuffix === "ml" ? "Type ml" : "Type grams")}
-                        </button>
-                      ) : null}
-                    </div>
-                    {typingGrams ? (
-                      <form
-                        className="pc-check-size-input-row"
-                        noValidate
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          handleSubmitTypedGrams(idx, sizeConfig.unitSuffix || "g");
+                    <form
+                      className="pc-check-size-input-row"
+                      noValidate
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        commitTypedGrams(idx, sizeConfig, { blurInput: true });
+                      }}
+                    >
+                      <label className="pc-check-pack-label" htmlFor={`pc-weight-${rowKey}`}>
+                        {sizeConfig.weightLabel}
+                      </label>
+                      <input
+                        id={`pc-weight-${rowKey}`}
+                        ref={weightInputRef}
+                        type="text"
+                        inputMode="decimal"
+                        className="pc-check-size-input"
+                        value={displayedGramsText}
+                        onFocus={(e) => {
+                          weightJustFocusedRef.current = true;
+                          e.currentTarget?.select?.();
                         }}
+                        onMouseUp={(e) => {
+                          if (weightJustFocusedRef.current) {
+                            e.preventDefault();
+                            weightJustFocusedRef.current = false;
+                          }
+                        }}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          typedGramsTextRef.current = nextVal;
+                          setWeightDraft({ rowKey, text: nextVal });
+                          if (gramsError) setGramsError("");
+                        }}
+                        onBlur={() => {
+                          commitTypedGrams(idx, sizeConfig, { allowEmptyIfNoBaseline: true });
+                        }}
+                        placeholder={sizeConfig.currentWeight !== null ? String(sizeConfig.currentWeight) : "1–2000"}
+                        aria-label={`${sizeConfig.isLiquid ? "Millilitres" : "Grams"} for ${displayName}`}
+                      />
+                      <span className="pc-check-size-unit">{sizeConfig.unitSuffix}</span>
+                      <button
+                        type="submit"
+                        className="pc-check-which-submit"
+                        onPointerDown={(e) => e.preventDefault()}
                       >
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          className="pc-check-size-input"
-                          value={typedGramsText}
-                          onChange={(e) => {
-                            setTypedGramsText(e.target.value);
-                            if (gramsError) setGramsError("");
-                          }}
-                          placeholder="1–2000"
-                          aria-label={`${sizeConfig.unitSuffix === "ml" ? "Millilitres" : "Grams"} for ${displayName}`}
-                          autoFocus
-                        />
-                        <span className="pc-check-size-unit">{sizeConfig.unitSuffix || "g"}</span>
-                        <button type="submit" className="pc-check-which-submit">
-                          Done
-                        </button>
-                      </form>
-                    ) : null}
+                        Done
+                      </button>
+                    </form>
                     {gramsError ? (
                       <span className="pc-check-row-allergen" role="alert">{gramsError}</span>
+                    ) : null}
+                    {sizeConfig.options.length > 0 ? (
+                      <div className="pc-check-pack-line">
+                        {sizeConfig.options.map((opt) => (
+                          <button
+                            key={opt.key || opt.grams || opt.qty}
+                            type="button"
+                            aria-pressed={Boolean(opt.active)}
+                            className={`pc-check-which-btn${opt.active ? " pc-check-which-btn--active" : ""}`}
+                            onPointerDown={(e) => e.preventDefault()}
+                            onClick={() => handleSelectSizeOption(idx, opt)}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
                     ) : null}
                   </div>
                 ) : null}

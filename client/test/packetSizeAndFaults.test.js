@@ -133,7 +133,8 @@ test('Point 1: getItemSizePickerConfig covers chips, namkeen, biscuits, chocolat
   assert.equal(chipsCfg.mode, 'packaged');
   assert.equal(chipsCfg.label, 'Size:');
   assert.equal(chipsCfg.unitSuffix, 'g');
-  assert.equal(chipsCfg.showTypeGrams, true);
+  assert.equal(chipsCfg.weightLabel, 'Weight');
+  assert.equal(chipsCfg.currentWeight, 90);
   assert.deepEqual(chipsCfg.options.map((o) => o.grams), [25, 50, 90]);
   assert.equal(chipsCfg.options.find((o) => o.grams === 90)?.active, true);
   assert.equal(chipsCfg.options.find((o) => o.grams === 50)?.active, false);
@@ -473,13 +474,14 @@ test('Point 1 (UI SSR & CSS): tappable amount button with dotted underline, 44px
     })
   );
 
-  // Every line's amount between - and + is a tappable button with dotted underline span
+  // Every line's amount between - and + is a tappable button with dotted underline on both lines
   assert.equal((html.match(/pc-check-step-amount-btn/g) || []).length, 2);
-  assert.equal((html.match(/pc-check-step-amount-tappable/g) || []).length, 2);
-  // Multi-size resolved product auto-shows Pack size: row with Type grams
+  assert.equal((html.match(/pc-check-step-amount-tappable/g) || []).length, 4);
+  // Multi-size resolved product auto-shows Pack size: row with Weight box first and Done
   assert.equal((html.match(/pc-check-pack-row/g) || []).length, 1);
-  assert.match(html, /Pack size:/);
-  assert.match(html, /Type grams/);
+  assert.match(html, /class="pc-check-pack-label"[^>]*>Weight<\/label>/);
+  assert.match(html, />Done</);
+  assert.doesNotMatch(html, /Type grams|Type ml/);
   assert.match(html, /pc-check-which-btn--active/);
 
   // CSS rules for dotted underline, 44px touch area, and narrow screens (390/360/320 px)
@@ -858,9 +860,21 @@ test('Items 1 & 2: two-line check screen amount, no ellipsis, never "small packe
     size: '250\u00A0ml',
     text: '1\u00A0bottle (250\u00A0ml)',
   });
-  assert.equal(checkLogLogic.formatCheckLogPortionParts(dal).size, null);
-  assert.equal(checkLogLogic.formatCheckLogPortionParts(roti).size, null);
-  assert.equal(checkLogLogic.formatCheckLogPortionParts(tea).size, null);
+  assert.deepEqual(checkLogLogic.formatCheckLogPortionParts(dal), {
+    primary: '1\u00A0katori',
+    size: '150\u00A0g',
+    text: '1\u00A0katori, 150\u00A0g',
+  });
+  assert.deepEqual(checkLogLogic.formatCheckLogPortionParts(roti), {
+    primary: '2',
+    size: '80\u00A0g',
+    text: '2, 80\u00A0g',
+  });
+  assert.deepEqual(checkLogLogic.formatCheckLogPortionParts(tea), {
+    primary: '1\u00A0cup',
+    size: '150\u00A0ml',
+    text: '1\u00A0cup, 150\u00A0ml',
+  });
 
   // Home, Day, and bar keep one line
   assert.equal(formatDiffPortion(chips1), '1\u00A0packet (50\u00A0g)');
@@ -876,10 +890,10 @@ test('Items 1 & 2: two-line check screen amount, no ellipsis, never "small packe
       items: [chips1, chips2, drink1, dal, roti, tea],
     })
   );
-  assert.equal((html.match(/pc-check-step-amount-stack/g) || []).length, 3, 'Only 3 packaged rows use two-line stack');
-  assert.equal((html.match(/pc-check-step-amount-tappable/g) || []).length, 6, 'All 6 rows have dotted underline on size or plain amount');
-  assert.equal((html.match(/pc-check-step-amount-size pc-check-step-amount-tappable/g) || []).length, 3);
-  assert.doesNotMatch(html, /pc-check-step-amount-primary[^>]*pc-check-step-amount-tappable/);
+  assert.equal((html.match(/pc-check-step-amount-stack/g) || []).length, 6, 'All 6 rows use two-line amount + weight stack');
+  assert.equal((html.match(/pc-check-step-amount-tappable/g) || []).length, 12, 'Both lines on all 6 rows have dotted underline');
+  assert.equal((html.match(/pc-check-step-amount-size pc-check-step-amount-tappable/g) || []).length, 6);
+  assert.equal((html.match(/pc-check-step-amount-primary pc-check-step-amount-tappable/g) || []).length, 6);
   assert.doesNotMatch(html, /small packet/i);
 
   // CSS: zero ellipsis truncation on amount/size
@@ -962,7 +976,7 @@ test('Item 3 (client): mismatched packGrams vs grams reconciled and every check/
   }
 });
 
-test('Item 4: drinks show "Type ml", food rows show "Type grams"', () => {
+test('Item 4: drinks show "Volume" / "ml", food rows show "Weight" / "g" with no "Type grams" link', () => {
   const drink = normalizeAnalyzedItem({
     id: 'dr-ml',
     item: 'Coca-Cola',
@@ -981,8 +995,10 @@ test('Item 4: drinks show "Type ml", food rows show "Type grams"', () => {
   }, 'dr-ml');
   const chips = makeChipsLine({ grams: 50, packGrams: 50, brandResolved: true, packSizesG: [25, 50, 90] });
 
-  assert.equal(getItemSizePickerConfig(drink).typeAmountLabel, 'Type ml');
-  assert.equal(getItemSizePickerConfig(chips).typeAmountLabel, 'Type grams');
+  assert.equal(getItemSizePickerConfig(drink).weightLabel, 'Volume');
+  assert.equal(getItemSizePickerConfig(drink).unitSuffix, 'ml');
+  assert.equal(getItemSizePickerConfig(chips).weightLabel, 'Weight');
+  assert.equal(getItemSizePickerConfig(chips).unitSuffix, 'g');
 
   const html = renderToStaticMarkup(
     React.createElement(CheckLogScreen, {
@@ -992,25 +1008,31 @@ test('Item 4: drinks show "Type ml", food rows show "Type grams"', () => {
       items: [drink],
     })
   );
-  assert.match(html, /Type ml/);
-  assert.doesNotMatch(html, /Type grams/);
+  assert.match(html, /class="pc-check-pack-label"[^>]*>Volume<\/label>/);
+  assert.match(html, /class="pc-check-size-unit">ml<\/span>/);
+  assert.doesNotMatch(html, /Type grams|Type ml/);
 });
 
-test('Item 6: "Type grams" validation ("1 to 2,000 g"), typing 33, +, logging, and Edit', () => {
+test('Item 6: weight input validation ("1 to 2,000 g"), typing 33, +, logging, and Edit', () => {
   assert.equal(typeof checkLogLogic.validateTypedGramsInput, 'function', 'validateTypedGramsInput must be exported');
 
-  for (const bad of ['', '   ', '0', '5000', 'abc', '-5', '33g']) {
+  for (const bad of ['', '   ', '0', '5000', 'abc', '-5']) {
     const r = checkLogLogic.validateTypedGramsInput(bad, 'g');
     assert.equal(r.ok, false, `"${bad}" must fail validation`);
     assert.equal(r.error, '1 to 2,000 g');
   }
   assert.equal(checkLogLogic.validateTypedGramsInput('0', 'ml').error, '1 to 2,000 ml');
   assert.deepEqual(checkLogLogic.validateTypedGramsInput('33', 'g'), { ok: true, value: 33, error: '' });
+  assert.deepEqual(checkLogLogic.validateTypedGramsInput('33g', 'g'), { ok: true, value: 33, error: '' });
+  assert.deepEqual(checkLogLogic.validateTypedGramsInput('33.5 g', 'g'), { ok: true, value: 33.5, error: '' });
 
-  // Form uses noValidate + type="text" inputMode="numeric" so JS validation always runs
+  // Form uses noValidate + type="text" inputMode="decimal" with no autoFocus so JS validation runs and keyboard stays closed on open
   const screenSrc = fs.readFileSync(path.join(clientRoot, 'src/photo/CheckLogScreen.jsx'), 'utf8');
   assert.match(screenSrc, /pc-check-size-input-row[\s\S]{0,120}noValidate/);
-  assert.match(screenSrc, /type="text"[\s\S]{0,80}inputMode="numeric"[\s\S]{0,120}pc-check-size-input/);
+  assert.match(screenSrc, /type="text"[\s\S]{0,80}inputMode="decimal"[\s\S]{0,120}pc-check-size-input/);
+  const inputBlock = screenSrc.match(/<input[\s\S]*?pc-check-size-input[\s\S]*?\/>/)?.[0] || '';
+  assert.ok(inputBlock, 'Expected pc-check-size-input element');
+  assert.doesNotMatch(inputBlock, /autoFocus/);
 
   // 33 g -> + -> save -> Edit keeps it
   const baseChips = normalizeAnalyzedItem({

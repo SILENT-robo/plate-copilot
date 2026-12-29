@@ -392,6 +392,9 @@ export function classifyPortionType(item) {
 
   // Condiments ALWAYS use tablespoons (or teaspoons if said), never katori
   const explicitUnit = normalizeUnitString(item.unit);
+  if (item.customGrams === true && (explicitUnit === "grams" || explicitUnit === "ml")) {
+    return explicitUnit;
+  }
   if (isCondimentDishName(name)) {
     return explicitUnit === "teaspoon" ? "tsp" : "tbsp";
   }

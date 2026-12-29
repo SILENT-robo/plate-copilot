@@ -1056,7 +1056,7 @@ button.pc-photo-label:focus-visible {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 1px;
+  gap: 2px;
 }
 
 .pc-check-step-amount-primary {
@@ -1083,6 +1083,10 @@ button.pc-photo-label:focus-visible {
   text-decoration-color: var(--muted);
   text-underline-offset: 3px;
   white-space: nowrap;
+}
+
+.pc-check-step-amount-stack .pc-check-step-amount-tappable {
+  text-underline-offset: 2px;
 }
 
 .pc-check-inline-panel {
@@ -1486,8 +1490,8 @@ button.pc-photo-label:focus-visible {
 }
 
 .pc-check-size-input {
-  width: 96px;
-  min-width: 72px;
+  width: 84px;
+  min-width: 68px;
   min-height: 44px;
   padding: 0 10px;
   border: 1px solid var(--line);

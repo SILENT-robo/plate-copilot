@@ -1842,38 +1842,104 @@ function formatSizeLabel(grams, { isLiquid, kind, baseSingle }) {
   return sizeText;
 }
 
+const NON_DRINK_PACKAGED_KINDS = new Set([
+  "chocolate",
+  "protein_bar",
+  "biscuits",
+  "chips",
+  "namkeen",
+  "noodles"
+]);
+
+const LIQUID_EXCLUDE_RE =
+  /\b(cup\s*noodles?|ice\s*cream|kulfi|curd|dahi|yogurt|yoghurt|pudding|dairy\s*milk|milkybar|milk\s*cake|milk\s*barfi|milk\s*burfi|milk\s*bread|tea\s*biscuit|coffee\s*cake|milk\s*powder|milk\s*maid)\b/i;
+
+const LIQUID_DRINK_RE =
+  /\b(drink|cola|coke|pepsi|sprite|thums?\s*up|maaza|frooti|juice|milk|lassi|chaas|chhaas|buttermilk|tea|chai|coffee|shake|smoothie|lemonade|nimbu\s*pani|shikanji|sharbat|rooh\s*afza|jaljeera|aam\s*panna|coconut\s*water|soda|soup|water|bournvita|horlicks)\b/i;
+
+/**
+ * True when an item is a liquid/drink whose custom amount should be entered in ml ("Volume").
+ * Excludes solid items whose names contain drink words (e.g. Dairy Milk, cup noodles, ice cream).
+ * @param {object | null | undefined} item
+ * @returns {boolean}
+ */
+export function isLiquidItem(item) {
+  if (!item || typeof item !== "object") return false;
+  const kind = getPackagedFoodKind(item);
+  if (NON_DRINK_PACKAGED_KINDS.has(kind)) return false;
+  const hay = `${item.category || ""} ${item.item || item.dish || item.name || ""}`;
+  if (LIQUID_EXCLUDE_RE.test(hay)) return false;
+  const rawUnit = normalizeNaturalUnit(item.unit);
+  return (
+    kind === "cold_drink" ||
+    item.form === "drink" ||
+    rawUnit === "bottle" ||
+    rawUnit === "can" ||
+    rawUnit === "ml" ||
+    rawUnit === "glass" ||
+    (rawUnit === "cup" && LIQUID_DRINK_RE.test(hay)) ||
+    LIQUID_DRINK_RE.test(hay)
+  );
+}
+
+/**
+ * Return an item's real grams (or ml for drinks) as used for calories, or null if unknown.
+ * @param {object | null | undefined} item
+ * @returns {number | null}
+ */
+export function getItemRealGrams(item) {
+  if (!item || typeof item !== "object") return null;
+  if (typeof item.grams === "number" && Number.isFinite(item.grams) && item.grams > 0) {
+    return item.grams;
+  }
+  const spec = findDishSpec(item.item || item.dish || item.name || "");
+  if (spec && typeof spec.gramsPerUnit === "number" && spec.gramsPerUnit > 0) {
+    const qty =
+      typeof item.quantity === "number" && Number.isFinite(item.quantity) && item.quantity > 0
+        ? item.quantity
+        : typeof item.count === "number" && Number.isFinite(item.count) && item.count > 0
+          ? item.count
+          : 1;
+    return qty * spec.gramsPerUnit;
+  }
+  return null;
+}
+
+function formatCurrentWeightValue(val, isCustom) {
+  if (!(typeof val === "number" && Number.isFinite(val) && val > 0)) return null;
+  if (isCustom && !Number.isInteger(val)) {
+    return Math.round(val * 10) / 10;
+  }
+  return Math.max(1, Math.round(val));
+}
+
 /**
  * Build the single calm Size:/Amount: picker config for any CheckLogScreen row.
- * - Packaged foods: "Size:" with up to 4 sensible sizes smallest first + "Type grams".
- *   Product's own sensible sizes come first in priority; category defaults fill up to 4.
- *   Biscuits include "1 biscuit" alongside 50 g / 100 g.
- *   Cold drinks use ml (200, 250, 600, 750 ml).
- * - Other foods: "Amount:" with ½, 1, 1½, and 2 of its unit + "Type grams".
+ * Weight/Volume box is always shown first with the item's current grams/ml, followed by quick amounts.
  * @param {object} item
  * @returns {object}
  */
 export function getItemSizePickerConfig(item) {
   if (!item || typeof item !== "object") {
-    return { mode: "other", label: "Amount:", autoPackLabel: "Amount:", unitSuffix: "g", typeAmountLabel: "Type grams", isLiquid: false, showTypeGrams: true, autoOpen: false, options: [] };
+    return {
+      mode: "other",
+      label: "Amount:",
+      autoPackLabel: "Amount:",
+      unitSuffix: "g",
+      weightLabel: "Weight",
+      currentWeight: null,
+      isLiquid: false,
+      autoOpen: false,
+      options: []
+    };
   }
   const isPackaged = isPackagedFoodForSizePicker(item);
   const kind = getPackagedFoodKind(item);
   const rawUnit = normalizeNaturalUnit(item.unit);
-  const hay = `${item.category || ""} ${item.item || item.name || ""}`;
-  const isCupFood = /\b(cup\s*noodles?|ice\s*cream|kulfi|curd|dahi|yogurt|yoghurt|pudding)\b/i.test(hay);
-  const isLiquid =
-    !isCupFood && (
-      kind === "cold_drink" ||
-      item.form === "drink" ||
-      rawUnit === "bottle" ||
-      rawUnit === "can" ||
-      rawUnit === "ml" ||
-      rawUnit === "glass" ||
-      (rawUnit === "cup" && /\b(tea|chai|coffee|milk|lassi|chaas|buttermilk|shake|juice|drink)\b/i.test(hay)) ||
-      /\b(drink|cola|coke|pepsi|sprite|thums?\s*up|maaza|frooti|juice|milk|lassi|chaas|chhaas|buttermilk|tea|chai|coffee|shake|smoothie|lemonade|nimbu\s*pani|soda)\b/i.test(hay)
-    );
+  const isLiquid = isLiquidItem(item);
   const unitSuffix = isLiquid ? "ml" : "g";
-  const typeAmountLabel = isLiquid ? "Type ml" : "Type grams";
+  const weightLabel = isLiquid ? "Volume" : "Weight";
+  const isCustom = item.customGrams === true;
 
   if (isPackaged) {
     const maxSingle = isLiquid ? 750 : 600;
@@ -1897,6 +1963,9 @@ export function getItemSizePickerConfig(item) {
         : isPackUnit && typeof item.grams === "number" && item.grams > 0
           ? Math.round((item.grams / Math.max(1, Math.round(rawQty))) * 10) / 10
           : null;
+    const currentWeight = isPackUnit
+      ? formatCurrentWeightValue(currentPackSize, isCustom)
+      : formatCurrentWeightValue(getItemRealGrams(item), isCustom);
 
     const pickedSizes = [];
     const addProductSize = (rawG) => {
@@ -1954,6 +2023,7 @@ export function getItemSizePickerConfig(item) {
 
     for (const g of pickedSizes) {
       const active =
+        isPackUnit &&
         !(kind === "biscuits" && rawUnit === "pieces") &&
         currentPackSize !== null &&
         Math.abs(currentPackSize - g) < 0.5;
@@ -1972,31 +2042,70 @@ export function getItemSizePickerConfig(item) {
       label: "Size:",
       autoPackLabel: "Pack size:",
       unitSuffix,
-      typeAmountLabel,
+      weightLabel,
+      currentWeight,
       isLiquid,
-      showTypeGrams: true,
       autoOpen: autoPackChoices.length > 1 && item.brandResolved === true,
       currentSize: currentPackSize,
       options
     };
   }
 
-  // Other (non-packaged) foods: "Amount:" with ½, 1, 1½, and 2 of its unit + "Type grams"
+  // Other (non-packaged) foods: Weight/Volume box first, then quick amounts
   const name = String(item.item || item.dish || item.name || "").trim();
   const isFruitOrMomo = /\b(dragon\s*fruit|apple|banana|mango|orange|papaya|watermelon|guava|grapes?|kiwi|pomegranate|momos?|dumplings?)\b/i.test(name);
   const isSliceWord = /\b(pizza|cake|pastry|brownie)\b/i.test(name);
+  const realGrams = getItemRealGrams(item);
+  const currentWeight = formatCurrentWeightValue(realGrams, isCustom);
+
+  const formatAmountOptLabel = (unitKey, q) => {
+    const frac = q === 0.5 ? "½" : q === 1.5 ? "1½" : String(q);
+    if (MESS_DEFAULT_UNIT_LABELS[unitKey]) {
+      return MESS_DEFAULT_UNIT_LABELS[unitKey](q);
+    }
+    if (unitKey === "slice" && isSliceWord) {
+      return `${frac}\u00A0${q <= 1 ? "slice" : "slices"}`;
+    }
+    if (unitKey === "pieces" && isFruitOrMomo) {
+      return `${frac}\u00A0${q <= 1 ? "piece" : "pieces"}`;
+    }
+    return frac;
+  };
 
   if (rawUnit === "grams" || rawUnit === "ml") {
-    const curG = typeof item.grams === "number" && Number.isFinite(item.grams) && item.grams > 0 ? Math.round(item.grams) : 100;
+    const origNorm = item.originalUnit ? normalizeNaturalUnit(item.originalUnit) : "";
+    if (isCustom && origNorm && origNorm !== "grams" && origNorm !== "ml") {
+      return {
+        mode: "other",
+        label: "Amount:",
+        autoPackLabel: "Amount:",
+        unitSuffix,
+        weightLabel,
+        currentWeight,
+        isLiquid,
+        autoOpen: false,
+        currentSize: currentWeight,
+        options: [0.5, 1, 1.5, 2].map((q) => ({
+          key: `q:${q}`,
+          kind: "amount",
+          qty: q,
+          unit: item.originalUnit,
+          label: formatAmountOptLabel(origNorm, q),
+          active: false
+        }))
+      };
+    }
+
+    const curG = realGrams && realGrams > 0 ? Math.round(realGrams) : 100;
     const baseOpts = isLiquid ? [100, 200, 250, 500] : [50, 100, 150, 200];
     return {
       mode: "other",
       label: "Amount:",
       autoPackLabel: "Amount:",
       unitSuffix,
-      typeAmountLabel,
+      weightLabel,
+      currentWeight,
       isLiquid,
-      showTypeGrams: true,
       autoOpen: false,
       currentSize: curG,
       options: baseOpts.map((g) => ({
@@ -2004,7 +2113,29 @@ export function getItemSizePickerConfig(item) {
         kind: "custom_grams",
         grams: g,
         label: `${g}\u00A0${unitSuffix}`,
-        active: Math.abs(curG - g) < 0.5
+        active: realGrams !== null && Math.abs(realGrams - g) < 0.5
+      }))
+    };
+  }
+
+  if (item.portionType === "custom" && !(realGrams > 0)) {
+    const baseOpts = isLiquid ? [100, 200, 250, 500] : [50, 100, 150, 200];
+    return {
+      mode: "other",
+      label: "Amount:",
+      autoPackLabel: "Amount:",
+      unitSuffix,
+      weightLabel,
+      currentWeight: null,
+      isLiquid,
+      autoOpen: false,
+      currentSize: null,
+      options: baseOpts.map((g) => ({
+        key: `g:${g}`,
+        kind: "custom_grams",
+        grams: g,
+        label: `${g}\u00A0${unitSuffix}`,
+        active: false
       }))
     };
   }
@@ -2016,35 +2147,22 @@ export function getItemSizePickerConfig(item) {
         ? item.count
         : 1;
 
-  const formatAmountOptLabel = (q) => {
-    const frac = q === 0.5 ? "½" : q === 1.5 ? "1½" : String(q);
-    if (MESS_DEFAULT_UNIT_LABELS[rawUnit]) {
-      return MESS_DEFAULT_UNIT_LABELS[rawUnit](q);
-    }
-    if (rawUnit === "slice" && isSliceWord) {
-      return `${frac}\u00A0${q <= 1 ? "slice" : "slices"}`;
-    }
-    if (rawUnit === "pieces" && isFruitOrMomo) {
-      return `${frac}\u00A0${q <= 1 ? "piece" : "pieces"}`;
-    }
-    return frac;
-  };
-
   return {
     mode: "other",
     label: "Amount:",
     autoPackLabel: "Amount:",
     unitSuffix,
-    typeAmountLabel,
+    weightLabel,
+    currentWeight,
     isLiquid,
-    showTypeGrams: true,
     autoOpen: false,
     currentSize: currentQty,
     options: [0.5, 1, 1.5, 2].map((q) => ({
       key: `q:${q}`,
       kind: "amount",
       qty: q,
-      label: formatAmountOptLabel(q),
+      unit: item.unit || rawUnit,
+      label: formatAmountOptLabel(rawUnit, q),
       active: Math.abs(currentQty - q) < 0.05
     }))
   };

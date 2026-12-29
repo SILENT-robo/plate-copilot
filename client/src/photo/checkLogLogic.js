@@ -47,11 +47,13 @@ import {
   getAteOutsideChoices,
   getBrandAskKey,
   getBrandChoicesForFood,
+  getItemRealGrams,
   getItemSizePickerConfig,
   getPackSizeChoices,
   getPackagedFoodKind,
   getProductAllergenInfo,
   isExplicitAddNewLineUtterance,
+  isLiquidItem,
   isPackagedFoodForSizePicker,
   shouldAskWhichBrand
 } from "../lib/brandFollowUp.js";
@@ -90,6 +92,7 @@ export {
   getAteOutsideChoices,
   getBrandAskKey,
   getBrandChoicesForFood,
+  getItemRealGrams,
   getItemSizePickerConfig,
   getMealMenuDishesForSlot,
   getPackSizeChoices,
@@ -97,6 +100,7 @@ export {
   getProductAllergenInfo,
   isExplicitAddNewLineUtterance,
   isFavouriteDuplicate,
+  isLiquidItem,
   isPackagedFoodForSizePicker,
   isWrongFileError,
   normalizeMenuDishes,
@@ -304,6 +308,24 @@ export function formatCheckLogPortionParts(item) {
   const parts = formatNaturalPortionParts(normalized, { nbsp: true });
   if (parts && parts.primary && parts.size) {
     return parts;
+  }
+  const rawUnit = String(normalized.unit || "").trim().toLowerCase();
+  const portionType = String(normalized.portionType || "").trim().toLowerCase();
+  if (
+    rawUnit === "grams" ||
+    rawUnit === "ml" ||
+    portionType === "grams" ||
+    portionType === "ml" ||
+    /^\d+(?:\.\d+)?[\s\u00A0]*(?:g|ml)$/i.test(text.trim())
+  ) {
+    return { primary: text, size: null, text };
+  }
+  const realGrams = getItemRealGrams(normalized);
+  if (realGrams !== null && realGrams > 0) {
+    const rounded = Math.max(1, Math.round(realGrams));
+    const suffix = isLiquidItem(normalized) ? "ml" : "g";
+    const size = `${rounded}\u00A0${suffix}`;
+    return { primary: text, size, text: `${text}, ${size}` };
   }
   return { primary: text, size: null, text };
 }
@@ -1270,7 +1292,7 @@ function scaleItemMacrosStrict(item, totalGrams) {
  */
 export function applyPackSizeToItem(item, sizeGrams, { preferSmallUnit = false, customGrams = false } = {}) {
   if (!item || typeof item !== "object") return item;
-  const clampedSize = Math.max(1, Math.min(MAX_ITEM_GRAMS, Math.round(Number(sizeGrams) || 0)));
+  const clampedSize = Math.max(1, Math.min(MAX_ITEM_GRAMS, Math.round(Number(sizeGrams) * 10) / 10));
   if (!(clampedSize > 0)) return item;
 
   const rawUnit = String(item.unit || "").trim().toLowerCase();
@@ -1316,7 +1338,7 @@ export function applyPackSizeToItem(item, sizeGrams, { preferSmallUnit = false, 
         ? item.gramsPerPiece
         : null;
 
-  const updated = syncItemGramsAndValues(
+  const synced = syncItemGramsAndValues(
     {
       ...item,
       unit: nextUnit,
@@ -1330,7 +1352,10 @@ export function applyPackSizeToItem(item, sizeGrams, { preferSmallUnit = false, 
       unit: nextUnit
     }
   );
-  return normalizePhotoItemForDisplay(updated);
+  const withMacros = !item.per100g
+    ? { ...synced, ...scaleItemMacrosStrict(item, totalGrams) }
+    : synced;
+  return normalizePhotoItemForDisplay(withMacros);
 }
 
 /**
@@ -1376,10 +1401,16 @@ export function applyOneBiscuitToItem(item, pieceGrams = null) {
  * @param {number} qty
  * @returns {object}
  */
-export function applyAmountChoiceToItem(item, qty) {
+export function applyAmountChoiceToItem(item, qty, unitOverride = "") {
   if (!item || typeof item !== "object") return item;
   const safeQty = Math.max(0.25, Math.min(20, Number(qty) || 1));
-  const rawUnit = String(item.unit || "").trim().toLowerCase() || "katori";
+  const rawUnit = String(
+    unitOverride ||
+      (item.customGrams && item.originalUnit ? item.originalUnit : item.unit) ||
+      ""
+  )
+    .trim()
+    .toLowerCase() || "katori";
   const spec = findDishSpec(item.item || item.dish || item.name || "");
   let unitGrams = 150;
   if (rawUnit === "katori") unitGrams = 150;
@@ -1403,8 +1434,17 @@ export function applyAmountChoiceToItem(item, qty) {
   const totalGrams = Math.round(safeQty * unitGrams * 10) / 10;
   const macros = scaleItemMacrosStrict(item, totalGrams);
   const isCountable = rawUnit === "pieces" || rawUnit === "slice";
+  const nextPortionType = isCountable
+    ? "countable"
+    : rawUnit === "tablespoon" || rawUnit === "tbsp"
+      ? "tbsp"
+      : rawUnit === "teaspoon" || rawUnit === "tsp"
+        ? "tsp"
+        : rawUnit;
   return normalizePhotoItemForDisplay({
     ...item,
+    unit: rawUnit,
+    portionType: nextPortionType,
     quantity: safeQty,
     count: isCountable ? (safeQty < 1 ? 1 : Math.round(safeQty)) : 1,
     grams: totalGrams,
@@ -1430,23 +1470,21 @@ export function applyAmountChoiceToItem(item, qty) {
  */
 export function applyCustomGramsToItem(item, grams) {
   if (!item || typeof item !== "object") return item;
-  const num = Math.round(Number(grams));
+  const num = Math.round(Number(grams) * 10) / 10;
   if (!Number.isFinite(num) || num < 1 || num > MAX_ITEM_GRAMS) return item;
-  if (isPackagedFoodForSizePicker(item)) {
+  const rawUnit = String(item.unit || "").trim().toLowerCase();
+  if (isPackagedFoodForSizePicker(item) && PACK_UNIT_SET.has(rawUnit)) {
     return applyPackSizeToItem(item, num, { customGrams: true });
   }
-  const rawUnit = String(item.unit || "").trim().toLowerCase();
-  const isLiquid =
-    item.form === "drink" ||
-    rawUnit === "ml" ||
-    rawUnit === "glass" ||
-    rawUnit === "cup" ||
-    rawUnit === "bottle" ||
-    rawUnit === "can";
+  const isLiquid = isLiquidItem(item);
   const nextUnit = isLiquid ? "ml" : "grams";
+  const originalUnit =
+    item.originalUnit ||
+    (rawUnit && rawUnit !== "grams" && rawUnit !== "ml" ? rawUnit : undefined);
   const macros = scaleItemMacrosStrict(item, num);
   return {
     ...item,
+    ...(originalUnit ? { originalUnit } : {}),
     unit: nextUnit,
     portionType: nextUnit,
     quantity: num,
@@ -1468,14 +1506,15 @@ export function applyCustomGramsToItem(item, grams) {
 export function validateTypedGramsInput(raw, unitSuffix = "g") {
   const trimmed = String(raw ?? "").trim();
   const errorMsg = `1 to 2,000 ${unitSuffix}`;
-  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) {
+  const match = /^(\d+(?:\.\d+)?)\s*(?:g|gm|gms|gram|grams|ml|mls)?$/i.exec(trimmed);
+  if (!match) {
     return { ok: false, value: null, error: errorMsg };
   }
-  const parsed = Math.round(Number(trimmed));
+  const parsed = Number(match[1]);
   if (!Number.isFinite(parsed) || parsed < 1 || parsed > MAX_ITEM_GRAMS) {
     return { ok: false, value: null, error: errorMsg };
   }
-  return { ok: true, value: parsed, error: "" };
+  return { ok: true, value: Math.round(parsed * 10) / 10, error: "" };
 }
 
 /**
