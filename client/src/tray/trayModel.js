@@ -338,6 +338,7 @@ function buildBigAreaFoodEntry(entry, totalSlots, pool, rnd) {
     halfWidth: bounds.halfWidth,
     halfDepth: bounds.halfDepth,
     hasCompanion: totalSlots > 1,
+    totalSlots,
     yBase: -0.34
   };
 

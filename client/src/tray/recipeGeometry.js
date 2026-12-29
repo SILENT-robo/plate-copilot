@@ -1510,6 +1510,16 @@ function fitAndGroundRecipeGroup(root, inner, slotInfo) {
       inner.position.x *= s;
       inner.position.z *= s;
     }
+  } else if (Number(slotInfo?.totalSlots) >= 4) {
+    const halfW = Number.isFinite(slotInfo?.halfWidth) ? slotInfo.halfWidth : 1.72;
+    const halfD = Number.isFinite(slotInfo?.halfDepth) ? slotInfo.halfDepth : 0.86;
+    const targetX = Math.max(0.2, halfW * 0.85);
+    const targetZ = Math.max(0.2, halfD * 0.85);
+    const maxH = 1.15;
+    const s = Math.min(targetX / spanX, targetZ / spanZ, maxH / totalH);
+    inner.scale.multiplyScalar(s);
+    inner.position.x = -cx * s;
+    inner.position.z = -cz * s;
   } else {
     const limX = Math.max(0.25, (Number.isFinite(slotInfo?.halfWidth) ? slotInfo.halfWidth : 1.72) - 0.04);
     const limZ = Math.max(0.25, (Number.isFinite(slotInfo?.halfDepth) ? slotInfo.halfDepth : 0.86) - 0.04);

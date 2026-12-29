@@ -96,6 +96,10 @@ const DRY_KIND_LIST = [
   "dhokla",
   "bhel",
   "peanuts",
+  "chickpeas",
+  "sprouts",
+  "corn",
+  "boondi",
   "chowmein",
   "maggi",
   "pasta",
@@ -718,12 +722,17 @@ function computeGroupBounds(root) {
 function normalizeSlot(slotInfo) {
   const area = slotInfo?.area === "well" ? "well" : "big";
   const hasCompanion = Boolean(slotInfo?.hasCompanion);
+  const totalSlots = Number.isFinite(slotInfo?.totalSlots)
+    ? Math.max(1, Math.round(slotInfo.totalSlots))
+    : hasCompanion
+      ? 2
+      : 1;
   const yBase = Number.isFinite(slotInfo?.yBase) ? slotInfo.yBase : -0.34;
   if (area === "well") {
     const radius = Number.isFinite(slotInfo?.radius) && slotInfo.radius > 0 ? slotInfo.radius : 0.62;
     const halfWidth = Number.isFinite(slotInfo?.halfWidth) ? slotInfo.halfWidth : radius * 0.88;
     const halfDepth = Number.isFinite(slotInfo?.halfDepth) ? slotInfo.halfDepth : radius * 0.88;
-    return { area, hasCompanion, radius, halfWidth, halfDepth, yBase };
+    return { area, hasCompanion, totalSlots, radius, halfWidth, halfDepth, yBase };
   }
   const halfWidth = Number.isFinite(slotInfo?.halfWidth)
     ? slotInfo.halfWidth
@@ -731,7 +740,7 @@ function normalizeSlot(slotInfo) {
       ? 0.88
       : 1.76;
   const halfDepth = Number.isFinite(slotInfo?.halfDepth) ? slotInfo.halfDepth : 0.90;
-  return { area, hasCompanion, radius: Math.min(halfWidth, halfDepth), halfWidth, halfDepth, yBase };
+  return { area, hasCompanion, totalSlots, radius: Math.min(halfWidth, halfDepth), halfWidth, halfDepth, yBase };
 }
 
 /**
@@ -760,6 +769,19 @@ function fitAndGroundGroup(root, inner, slot) {
       inner.position.x *= s;
       inner.position.z *= s;
     }
+  } else if (slot.totalSlots >= 4) {
+    const targetX = Math.max(0.2, slot.halfWidth * 0.85);
+    const targetZ = Math.max(0.2, slot.halfDepth * 0.85);
+    const totalH = Math.max(1e-5, b0.maxY - b0.minY);
+    const maxH = 1.15;
+    const s = Math.min(
+      targetX / Math.max(1e-5, spanX),
+      targetZ / Math.max(1e-5, spanZ),
+      maxH / totalH
+    );
+    inner.scale.multiplyScalar(s);
+    inner.position.x = -cx * s;
+    inner.position.z = -cz * s;
   } else {
     const limX = Math.max(0.2, slot.halfWidth - 0.03);
     const limZ = Math.max(0.2, slot.halfDepth - 0.03);
@@ -814,6 +836,40 @@ function getPieceOffsets(count, slot) {
       [-r * 0.86, r * 0.76, 2.7],
       [r * 0.86, r * 0.76, 0.5],
       [0, 0, 2.0]
+    ];
+  }
+
+  if (slot.area === "big" && slot.totalSlots >= 4) {
+    const hw = slot.halfWidth;
+    const hd = slot.halfDepth;
+    if (n === 1) return [[0, 0, 0.35]];
+    if (n === 2) {
+      return [
+        [-hw * 0.42, 0.02, 0.35],
+        [hw * 0.42, -0.02, 2.2]
+      ];
+    }
+    if (n === 3) {
+      return [
+        [-hw * 0.54, hd * 0.14, 0.25],
+        [0, -hd * 0.16, 2.1],
+        [hw * 0.54, hd * 0.14, 1.05]
+      ];
+    }
+    if (n === 4) {
+      return [
+        [-hw * 0.42, -hd * 0.36, 0.3],
+        [hw * 0.42, -hd * 0.34, 2.2],
+        [-hw * 0.4, hd * 0.36, 1.15],
+        [hw * 0.4, hd * 0.36, 2.9]
+      ];
+    }
+    return [
+      [-hw * 0.56, -hd * 0.34, 0.3],
+      [hw * 0.56, -hd * 0.34, 1.05],
+      [0, 0, 2.1],
+      [-hw * 0.56, hd * 0.36, 2.8],
+      [hw * 0.56, hd * 0.36, 0.55]
     ];
   }
 
@@ -1318,7 +1374,13 @@ function buildFlatbreadModel(pool, visual, count, slot, rnd) {
     const spreadMat = pool.getFoodMat(visual.accentColor ?? 0xf4dc76, { roughness: 0.28, clearcoat: 0.55 });
 
     const sliceScale = slot.area === "well" ? 0.55 : slot.hasCompanion ? 0.76 : 0.92;
-    const stepX = (slot.hasCompanion ? 0.12 : 0.24) * sliceScale;
+    let stepX = (slot.hasCompanion ? 0.12 : 0.24) * sliceScale;
+    if (slot.area === "big" && slot.totalSlots >= 4 && n >= 2) {
+      const halfSlice = 0.58 * sliceScale;
+      const slotRatio = slot.halfWidth / Math.max(0.1, slot.halfDepth);
+      const desiredHalfX = halfSlice * Math.min(slotRatio, 1 + 0.65 * (n - 1));
+      stepX = Math.min(halfSlice * 1.25, Math.max(0.14, (2 * (desiredHalfX - halfSlice)) / (n - 1)));
+    }
     const startX = -((n - 1) * stepX) * 0.5;
 
     for (let i = 0; i < n; i += 1) {
@@ -1353,7 +1415,13 @@ function buildFlatbreadModel(pool, visual, count, slot, rnd) {
   const matKey = visual.tint ? `${kind}:${visual.tint}` : kind;
   const isTriangle = visual.variant === "triangle";
   const baseScale = slot.area === "well" ? 0.52 : slot.hasCompanion ? 0.76 : 0.92;
-  const stepX = slot.area === "well" ? 0.06 : slot.hasCompanion ? (n > 3 ? 0.12 : 0.18) : n > 3 ? 0.24 : 0.34;
+  let stepX = slot.area === "well" ? 0.06 : slot.hasCompanion ? (n > 3 ? 0.12 : 0.18) : n > 3 ? 0.24 : 0.34;
+  if (slot.area === "big" && slot.totalSlots >= 4 && n >= 2) {
+    const discR = 0.92 * (spec.scaleX ?? 1) * baseScale;
+    const slotRatio = slot.halfWidth / Math.max(0.1, slot.halfDepth);
+    const desiredHalfX = discR * Math.min(slotRatio, 1 + 0.65 * (n - 1));
+    stepX = Math.min(discR * 1.25, Math.max(0.14, (2 * (desiredHalfX - discR)) / (n - 1)));
+  }
   const startX = -((n - 1) * stepX) * 0.5;
   const layerStepY = (spec.edgeThickness ? 0.085 : 0.072) * baseScale;
 
@@ -1592,11 +1660,18 @@ function buildRiceOrGrainModel(pool, visual, count, slot, rnd) {
   const n = clampCount(count);
   const scaleVol = 1 + Math.min(2, n - 1) * 0.08;
   const isWell = slot.area === "well";
-  const rx = (isWell ? slot.radius * 0.82 : slot.hasCompanion ? 0.74 : 1.38) * Math.min(1.06, scaleVol);
-  const rz = (isWell ? slot.radius * 0.82 : 0.76) * Math.min(1.05, scaleVol);
-  const h = (isWell ? 0.36 : 0.52) * Math.min(1.12, scaleVol);
+  const isCompactBig = slot.area === "big" && slot.totalSlots >= 4;
+  const rz = isCompactBig
+    ? slot.halfDepth * 0.85
+    : (isWell ? slot.radius * 0.82 : 0.76) * Math.min(1.05, scaleVol);
+  const rx = isCompactBig
+    ? Math.min(slot.halfWidth * 0.85, rz * 1.75)
+    : (isWell ? slot.radius * 0.82 : slot.hasCompanion ? 0.74 : 1.38) * Math.min(1.06, scaleVol);
+  const h = isCompactBig
+    ? Math.min(0.38, rz * 1.02)
+    : (isWell ? 0.36 : 0.52) * Math.min(1.12, scaleVol);
   const domeTopY = (q) => h * Math.sqrt(Math.max(0, 1 - Math.min(0.96, q * q))) + 0.025;
-  const baseGrains = isWell ? 280 : slot.hasCompanion ? 440 : 620;
+  const baseGrains = isWell ? 280 : isCompactBig ? 280 : slot.hasCompanion ? 440 : 620;
 
   if (kind === "cornflakes") {
     // White milk pool + crispy irregular golden cornflake chips
@@ -3378,6 +3453,181 @@ const SOUTH_INDIAN_SET = new Set([
   "chilla"
 ]);
 
+function addLayeredHeapPieces(parent, count, rx, rz, heapH, pieceR, geo, mat, rnd, opts = {}) {
+  const n = Math.max(1, Math.round(count));
+  const im = new InstancedMesh(geo, mat, n);
+  const dummy = new Object3D();
+  const sxMul = opts.sx ?? 1;
+  const syMul = opts.sy ?? 1;
+  const szMul = opts.sz ?? 1;
+  const tier0End = Math.floor(n * 0.4);
+  const tier1End = Math.floor(n * 0.78);
+  const goldenAngle = 2.399963229728653;
+
+  for (let i = 0; i < n; i += 1) {
+    let q;
+    let y;
+    let a;
+    if (i < tier0End) {
+      const t = (i + 0.5) / Math.max(1, tier0End);
+      a = t * Math.PI * 2 + (rnd() - 0.5) * 0.35;
+      q = 0.65 + rnd() * 0.35;
+      y = pieceR * 0.85 + rnd() * pieceR * 0.32;
+    } else if (i < tier1End) {
+      const idx = i - tier0End;
+      a = idx * goldenAngle + (rnd() - 0.5) * 0.35;
+      q = 0.28 + rnd() * 0.44;
+      y = heapH * Math.sqrt(Math.max(0, 1 - Math.min(0.98, q * q))) * 0.86 + pieceR * 0.35 + rnd() * pieceR * 0.28;
+    } else {
+      const idx = i - tier1End;
+      a = idx * goldenAngle + 0.7 + (rnd() - 0.5) * 0.4;
+      q = Math.sqrt(rnd()) * 0.36;
+      y = heapH * (0.76 + (1 - q / 0.36) * 0.24) + rnd() * pieceR * 0.35;
+    }
+    const x = Math.cos(a) * q * rx;
+    const z = Math.sin(a) * q * rz;
+    dummy.position.set(x, y, z);
+    dummy.rotation.set(rnd() * Math.PI, rnd() * Math.PI * 2, rnd() * Math.PI);
+    const sc = 0.88 + rnd() * 0.28;
+    dummy.scale.set(sc * sxMul, sc * syMul, sc * szMul);
+    dummy.updateMatrix();
+    im.setMatrixAt(i, dummy.matrix);
+  }
+  im.castShadow = Boolean(opts.castShadow);
+  im.receiveShadow = true;
+  parent.add(im);
+  return im;
+}
+
+function buildSmallPieceHeapModel(pool, visual, slot, rnd) {
+  const g = new Group();
+  const kind = visual.kind;
+  const variant = visual.variant || "";
+  const isWell = slot.area === "well";
+  const spreadX = isWell
+    ? slot.radius * 0.72
+    : slot.totalSlots >= 4
+      ? slot.halfWidth * 0.76
+      : slot.hasCompanion
+        ? 0.62
+        : 0.92;
+  const spreadZ = isWell
+    ? slot.radius * 0.72
+    : slot.totalSlots >= 4
+      ? slot.halfDepth * 0.76
+      : 0.62;
+  const heapH = isWell ? Math.min(0.28, slot.radius * 0.44) : slot.totalSlots >= 4 ? 0.24 : 0.30;
+  const totalPieces = isWell ? 62 : 76;
+  const domeTopY = (q) => heapH * Math.sqrt(Math.max(0, 1 - Math.min(0.96, q * q))) + 0.028;
+
+  const addCore = (colorHex, matOpts = {}) => {
+    const core = new Mesh(
+      pool.getGeo("dry:grainDome", () => new SphereGeometry(1, 22, 12, 0, Math.PI * 2, 0, Math.PI / 2)),
+      pool.getFoodMat(colorHex, { clearcoat: 0, roughness: 0.82, ...matOpts })
+    );
+    core.scale.set(spreadX * 0.58, heapH * 0.48, spreadZ * 0.58);
+    core.receiveShadow = true;
+    g.add(core);
+  };
+
+  if (kind === "boondi") {
+    const isSweet = variant === "sweet";
+    const pearlGeo = pool.getGeo("dry:boondiPearl", () => new SphereGeometry(0.044, 6, 5));
+    if (isSweet) {
+      addCore(0xc85508, { roughness: 0.42, clearcoat: 0.35 });
+      const matA = pool.getFoodMat(0xee7b12, { roughness: 0.28, clearcoat: 0.55 });
+      const matB = pool.getFoodMat(0xf69e1c, { roughness: 0.26, clearcoat: 0.58 });
+      const matC = pool.getFoodMat(0xdc620a, { roughness: 0.3, clearcoat: 0.52 });
+      const nA = Math.round(totalPieces * 0.44);
+      const nB = Math.round(totalPieces * 0.34);
+      const nC = Math.max(8, totalPieces - nA - nB);
+      addLayeredHeapPieces(g, nA, spreadX, spreadZ, heapH, 0.044, pearlGeo, matA, rnd, { castShadow: true });
+      addLayeredHeapPieces(g, nB, spreadX, spreadZ, heapH, 0.044, pearlGeo, matB, rnd, { castShadow: true });
+      addLayeredHeapPieces(g, nC, spreadX, spreadZ, heapH, 0.044, pearlGeo, matC, rnd);
+      // Small pale melon-seed / pistachio flecks on top of sweet boondi
+      const speckGeo = pool.getGeo("dry:boondiSpeck", () => new SphereGeometry(0.022, 5, 4));
+      addInstancedScatter(g, 6, spreadX * 0.52, spreadZ * 0.52, domeTopY, speckGeo, pool.getFoodMat(0xf4ead2, { roughness: 0.55 }), rnd, [0.9, 1.25]);
+    } else {
+      addCore(0xb87612, { roughness: 0.72, clearcoat: 0.08 });
+      const matA = pool.getFoodMat(0xe8aa24, { roughness: 0.62, clearcoat: 0.14 });
+      const matB = pool.getFoodMat(0xd48e16, { roughness: 0.66, clearcoat: 0.12 });
+      const nA = Math.round(totalPieces * 0.58);
+      addLayeredHeapPieces(g, nA, spreadX, spreadZ, heapH, 0.044, pearlGeo, matA, rnd, { castShadow: true });
+      addLayeredHeapPieces(g, totalPieces - nA, spreadX, spreadZ, heapH, 0.044, pearlGeo, matB, rnd);
+    }
+    return g;
+  }
+
+  if (kind === "chickpeas") {
+    const isChana = variant === "chana";
+    const peaR = isChana ? 0.052 : 0.056;
+    const peaGeo = pool.getGeo(
+      isChana ? "dry:chanaPiece" : "dry:chickpeaPiece",
+      () => new SphereGeometry(peaR, 7, 5)
+    );
+    const sx = isChana ? 1.12 : 1.14;
+    const sy = 0.92;
+    const sz = isChana ? 0.95 : 0.96;
+    if (isChana) {
+      addCore(0x42230f, { roughness: 0.68, clearcoat: 0.08 });
+      const matA = pool.getFoodMat(0x6b3e1e, { roughness: 0.52, clearcoat: 0.16 });
+      const matB = pool.getFoodMat(0x4e2b12, { roughness: 0.56, clearcoat: 0.14 });
+      const nA = Math.round(totalPieces * 0.58);
+      addLayeredHeapPieces(g, nA, spreadX, spreadZ, heapH, peaR, peaGeo, matA, rnd, { sx, sy, sz, castShadow: true });
+      addLayeredHeapPieces(g, totalPieces - nA, spreadX, spreadZ, heapH, peaR, peaGeo, matB, rnd, { sx, sy, sz });
+    } else {
+      addCore(0xa88248, { roughness: 0.65, clearcoat: 0.08 });
+      const matA = pool.getFoodMat(0xdcb874, { roughness: 0.48, clearcoat: 0.18 });
+      const matB = pool.getFoodMat(0xc79e58, { roughness: 0.52, clearcoat: 0.15 });
+      const nA = Math.round(totalPieces * 0.6);
+      addLayeredHeapPieces(g, nA, spreadX, spreadZ, heapH, peaR, peaGeo, matA, rnd, { sx, sy, sz, castShadow: true });
+      addLayeredHeapPieces(g, totalPieces - nA, spreadX, spreadZ, heapH, peaR, peaGeo, matB, rnd, { sx, sy, sz });
+    }
+    addCorianderBits(g, pool, 6, spreadX * 0.6, spreadZ * 0.6, domeTopY, rnd);
+    return g;
+  }
+
+  if (kind === "sprouts") {
+    addCore(0x5e7628, { roughness: 0.72, clearcoat: 0.06 });
+    const beanGeo = pool.getGeo("dry:sproutBean", () => new SphereGeometry(0.044, 6, 5));
+    const matA = pool.getFoodMat(0x7c9c38, { roughness: 0.55, clearcoat: 0.14 });
+    const matB = pool.getFoodMat(0x9cb44e, { roughness: 0.52, clearcoat: 0.16 });
+    const nA = Math.round(totalPieces * 0.58);
+    addLayeredHeapPieces(g, nA, spreadX, spreadZ, heapH, 0.044, beanGeo, matA, rnd, { sx: 1.25, sy: 0.82, sz: 0.85, castShadow: true });
+    addLayeredHeapPieces(g, totalPieces - nA, spreadX, spreadZ, heapH, 0.044, beanGeo, matB, rnd, { sx: 1.25, sy: 0.82, sz: 0.85 });
+    const tailGeo = pool.getGeo("dry:sproutTail", () => new CylinderGeometry(0.011, 0.008, 0.09, 5));
+    addInstancedScatter(g, 28, spreadX * 0.86, spreadZ * 0.86, (q) => domeTopY(q) * 0.94, tailGeo, pool.getFoodMat(0xf2ead2, { roughness: 0.62, clearcoat: 0.08 }), rnd, [0.85, 1.25]);
+    const tomGeo = pool.getGeo("dry:sproutTom", () => new BoxGeometry(0.056, 0.042, 0.056));
+    addInstancedScatter(g, 8, spreadX * 0.72, spreadZ * 0.72, domeTopY, tomGeo, pool.getFoodMat(0xd43824, { roughness: 0.36, clearcoat: 0.35 }), rnd, [0.8, 1.15]);
+    addCorianderBits(g, pool, 6, spreadX * 0.65, spreadZ * 0.65, domeTopY, rnd);
+    return g;
+  }
+
+  if (kind === "corn") {
+    addCore(0xc49412, { roughness: 0.56, clearcoat: 0.18 });
+    const kernelGeo = pool.getGeo("dry:cornKernel", () => new SphereGeometry(0.048, 7, 5));
+    const matA = pool.getFoodMat(0xf4cc28, { roughness: 0.34, clearcoat: 0.38 });
+    const matB = pool.getFoodMat(0xe4b018, { roughness: 0.38, clearcoat: 0.32 });
+    const nA = Math.round(totalPieces * 0.62);
+    addLayeredHeapPieces(g, nA, spreadX, spreadZ, heapH, 0.048, kernelGeo, matA, rnd, { sx: 1.15, sy: 0.74, sz: 0.95, castShadow: true });
+    addLayeredHeapPieces(g, totalPieces - nA, spreadX, spreadZ, heapH, 0.048, kernelGeo, matB, rnd, { sx: 1.15, sy: 0.74, sz: 0.95 });
+    addCorianderBits(g, pool, 6, spreadX * 0.6, spreadZ * 0.6, domeTopY, rnd);
+    return g;
+  }
+
+  // peanuts
+  addCore(0x7c461a, { roughness: 0.76, clearcoat: 0.08 });
+  const nutGeo = pool.getGeo("dry:peanutPiece", () => new SphereGeometry(0.048, 7, 5));
+  const matA = pool.getFoodMat(0xa86028, { roughness: 0.58, clearcoat: 0.16 });
+  const matB = pool.getFoodMat(0x883e1c, { roughness: 0.54, clearcoat: 0.18 });
+  const nA = Math.round(totalPieces * 0.6);
+  addLayeredHeapPieces(g, nA, spreadX, spreadZ, heapH, 0.048, nutGeo, matA, rnd, { sx: 1.45, sy: 0.78, sz: 0.85, castShadow: true });
+  addLayeredHeapPieces(g, totalPieces - nA, spreadX, spreadZ, heapH, 0.048, nutGeo, matB, rnd, { sx: 1.45, sy: 0.78, sz: 0.85 });
+  return g;
+}
+
+const SMALL_HEAP_SET = new Set(["chickpeas", "sprouts", "corn", "boondi", "peanuts"]);
+
 const SNACK_DRY_SET = new Set([
   "samosa",
   "kachori",
@@ -3393,7 +3643,6 @@ const SNACK_DRY_SET = new Set([
   "fries",
   "dhokla",
   "bhel",
-  "peanuts",
   "chowmein",
   "maggi",
   "pasta",
@@ -3458,6 +3707,8 @@ export function buildDryFoodMesh(pool, visual, count = 1, slotInfo = { area: "bi
     inner = buildRiceOrGrainModel(pool, visual, count, slot, rand);
   } else if (SOUTH_INDIAN_SET.has(kind)) {
     inner = buildSouthIndianModel(pool, visual, count, slot, rand);
+  } else if (SMALL_HEAP_SET.has(kind)) {
+    inner = buildSmallPieceHeapModel(pool, visual, slot, rand);
   } else if (SNACK_DRY_SET.has(kind)) {
     inner = buildSnackOrDryMainModel(pool, visual, count, slot, rand);
   } else if (EGG_MEAT_SET.has(kind)) {

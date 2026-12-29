@@ -65,6 +65,97 @@ const BIG_AREA_COUNTED_KINDS = new Set([
   "fried_papad"
 ]);
 
+const RICE_AND_MAIN_BIG_KINDS = new Set([
+  "rice",
+  "jeera_rice",
+  "pulao",
+  "peas_pulao",
+  "biryani",
+  "khichdi",
+  "curd_rice",
+  "lemon_rice",
+  "tamarind_rice",
+  "tomato_rice",
+  "fried_rice",
+  "poha",
+  "upma",
+  "vermicelli",
+  "pongal",
+  "daliya",
+  "oats",
+  "cornflakes",
+  "maggi",
+  "chowmein",
+  "pasta",
+  "dosa",
+  "masala_dosa",
+  "uttapam",
+  "chilla",
+  "idli",
+  "pav_bhaji",
+  "misal_pav",
+  "chole_bhature",
+  "burger",
+  "roll"
+]);
+
+const WELL_FITTING_BIG_KINDS = new Set([
+  "chickpeas",
+  "sprouts",
+  "boondi",
+  "peanuts",
+  "corn",
+  "fryums",
+  "papad",
+  "fried_papad",
+  "pakora",
+  "vada",
+  "bonda",
+  "cutlet",
+  "samosa",
+  "kachori",
+  "bread_pakora",
+  "puff",
+  "momos",
+  "dhokla",
+  "fries",
+  "bhel",
+  "gulab_jamun",
+  "rasgulla",
+  "jalebi",
+  "laddu",
+  "barfi"
+]);
+
+const WELL_FITTING_RECIPE_SHAPES = new Set([
+  "ball",
+  "cube",
+  "lump",
+  "chips_pile",
+  "leaf_pile",
+  "round_biscuit",
+  "square_biscuit",
+  "cream_sandwich",
+  "stick",
+  "ring",
+  "bar"
+]);
+
+function canMoveBigItemToWell(entry) {
+  if (!entry?.visual) return false;
+  if (entry.visual.isBread || RICE_AND_MAIN_BIG_KINDS.has(entry.visual.kind)) {
+    return false;
+  }
+  return Boolean(
+    WELL_FITTING_BIG_KINDS.has(entry.visual.kind) ||
+      entry.visual.isDrySide ||
+      entry.visual.isSweet ||
+      entry.visual.isSalad ||
+      entry.visual.isSmallCondiment ||
+      (entry.recipe && WELL_FITTING_RECIPE_SHAPES.has(entry.recipe.baseShape))
+  );
+}
+
 const COUNTABLE_WELL_KINDS = new Set([
   "boiled_egg",
   "gulab_jamun",
@@ -269,7 +360,7 @@ function normalizeSpellingFallback(text) {
     .replace(/\bmutter\b/g, "matar")
     .replace(/\bchhole\b/g, "chole")
     .replace(/\bpakoda\b/g, "pakora")
-    .replace(/\bladoo\b/g, "laddu")
+    .replace(/\b(?:laddoos?|ladoos?|laddus?)\b/g, "laddu")
     .replace(/\bburfi\b/g, "barfi")
     .replace(/\bpanir\b/g, "paneer")
     .replace(/\balu\b/g, "aloo")
@@ -493,6 +584,19 @@ export function mapDishToVisual(dishName) {
   if (hasAny(n, ["laddu", "boondi laddu", "motichoor"])) {
     return makeVisual({ kind: "laddu", color: 0xe88b1c, accentColor: 0xc86a0e, isSweet: true, slotPriority: 14 });
   }
+  if (hasAny(n, ["boondi", "bundi"]) && !hasAny(n, ["raita", "laddu", "curd", "dahi"])) {
+    const isSweetBoondi =
+      hasAny(rawSpelled, ["sweet", "meethi", "mithi", "prasad", "orange", "sugar"]) ||
+      hasAny(n, ["sweet", "meethi", "mithi", "prasad"]);
+    return makeVisual({
+      kind: "boondi",
+      variant: isSweetBoondi ? "sweet" : "savory",
+      color: isSweetBoondi ? 0xee7b12 : 0xe6a824,
+      accentColor: isSweetBoondi ? 0xf6a21e : 0xd08814,
+      isSweet: isSweetBoondi,
+      slotPriority: isSweetBoondi ? 14 : 16
+    });
+  }
   if (hasAny(n, ["barfi", "kaju katli", "katli", "peda"])) {
     return makeVisual({ kind: "barfi", color: 0xf2ead6, accentColor: 0xd6d9de, isSweet: true, slotPriority: 14 });
   }
@@ -555,8 +659,8 @@ export function mapDishToVisual(dishName) {
   }
 
   // 6. Salad & Sprouts (check BEFORE kala chana)
-  if (hasAny(n, ["sprouts", "moong sprouts", "kala chana sprouts"])) {
-    return makeVisual({ kind: "salad", color: 0x8ea848, accentColor: 0xc94238, isSalad: true, slotPriority: 22 });
+  if (hasAny(n, ["sprouts", "sprout", "moong sprouts", "kala chana sprouts", "sprouted moong", "sprouted chana", "sprouted"])) {
+    return makeVisual({ kind: "sprouts", color: 0x8ea848, accentColor: 0xf2ead2, isSalad: true, slotPriority: 22 });
   }
   if (hasAny(n, ["salad", "salads", "kachumber", "kosambari"])) {
     return makeVisual({ kind: "salad", color: 0x5a9a36, accentColor: 0xd63e2f, isSalad: true, slotPriority: 22 });
@@ -802,8 +906,14 @@ export function mapDishToVisual(dishName) {
   if (hasAny(n, ["bhel", "bhelpuri", "jhalmuri"])) {
     return makeVisual({ kind: "bhel", color: 0xd4aa5a, accentColor: 0xb8341c, slotPriority: 24 });
   }
-  if (hasAny(n, ["peanuts", "singdana", "moongfali"])) {
+  if (hasAny(n, ["peanuts", "singdana", "moongfali", "roasted peanut", "boiled peanut", "salted peanut", "masala peanut"]) && !hasAny(n, ["peanut butter", "chikki"])) {
     return makeVisual({ kind: "peanuts", color: 0xba8444, accentColor: 0x8a5220, isSmallCondiment: true, slotPriority: 10 });
+  }
+  if (
+    hasAny(n, ["sweet corn", "boiled corn", "steamed corn", "butter corn", "masala corn", "corn kernels", "american corn", "corn"]) &&
+    !hasAny(n, ["baby corn", "babycorn", "pasanda", "curry", "gravy", "soup", "salad", "cornflakes", "popcorn", "flour", "starch", "bread", "roti", "chapati", "paratha", "chilla"])
+  ) {
+    return makeVisual({ kind: "corn", color: 0xf2c828, accentColor: 0xe2a814, slotPriority: 22 });
   }
 
   // 12. Eggs (egg curry, omelette, egg bhurji, boiled egg)
@@ -919,6 +1029,44 @@ export function mapDishToVisual(dishName) {
   // 16. Beans & Legumes (Rajma, Chole, Kala Chana, Sukha Chana, Soya)
   if (hasAny(n, ["rajma", "kidney bean", "kidney beans"])) {
     return makeVisual({ kind: "rajma", color: 0x742214, accentColor: 0x8e2a18, slotPriority: 54 });
+  }
+  const isWetLegumeCurry =
+    hasAny(rawSpelled, ["curry", "gravy", "masala", "chole", "chhole", "dal"]) &&
+    !hasAny(rawSpelled, ["dry", "sukha", "boiled", "roasted", "steamed", "chaat", "salted"]);
+  if (
+    !isWetLegumeCurry &&
+    hasAny(rawSpelled, [
+      "boiled chickpeas",
+      "boiled chickpea",
+      "roasted chickpeas",
+      "steamed chickpeas",
+      "spiced chickpeas",
+      "dry chickpeas",
+      "chickpeas",
+      "chickpea",
+      "boiled kabuli chana",
+      "white chana",
+      "safed chana"
+    ])
+  ) {
+    return makeVisual({ kind: "chickpeas", variant: "kabuli", color: 0xdcb874, accentColor: 0xc89e58, slotPriority: 26 });
+  }
+  if (
+    hasAny(rawSpelled, [
+      "sukha chana",
+      "chana masala dry",
+      "boiled chana",
+      "roasted chana",
+      "dry chana",
+      "chana chaat",
+      "boiled kala chana",
+      "dry kala chana",
+      "roasted kala chana",
+      "salted chana"
+    ]) ||
+    (!isWetLegumeCurry && (rawSpelled === "chana" || rawSpelled === "desi chana" || rawSpelled === "black chana"))
+  ) {
+    return makeVisual({ kind: "chickpeas", variant: "chana", color: 0x6b3e1e, accentColor: 0x4e2b12, slotPriority: 26 });
   }
   if (hasAny(n, ["sukha chana", "chana masala dry"])) {
     return makeVisual({ kind: "chana", variant: "dry", color: 0x5c3416, accentColor: 0x3a2010, slotPriority: 52 });
@@ -1081,6 +1229,10 @@ const NON_WET_MESS_KINDS = new Set([
   "boiled_egg",
   "bhel",
   "peanuts",
+  "chickpeas",
+  "sprouts",
+  "corn",
+  "boondi",
   "gulab_jamun",
   "rasgulla",
   "jalebi",
@@ -1493,6 +1645,38 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
   // 2. Place BIG area (dry foods: breads, grains, snacks, biscuits, papad/fryums)
   // Supports 1 ("full"), 2 ("left"+"right"), 3 ("left"+"center"+"right"),
   // 4 (2x2 grid), and 5-6 (3x2 grid); extras beyond 6 spill into shared wells (never overflow!).
+  // Use empty wells before opening a 4th BIG slot by moving well-fitting items out.
+  if (bigCandidates.length > 3) {
+    const emptyWellCount = Math.max(0, WELLS.length - (curdCandidates.length + wellCandidates.length));
+    if (emptyWellCount > 0) {
+      const movableIndices = [];
+      for (let i = 0; i < bigCandidates.length; i += 1) {
+        if (canMoveBigItemToWell(bigCandidates[i])) {
+          movableIndices.push(i);
+        }
+      }
+      movableIndices.sort((a, b) => {
+        const pd = bigCandidates[a].visual.slotPriority - bigCandidates[b].visual.slotPriority;
+        if (pd !== 0) return pd;
+        return bigCandidates[b].originalIndex - bigCandidates[a].originalIndex;
+      });
+      const moveLimit = Math.min(bigCandidates.length - 3, emptyWellCount);
+      const movedSet = new Set(movableIndices.slice(0, moveLimit));
+      if (movedSet.size > 0) {
+        const keptBig = [];
+        for (let i = 0; i < bigCandidates.length; i += 1) {
+          if (movedSet.has(i)) {
+            wellCandidates.push(bigCandidates[i]);
+          } else {
+            keptBig.push(bigCandidates[i]);
+          }
+        }
+        bigCandidates.length = 0;
+        bigCandidates.push(...keptBig);
+      }
+    }
+  }
+
   const bigArea = [];
   const breads = bigCandidates.filter((c) => c.visual.isBread);
   const drySides = bigCandidates.filter((c) => !c.visual.isBread && c.visual.isDrySide);

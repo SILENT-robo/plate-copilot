@@ -1901,3 +1901,390 @@ test("follow-up property test: 120 random mess plates (1 to 12+ dishes, with/wit
   }
   pool.dispose();
 });
+
+test("3D tray polish: Plate 1 (chickpeas/roti/rice/pakora) uses wells cleanly, no 4th big slot, multi-piece chickpeas heap", async () => {
+  const { Box3 } = await import("three");
+  const { buildTraySceneGroup, createResourcePool, countGroupTriangles } = await import("../src/tray/trayModel.js");
+
+  const countInstancedPieces = (obj) => {
+    let total = 0;
+    obj.traverse((child) => {
+      if (child.isInstancedMesh) {
+        total += child.count;
+      }
+    });
+    return total;
+  };
+
+  const badBallRecipe = {
+    baseShape: "ball",
+    sizeCm: { width: 4.5, height: 4.2, depth: 4.5 },
+    colors: ["#E88A1A"],
+    surface: "smooth",
+    toppings: [],
+    placement: "tray_main",
+    source: "gemini"
+  };
+
+  const plate1 = [
+    { dish: "Curd", unit: "katori", quantity: 1 },
+    { dish: "Boiled chickpeas (120 g)", unit: "grams", quantity: 120, count: 120, shapeRecipe: badBallRecipe },
+    { dish: "Rajma", unit: "katori", quantity: 1 },
+    { dish: "Roti", unit: "pieces", quantity: 2, count: 2 },
+    { dish: "Jeera rice", unit: "katori", quantity: 1.5 },
+    { dish: "Dry sabzi", unit: "katori", quantity: 0.5 },
+    { dish: "Pakora", unit: "pieces", quantity: 4, count: 4 }
+  ];
+
+  const layout1 = buildTrayLayout(plate1);
+  assert.equal(layout1.overflow.length, 0);
+  assert.equal(layout1.totalPlaced, 7);
+  assert.equal(layout1.bigArea.length, 3, "Plate 1 should use 3 BIG slots (no 4th big slot)");
+  assert.deepEqual(layout1.bigArea.map((b) => b.slot), ["left", "center", "right"]);
+  assert.deepEqual(layout1.bigArea.map((b) => b.kind), ["chapati", "jeera_rice", "pakora"]);
+
+  const chickpeasEntry = layout1.wells.find((w) => w.dish === "Boiled chickpeas (120 g)");
+  assert.ok(chickpeasEntry, "Boiled chickpeas must land in a well");
+  assert.equal(chickpeasEntry.kind, "chickpeas");
+  assert.equal(chickpeasEntry.recipe, null, "Boiled chickpeas must ignore bad ball shapeRecipe");
+  assert.equal(layout1.wells.find((w) => w.kind === "curd")?.wellIndex, 4);
+
+  const pool = createResourcePool();
+  const group1 = buildTraySceneGroup(layout1, pool);
+  assert.equal(group1.userData.foodEntries.length, 7);
+  const cpMesh = group1.userData.foodEntries.find((e) => e.userData.dish === "Boiled chickpeas (120 g)");
+  assert.ok(cpMesh);
+  assert.ok(countInstancedPieces(cpMesh) >= 35, `chickpeas should be a multi-piece heap, got ${countInstancedPieces(cpMesh)}`);
+  const totalTris1 = countGroupTriangles(group1);
+  assert.ok(totalTris1 > 0 && totalTris1 < 60000, `Plate 1 exceeded 60k tris: ${totalTris1}`);
+
+  // Roti and Jeera rice keep full 3-slot sizes (not shrunk into tiny 4-slot corners)
+  const rotiMesh = group1.userData.foodEntries.find((e) => e.userData.dish === "Roti");
+  const riceMesh = group1.userData.foodEntries.find((e) => e.userData.dish === "Jeera rice");
+  const rotiSize = new Box3().setFromObject(rotiMesh).getSize(new (await import("three")).Vector3());
+  const riceSize = new Box3().setFromObject(riceMesh).getSize(new (await import("three")).Vector3());
+  assert.ok(rotiSize.x > 0.9 && rotiSize.z > 0.9, `Roti unexpectedly tiny: ${rotiSize.x.toFixed(2)}x${rotiSize.z.toFixed(2)}`);
+  assert.ok(riceSize.x > 0.9 && riceSize.z > 0.9, `Jeera rice unexpectedly tiny: ${riceSize.x.toFixed(2)}x${riceSize.z.toFixed(2)}`);
+
+  // Adding a 4th well-fitting BIG item (Fryums) moves it into the 4th empty small well (well 3)
+  const plate1PlusFryums = [...plate1, { dish: "Fryums", unit: "handful", quantity: 1 }];
+  const layPlus = buildTrayLayout(plate1PlusFryums);
+  assert.equal(layPlus.overflow.length, 0);
+  assert.equal(layPlus.bigArea.length, 3, "Fryums should move to empty well 3 before opening a 4th BIG slot");
+  assert.equal(layPlus.wells.find((w) => w.kind === "fryums")?.wellIndex, 3);
+  assert.deepEqual(layPlus.bigArea.map((b) => b.kind), ["chapati", "jeera_rice", "pakora"]);
+  pool.dispose();
+});
+
+test("3D tray polish: Plate 2 draws Sweet boondi as loose orange boondi heap in a well; Laddoo stays a ball", async () => {
+  const { buildTraySceneGroup, createResourcePool, countGroupTriangles } = await import("../src/tray/trayModel.js");
+
+  const countInstancedPieces = (obj) => {
+    let total = 0;
+    obj.traverse((child) => {
+      if (child.isInstancedMesh) {
+        total += child.count;
+      }
+    });
+    return total;
+  };
+
+  const badBallRecipe = {
+    baseShape: "ball",
+    sizeCm: { width: 4.5, height: 4.2, depth: 4.5 },
+    colors: ["#EE7B12"],
+    surface: "smooth",
+    toppings: [],
+    placement: "tray_main",
+    source: "gemini"
+  };
+
+  const plate2 = [
+    { dish: "Roti", unit: "pieces", quantity: 2, count: 2 },
+    { dish: "Steamed rice", unit: "katori", quantity: 1 },
+    { dish: "Yellow dal", unit: "katori", quantity: 1 },
+    { dish: "Curd", unit: "katori", quantity: 1 },
+    { dish: "Sweet boondi 50 g", unit: "grams", quantity: 50, count: 50, shapeRecipe: badBallRecipe },
+    { dish: "Rajma", unit: "katori", quantity: 1 },
+    { dish: "Chicken curry", unit: "katori", quantity: 1 }
+  ];
+
+  const layout2 = buildTrayLayout(plate2);
+  assert.equal(layout2.overflow.length, 0);
+  assert.equal(layout2.totalPlaced, 7);
+  assert.equal(layout2.bigArea.length, 2);
+  assert.deepEqual(layout2.bigArea.map((b) => b.slot), ["left", "right"]);
+  assert.equal(layout2.wells.length, 5);
+  assert.equal(layout2.wells.find((w) => w.kind === "curd")?.wellIndex, 4);
+  for (const w of layout2.wells) {
+    assert.equal(w.subTotal, 1, `well ${w.wellIndex} should hold 1 item`);
+  }
+
+  const boondiEntry = layout2.wells.find((w) => w.dish === "Sweet boondi 50 g");
+  assert.ok(boondiEntry, "Sweet boondi must be placed in a well");
+  assert.equal(boondiEntry.kind, "boondi");
+  assert.equal(boondiEntry.visual.variant, "sweet");
+  assert.equal(boondiEntry.recipe, null, "Sweet boondi must ignore bad ball shapeRecipe");
+
+  const pool = createResourcePool();
+  const group2 = buildTraySceneGroup(layout2, pool);
+  assert.equal(group2.userData.foodEntries.length, 7);
+  const boondiMesh = group2.userData.foodEntries.find((e) => e.userData.dish === "Sweet boondi 50 g");
+  assert.ok(boondiMesh);
+  const boondiPieces = countInstancedPieces(boondiMesh);
+  assert.ok(boondiPieces >= 35, `Sweet boondi should be loose multi-piece heap, got ${boondiPieces}`);
+
+  // Confirm orange color on boondi instanced pearls
+  let hasOrangePearl = false;
+  boondiMesh.traverse((child) => {
+    if (child.isInstancedMesh && child.material?.color) {
+      const { r, g, b } = child.material.color;
+      if (r > 0.7 && g > 0.25 && g < 0.75 && b < 0.25) {
+        hasOrangePearl = true;
+      }
+    }
+  });
+  assert.equal(hasOrangePearl, true, "Sweet boondi pearls must be bright orange");
+  assert.ok(countGroupTriangles(group2) < 60000);
+
+  // Laddoo variants stay a ball; Boondi Raita stays raita in well 4
+  for (const name of ["Laddoo", "Boondi Laddoo", "Besan Laddu", "Motichoor Ladoo"]) {
+    assert.equal(mapDishToVisual(name).kind, "laddu", `${name} must stay laddu`);
+  }
+  const raitaLay = buildTrayLayout([{ dish: "Boondi Raita" }]);
+  assert.equal(raitaLay.wells[0]?.kind, "raita");
+  assert.equal(raitaLay.wells[0]?.wellIndex, 4);
+
+  pool.dispose();
+});
+
+test("3D tray polish: Rule 1 (empty wells before 4th big slot), Rule 2 (85% fill for 4-6 big slots), and up-to-3 invariance", async () => {
+  const { Box3, Vector3 } = await import("three");
+  const { buildTraySceneGroup, createResourcePool, countGroupTriangles } = await import("../src/tray/trayModel.js");
+
+  // Rule 1: 4 BIG items with free well -> well-fitting item moves to empty well; Roti & Jeera rice stay in BIG
+  const movableLay = buildTrayLayout([
+    { dish: "Roti", count: 2 },
+    { dish: "Jeera rice" },
+    { dish: "Pakora", count: 4 },
+    { dish: "Fryums" },
+    { dish: "Curd" },
+    { dish: "Rajma" }
+  ]);
+  assert.equal(movableLay.bigArea.length, 3);
+  assert.ok(movableLay.bigArea.some((b) => b.kind === "chapati"));
+  assert.ok(movableLay.bigArea.some((b) => b.kind === "jeera_rice"));
+  assert.ok(movableLay.wells.some((w) => w.kind === "fryums"));
+
+  // Up-to-3 BIG invariance: 3 BIG items stay in BIG even when wells are empty
+  const threeLay = buildTrayLayout([
+    { dish: "Chapati", count: 2 },
+    { dish: "Jeera rice" },
+    { dish: "Fryums" },
+    { dish: "Curd" },
+    { dish: "Rajma" }
+  ]);
+  assert.equal(threeLay.bigArea.length, 3);
+  assert.deepEqual(threeLay.bigArea.map((b) => b.kind), ["chapati", "jeera_rice", "fryums"]);
+
+  // Rule 2: 4 items that must stay in BIG stay in BIG even with empty wells and fill ~85% of their slot
+  const fourMustBig = buildTrayLayout([
+    { dish: "Roti", count: 2 },
+    { dish: "Aloo Paratha", count: 2 },
+    { dish: "Jeera rice" },
+    { dish: "Steamed rice" }
+  ]);
+  assert.equal(fourMustBig.bigArea.length, 4);
+  assert.equal(fourMustBig.wells.length, 0);
+
+  const computeExactWorldBounds = (root) => {
+    root.updateMatrixWorld(true);
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    const pushWorld = (x, y, z, m) => {
+      const wx = m[0] * x + m[4] * y + m[8] * z + m[12];
+      const wy = m[1] * x + m[5] * y + m[9] * z + m[13];
+      const wz = m[2] * x + m[6] * y + m[10] * z + m[14];
+      if (wx < minX) minX = wx;
+      if (wx > maxX) maxX = wx;
+      if (wy < minY) minY = wy;
+      if (wy > maxY) maxY = wy;
+      if (wz < minZ) minZ = wz;
+      if (wz > maxZ) maxZ = wz;
+    };
+    root.traverse((obj) => {
+      if (!obj?.isMesh || !obj.geometry || obj.visible === false) return;
+      const geo = obj.geometry;
+      const mw = obj.matrixWorld.elements;
+      if (obj.isInstancedMesh) {
+        if (!geo.boundingBox) geo.computeBoundingBox();
+        const bb = geo.boundingBox;
+        if (!bb) return;
+        const corners = [
+          [bb.min.x, bb.min.y, bb.min.z],
+          [bb.max.x, bb.min.y, bb.min.z],
+          [bb.min.x, bb.max.y, bb.min.z],
+          [bb.max.x, bb.max.y, bb.min.z],
+          [bb.min.x, bb.min.y, bb.max.z],
+          [bb.max.x, bb.min.y, bb.max.z],
+          [bb.min.x, bb.max.y, bb.max.z],
+          [bb.max.x, bb.max.y, bb.max.z]
+        ];
+        const arr = obj.instanceMatrix.array;
+        for (let i = 0; i < obj.count; i += 1) {
+          const o = i * 16;
+          for (let c = 0; c < 8; c += 1) {
+            const [lx, ly, lz] = corners[c];
+            pushWorld(
+              arr[o] * lx + arr[o + 4] * ly + arr[o + 8] * lz + arr[o + 12],
+              arr[o + 1] * lx + arr[o + 5] * ly + arr[o + 9] * lz + arr[o + 13],
+              arr[o + 2] * lx + arr[o + 6] * ly + arr[o + 10] * lz + arr[o + 14],
+              mw
+            );
+          }
+        }
+      } else {
+        const pos = geo.attributes?.position;
+        if (!pos) return;
+        for (let i = 0; i < pos.count; i += 1) {
+          pushWorld(pos.getX(i), pos.getY(i), pos.getZ(i), mw);
+        }
+      }
+    });
+    return { minX, maxX, minY, maxY, minZ, maxZ, sizeX: maxX - minX, sizeZ: maxZ - minZ };
+  };
+
+  const pool = createResourcePool();
+  const assertSlotsFill85 = (layout, label) => {
+    const group = buildTraySceneGroup(layout, pool);
+    const total = layout.bigArea.length;
+    for (const b of layout.bigArea) {
+      const bounds = getBigSlotBounds(b.slot, total);
+      const mesh = group.userData.foodEntries.find((e) => e.userData.slotId === `big:${b.slot}`);
+      assert.ok(mesh, `${label}: missing mesh for big:${b.slot}`);
+      const box = computeExactWorldBounds(mesh);
+      const fracX = (box.sizeX * 0.5) / bounds.halfWidth;
+      const fracZ = (box.sizeZ * 0.5) / bounds.halfDepth;
+      const maxFrac = Math.max(fracX, fracZ);
+      assert.ok(
+        maxFrac >= 0.78 && maxFrac <= 0.90,
+        `${label} ${b.dish} (${b.slot}/${total}) fill ratio out of range: maxFrac=${maxFrac.toFixed(3)} (x=${fracX.toFixed(3)}, z=${fracZ.toFixed(3)})`
+      );
+      assert.ok(box.minX >= bounds.cx - bounds.halfWidth - 0.01 && box.maxX <= bounds.cx + bounds.halfWidth + 0.01);
+      assert.ok(box.minZ >= bounds.cz - bounds.halfDepth - 0.01 && box.maxZ <= bounds.cz + bounds.halfDepth + 0.01);
+      assert.ok(Math.abs(box.minY - -0.34) < 0.05, `${label} ${b.dish} not grounded: minY=${box.minY.toFixed(3)}`);
+    }
+    assert.ok(countGroupTriangles(group) < 60000, `${label} exceeded 60k tris`);
+  };
+
+  assertSlotsFill85(fourMustBig, "fourMustBig");
+
+  // 4 BIG items when all 5 wells are full (includes a small custom recipe snack)
+  const fullWells = [
+    { dish: "Curd" },
+    { dish: "Rajma" },
+    { dish: "Yellow dal" },
+    { dish: "Chicken curry" },
+    { dish: "Bhindi Masala" }
+  ];
+  const fourWithFullWells = buildTrayLayout([
+    ...fullWells,
+    { dish: "Roti", count: 2 },
+    { dish: "Jeera rice" },
+    { dish: "Pakora", count: 4 },
+    {
+      dish: "Mini Cookie Bite",
+      count: 1,
+      shapeRecipe: {
+        baseShape: "round_biscuit",
+        sizeCm: { width: 3.5, height: 0.7, depth: 3.5 },
+        colors: ["#D6A25E"],
+        surface: "crumbly",
+        toppings: [],
+        source: "gemini"
+      }
+    }
+  ]);
+  assert.equal(fourWithFullWells.bigArea.length, 4);
+  assertSlotsFill85(fourWithFullWells, "fourWithFullWells");
+
+  // 5 and 6 BIG items when all 5 wells are full
+  const fiveBig = buildTrayLayout([
+    ...fullWells,
+    { dish: "Roti", count: 2 },
+    { dish: "Jeera rice" },
+    { dish: "Pakora", count: 4 },
+    { dish: "Fryums" },
+    { dish: "Papad", count: 1 }
+  ]);
+  assert.equal(fiveBig.bigArea.length, 5);
+  assertSlotsFill85(fiveBig, "fiveBig");
+
+  const sixBig = buildTrayLayout([
+    ...fullWells,
+    { dish: "Roti", count: 2 },
+    { dish: "Jeera rice" },
+    { dish: "Pakora", count: 4 },
+    { dish: "Fryums" },
+    { dish: "Papad", count: 1 },
+    { dish: "Samosa", count: 2 }
+  ]);
+  assert.equal(sixBig.bigArea.length, 6);
+  assertSlotsFill85(sixBig, "sixBig");
+
+  pool.dispose();
+});
+
+test("3D tray polish: Rule 3 maps chickpeas, chana, sprouts, peanuts, corn, and boondi to multi-piece heaps in wells", async () => {
+  const { buildTraySceneGroup, createResourcePool } = await import("../src/tray/trayModel.js");
+
+  const countInstancedPieces = (obj) => {
+    let total = 0;
+    obj.traverse((child) => {
+      if (child.isInstancedMesh) {
+        total += child.count;
+      }
+    });
+    return total;
+  };
+
+  const heapCases = [
+    ["Boiled chickpeas", "chickpeas"],
+    ["Chana", "chickpeas"],
+    ["Boiled chana", "chickpeas"],
+    ["Sukha chana", "chickpeas"],
+    ["Sprouts", "sprouts"],
+    ["Moong sprouts", "sprouts"],
+    ["Roasted Peanuts", "peanuts"],
+    ["Sweet corn", "corn"],
+    ["Boiled corn", "corn"],
+    ["Sweet boondi", "boondi"],
+    ["Boondi", "boondi"]
+  ];
+
+  const pool = createResourcePool();
+  for (const [dish, expectedKind] of heapCases) {
+    const v = mapDishToVisual(dish);
+    assert.equal(v.kind, expectedKind, `${dish} should map to ${expectedKind}`);
+    assert.equal(v.isBigArea, false, `${dish} should prefer a well`);
+    const lay = buildTrayLayout([{ dish, unit: "katori", quantity: 1 }]);
+    assert.equal(lay.wells.length, 1, `${dish} should sit in a well when one is free`);
+    assert.equal(lay.bigArea.length, 0, `${dish} should not sit in BIG when a well is free`);
+    const grp = buildTraySceneGroup(lay, pool);
+    const pieces = countInstancedPieces(grp.userData.foodEntries[0]);
+    assert.ok(pieces >= 30, `${dish} should draw a heap of >= 30 pieces, got ${pieces}`);
+  }
+  pool.dispose();
+
+  // Non-regressions
+  assert.equal(mapDishToVisual("Sweet corn salad").kind, "salad");
+  assert.equal(mapDishToVisual("Sweet corn soup").kind, "rasam");
+  assert.equal(mapDishToVisual("Babycorn pasanda").kind, "unknown_curry");
+  assert.equal(mapDishToVisual("Chole").kind, "chole");
+  assert.equal(mapDishToVisual("Chhole").kind, "chole");
+  assert.equal(mapDishToVisual("Chana masala").kind, "chole");
+});
