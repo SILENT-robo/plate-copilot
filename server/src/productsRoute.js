@@ -26,6 +26,12 @@ import {
   isPlateUnitDish,
   isWholeStepUnit,
 } from '../../data/portionLimits.js';
+import {
+  PACK_CONTAINER_UNITS,
+  getUsualPackSize,
+  parsePricePackRupees,
+  syncItemGramsAndValues,
+} from '../../data/packagedSizes.js';
 import { round1 } from './calculate.js';
 import { DEFAULT_TEXT_MODEL } from './config.js';
 import { AppError, formatErrorBody, isAbortError, mapToAppError } from './errors.js';
@@ -128,6 +134,8 @@ const RESTAURANT_BRAND_QUERY_RE =
   /\b(domino'?s?|pizza\s*hut|kfc|zinger|mcdonald'?s?|mc\s*veggie|mc\s*aloo|burger\s*king|whopper|subway|starbucks|wow!?\s*momo)\b/i;
 
 function parsePricePackHint(rawQuery) {
+  const fromShared = parsePricePackRupees(rawQuery);
+  if (fromShared !== null) return fromShared;
   const m = PRICE_PACK_RE.exec(String(rawQuery || ''));
   if (!m) return null;
   const price = Number(m[1] || m[2]);
@@ -170,18 +178,12 @@ function gramsForQuantityAndUnit(product, quantity, requestedUnit, { form = '', 
     return Math.round(qty * (product.gramsPerUnit >= 120 ? product.gramsPerUnit : 300));
   }
   if (unit === 'packet' || unit === 'pack' || unit === 'full_packet') {
-    if (isMaggi) {
-      return Math.round(qty * (product.packGrams >= 35 && product.packGrams <= 140 ? product.packGrams : 70));
-    }
-    if (isChips) {
-      const chipG = product.packGrams >= 20 && product.packGrams <= 60 ? product.packGrams : 50;
-      return Math.round(qty * chipG);
-    }
-    if (isBhujia && priceHint === 10) {
-      return Math.round(qty * 35);
-    }
-    if (isBhujia && priceHint === 5) {
-      return Math.round(qty * 18);
+    const usualPack = getUsualPackSize(
+      { name: product.name, brand: product.brand, category: product.category },
+      { unit: 'packet', priceRupees: priceHint }
+    );
+    if (usualPack !== null) {
+      return Math.round(qty * usualPack);
     }
     const perPack = product.packGrams && product.packGrams < 1000
       ? product.packGrams
@@ -189,9 +191,12 @@ function gramsForQuantityAndUnit(product, quantity, requestedUnit, { form = '', 
     return Math.round(qty * perPack);
   }
   if (unit === 'small_packet') {
-    if (priceHint === 5) return Math.round(qty * 18);
-    if (priceHint === 10) {
-      return Math.round(qty * (isBhujia ? 35 : isChips ? 25 : 30));
+    const usualSmall = getUsualPackSize(
+      { name: product.name, brand: product.brand, category: product.category },
+      { unit: 'small_packet', priceRupees: priceHint }
+    );
+    if (usualSmall !== null) {
+      return Math.round(qty * usualSmall);
     }
     if (Array.isArray(product.packSizesG) && product.packSizesG.length > 0) {
       const small = product.packSizesG.find((g) => g >= 15 && g <= 60);
@@ -200,17 +205,31 @@ function gramsForQuantityAndUnit(product, quantity, requestedUnit, { form = '', 
     return Math.round(qty * Math.min(product.packGrams || product.gramsPerUnit || 30, 45));
   }
   if (unit === 'bottle' || unit === 'can') {
+    const usualDrink = getUsualPackSize(
+      { name: product.name, brand: product.brand, category: product.category },
+      { unit, priceRupees: priceHint }
+    );
+    if (usualDrink !== null) {
+      return Math.round(qty * usualDrink);
+    }
     const ml = product.packGrams && product.packGrams >= 100 && product.packGrams <= 750
       ? product.packGrams
       : product.gramsPerUnit && product.gramsPerUnit >= 100 && product.gramsPerUnit <= 750
         ? product.gramsPerUnit
-        : 250;
+        : unit === 'can' ? 300 : 250;
     return Math.round(qty * ml);
   }
   if (unit === 'scoop') {
     return Math.round(qty * (product.unit === 'scoop' ? product.gramsPerUnit : 30));
   }
   if (unit === 'bar') {
+    const usualBar = getUsualPackSize(
+      { name: product.name, brand: product.brand, category: product.category },
+      { unit: 'bar', priceRupees: priceHint }
+    );
+    if (usualBar !== null) {
+      return Math.round(qty * usualBar);
+    }
     const isChocolateBar = /\b(chocolate|dairy\s*milk|kit\s*kat|5\s*star|munch|snickers|perk|bournville|milkybar)\b/i.test(text);
     const maxSingleBar = isChocolateBar ? 65 : 100;
     const rawBar = product.unit === 'bar' ? product.gramsPerUnit : product.packGrams;
@@ -1007,12 +1026,12 @@ export function createProductResolver({
           priceHint,
         });
         const totals = computeTotalsFromPer100g(typicalProd.per100g, grams);
-        return {
-          product: typicalProd,
-          item: {
+        const count = Number(quantity) > 0 ? Number(quantity) : 1;
+        const mismatchItem = syncItemGramsAndValues(
+          {
             item: typicalProd.displayName,
-            count: Number(quantity) > 0 ? Number(quantity) : 1,
-            quantity: Number(quantity) > 0 ? Number(quantity) : 1,
+            count,
+            quantity: count,
             unit: effectiveUnit,
             form: effectiveForm,
             category: effectiveCategory,
@@ -1032,6 +1051,17 @@ export function createProductResolver({
             packSizesG: typicalProd.packSizesG,
             shapeRecipe: typicalProd.shapeRecipe,
           },
+          {
+            perUnitGrams: PACK_CONTAINER_UNITS.has(effectiveUnit) ? grams / Math.max(1, count) : null,
+            totalGrams: grams,
+            count,
+            unit: effectiveUnit,
+            per100g: typicalProd.per100g,
+          }
+        );
+        return {
+          product: typicalProd,
+          item: mismatchItem,
           nutritionSource: 'typical-value',
           candidates: closestChoices.slice(0, 6).map((c) => attachShapeRecipe(c, includeShape)),
           needsBrandChoice: true,
@@ -1190,9 +1220,8 @@ export function createProductResolver({
       if (topCandidates.length >= 6) break;
     }
 
-    return {
-      product,
-      item: {
+    const resolvedItem = syncItemGramsAndValues(
+      {
         item: product.displayName,
         count: effectiveQty,
         quantity: effectiveQty,
@@ -1208,13 +1237,25 @@ export function createProductResolver({
         brand: needsBrandChoice ? '' : product.brand,
         brandResolved: !needsBrandChoice,
         needsBrandChoice,
-        packGrams: explicitPackWeight !== null
-          ? explicitPackWeight
-          : (effectiveUnit === 'small_packet' ? grams : product.packGrams),
+        packGrams: PACK_CONTAINER_UNITS.has(effectiveUnit)
+          ? (explicitPackWeight !== null ? explicitPackWeight : Math.round((grams / Math.max(1, effectiveQty)) * 10) / 10)
+          : product.packGrams,
         packSizesG: product.packSizesG,
         shapeRecipe: product.shapeRecipe,
         ...(userText ? { sourceTranscript: userText.slice(0, 240) } : {}),
       },
+      {
+        perUnitGrams: explicitPackWeight !== null ? explicitPackWeight : (PACK_CONTAINER_UNITS.has(effectiveUnit) ? grams / Math.max(1, effectiveQty) : null),
+        totalGrams: grams,
+        count: effectiveQty,
+        unit: effectiveUnit,
+        per100g: product.per100g,
+      }
+    );
+
+    return {
+      product,
+      item: resolvedItem,
       nutritionSource: product.nutritionSource,
       candidates: topCandidates,
       needsBrandChoice,

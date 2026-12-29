@@ -9,6 +9,7 @@ import { createServer } from 'vite';
 
 import {
   applyProductToItem,
+  formatNaturalUnitLabel,
   getBrandChoicesForFood,
   getItemSizePickerConfig,
   getPackagedFoodKind,
@@ -16,12 +17,14 @@ import {
   shouldAskWhichBrand,
 } from '../src/lib/brandFollowUp.js';
 import { matchReplyToOpenQuestion, selectOpenQuestionsForMeal } from '../src/lib/dishFollowUp.js';
-import { formatNaturalPortion } from '../src/lib/portions.js';
+import { formatNaturalPortion, formatStoryPortion } from '../src/lib/portions.js';
+import { formatCleanPortion } from '../src/lib/commandRouter.js';
 import { normalizeAnalyzedItem } from '../src/lib/nutrition.js';
 import { createStorage, STORAGE_KEY } from '../src/lib/storage.js';
 import { formatDiffPortion } from '../src/home/homeLogic.js';
 import { buildDaySlots, formatDayDishLabel } from '../src/week/weekLogic.js';
 import { validateProposedAction } from '../src/agent/actionValidator.js';
+import * as checkLogLogic from '../src/photo/checkLogLogic.js';
 import {
   applyAmountChoiceToItem,
   applyCustomGramsToItem,
@@ -723,7 +726,7 @@ test('Point 4 (client): "52 g lays" validates and displays as "1 packet (52 g)",
   assert.equal(afterLays.unit, 'small_packet');
   assert.equal(afterLays.packGrams, 45);
   assert.equal(afterLays.grams, 45);
-  assert.equal(formatCheckLogPortion(afterLays), '1\u00A0small packet (45\u00A0g)');
+  assert.equal(formatCheckLogPortion(afterLays), '1\u00A0packet (45\u00A0g)');
 
   // Packet >= 60 g is NEVER called small
   for (const g of [60, 70, 90]) {
@@ -741,4 +744,326 @@ test('Point 4 (client): "52 g lays" validates and displays as "1 packet (52 g)",
     assert.doesNotMatch(formatNaturalPortion(big), /small/i);
     assert.doesNotMatch(formatCheckLogPortion(big), /small/i);
   }
+});
+
+// ───────────────────────────────────────────────────────────────────────────
+// Finish packet size change: Items 1, 2, 3, 4, 6
+// ───────────────────────────────────────────────────────────────────────────
+
+test('Items 1 & 2: two-line check screen amount, no ellipsis, never "small packet", dotted underline, one-line elsewhere', () => {
+  // Never "small packet" anywhere — even for 25 g or 45 g small_packet items
+  for (const g of [25, 45, 50]) {
+    const item = normalizeAnalyzedItem({
+      id: `sp-${g}`,
+      item: "Lay's",
+      brand: "Lay's",
+      unit: 'small_packet',
+      quantity: 1,
+      count: 1,
+      grams: g,
+      packGrams: g,
+      per100g: { kcal: 547, protein: 6.7, carbs: 51, fat: 35.1 },
+      isPackaged: true,
+      brandResolved: true,
+    }, `sp-${g}`);
+    for (const txt of [
+      formatNaturalPortion(item),
+      formatCheckLogPortion(item),
+      formatStoryPortion(item),
+      formatDayDishLabel(item, 0),
+      formatCleanPortion(item),
+      formatDiffPortion(item),
+      formatNaturalUnitLabel('small_packet', 1),
+      formatNaturalUnitLabel('small_packet', 2),
+    ]) {
+      assert.doesNotMatch(txt, /small packet/i, `Never show "small packet": got "${txt}"`);
+    }
+  }
+
+  // formatCheckLogPortionParts
+  assert.equal(typeof checkLogLogic.formatCheckLogPortionParts, 'function', 'formatCheckLogPortionParts must be exported');
+
+  const chips1 = normalizeAnalyzedItem({
+    id: 'c1',
+    item: "Lay's",
+    brand: "Lay's",
+    unit: 'packet',
+    quantity: 1,
+    count: 1,
+    grams: 50,
+    packGrams: 50,
+    per100g: { kcal: 547, protein: 6.7, carbs: 51, fat: 35.1 },
+    nutritionSource: 'open-food-facts',
+    brandResolved: true,
+    isPackaged: true,
+  }, 'c1');
+  const chips2 = applyPackSizeToItem({ ...chips1, quantity: 2, count: 2, grams: 100 }, 50);
+  const drink1 = normalizeAnalyzedItem({
+    id: 'dr1',
+    item: 'Coca-Cola',
+    brand: 'Coca-Cola',
+    unit: 'bottle',
+    quantity: 1,
+    count: 1,
+    grams: 250,
+    packGrams: 250,
+    form: 'drink',
+    category: 'cold drink',
+    per100g: { kcal: 44, protein: 0, carbs: 10.9, fat: 0 },
+    nutritionSource: 'open-food-facts',
+    brandResolved: true,
+    isPackaged: true,
+  }, 'dr1');
+  const dal = normalizeAnalyzedItem({
+    id: 'dal1',
+    item: 'Yellow Dal',
+    unit: 'katori',
+    quantity: 1,
+    count: 1,
+    grams: 150,
+    per100g: { kcal: 110, protein: 6, carbs: 15, fat: 3 },
+  }, 'dal1');
+  const roti = normalizeAnalyzedItem({
+    id: 'roti1',
+    item: 'Chapati',
+    unit: 'pieces',
+    quantity: 2,
+    count: 2,
+    grams: 80,
+    gramsPerPiece: 40,
+    per100g: { kcal: 300, protein: 10, carbs: 53.3, fat: 4.4 },
+  }, 'roti1');
+  const tea = normalizeAnalyzedItem({
+    id: 'tea1',
+    item: 'Tea',
+    unit: 'cup',
+    quantity: 1,
+    count: 1,
+    grams: 150,
+    per100g: { kcal: 40, protein: 1.5, carbs: 5, fat: 1.5 },
+  }, 'tea1');
+
+  assert.deepEqual(checkLogLogic.formatCheckLogPortionParts(chips1), {
+    primary: '1\u00A0packet',
+    size: '50\u00A0g',
+    text: '1\u00A0packet (50\u00A0g)',
+  });
+  assert.deepEqual(checkLogLogic.formatCheckLogPortionParts(chips2), {
+    primary: '2\u00A0packets',
+    size: '50\u00A0g each',
+    text: '2\u00A0packets (50\u00A0g each)',
+  });
+  assert.deepEqual(checkLogLogic.formatCheckLogPortionParts(drink1), {
+    primary: '1\u00A0bottle',
+    size: '250\u00A0ml',
+    text: '1\u00A0bottle (250\u00A0ml)',
+  });
+  assert.equal(checkLogLogic.formatCheckLogPortionParts(dal).size, null);
+  assert.equal(checkLogLogic.formatCheckLogPortionParts(roti).size, null);
+  assert.equal(checkLogLogic.formatCheckLogPortionParts(tea).size, null);
+
+  // Home, Day, and bar keep one line
+  assert.equal(formatDiffPortion(chips1), '1\u00A0packet (50\u00A0g)');
+  assert.equal(formatDayDishLabel(chips1, 0), "Lay's, 1\u00A0packet (50\u00A0g)");
+  assert.equal(formatCleanPortion(chips1), '1\u00A0packet (50\u00A0g)');
+
+  // SSR render CheckLogScreen with packaged + plain rows
+  const html = renderToStaticMarkup(
+    React.createElement(CheckLogScreen, {
+      mode: 'draft',
+      source: 'text',
+      mealType: 'snacks',
+      items: [chips1, chips2, drink1, dal, roti, tea],
+    })
+  );
+  assert.equal((html.match(/pc-check-step-amount-stack/g) || []).length, 3, 'Only 3 packaged rows use two-line stack');
+  assert.equal((html.match(/pc-check-step-amount-tappable/g) || []).length, 6, 'All 6 rows have dotted underline on size or plain amount');
+  assert.equal((html.match(/pc-check-step-amount-size pc-check-step-amount-tappable/g) || []).length, 3);
+  assert.doesNotMatch(html, /pc-check-step-amount-primary[^>]*pc-check-step-amount-tappable/);
+  assert.doesNotMatch(html, /small packet/i);
+
+  // CSS: zero ellipsis truncation on amount/size
+  const css = fs.readFileSync(path.join(clientRoot, 'src/photo/photo.css'), 'utf8');
+  const tapMatch = /\.pc-check-step-amount-tappable\s*\{([^}]*)\}/.exec(css);
+  assert.ok(tapMatch, '.pc-check-step-amount-tappable rule must exist');
+  assert.match(tapMatch[1], /text-decoration-style:\s*dotted/);
+  assert.doesNotMatch(tapMatch[1], /text-overflow:\s*ellipsis/);
+  assert.doesNotMatch(tapMatch[1], /overflow:\s*hidden/);
+  assert.doesNotMatch(tapMatch[1], /max-width:/);
+  assert.doesNotMatch(css, /\.pc-check-step-amount-tappable\s*\{[^}]*max-width:/);
+  assert.doesNotMatch(css, /\.pc-check-stepper\s*\{[^}]*max-width:/);
+});
+
+test('Item 3 (client): mismatched packGrams vs grams reconciled and every check/saved line matches grams * per100g', () => {
+  const mismatched = normalizeAnalyzedItem({
+    id: 'mis-1',
+    item: 'Chips',
+    unit: 'packet',
+    quantity: 1,
+    count: 1,
+    grams: 50,
+    packGrams: 90,
+    per100g: { kcal: 500, protein: 6, carbs: 54, fat: 30 },
+    kcal: 250,
+    protein: 3,
+    carbs: 27,
+    fat: 15,
+    category: 'chips',
+    isPackaged: true,
+  }, 'mis-1');
+  assert.equal(mismatched.grams, 50);
+  assert.equal(mismatched.packGrams, 50);
+  assert.equal(mismatched.kcal, 250);
+  assert.equal(mismatched.carbs, 27);
+  assert.equal(formatCheckLogPortion(mismatched), '1\u00A0packet (50\u00A0g)');
+
+  // Brand choice on chips line without size defaults to 50 g even if product says 90 g
+  const noSizeChips = {
+    id: 'chips-ns',
+    item: 'Chips',
+    unit: 'packet',
+    quantity: 1,
+    count: 1,
+    category: 'chips',
+    needsBrandChoice: true,
+    brandResolved: false,
+  };
+  const resolvedChips = applyProductToItem(noSizeChips, {
+    ...LAYS_PRODUCT,
+    packGrams: 90,
+    gramsPerUnit: 90,
+    packSizesG: [25, 50, 90],
+  });
+  assert.equal(resolvedChips.grams, 50);
+  assert.equal(resolvedChips.packGrams, 50);
+  assert.equal(resolvedChips.kcal, Math.round(534 * 0.5));
+  assert.equal(resolvedChips.carbs, Math.round(52.8 * 0.5 * 10) / 10);
+
+  // Verify every saved line stays consistent through storage round-trip
+  const backend = makeMemoryBackend();
+  const storage = createStorage(backend);
+  const itemsToSave = [
+    mismatched,
+    resolvedChips,
+    applyPackSizeToItem(resolvedChips, 90),
+    applyCustomGramsToItem(resolvedChips, 33),
+  ];
+  storage.saveState({
+    ...storage.loadState().state,
+    meals: [{ id: 'm-cons', dayKey: '2026-12-29', mealType: 'snacks', timestamp: Date.now(), items: itemsToSave }],
+  });
+  const loaded = storage.loadState().state.meals[0].items;
+  for (const it of loaded) {
+    const qty = Number(it.quantity ?? it.count ?? 1);
+    assert.equal(it.grams, it.packGrams * qty);
+    assert.equal(it.kcal, Math.round((it.grams * it.per100g.kcal) / 100));
+    assert.ok(Math.abs(it.carbs - Math.round((it.grams * it.per100g.carbs) / 10) / 10) <= 0.11);
+    assert.ok(formatCheckLogPortion(it).includes(String(Math.round(it.packGrams))));
+  }
+});
+
+test('Item 4: drinks show "Type ml", food rows show "Type grams"', () => {
+  const drink = normalizeAnalyzedItem({
+    id: 'dr-ml',
+    item: 'Coca-Cola',
+    brand: 'Coca-Cola',
+    unit: 'bottle',
+    quantity: 1,
+    count: 1,
+    grams: 250,
+    packGrams: 250,
+    packSizesG: [200, 250, 600, 750],
+    category: 'cold drink',
+    form: 'drink',
+    isPackaged: true,
+    brandResolved: true,
+    per100g: { kcal: 44, protein: 0, carbs: 10.9, fat: 0 },
+  }, 'dr-ml');
+  const chips = makeChipsLine({ grams: 50, packGrams: 50, brandResolved: true, packSizesG: [25, 50, 90] });
+
+  assert.equal(getItemSizePickerConfig(drink).typeAmountLabel, 'Type ml');
+  assert.equal(getItemSizePickerConfig(chips).typeAmountLabel, 'Type grams');
+
+  const html = renderToStaticMarkup(
+    React.createElement(CheckLogScreen, {
+      mode: 'draft',
+      source: 'text',
+      mealType: 'snacks',
+      items: [drink],
+    })
+  );
+  assert.match(html, /Type ml/);
+  assert.doesNotMatch(html, /Type grams/);
+});
+
+test('Item 6: "Type grams" validation ("1 to 2,000 g"), typing 33, +, logging, and Edit', () => {
+  assert.equal(typeof checkLogLogic.validateTypedGramsInput, 'function', 'validateTypedGramsInput must be exported');
+
+  for (const bad of ['', '   ', '0', '5000', 'abc', '-5', '33g']) {
+    const r = checkLogLogic.validateTypedGramsInput(bad, 'g');
+    assert.equal(r.ok, false, `"${bad}" must fail validation`);
+    assert.equal(r.error, '1 to 2,000 g');
+  }
+  assert.equal(checkLogLogic.validateTypedGramsInput('0', 'ml').error, '1 to 2,000 ml');
+  assert.deepEqual(checkLogLogic.validateTypedGramsInput('33', 'g'), { ok: true, value: 33, error: '' });
+
+  // Form uses noValidate + type="text" inputMode="numeric" so JS validation always runs
+  const screenSrc = fs.readFileSync(path.join(clientRoot, 'src/photo/CheckLogScreen.jsx'), 'utf8');
+  assert.match(screenSrc, /pc-check-size-input-row[\s\S]{0,120}noValidate/);
+  assert.match(screenSrc, /type="text"[\s\S]{0,80}inputMode="numeric"[\s\S]{0,120}pc-check-size-input/);
+
+  // 33 g -> + -> save -> Edit keeps it
+  const baseChips = normalizeAnalyzedItem({
+    id: 'l-33',
+    item: "Lay's",
+    brand: "Lay's",
+    unit: 'packet',
+    quantity: 1,
+    count: 1,
+    grams: 50,
+    packGrams: 50,
+    per100g: { kcal: 547, protein: 6.7, carbs: 51, fat: 35.1 },
+    nutritionSource: 'open-food-facts',
+    brandResolved: true,
+    isPackaged: true,
+  }, 'l-33');
+  const item33 = applyCustomGramsToItem(baseChips, 33);
+  assert.deepEqual(checkLogLogic.formatCheckLogPortionParts(item33), {
+    primary: '1\u00A0packet',
+    size: '33\u00A0g',
+    text: '1\u00A0packet (33\u00A0g)',
+  });
+  assert.equal(item33.kcal, Math.round(547 * 0.33));
+
+  const two33 = stepCheckLogItem([item33], 0, 1).items[0];
+  assert.deepEqual(checkLogLogic.formatCheckLogPortionParts(two33), {
+    primary: '2\u00A0packets',
+    size: '33\u00A0g each',
+    text: '2\u00A0packets (33\u00A0g each)',
+  });
+  assert.equal(two33.grams, 66);
+  assert.equal(two33.kcal, Math.round(547 * 0.66));
+
+  const backend = makeMemoryBackend();
+  const storage = createStorage(backend);
+  storage.saveState({
+    ...storage.loadState().state,
+    meals: [{ id: 'm-33', dayKey: '2026-12-29', mealType: 'snacks', timestamp: Date.now(), items: [two33] }],
+  });
+  const saved = storage.loadState().state.meals[0].items[0];
+  assert.equal(saved.packGrams, 33);
+  assert.equal(saved.grams, 66);
+  assert.equal(saved.kcal, Math.round(547 * 0.66));
+  const editHtml = renderToStaticMarkup(
+    React.createElement(CheckLogScreen, {
+      mode: 'edit',
+      source: 'edit',
+      mealType: 'snacks',
+      loggedMeal: { id: 'm-33', mealType: 'snacks', items: [saved] },
+      items: [saved],
+    })
+  );
+  assert.ok(editHtml.includes('2\u00A0packets'));
+  assert.ok(editHtml.includes('33\u00A0g each'));
+  assert.ok(editHtml.includes(`${Math.round(547 * 0.66)}\u00A0kcal`));
 });

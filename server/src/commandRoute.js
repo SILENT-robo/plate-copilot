@@ -33,8 +33,15 @@ import {
   extractMentionedFoodsFromText,
   getPackagedWeightContainerUnit,
   hasBrandInText,
+  parsePriceTagEatenFood,
   reapplyAmountFromTranscript,
 } from '../../data/amountParser.js';
+import {
+  PACK_CONTAINER_UNITS,
+  getUsualPackSize,
+  parsePricePackRupees,
+  syncItemGramsAndValues,
+} from '../../data/packagedSizes.js';
 import { findDishSpec } from '../../data/dishesTable.js';
 import {
   convertGramsToUnitQty,
@@ -764,11 +771,9 @@ function preferSavedCandidates(candidates = [], savedProducts = [], query = '') 
   return [...boosted, ...rest].slice(0, 6);
 }
 
-function determineResolvedGrams({ item, product, unit, quantity }) {
+function determineResolvedGrams({ item, product, unit, quantity, priceRupees = null }) {
   const safeQty = typeof quantity === 'number' && Number.isFinite(quantity) && quantity > 0 ? quantity : 1;
   const itemName = `${item?.item || item?.dish || ''} ${item?.brand || ''} ${product?.name || ''} ${product?.brand || ''}`;
-  const isChips = /\b(chips|crisps|kurkure|bingo|balaji|uncle\s*chipps?|too\s*yumm|lay'?s|rings)\b/i.test(itemName);
-  const isBhujia = /\b(bhujia|namkeen|sev|mixture)\b/i.test(itemName);
   const isPizza = /\bpizza\b/i.test(itemName);
   const isMomos = /\bmomos?|dumplings?\b/i.test(itemName);
   if (unit === 'grams' || unit === 'ml') {
@@ -787,26 +792,30 @@ function determineResolvedGrams({ item, product, unit, quantity }) {
     const usualPlate = findUsualWeight(itemName, 'plate')?.typical ?? null;
     return Math.round(safeQty * (specPlate || (product?.gramsPerUnit >= 120 ? product.gramsPerUnit : null) || usualPlate || 300));
   }
+  if (PACK_CONTAINER_UNITS.has(unit)) {
+    const usualPack = getUsualPackSize(
+      {
+        item: item?.item || item?.dish || '',
+        brand: item?.brand || product?.brand || '',
+        category: item?.category || product?.category || '',
+        name: product?.name || '',
+      },
+      { unit, priceRupees }
+    );
+    if (usualPack !== null) {
+      return Math.round(usualPack * safeQty);
+    }
+  }
   if (unit === 'packet') {
-    if (/\bmaggi\b/i.test(itemName) && !(product?.packGrams > 0 && product.packGrams <= 40)) {
-      return Math.round(70 * safeQty);
-    }
-    if (isChips) {
-      const chipG = product?.packGrams >= 20 && product.packGrams <= 60 ? product.packGrams : 50;
-      return Math.round(chipG * safeQty);
-    }
     if (Number.isFinite(product?.packGrams) && product.packGrams > 0 && product.packGrams < 1000) {
       return Math.round(product.packGrams * safeQty);
     }
     if (Number.isFinite(item?.grams) && item.grams > 0) {
       return Math.round(item.grams);
     }
-    return Math.round(70 * safeQty);
+    return Math.round(50 * safeQty);
   }
   if (unit === 'small_packet') {
-    if (isBhujia) {
-      return Math.round(35 * safeQty);
-    }
     if (Array.isArray(product?.packSizesG) && product.packSizesG.length > 0) {
       const small = product.packSizesG.find((n) => Number.isFinite(n) && n >= 15 && n <= 60);
       if (small) {
@@ -967,8 +976,9 @@ async function resolveSingleFoodItemWithProduct({
           ? withHandmade.count
           : 1;
 
-  // Include ₹5/₹10 price pack hint from transcript if not already inside query
-  const priceHintMatch = /(?:₹|rs\.?)\s*(5|10)\b|\b(5|10)\s*(?:rupay|rupee|rupees)\s*(?:wala|wali|wale)?\b/i.exec(transcript);
+  // Include ₹5/₹10/₹20 price pack hint from transcript if not already inside query
+  const priceRupees = parsePricePackRupees(sourceTranscript || transcript);
+  const priceHintMatch = /(?:₹|rs\.?)\s*(5|10|20)\b|\b(5|10|20)\s*(?:rupay|rupaye|rupee|rupees|rs\.?)\s*(?:wala|wali|wale|ka|ki|ke)?\b/i.exec(sourceTranscript || transcript);
   const resolvedQuery = priceHintMatch && !/(?:₹|rs\.?|rupay|rupee)/i.test(query)
     ? `${query} ${priceHintMatch[0]}`
     : query;
@@ -1081,10 +1091,25 @@ async function resolveSingleFoodItemWithProduct({
   let grams = preserveParsedAmount
     ? (finalRequestedUnit === 'grams' || finalRequestedUnit === 'ml'
         ? Math.max(1, Math.min(2000, Math.round(finalRequestedQty)))
-        : determineResolvedGrams({ item: withHandmade, product, unit: effectiveUnit, quantity: effectiveQty }))
+        : determineResolvedGrams({ item: withHandmade, product, unit: effectiveUnit, quantity: effectiveQty, priceRupees }))
     : (Number.isFinite(resolved.item?.grams) && resolved.item.grams > 0
         ? resolved.item.grams
-        : determineResolvedGrams({ item: withHandmade, product, unit: effectiveUnit, quantity: effectiveQty }));
+        : determineResolvedGrams({ item: withHandmade, product, unit: effectiveUnit, quantity: effectiveQty, priceRupees }));
+  // When no explicit weight/price size was in user words, enforce fixed usual pack size for known kinds
+  if (!hasPostExplicit && finalRequestedUnit !== 'grams' && finalRequestedUnit !== 'ml' && PACK_CONTAINER_UNITS.has(effectiveUnit)) {
+    const usualG = getUsualPackSize(
+      {
+        item: withHandmade.item || withHandmade.dish || '',
+        brand: explicitBrand || product.brand || '',
+        category: resolved.item?.category || product.category || withHandmade.category || '',
+        name: product.name || '',
+      },
+      { unit: effectiveUnit, priceRupees }
+    );
+    if (usualG !== null) {
+      grams = Math.round(usualG * Math.max(1, effectiveQty));
+    }
+  }
   const targetDishName = product.displayName || product.name || rawName;
   const isPackagedResolved =
     resolved.item?.form === 'packaged' ||
@@ -1163,8 +1188,10 @@ async function resolveSingleFoodItemWithProduct({
     productId: needsBrandChoice ? null : product.id || null,
     brand: brandMismatch ? (resolved.readBrand || product.brand || explicitBrand || '') : needsBrandChoice ? '' : product.brand || explicitBrand || null,
     brandResolved: !needsBrandChoice,
-    packGrams: explicitPackWeight !== null
-      ? explicitPackWeight
+    packGrams: PACK_CONTAINER_UNITS.has(effectiveUnit)
+      ? (explicitPackWeight !== null
+          ? explicitPackWeight
+          : Math.round((grams / Math.max(1, effectiveQty)) * 10) / 10)
       : (Number.isFinite(resolved.item?.packGrams) ? resolved.item.packGrams : (Number.isFinite(product.packGrams) ? product.packGrams : null)),
     packSizesG: Array.isArray(product.packSizesG) ? [...product.packSizesG] : [],
     allergens: Array.isArray(product.allergens) ? [...product.allergens] : [],
@@ -1179,7 +1206,17 @@ async function resolveSingleFoodItemWithProduct({
     shapeRecipe,
   };
 
-  return attachHandmadeShapeRecipe(baseEnriched);
+  const syncedEnriched = syncItemGramsAndValues(baseEnriched, {
+    perUnitGrams: explicitPackWeight !== null
+      ? explicitPackWeight
+      : (PACK_CONTAINER_UNITS.has(effectiveUnit) ? grams / Math.max(1, effectiveQty) : null),
+    totalGrams: grams,
+    count: effectiveQty,
+    unit: effectiveUnit,
+    per100g,
+  });
+
+  return attachHandmadeShapeRecipe(syncedEnriched);
 }
 
 /**
@@ -1786,6 +1823,56 @@ export function createCommandHandler({
         modelUsed: activeModel,
         fallbackAnswer: result.fallbackAnswer,
       });
+
+      // Item 5: Words with a food or brand and a price tag ("10 rupay wala lays",
+      // "₹20 wala kurkure", "5 rs ka parle g") are always food that was eaten —
+      // handle before cant_do is accepted.
+      if (
+        result.transcript &&
+        (payload.cantDo || payload.actions.length === 0 || payload.answer?.kind === 'other') &&
+        !payload.actions.some((a) => a.type === 'log_meal')
+      ) {
+        const priceFood = parsePriceTagEatenFood(result.transcript, { dishCatalog });
+        if (priceFood.matched) {
+          const priceLogItem = {
+            item: priceFood.foodQuery,
+            ...(priceFood.brand ? { brand: priceFood.brand } : {}),
+            isPackaged: true,
+            form: priceFood.form,
+            category: priceFood.category,
+            unit: priceFood.unit,
+            quantity: 1,
+            count: 1,
+            packGrams: priceFood.packGrams,
+            grams: priceFood.packGrams,
+            low: priceFood.packGrams,
+            high: priceFood.packGrams,
+            confidence: 'high',
+            sourceTranscript: result.transcript.slice(0, 240),
+          };
+          payload = {
+            ...payload,
+            cantDo: null,
+            answer: null,
+            clarify: null,
+            intent: 'log_meal',
+            actions: [
+              {
+                id: 'price-food-log',
+                type: 'log_meal',
+                tier: 'do',
+                args: {
+                  ...(input.context?.activeMealType ? { mealType: input.context.activeMealType } : {}),
+                },
+                nutrition: {
+                  items: [priceLogItem],
+                  totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+                },
+              },
+            ],
+          };
+        }
+      }
 
       // Item 2: Never silently lose any food mentioned in the user's words on log_meal.
       // 1) If missing food is in the dish table -> add it directly with the user's amount.

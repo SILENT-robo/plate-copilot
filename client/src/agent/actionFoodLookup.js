@@ -16,6 +16,7 @@ import {
   getPackagedWeightContainerUnit,
   reapplyAmountFromTranscript
 } from "../../../data/amountParser.js";
+import { syncItemGramsAndValues } from "../../../data/packagedSizes.js";
 import { matchDish } from "../../../data/dishMatch.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
 import {
@@ -374,42 +375,32 @@ export async function resolveActionItemViaProducts(
     );
 
     let finalGrams = applied.grams;
-    let macros = {
-      kcal: applied.kcal,
-      protein: applied.protein,
-      carbs: applied.carbs,
-      fat: applied.fat
-    };
     if (res.item && typeof res.item.grams === "number" && Number.isFinite(res.item.grams) && res.item.grams > 0) {
       finalGrams = res.item.grams;
-      macros = computeNutritionFromGrams(res.product.per100g, finalGrams);
     }
 
     const nutritionSource =
       res.nutritionSource || res.item?.nutritionSource || res.product.nutritionSource || "gemini-estimate";
 
-    return normalizeAnalyzedItem(
-      stripLookupMeta({
+    const synced = syncItemGramsAndValues(
+      {
         ...applied,
-        grams: finalGrams,
-        low: finalGrams,
-        high: finalGrams,
-        baseGrams: finalGrams,
-        baseLow: finalGrams,
-        baseHigh: finalGrams,
-        kcal: macros.kcal,
-        protein: macros.protein,
-        carbs: macros.carbs,
-        fat: macros.fat,
         nutritionSource,
         needsBrandChoice: Boolean(res.needsBrandChoice || res.item?.needsBrandChoice),
         brandCandidates: Array.isArray(res.candidates) ? res.candidates : [],
         shapeRecipe: res.shapeRecipe || res.item?.shapeRecipe || res.product.shapeRecipe || null,
         ...(res.item?.form ? { form: res.item.form } : {}),
         ...(res.item?.category ? { category: res.item.category } : {})
-      }),
-      pendingItem.id
+      },
+      {
+        totalGrams: finalGrams,
+        count: applied.quantity,
+        unit: applied.unit,
+        per100g: res.product.per100g
+      }
     );
+
+    return normalizeAnalyzedItem(stripLookupMeta(synced), pendingItem.id);
   }
 
   if (

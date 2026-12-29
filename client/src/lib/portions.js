@@ -269,7 +269,7 @@ export function normalizeUnitString(rawUnit) {
 const DEFAULT_STEP_BY_TYPE = { packet: 50, small_packet: 35, bottle: 250, can: 330, bar: 40, scoop: 30, ml: 50, plate: 75, bowl: 75 };
 const COUNT_UNIT_LABELS = {
   packet: ["packet", "packets"],
-  small_packet: ["small packet", "small packets"],
+  small_packet: ["packet", "packets"],
   bottle: ["bottle", "bottles"],
   can: ["can", "cans"],
   bar: ["bar", "bars"],
@@ -686,23 +686,15 @@ export function formatPortionAmount(item) {
 }
 
 /**
- * Canonical natural-unit formatter shared across Check screen, Home, Day, Progress,
- * and the command bar so the exact same unit appears everywhere.
- * Examples:
- *  - Maggi: "1 packet"
- *  - Chips: "1 packet (50 g)"
- *  - Small pack (₹10): "1 small packet (35 g)"
- *  - Thums Up / packaged drink: "1 bottle (250 ml)" (or "250 ml" when unit is ml)
- *  - Pizza: "4 slices"
- *  - Momos: "6 pieces"
- *  - Dragonfruit: "1 piece"
- *  - Chapati / Boiled Egg / Biscuits: "3" (bare piece count kept for compact mess rows)
+ * Structured natural-unit formatter shared across Check screen, Home, Day, Progress,
+ * and the command bar so the exact same unit and grams appear everywhere.
+ * Never outputs "small packet" — the grams/ml say the size.
  * @param {object} item
  * @param {{ nbsp?: boolean }} [opts]
- * @returns {string}
+ * @returns {{ primary: string, size: string | null, text: string }}
  */
-export function formatNaturalPortion(item, { nbsp = false } = {}) {
-  if (!item || typeof item !== "object") return "";
+export function formatNaturalPortionParts(item, { nbsp = false } = {}) {
+  if (!item || typeof item !== "object") return { primary: "", size: null, text: "" };
   const sp = nbsp ? "\u00A0" : " ";
   const name = item.dish || item.item || item.name || "";
   const unit = normalizeUnitString(item.unit);
@@ -734,60 +726,97 @@ export function formatNaturalPortion(item, { nbsp = false } = {}) {
   }
 
   if (type === "grams" || unit === "grams") {
-    return `${grams || Math.max(1, Math.round(qty))}${sp}${isDrink ? "ml" : "g"}`;
+    const out = `${grams || Math.max(1, Math.round(qty))}${sp}${isDrink ? "ml" : "g"}`;
+    return { primary: out, size: null, text: out };
   }
 
   if (type === "ml" || unit === "ml") {
-    return `${Math.max(1, unit === "ml" && qty >= 10 ? Math.round(qty) : (grams || Math.round(qty)))}${sp}ml`;
+    const out = `${Math.max(1, unit === "ml" && qty >= 10 ? Math.round(qty) : (grams || Math.round(qty)))}${sp}ml`;
+    return { primary: out, size: null, text: out };
   }
 
   const key = COUNT_UNIT_LABELS[type] ? type : COUNT_UNIT_LABELS[unit] ? unit : "";
   if (key) {
     const count = Math.max(1, Math.round(qty));
+    // Always derive displayed size from the item's actual grams first so displayed
+    // grams and grams used for nutrition values can NEVER differ.
     const perUnitSize =
-      typeof item.packGrams === "number" && Number.isFinite(item.packGrams) && item.packGrams > 0
-        ? Math.round(item.packGrams)
-        : (grams && count > 0 ? Math.round(grams / count) : null);
-    // Point 4: a packet of 60 g or more is NEVER called small
-    const effectiveKey = key === "small_packet" && perUnitSize !== null && perUnitSize >= 60 ? "packet" : key;
+      grams !== null && count > 0
+        ? Math.round(grams / count)
+        : (typeof item.packGrams === "number" && Number.isFinite(item.packGrams) && item.packGrams > 0
+            ? Math.round(item.packGrams)
+            : null);
+    const effectiveKey = key === "small_packet" ? "packet" : key;
     const [sing, plur] = COUNT_UNIT_LABELS[effectiveKey];
     const word = count === 1 ? sing : plur;
-    if (effectiveKey === "scoop" && !item.customGrams) return `${count}${sp}${word}`;
-    if (effectiveKey === "bar" && !perUnitSize) return `${count}${sp}${word}`;
-    const suffix = effectiveKey === "bottle" || effectiveKey === "can" || isDrink ? "ml" : "g";
-    const size = perUnitSize || (effectiveKey !== "small_packet" && item.packGrams > 0 ? Math.round(item.packGrams) : null);
-    if (size) {
-      return count > 1
-        ? `${count}${sp}${word} (${size}${sp}${suffix} each)`
-        : `${count}${sp}${word} (${size}${sp}${suffix})`;
+    const primary = `${count}${sp}${word}`;
+    if (effectiveKey === "scoop" && !item.customGrams) {
+      return { primary, size: null, text: primary };
     }
-    return `${count}${sp}${word}`;
+    if (effectiveKey === "bar" && !perUnitSize) {
+      return { primary, size: null, text: primary };
+    }
+    const suffix = effectiveKey === "bottle" || effectiveKey === "can" || isDrink ? "ml" : "g";
+    if (perUnitSize) {
+      const size = count > 1
+        ? `${perUnitSize}${sp}${suffix} each`
+        : `${perUnitSize}${sp}${suffix}`;
+      return { primary, size, text: `${primary} (${size})` };
+    }
+    return { primary, size: null, text: primary };
   }
   if (type === "tsp" || unit === "teaspoon") {
     const clamped = Math.max(0.5, qty);
-    return `${formatFractionNumber(clamped)}${sp}tsp`;
+    const out = `${formatFractionNumber(clamped)}${sp}tsp`;
+    return { primary: out, size: null, text: out };
   }
   if (type === "slice" || unit === "slice") {
     const count = Math.max(1, Math.round(qty));
-    return isPizza || CAKE_RE.test(name) || item.category === "cake" || item.category === "pizza"
+    const out = isPizza || CAKE_RE.test(name) || item.category === "cake" || item.category === "pizza"
       ? `${count}${sp}${count === 1 ? "slice" : "slices"}`
       : String(count);
+    return { primary: out, size: null, text: out };
   }
   if (type === "plate" || (unit === "plate" && isPlateUnitDish(name)) || type === "bowl" || unit === "bowl") {
     const clamped = Math.max(0.5, qty);
     const w = type === "bowl" || unit === "bowl" ? "bowl" : "plate";
-    return `${formatFractionNumber(clamped)}${sp}${clamped <= 1 ? w : `${w}s`}`;
+    const out = `${formatFractionNumber(clamped)}${sp}${clamped <= 1 ? w : `${w}s`}`;
+    return { primary: out, size: null, text: out };
   }
   if (type === "countable" || unit === "pieces") {
-    if (Math.abs(qty - 0.5) < 0.05) return isFruit || isMomos ? `½${sp}piece` : "½";
+    if (Math.abs(qty - 0.5) < 0.05) {
+      const out = isFruit || isMomos ? `½${sp}piece` : "½";
+      return { primary: out, size: null, text: out };
+    }
     if (!Number.isInteger(qty) && qty > 0) {
       const frac = formatFractionNumber(qty);
-      return isFruit || isMomos ? `${frac}${sp}pieces` : frac;
+      const out = isFruit || isMomos ? `${frac}${sp}pieces` : frac;
+      return { primary: out, size: null, text: out };
     }
     const count = Math.max(1, Math.round(qty));
-    return isFruit || isMomos ? `${count}${sp}${count === 1 ? "piece" : "pieces"}` : String(count);
+    const out = isFruit || isMomos ? `${count}${sp}${count === 1 ? "piece" : "pieces"}` : String(count);
+    return { primary: out, size: null, text: out };
   }
-  return "";
+  return { primary: "", size: null, text: "" };
+}
+
+/**
+ * Canonical natural-unit formatter shared across Check screen, Home, Day, Progress,
+ * and the command bar so the exact same unit appears everywhere.
+ * Examples:
+ *  - Maggi: "1 packet (70 g)"
+ *  - Chips: "1 packet (50 g)"
+ *  - Thums Up / packaged drink: "1 bottle (250 ml)"
+ *  - Pizza: "4 slices"
+ *  - Momos: "6 pieces"
+ *  - Dragonfruit: "1 piece"
+ *  - Chapati / Boiled Egg / Biscuits: "3"
+ * @param {object} item
+ * @param {{ nbsp?: boolean }} [opts]
+ * @returns {string}
+ */
+export function formatNaturalPortion(item, opts = {}) {
+  return formatNaturalPortionParts(item, opts).text;
 }
 
 /**

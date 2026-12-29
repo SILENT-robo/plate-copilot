@@ -7,6 +7,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
+import { getUsualPackSize } from "../../data/packagedSizes.js";
 import {
   CATEGORY_PRESETS,
   applyProductToItem,
@@ -139,12 +140,12 @@ test("Item 12: tapping Kurkure on '1 packet (50 g)' chips keeps packet unit/coun
   assert.equal(appliedTwo.grams, 100);
   assert.equal(appliedTwo.packGrams, 50);
 
-  // When base packet has NO size set yet, product packGrams is used
+  // When base packet has NO size set yet, fixed usual size (50 g) is used for chips
   const noSizePacket = { id: "chips-nosize", item: "Chips", count: 1, quantity: 1, unit: "packet" };
   const appliedNoSize = applyProductToItem(noSizePacket, badKurkure);
   assert.equal(appliedNoSize.unit, "packet");
-  assert.equal(appliedNoSize.grams, 55);
-  assert.equal(appliedNoSize.packGrams, 55);
+  assert.equal(appliedNoSize.grams, 50);
+  assert.equal(appliedNoSize.packGrams, 50);
 
   // Even with NO unit on base item or wrong "bar" on base item, chips/Kurkure/crisps/namkeen NEVER become "bar"
   for (const name of ["Chips", "Kurkure", "Potato crisps", "Aloo bhujia namkeen", "Masala mixture"]) {
@@ -225,10 +226,11 @@ test("Item 12: EVERY category in CATEGORY_PRESETS preserves user's unit/count an
       assert.equal(resPacketNoSize.unit, "packet", `${preset.category}/${brand.displayName} keeps packet unit (no size)`);
       assert.equal(resPacketNoSize.count, 1, `${preset.category}/${brand.displayName} keeps packet count (no size)`);
       if (typeof brand.packGrams === "number" && brand.packGrams > 0) {
+        const expectedNoSizeGrams = getUsualPackSize(brand, { unit: "packet" }) ?? brand.packGrams;
         assert.equal(
           resPacketNoSize.grams,
-          brand.packGrams,
-          `${preset.category}/${brand.displayName} takes product packGrams ${brand.packGrams} when line has no size`
+          expectedNoSizeGrams,
+          `${preset.category}/${brand.displayName} takes usual pack size ${expectedNoSizeGrams} when line has no size`
         );
       }
 

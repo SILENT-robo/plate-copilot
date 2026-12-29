@@ -81,8 +81,8 @@ test("natural unit helpers: packet of Maggi is 70 g dry", () => {
   assert.equal(formatNaturalUnitLabel("scoop", 2), "scoops");
   assert.equal(formatNaturalUnitLabel("slice", 2), "slices");
   assert.equal(formatNaturalUnitLabel("bar", 1), "bar");
-  assert.equal(formatNaturalUnitLabel("small_packet", 1), "small packet");
-  assert.equal(formatNaturalUnitLabel("full_packet", 1), "full packet");
+  assert.equal(formatNaturalUnitLabel("small_packet", 1), "packet");
+  assert.equal(formatNaturalUnitLabel("full_packet", 1), "packet");
 });
 
 test("shouldAskWhichBrand follows all rules (never mess, never already branded, spread >10%, once per session)", () => {

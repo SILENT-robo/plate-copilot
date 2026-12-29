@@ -1,4 +1,5 @@
 import { findDishSpec } from "../../../data/dishesTable.js";
+import { PACK_CONTAINER_UNITS, syncItemGramsAndValues } from "../../../data/packagedSizes.js";
 import {
   getCanonicalDishUnit,
   isPlateUnitDish,
@@ -185,7 +186,7 @@ export function normalizeAnalyzedItem(rawItem, id) {
     if (typeof workingItem[k] === "string" && workingItem[k].trim()) followUp[k] = workingItem[k].trim();
   }
 
-  return {
+  const baseNormalized = {
     id: id || workingItem.id,
     item: normalizedName,
     count,
@@ -234,6 +235,16 @@ export function normalizeAnalyzedItem(rawItem, id) {
     ...followUp,
     ...(workingItem.shapeRecipe && typeof workingItem.shapeRecipe === "object" ? { shapeRecipe: workingItem.shapeRecipe } : {})
   };
+
+  // Single source of truth: reconcile packGrams, grams, and macros on packaged containers
+  if (!isPendingLookup && resolvedUnit && PACK_CONTAINER_UNITS.has(resolvedUnit) && grams > 0) {
+    return syncItemGramsAndValues(baseNormalized, {
+      totalGrams: grams,
+      count: unitCount > 0 ? unitCount : 1,
+      unit: resolvedUnit
+    });
+  }
+  return baseNormalized;
 }
 
 /**

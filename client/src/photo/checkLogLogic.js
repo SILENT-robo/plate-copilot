@@ -5,6 +5,7 @@
  */
 
 import { DISH_ROWS, cleanDishName, findDishSpec } from "../../../data/dishesTable.js";
+import { getUsualPackSize, syncItemGramsAndValues } from "../../../data/packagedSizes.js";
 import {
   getAllergenLabel,
   getDishAllergenInfo,
@@ -30,7 +31,8 @@ import {
   classifyPortionType,
   computeNutritionFromGrams,
   getPortionStepGrams,
-  isAtMaxItemGrams
+  isAtMaxItemGrams,
+  formatNaturalPortionParts
 } from "../lib/portions.js";
 import { logMealFromText } from "../lib/textLogClient.js";
 import {
@@ -290,6 +292,20 @@ export function buildCheckLogSummary({
  */
 export function hasUnresolvedLookupItems(items) {
   return Array.isArray(items) && items.some((it) => it && (it.lookupStatus === "loading" || it.lookupStatus === "failed"));
+}
+
+export function formatCheckLogPortionParts(item) {
+  if (!item || typeof item !== "object") return { primary: "", size: null, text: "" };
+  const text = formatCheckLogPortion(item);
+  if ((item.lookupStatus === "loading" || item.lookupStatus === "failed") && (item.grams === null || item.grams === undefined)) {
+    return { primary: text, size: null, text };
+  }
+  const normalized = normalizePhotoItemForDisplay(item);
+  const parts = formatNaturalPortionParts(normalized, { nbsp: true });
+  if (parts && parts.primary && parts.size) {
+    return parts;
+  }
+  return { primary: text, size: null, text };
 }
 
 /**
@@ -1300,28 +1316,20 @@ export function applyPackSizeToItem(item, sizeGrams, { preferSmallUnit = false, 
         ? item.gramsPerPiece
         : null;
 
-  const macros = scaleItemMacrosStrict(item, totalGrams);
-  const updated = {
-    ...item,
-    unit: nextUnit,
-    portionType: nextUnit,
-    count: nextCount,
-    quantity: nextCount,
-    packGrams: clampedSize,
-    gramsPerPiece: clampedSize,
-    grams: totalGrams,
-    low: totalGrams,
-    high: totalGrams,
-    baseGrams: totalGrams,
-    baseLow: totalGrams,
-    baseHigh: totalGrams,
-    kcal: macros.kcal,
-    protein: macros.protein,
-    carbs: macros.carbs,
-    fat: macros.fat,
-    ...(preservedPieceGrams !== null ? { pieceGrams: preservedPieceGrams } : {}),
-    ...(customGrams ? { customGrams: true } : {})
-  };
+  const updated = syncItemGramsAndValues(
+    {
+      ...item,
+      unit: nextUnit,
+      portionType: nextUnit,
+      ...(preservedPieceGrams !== null ? { pieceGrams: preservedPieceGrams } : {}),
+      ...(customGrams ? { customGrams: true } : {})
+    },
+    {
+      perUnitGrams: clampedSize,
+      count: nextCount,
+      unit: nextUnit
+    }
+  );
   return normalizePhotoItemForDisplay(updated);
 }
 
@@ -1457,33 +1465,25 @@ export function applyCustomGramsToItem(item, grams) {
   };
 }
 
+export function validateTypedGramsInput(raw, unitSuffix = "g") {
+  const trimmed = String(raw ?? "").trim();
+  const errorMsg = `1 to 2,000 ${unitSuffix}`;
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    return { ok: false, value: null, error: errorMsg };
+  }
+  const parsed = Math.round(Number(trimmed));
+  if (!Number.isFinite(parsed) || parsed < 1 || parsed > MAX_ITEM_GRAMS) {
+    return { ok: false, value: null, error: errorMsg };
+  }
+  return { ok: true, value: parsed, error: "" };
+}
+
 /**
  * Return the default weight in grams for a ₹5/₹10/₹20 price pack of a packaged food.
  * "₹10 wala" for chips is strictly 25 g.
  */
 export function getPricePackGramsForItem(item, rupees = 10) {
-  const kind = getPackagedFoodKind(item);
-  if (rupees <= 5) {
-    if (kind === "chips") return 14;
-    if (kind === "namkeen") return 18;
-    if (kind === "chocolate") return 10;
-    return 15;
-  }
-  if (rupees === 10) {
-    if (kind === "chips") return 25;
-    if (kind === "namkeen") return 35;
-    if (kind === "biscuits") return 50;
-    if (kind === "chocolate") return 13;
-    return 25;
-  }
-  if (rupees === 20) {
-    if (kind === "chips") return 50;
-    if (kind === "namkeen") return 70;
-    if (kind === "biscuits") return 100;
-    if (kind === "chocolate") return 25;
-    return 50;
-  }
-  return 25;
+  return getUsualPackSize(item, { priceRupees: rupees }) ?? 25;
 }
 
 /**

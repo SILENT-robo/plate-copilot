@@ -26,6 +26,12 @@ import {
   isPlateUnitDish,
   isWholeStepUnit,
 } from './portionLimits.js';
+import {
+  PACK_CONTAINER_UNITS,
+  classifyPackagedKind,
+  getUsualPackSize,
+  parsePricePackRupees,
+} from './packagedSizes.js';
 import { findUsualWeight } from './usualWeights.js';
 
 export const DEFAULT_UNIT_GRAMS = Object.freeze({
@@ -1315,7 +1321,7 @@ const PIZZA_NAME_RE = /\bpizza\b/i;
 const MAGGI_NAME_RE = /\bmaggi\b/i;
 const PRICE_SMALL_PACK_RE = /(?:₹|rs\.?)\s*(?:5|10)\b|\b(?:5|10)\s*(?:rupay|rupee|rupees)\b/i;
 
-function computeGramsForUnit(unit, qty, spec, itemName, brand, existingPerUnitGrams = null) {
+function computeGramsForUnit(unit, qty, spec, itemName, brand, existingPerUnitGrams = null, priceRupees = null) {
   if (unit === 'grams' || unit === 'ml') {
     return Math.max(1, Math.min(2000, Math.round(qty)));
   }
@@ -1324,6 +1330,12 @@ function computeGramsForUnit(unit, qty, spec, itemName, brand, existingPerUnitGr
   }
   if (unit === 'tablespoon') {
     return Math.max(1, Math.round(qty * TBSP_GRAMS));
+  }
+  if (PACK_CONTAINER_UNITS.has(unit)) {
+    const usualPack = getUsualPackSize({ item: itemName, brand }, { unit, priceRupees });
+    if (usualPack !== null) {
+      return Math.max(1, Math.round(qty * usualPack));
+    }
   }
   if (unit === 'packet' && MAGGI_NAME_RE.test(`${itemName || ''} ${brand || ''}`)) {
     return Math.max(1, Math.round(70 * qty));
@@ -1347,14 +1359,15 @@ function computeGramsForUnit(unit, qty, spec, itemName, brand, existingPerUnitGr
 
 function getDefaultSingleUnit(item, spec) {
   const name = String(item.item || item.dish || item.name || '').trim();
+  const u = normalizeUnitToken(item.unit);
   if (isCondimentDishName(name)) return 'tablespoon';
   if (item.form === 'fruit') return 'pieces';
   if (item.form === 'drink') {
-    if (item.isPackaged === true) return 'bottle';
+    if (item.isPackaged === true) return u === 'can' || u === 'packet' ? u : 'bottle';
     return spec?.unit || item.unit || 'cup';
   }
+  if (u && PACK_CONTAINER_UNITS.has(u)) return u;
   if (spec?.unit) return spec.unit;
-  const u = normalizeUnitToken(item.unit);
   if (u && u !== 'kg' && u !== 'litre') {
     if (u === 'plate' && !isPlateUnitDish(name)) {
       return getCanonicalDishUnit(item, u, { allowUserUnit: false });
@@ -1621,8 +1634,9 @@ export function applyParsedAmountToItem(item, parsed, { dishCatalog = null, tran
         return out;
       }
     }
+    const priceRupees = parsePricePackRupees(transcript);
     const isPriceSmallPack =
-      PRICE_SMALL_PACK_RE.test(tLower) &&
+      (priceRupees === 5 || priceRupees === 10 || PRICE_SMALL_PACK_RE.test(tLower)) &&
       (!parsed.unit || parsed.unit === 'packet' || parsed.unit === 'pieces');
     let unit = isPriceSmallPack
       ? 'small_packet'
@@ -1642,7 +1656,7 @@ export function applyParsedAmountToItem(item, parsed, { dishCatalog = null, tran
       out.high = Math.max(converted.grams, Math.round(converted.grams * 1.15));
       return out;
     }
-    const grams = computeGramsForUnit(unit, qty, spec, itemName, brand, existingPerUnitGrams);
+    const grams = computeGramsForUnit(unit, qty, spec, itemName, brand, existingPerUnitGrams, priceRupees);
     if (unit === 'small_packet' && grams !== null && grams / Math.max(1, qty) >= 60) {
       unit = 'packet';
     }
@@ -1655,6 +1669,9 @@ export function applyParsedAmountToItem(item, parsed, { dishCatalog = null, tran
       out.grams = grams;
       out.low = Math.min(grams, Math.max(0, Math.round(grams * 0.85)));
       out.high = Math.max(grams, Math.round(grams * 1.15));
+      if (PACK_CONTAINER_UNITS.has(unit)) {
+        out.packGrams = Math.round((grams / Math.max(1, qty)) * 10) / 10;
+      }
     } else {
       delete out.grams;
       delete out.low;
@@ -1664,8 +1681,9 @@ export function applyParsedAmountToItem(item, parsed, { dishCatalog = null, tran
   }
 
   // No number in the user's words: default single serving (NEVER the model's number above it)
+  const priceRupees = parsePricePackRupees(transcript);
   const isPriceSmallPack =
-    PRICE_SMALL_PACK_RE.test(tLower) &&
+    (priceRupees === 5 || priceRupees === 10 || PRICE_SMALL_PACK_RE.test(tLower)) &&
     (out.form === 'packaged' || out.isPackaged === true || out.unit === 'packet' || !out.unit || out.unit === 'pieces');
   const unit = isPriceSmallPack ? 'small_packet' : getDefaultSingleUnit(out, spec);
   const grams =
@@ -1675,14 +1693,18 @@ export function applyParsedAmountToItem(item, parsed, { dishCatalog = null, tran
           : (spec && Number.isFinite(spec.gramsPerUnit) && spec.gramsPerUnit > 0
               ? Math.round(spec.gramsPerUnit)
               : DEFAULT_UNIT_GRAMS.serving))
-      : computeGramsForUnit(unit, 1, spec, itemName, brand, existingPerUnitGrams);
-  out.unit = unit;
-  out.quantity = unit === 'grams' || unit === 'ml' ? grams : 1;
+      : computeGramsForUnit(unit, 1, spec, itemName, brand, existingPerUnitGrams, priceRupees);
+  const normalizedUnit = unit === 'small_packet' && grams !== null && grams >= 60 ? 'packet' : unit;
+  out.unit = normalizedUnit;
+  out.quantity = normalizedUnit === 'grams' || normalizedUnit === 'ml' ? grams : 1;
   out.count = 1;
   if (grams !== null) {
     out.grams = grams;
     out.low = Math.min(grams, Math.max(0, Math.round(grams * 0.85)));
     out.high = Math.max(grams, Math.round(grams * 1.15));
+    if (PACK_CONTAINER_UNITS.has(normalizedUnit)) {
+      out.packGrams = grams;
+    }
   } else {
     delete out.grams;
     delete out.low;
@@ -2152,5 +2174,87 @@ export function doesMentionMatchItem(mentionName, existingItem, { dishCatalog = 
   }
 
   return false;
+}
+
+const PRICE_TAG_REJECT_RE =
+  /\b(order|swiggy|zomato|ubereats|deliver|delivery|mangwa|mangwao|buy\s+me|send\s+money|pay\s+(?:via|with|for|me)?|upi|refund|checkout|wallet|bank|add\s+.+\s+to\s+canteen|canteen\s+at|under\s+(?:₹|rs\.?|\d+)|within\s+(?:₹|rs\.?|\d+)|budget|price\s+of|kitne\s+ka\s+hai|how\s+much\s+does|cost)\b/i;
+
+const PRICE_TAG_STRIP_RE =
+  /(?:(?:₹|rs\.?\s*)\d+(?:\.\d+)?\s*(?:wala|wali|wale|ka|ki|ke|वाला|वाली|वाले)?|\b\d+(?:\.\d+)?\s*(?:rupay|rupaye|rupee|rupees|rs\.?|रुपये|रुपए|रूपये|रुपया)\s*(?:wala|wali|wale|ka|ki|ke|वाला|वाली|वाले)?|\b(?:5|10|20)\s*(?:wala|wali|wale|वाला|वाली|वाले)\b)/gi;
+
+const PRICE_TAG_FOOD_CAT_RE =
+  /\b(chips?|crisps?|wafers?|biscuits?|cookies?|biskut|biskit|namkeen|bhujia|bhujiya|mixture|sev|chivda|maggi|noodles?|chocolate|cold\s*drink|soft\s*drink|soda|cola|juice|kurkure|lays|lay'?s|bingo|balaji|parle[\s-]*g|parle|oreo|good\s*day|marie|bourbon|hide\s*(?:&|and)\s*seek|kit[\s-]*kat|dairy\s*milk|5\s*star|munch|perk|snickers|haldiram|bikaji|bikano|coke|pepsi|sprite|thums?\s*up|frooti|maaza)\b/i;
+
+/**
+ * Detect Indian price-tag food phrases like "10 rupay wala lays", "₹20 wala kurkure",
+ * "5 rs ka parle g", "10 rupay wala bhujia" as food that was eaten (Item 5).
+ * Strictly rejects genuine ordering, delivery, payment, budget, and canteen-add commands.
+ *
+ * @param {string} transcript
+ * @param {{ dishCatalog?: object }} [options]
+ * @returns {{ matched: false } | { matched: true, priceRupees: number, foodQuery: string, brand: string, kind: string, form: string, category: string, unit: string, packGrams: number }}
+ */
+export function parsePriceTagEatenFood(transcript, { dishCatalog = null } = {}) {
+  const raw = String(transcript ?? '').trim();
+  if (!raw || PRICE_TAG_REJECT_RE.test(raw)) {
+    return { matched: false };
+  }
+  const normalized = normalizeDevanagariBrands(raw);
+  const priceRupees = parsePricePackRupees(normalized);
+  if (priceRupees === null) {
+    return { matched: false };
+  }
+
+  const stripped = normalized
+    .replace(PRICE_TAG_STRIP_RE, ' ')
+    .replace(/^(?:(?:i|we|maine|mene|just|also)\s+)*(?:(?:had|ate|eat|took|drank|log|add)\s+)*/i, '')
+    .replace(TRAILING_VERB_RE, ' ')
+    .replace(/\b(?:packet|pack|ka|ki|ke|wala|wali|wale|of|a|an|the|ek)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!stripped) return { matched: false };
+
+  const mentioned = extractMentionedFoodsFromText(stripped, { dishCatalog });
+  const brandDetected = hasBrandInText(stripped);
+  const spec = dishCatalog?.findExact?.(stripped) ?? findDishSpec(stripped);
+  const hasFoodMatch =
+    mentioned.some((m) => m.knownFood) ||
+    brandDetected ||
+    Boolean(spec) ||
+    PRICE_TAG_FOOD_CAT_RE.test(stripped);
+
+  if (!hasFoodMatch) {
+    return { matched: false };
+  }
+
+  const rawQuery = mentioned.find((m) => m.knownFood)?.name || stripped;
+  const cleanQuery = rawQuery.replace(/\s+/g, ' ').trim();
+  const kind = classifyPackagedKind(cleanQuery);
+  const isDrink = kind === 'cold_drink' || kind === 'juice' || kind === 'energy_drink' || kind === 'milk';
+  const unit = kind === 'chocolate' || kind === 'protein_bar'
+    ? 'bar'
+    : isDrink
+      ? 'bottle'
+      : 'packet';
+  const form = isDrink ? 'drink' : 'packaged';
+  const category = kind || 'snacks';
+  const packGrams = getUsualPackSize(cleanQuery, { unit, priceRupees }) ?? 50;
+  const prettyQuery = cleanQuery
+    .split(/\s+/)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+
+  return {
+    matched: true,
+    priceRupees,
+    foodQuery: prettyQuery,
+    brand: brandDetected ? prettyQuery : '',
+    kind,
+    form,
+    category,
+    unit,
+    packGrams,
+  };
 }
 

@@ -85,13 +85,13 @@ const TABLE_CASES = [
   { text: 'at 6 had 2 idli', items: ['Idli'], expected: [{ qty: 2, unit: 'pieces', grams: 80 }] },
   { text: '6 baje 2 roti khaya', items: ['Chapati'], expected: [{ qty: 2, unit: 'pieces', grams: 80 }] },
   { text: '8:30 had 3 puri', items: ['Puri'], expected: [{ qty: 3, unit: 'pieces', grams: 75 }] },
-  { text: '₹10 wala chips', items: ['Chips'], expected: [{ qty: 1, unit: 'small_packet', grams: 35 }] },
-  { text: '10 rupay wala biscuit', items: ['Biscuit'], expected: [{ qty: 1, unit: 'small_packet', grams: 35 }] },
+  { text: '₹10 wala chips', items: ['Chips'], expected: [{ qty: 1, unit: 'small_packet', grams: 25 }] },
+  { text: '10 rupay wala biscuit', items: ['Biscuit'], expected: [{ qty: 1, unit: 'small_packet', grams: 50 }] },
   { text: 'on 12 dec had 2 samosa', items: ['Samosa'], expected: [{ qty: 2, unit: 'pieces', grams: 130 }] },
   { text: 'target 1800 kcal, had 2 egg', items: ['Boiled Egg'], expected: [{ qty: 2, unit: 'pieces', grams: 100 }] },
   { text: '2 5 grain roti', items: ['Chapati'], expected: [{ qty: 2, unit: 'pieces', grams: 80 }] },
-  { text: 'had 50-50 biscuit', items: ['50-50 Biscuit'], expected: [{ qty: 1, unit: 'packet', grams: 70 }] },
-  { text: 'had 5 star', items: ['5 Star'], expected: [{ qty: 1, unit: 'bar', grams: 40 }] },
+  { text: 'had 50-50 biscuit', items: ['50-50 Biscuit'], expected: [{ qty: 1, unit: 'packet', grams: 50 }] },
+  { text: 'had 5 star', items: ['5 Star'], expected: [{ qty: 1, unit: 'bar', grams: 25 }] },
   { text: 'had 7up', items: ['7Up'], expected: [{ qty: 1, unit: 'bottle', grams: 250 }] },
 
   // Hinglish

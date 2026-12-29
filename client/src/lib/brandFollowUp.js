@@ -13,6 +13,13 @@ import {
 import { hasKnownBrand, shortenChoiceLabel } from "../../../data/indianBrands.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
 import { MAX_ITEM_GRAMS } from "../../../data/limits.js";
+import {
+  PACK_CONTAINER_UNITS,
+  PACK_SIZE_OPTIONS_BY_KIND,
+  classifyPackagedKind,
+  getUsualPackSize,
+  syncItemGramsAndValues
+} from "../../../data/packagedSizes.js";
 
 export const MAGGI_PACKET_GRAMS = 70;
 export const BRAND_CALORIE_SPREAD_THRESHOLD = 0.1;
@@ -156,9 +163,7 @@ export function formatNaturalUnitLabel(unit, quantity = 1) {
     case "pieces":
       return isSingular ? "piece" : "pieces";
     case "small_packet":
-      return isSingular ? "small packet" : "small packets";
     case "full_packet":
-      return isSingular ? "full packet" : "full packets";
     case "packet":
       return isSingular ? "packet" : "packets";
     case "bottle":
@@ -201,6 +206,10 @@ export function getGramsPerNaturalUnit(product, unitOverride = "") {
     return MAGGI_PACKET_GRAMS;
   }
   if (unit === "grams") return 1;
+  if (PACK_CONTAINER_UNITS.has(unit)) {
+    const usual = getUsualPackSize(product, { unit });
+    if (usual !== null) return usual;
+  }
   if (unit === "small_packet") {
     if (Array.isArray(product?.packSizesG) && product.packSizesG.length > 0) {
       return Math.min(...product.packSizesG.filter((g) => Number.isFinite(g) && g > 0));
@@ -1544,7 +1553,7 @@ export function applyProductToItem(item, product, { packGrams = null, unit = "",
                         ? "ml"
                         : "countable";
 
-  return {
+  const rawApplied = {
     ...base,
     item: resolvedName,
     brand: prod.brand || "",
@@ -1582,6 +1591,14 @@ export function applyProductToItem(item, product, { packGrams = null, unit = "",
     notSure: false,
     shapeRecipe: prod.shapeRecipe || base.shapeRecipe || null
   };
+
+  return syncItemGramsAndValues(rawApplied, {
+    perUnitGrams: isPackUnit ? gramsPerUnit : null,
+    totalGrams: nextGrams,
+    count: nextCount,
+    unit: rawApplied.unit,
+    per100g
+  });
 }
 
 /**
@@ -1664,6 +1681,10 @@ const PACKAGED_KIND_PATTERNS = Object.freeze([
  * @returns {"chips" | "namkeen" | "biscuits" | "noodles" | "cold_drink" | "protein_bar" | "chocolate" | ""}
  */
 export function getPackagedFoodKind(itemOrText) {
+  const kind = classifyPackagedKind(itemOrText);
+  if (kind === "juice" || kind === "energy_drink" || kind === "milk") return "cold_drink";
+  if (kind === "wafers" || kind === "popcorn" || kind === "rusk") return "chips";
+  if (kind) return kind;
   const hay = typeof itemOrText === "string"
     ? itemOrText
     : [
@@ -1677,8 +1698,8 @@ export function getPackagedFoodKind(itemOrText) {
         .filter(Boolean)
         .join(" ");
   if (!hay.trim()) return "";
-  for (const [kind, re] of PACKAGED_KIND_PATTERNS) {
-    if (re.test(hay)) return kind;
+  for (const [k, re] of PACKAGED_KIND_PATTERNS) {
+    if (re.test(hay)) return k;
   }
   return "";
 }
@@ -1833,21 +1854,26 @@ function formatSizeLabel(grams, { isLiquid, kind, baseSingle }) {
  */
 export function getItemSizePickerConfig(item) {
   if (!item || typeof item !== "object") {
-    return { mode: "other", label: "Amount:", autoPackLabel: "Amount:", unitSuffix: "g", isLiquid: false, showTypeGrams: true, autoOpen: false, options: [] };
+    return { mode: "other", label: "Amount:", autoPackLabel: "Amount:", unitSuffix: "g", typeAmountLabel: "Type grams", isLiquid: false, showTypeGrams: true, autoOpen: false, options: [] };
   }
   const isPackaged = isPackagedFoodForSizePicker(item);
   const kind = getPackagedFoodKind(item);
   const rawUnit = normalizeNaturalUnit(item.unit);
+  const hay = `${item.category || ""} ${item.item || item.name || ""}`;
+  const isCupFood = /\b(cup\s*noodles?|ice\s*cream|kulfi|curd|dahi|yogurt|yoghurt|pudding)\b/i.test(hay);
   const isLiquid =
-    kind === "cold_drink" ||
-    item.form === "drink" ||
-    rawUnit === "bottle" ||
-    rawUnit === "can" ||
-    rawUnit === "ml" ||
-    /\b(drink|cola|coke|pepsi|sprite|thums?\s*up|maaza|frooti|juice|milk|lassi)\b/i.test(
-      `${item.category || ""} ${item.item || item.name || ""}`
+    !isCupFood && (
+      kind === "cold_drink" ||
+      item.form === "drink" ||
+      rawUnit === "bottle" ||
+      rawUnit === "can" ||
+      rawUnit === "ml" ||
+      rawUnit === "glass" ||
+      (rawUnit === "cup" && /\b(tea|chai|coffee|milk|lassi|chaas|buttermilk|shake|juice|drink)\b/i.test(hay)) ||
+      /\b(drink|cola|coke|pepsi|sprite|thums?\s*up|maaza|frooti|juice|milk|lassi|chaas|chhaas|buttermilk|tea|chai|coffee|shake|smoothie|lemonade|nimbu\s*pani|soda)\b/i.test(hay)
     );
   const unitSuffix = isLiquid ? "ml" : "g";
+  const typeAmountLabel = isLiquid ? "Type ml" : "Type grams";
 
   if (isPackaged) {
     const maxSingle = isLiquid ? 750 : 600;
@@ -1891,7 +1917,7 @@ export function getItemSizePickerConfig(item) {
       addProductSize(currentPackSize);
     }
 
-    const defaults = DEFAULT_SIZES_BY_KIND[kind] || (isLiquid ? [200, 250, 600, 750] : [25, 50, 100]);
+    const defaults = PACK_SIZE_OPTIONS_BY_KIND[kind] || DEFAULT_SIZES_BY_KIND[kind] || (isLiquid ? [200, 250, 600, 750] : [25, 50, 100]);
     for (const defG of defaults) {
       if (pickedSizes.length >= maxNumericSlots) break;
       if (pickedSizes.some((existing) => Math.abs(existing - defG) / Math.max(existing, defG) <= 0.1)) continue;
@@ -1946,6 +1972,7 @@ export function getItemSizePickerConfig(item) {
       label: "Size:",
       autoPackLabel: "Pack size:",
       unitSuffix,
+      typeAmountLabel,
       isLiquid,
       showTypeGrams: true,
       autoOpen: autoPackChoices.length > 1 && item.brandResolved === true,
@@ -1967,6 +1994,7 @@ export function getItemSizePickerConfig(item) {
       label: "Amount:",
       autoPackLabel: "Amount:",
       unitSuffix,
+      typeAmountLabel,
       isLiquid,
       showTypeGrams: true,
       autoOpen: false,
@@ -2007,6 +2035,7 @@ export function getItemSizePickerConfig(item) {
     label: "Amount:",
     autoPackLabel: "Amount:",
     unitSuffix,
+    typeAmountLabel,
     isLiquid,
     showTypeGrams: true,
     autoOpen: false,

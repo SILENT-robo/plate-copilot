@@ -47,6 +47,7 @@ import {
   findCloseDishMatches,
   findExistingLineToReplaceForPacket,
   formatCheckLogPortion,
+  formatCheckLogPortionParts,
   formatLogButtonLabel,
   formatMealHeaderLabel,
   formatRemovedNotice,
@@ -68,7 +69,8 @@ import {
   sanitizeCheckLogItems,
   searchDishes,
   shouldAskWhichBrand,
-  stepCheckLogItem
+  stepCheckLogItem,
+  validateTypedGramsInput
 } from "./checkLogLogic.js";
 import {
   applyAutoRememberedPrepToItems,
@@ -747,16 +749,15 @@ export function CheckLogScreen({
   };
 
   const handleSubmitTypedGrams = (index, unitSuffix = "g") => {
-    const raw = String(typedGramsText || "").trim();
-    const parsed = Math.round(Number(raw));
-    if (!raw || !Number.isFinite(parsed) || parsed < 1 || parsed > 2000) {
-      setGramsError(`Enter 1 to 2,000 ${unitSuffix}.`);
+    const check = validateTypedGramsInput(typedGramsText, unitSuffix);
+    if (!check.ok) {
+      setGramsError(check.error);
       return;
     }
     const current = draftItems[index];
     if (!current) return;
     pushEditHistory();
-    const updated = normalizePhotoItemForDisplay(applyCustomGramsToItem(current, parsed));
+    const updated = normalizePhotoItemForDisplay(applyCustomGramsToItem(current, check.value));
     const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
     setDraftItems(nextItems);
     closeSizeRow();
@@ -1434,7 +1435,8 @@ export function CheckLogScreen({
         <div className="pc-check-list">
           {draftItems.map((item, idx) => {
             const displayName = formatItemDisplayName(item) || "Item";
-            const portionText = formatCheckLogPortion(item);
+            const portionParts = formatCheckLogPortionParts(item);
+            const portionText = portionParts.text;
             const isLow = item.confidence === "low" || item.notSure === true;
             const isRenaming = renamingIndex === idx;
             const rowKey = item.id || `${displayName}-${idx}`;
@@ -1517,12 +1519,21 @@ export function CheckLogScreen({
                     </button>
                     <button
                       type="button"
-                      className="pc-check-step-amount pc-check-step-amount-btn"
+                      className={`pc-check-step-amount pc-check-step-amount-btn${portionParts.size ? " pc-check-step-amount-two-line" : ""}`}
                       aria-expanded={isSizeRowOpen}
                       aria-label={`Change ${displayName} amount: ${portionText}`}
                       onClick={() => handleToggleSizeRow(idx, rowKey, isSizeRowOpen)}
                     >
-                      <span className="pc-check-step-amount-tappable">{portionText}</span>
+                      {portionParts.size ? (
+                        <span className="pc-check-step-amount-stack">
+                          <span className="pc-check-step-amount-primary">{portionParts.primary}</span>
+                          <span className="pc-check-step-amount-size pc-check-step-amount-tappable">
+                            {portionParts.size}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="pc-check-step-amount-tappable">{portionParts.primary}</span>
+                      )}
                     </button>
                     <button
                       type="button"
@@ -1619,32 +1630,30 @@ export function CheckLogScreen({
                             setGramsError("");
                           }}
                         >
-                          Type grams
+                          {sizeConfig.typeAmountLabel || (sizeConfig.unitSuffix === "ml" ? "Type ml" : "Type grams")}
                         </button>
                       ) : null}
                     </div>
                     {typingGrams ? (
                       <form
                         className="pc-check-size-input-row"
+                        noValidate
                         onSubmit={(e) => {
                           e.preventDefault();
                           handleSubmitTypedGrams(idx, sizeConfig.unitSuffix || "g");
                         }}
                       >
                         <input
-                          type="number"
+                          type="text"
                           inputMode="numeric"
-                          min={1}
-                          max={2000}
-                          step={1}
                           className="pc-check-size-input"
                           value={typedGramsText}
                           onChange={(e) => {
                             setTypedGramsText(e.target.value);
                             if (gramsError) setGramsError("");
                           }}
-                          placeholder={`1–2000`}
-                          aria-label={`Grams for ${displayName}`}
+                          placeholder="1–2000"
+                          aria-label={`${sizeConfig.unitSuffix === "ml" ? "Millilitres" : "Grams"} for ${displayName}`}
                           autoFocus
                         />
                         <span className="pc-check-size-unit">{sizeConfig.unitSuffix || "g"}</span>
