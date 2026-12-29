@@ -224,6 +224,25 @@
   outline-offset: 2px;
 }
 
+.pc-camera-privacy-note {
+  margin: 0;
+  max-width: 100%;
+  text-align: center;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.3;
+  font-weight: 500;
+  color: #DCE1DE;
+  text-wrap: pretty;
+}
+
+@media (max-width: 350px) {
+  .pc-camera-controls {
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+}
+
 .pc-camera-side-btn {
   border: 0;
   background: transparent;

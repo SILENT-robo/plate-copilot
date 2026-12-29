@@ -69,6 +69,7 @@ test('health, security headers, unknown /api 404, and static client SPA fallback
     geminiConfigured: false,
     geminiMode: null,
     backupConfigured: false,
+    careful: 'paused',
     limitActive: false,
     activeLimits: {},
     maxUploadBytes: 10485760,
@@ -303,7 +304,7 @@ test('empty FIND result skips PORTION and omits estimating stage in NDJSON', asy
     { type: 'stage', stage: 'finding', message: 'Finding the food' },
     {
       type: 'result',
-      data: { items: [], totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 }, checked: true },
+      data: { items: [], totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 }, checked: true, checkedByHydrogen: true },
     },
   ]);
 });
@@ -406,6 +407,7 @@ test('/api/health reports backupConfigured: true without exposing GEMINI_BACKUP_
     geminiConfigured: true,
     geminiMode: 'vertex',
     backupConfigured: true,
+    careful: 'vertex',
     limitActive: false,
     activeLimits: {},
     maxUploadBytes: 10485760,

@@ -30,7 +30,7 @@ Gemini recognises and chooses. Plain code calculates, so a model never adds up c
 | Job | Model |
 |---|---|
 | First reading of a plate photo, menus, day plans, requests | `gemini-3.1-flash-lite` |
-| Second, separate reading of each plate photo, which corrects names and amounts | `gemini-4-hydrogen` |
+| Second, separate reading of a plate photo (when available), which corrects names and amounts | `gemini-4-hydrogen` |
 | One retry for harder requests, or when the first attempt fails its checks | `gemini-4-hydrogen` |
 
 A React app talks to a Node.js and Express server. Both run in one container on Google Cloud Run. More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/api-contract.md](docs/api-contract.md).
@@ -89,7 +89,8 @@ Everything except Gemini access is optional.
 | Variable | Default | What it does |
 |---|---|---|
 | `GEMINI_API_KEY` | none | Gemini access with a key |
-| `GEMINI_BACKUP_API_KEY` | none | Backup key, used when a Vertex AI call fails |
+| `GEMINI_BACKUP_API_KEY` | none | Free backup key used only for the second, careful photo reading (`gemini-4-hydrogen`) after Vertex AI refuses that call (or for all calls when neither Vertex AI nor `GEMINI_API_KEY` is set) |
+| `GEMINI_SPARE_API_KEY` | none | Optional spare key; takes over only if `GEMINI_BACKUP_API_KEY` is invalid, revoked, expired, or its project is disabled (never on rate limits) |
 | `GOOGLE_GENAI_USE_VERTEXAI` | `false` | Set to `true` to use Vertex AI instead |
 | `GOOGLE_CLOUD_PROJECT` | none | Your project ID, needed with Vertex AI |
 | `GOOGLE_CLOUD_LOCATION` | `global` | Vertex AI location |
@@ -106,6 +107,7 @@ Everything except Gemini access is optional.
 
 - Age, sex, weight, height, allergies and dislikes are never sent to Gemini.
 - Photos, menus and voice clips go to Gemini to be read. The server doesn't save them.
+- When `GEMINI_BACKUP_API_KEY` is configured, plate photos can go to Google's free Gemini service, which may use them to improve its products, and people may review them. Don't photograph faces or personal papers.
 - Menu link: opened by the server once, never stored or logged.
 - If a packaged product isn't in the app, its name or barcode is looked up on Open Food Facts.
 - Your meal history stays in the browser unless you sign in for a backup.

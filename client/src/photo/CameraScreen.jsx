@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { formatUserErrorMessage } from "../lib/errorMessages.js";
+import { FREE_GEMINI_CAMERA_PRIVACY_TEXT } from "../lib/healthClient.js";
 import {
   MEAL_TYPE_OPTIONS,
   formatMealHeaderLabel,
@@ -30,6 +31,7 @@ export function CameraScreen({
   onCancel,
   errorMessage,
   isWrongFile = false,
+  backupConfigured = false,
   onChooseAnother
 }) {
   const videoRef = useRef(null);
@@ -337,6 +339,10 @@ export function CameraScreen({
         >
           Type it instead
         </button>
+
+        {backupConfigured ? (
+          <p className="pc-camera-privacy-note">{FREE_GEMINI_CAMERA_PRIVACY_TEXT}</p>
+        ) : null}
       </div>
 
       <input

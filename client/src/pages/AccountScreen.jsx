@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { loginAccount, signupAccount } from "../lib/accountClient.js";
+import { FREE_GEMINI_ACCOUNT_PRIVACY_TEXT } from "../lib/healthClient.js";
 import { Button, ButtonRow, Disclaimer, ScreenFrame, Sentence, TopBar } from "../ui/index.js";
 import {
   formatLastSyncedText,
@@ -116,6 +117,7 @@ export function SyncConflictPrompt({
 export function AccountScreen({
   user = null,
   isSignedIn = false,
+  backupConfigured = false,
   syncStatus = "idle",
   lastSyncedAt = null,
   syncConflict = null,
@@ -257,6 +259,10 @@ export function AccountScreen({
             your private backup.
           </Sentence>
 
+          {backupConfigured ? (
+            <p className="pc-pages-meta">{FREE_GEMINI_ACCOUNT_PRIVACY_TEXT}</p>
+          ) : null}
+
           {error && (
             <p className="pc-pages-error" role="alert">
               {error}
@@ -316,6 +322,9 @@ export function AccountScreen({
             None of your private details (weight, height, age, sex, allergies or dislikes) ever go
             to Gemini.
           </p>
+          {backupConfigured ? (
+            <p className="pc-pages-meta">{FREE_GEMINI_ACCOUNT_PRIVACY_TEXT}</p>
+          ) : null}
         </div>
 
         <div className="pc-pages-form-stack">

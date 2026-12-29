@@ -343,6 +343,7 @@ function packetResultToAnalyzeResponse(packetRes) {
     items: [item],
     totals: { kcal, protein, carbs, fat },
     checked: true,
+    checkedByHydrogen: false,
     showsPacketOrLabel: true,
     fromPacketHandoff: true,
   };
@@ -684,7 +685,10 @@ export async function analyzeTrayPhoto({
   // Backward-compatible path for unit tests providing only { findFood, estimatePortions }
   if (typeof analyzer.readPhotoCareful !== 'function') {
     const fastOnly = await runFastPipeline(signal, () => true);
-    return maybeHandoffToPacketReader(fastOnly);
+    return maybeHandoffToPacketReader({
+      ...fastOnly,
+      checkedByHydrogen: false,
+    });
   }
 
   const fastController = new AbortController();
@@ -818,6 +822,7 @@ export async function analyzeTrayPhoto({
           items: [],
           totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
           checked: true,
+          checkedByHydrogen: true,
         };
       } else {
         const resolved = resolvePhotoItemNames({
@@ -831,6 +836,7 @@ export async function analyzeTrayPhoto({
           ...calculated,
           items: normalizePhotoOutputItems(calculated.items, dishCatalog),
           checked: true,
+          checkedByHydrogen: true,
         };
       }
 
@@ -844,6 +850,7 @@ export async function analyzeTrayPhoto({
       carefulError = err;
       if (
         err?.code === 'CAREFUL_COOLDOWN' ||
+        err?.code === 'CAREFUL_PAUSED' ||
         err?.code === 'RATE_LIMIT_DAILY' ||
         err?.code === 'RATE_LIMIT_MINUTE' ||
         err?.status === 429
@@ -876,9 +883,10 @@ export async function analyzeTrayPhoto({
       return maybeHandoffToPacketReader({
         ...resFast,
         checked: false,
+        checkedByHydrogen: false,
       });
     }
-    if (carefulError?.code === 'CAREFUL_COOLDOWN' && fastError) {
+    if ((carefulError?.code === 'CAREFUL_COOLDOWN' || carefulError?.code === 'CAREFUL_PAUSED') && fastError) {
       throw fastError;
     }
     throw carefulError || fastError;

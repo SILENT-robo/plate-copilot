@@ -141,6 +141,7 @@ export function SecondaryRoutes(props) {
     messReportCard,
     currentTrayItems,
     accountUser,
+    backupConfigured = false,
     syncStatus,
     lastSyncedAt,
     syncConflict,
@@ -460,7 +461,11 @@ export function SecondaryRoutes(props) {
       return (
         <Suspense fallback={<RouteLoadingFallback />}>
           <PageWithCommandBar commandBar={globalCommandBar}>
-            <SourcesScreen isSignedIn={isSignedIn} onBack={popOne} />
+            <SourcesScreen
+              isSignedIn={isSignedIn}
+              backupConfigured={backupConfigured}
+              onBack={popOne}
+            />
           </PageWithCommandBar>
         </Suspense>
       );
@@ -476,6 +481,7 @@ export function SecondaryRoutes(props) {
             <AccountScreen
               user={accountUser}
               isSignedIn={isSignedIn}
+              backupConfigured={backupConfigured}
               syncStatus={syncStatus}
               lastSyncedAt={lastSyncedAt}
               syncConflict={syncConflict}

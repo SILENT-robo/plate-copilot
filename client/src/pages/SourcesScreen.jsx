@@ -1,5 +1,6 @@
 import React from "react";
 import { formatNumberUnit } from "../lib/dishFormat.js";
+import { FREE_GEMINI_ACCOUNT_PRIVACY_TEXT } from "../lib/healthClient.js";
 import { Disclaimer, ScreenFrame, TopBar } from "../ui/index.js";
 import "./pages.css";
 
@@ -7,7 +8,7 @@ import "./pages.css";
  * SourcesScreen — explains where dish nutrition values, portion sizes,
  * per-meal limits, target formulas, and privacy boundaries come from.
  */
-export function SourcesScreen({ onBack, isSignedIn = false }) {
+export function SourcesScreen({ onBack, isSignedIn = false, backupConfigured = false }) {
   return (
     <ScreenFrame screenKey="sources">
       <TopBar
@@ -181,6 +182,11 @@ export function SourcesScreen({ onBack, isSignedIn = false }) {
               ? "Your private details never go to Gemini. A copy is in your private backup."
               : "Without an account, these details stay on this phone and never go to Gemini."}
           </p>
+          {backupConfigured ? (
+            <p className="pc-pages-meta" style={{ marginTop: "6px" }}>
+              {FREE_GEMINI_ACCOUNT_PRIVACY_TEXT}
+            </p>
+          ) : null}
         </section>
       </div>
 

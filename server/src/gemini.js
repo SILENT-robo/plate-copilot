@@ -17,9 +17,12 @@ import {
 import {
   abortableSleep,
   createGeminiLimitTracker,
+  DEFAULT_MINUTE_SKIP_MS,
   FLASH_LITE_DAILY_MESSAGE,
   FLASH_LITE_MAX_RETRY_WAIT_MS,
   FLASH_LITE_MINUTE_MESSAGE,
+  getNextMidnightPacificMs,
+  isRateLimitError,
   parseGemini429,
 } from './geminiLimits.js';
 
@@ -32,8 +35,8 @@ export const CAREFUL_PHOTO_TIMEOUT_MS = 25_000;
 export const PORTION_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
 export const HYDROGEN_FAILURE_THRESHOLD = 3;
 export const HYDROGEN_COOLDOWN_MS = 5 * 60 * 1000;
-export const BACKUP_FAILURE_THRESHOLD = 3;
-export const BACKUP_COOLDOWN_MS = 5 * 60 * 1000;
+export const CAREFUL_PHOTO_PURPOSE = 'careful_photo';
+export const VERTEX_CAREFUL_BYPASS_MS = 2 * 60 * 1000;
 export const DEFAULT_DEVELOPER_MODEL_MAP = Object.freeze({});
 
 export const FIND_SCHEMA = {
@@ -723,13 +726,70 @@ const VERTEX_DISABLED_RE =
 const VERTEX_NO_CREDS_RE =
   /could not load the default credentials|unable to detect a project id|no credentials|missing credentials|default credentials|metadata\s+server|METADATA_SERVER|invalid_grant|ENOTFOUND\s+metadata\.google\.internal|failed to retrieve[^.\n]{0,40}token|unauthorized_client/i;
 
+const DEAD_KEY_RATE_LIMIT_RE =
+  /RESOURCE_EXHAUSTED|RATE_LIMIT_EXCEEDED|QUOTA_EXCEEDED|QuotaFailure|GenerateRequestsPer(?:Day|Minute)|quota\s+exceeded|too\s+many\s+requests/i;
+const DEAD_KEY_RE =
+  /API_KEY_INVALID|API_KEY_EXPIRED|API_KEY_REVOKED|API\s+key\s+(?:not\s+valid|invalid|expired|revoked)|invalid\s+api\s+key|SERVICE_DISABLED|CONSUMER_SUSPENDED|CONSUMER_INVALID|API\s+has\s+not\s+been\s+used|has\s+been\s+disabled|project\b[^.\n]{0,40}\bdisabled|disabled\s+project/i;
+
 /**
- * Returns true when a Vertex AI error should fail over once to the backup Developer API key.
+ * Returns true when an API key error is a rate or quota limit (429 / RESOURCE_EXHAUSTED).
+ * Never switch to a spare key on these errors.
+ * @param {unknown} err
+ */
+export function isKeyRateLimitError(err) {
+  return isRateLimitError(err);
+}
+
+/**
+ * Returns true only when an API key is invalid, revoked, expired, or its project/service is disabled.
+ * NEVER returns true for rate/quota limits (429 / RESOURCE_EXHAUSTED / quota exceeded).
+ * @param {unknown} err
+ */
+export function isBackupKeyDeadError(err) {
+  if (!err || typeof err !== 'object' || isAbortError(err) || isKeyRateLimitError(err)) {
+    return false;
+  }
+  const text = [
+    err.message,
+    err.code,
+    err.name,
+    err.reason,
+    typeof err.status === 'string' ? err.status : '',
+    collectErrorText(err.error),
+    collectErrorText(err.details),
+  ]
+    .filter(Boolean)
+    .join(' ');
+  if (text && DEAD_KEY_RATE_LIMIT_RE.test(text)) {
+    return false;
+  }
+  const status = getUpstreamStatus(err);
+  if (status === 401) {
+    return true;
+  }
+  if (status === 400) {
+    return Boolean(text && DEAD_KEY_RE.test(text));
+  }
+  if (status === 403) {
+    return true;
+  }
+  if (status === undefined) {
+    return Boolean(text && DEAD_KEY_RE.test(text));
+  }
+  return false;
+}
+
+/**
+ * Returns true when a Vertex AI error should fail over to the backup Developer API key
+ * for the careful photo reading call.
  * @param {unknown} err
  */
 export function isVertexFailoverError(err) {
   if (!err || typeof err !== 'object' || isAbortError(err)) {
     return false;
+  }
+  if (isRateLimitError(err)) {
+    return true;
   }
   const status = getUpstreamStatus(err);
   if (status === 401 || status === 402 || status === 403 || status === 429 || status === 503) {
@@ -815,94 +875,215 @@ export function sanitizeErrorSecrets(err, secrets = []) {
   return sanitized;
 }
 
+function markBackupAttempted(err) {
+  if (err && typeof err === 'object') {
+    try {
+      Object.defineProperty(err, '_backupAttempted', {
+        value: true,
+        enumerable: false,
+        configurable: true,
+      });
+    } catch {
+      // Ignore non-extensible error objects.
+    }
+  }
+  return err;
+}
+
 /**
- * Wraps a primary Vertex AI client and an optional backup Gemini Developer API client
- * with single-shot failover and a 3-failure / 5-minute circuit breaker.
+ * Wraps a primary client (Vertex AI or API key) with optional free backup and spare API keys.
+ * - Backup key is used ONLY for `purpose: CAREFUL_PHOTO_PURPOSE` calls after Vertex refuses that call.
+ *   (Exception: when no primary client is configured and only the backup key is set, all calls use it.)
+ * - Remembers a Vertex careful-photo refusal for 2 minutes, then tries Vertex once again.
+ * - Skips the backup/spare key on 429/RESOURCE_EXHAUSTED (per-minute: retry delay or 60s;
+ *   per-day: next midnight in America/Los_Angeles with DST).
+ * - Switches permanently to spareClient ONLY when the backup key is invalid/revoked/expired/disabled,
+ *   NEVER on rate or quota limits.
+ * - Strips the internal `purpose` flag before forwarding requests to any SDK client.
  * @param {object} options
  * @param {object | null} [options.primaryClient]
+ * @param {'vertex' | 'key'} [options.primaryMode]
  * @param {object | null} [options.backupClient]
+ * @param {object | null} [options.spareClient]
  * @param {() => number} [options.now]
- * @param {number} [options.failureThreshold]
- * @param {number} [options.cooldownMs]
+ * @param {number} [options.vertexCarefulBypassMs]
  * @param {Record<string, string>} [options.modelMap]
  * @param {string[]} [options.secrets]
  */
 export function createFailoverGenAIClient({
   primaryClient = null,
+  primaryMode = 'vertex',
   backupClient = null,
+  spareClient = null,
   now = () => Date.now(),
-  failureThreshold = BACKUP_FAILURE_THRESHOLD,
-  cooldownMs = BACKUP_COOLDOWN_MS,
+  vertexCarefulBypassMs = VERTEX_CAREFUL_BYPASS_MS,
   modelMap = DEFAULT_DEVELOPER_MODEL_MAP,
   secrets = [],
 }) {
-  let consecutiveFailures = 0;
-  let bypassVertexUntil = 0;
+  let vertexCarefulBypassUntil = 0;
+  let vertexCarefulRefused = false;
+  let keySkipUntil = 0;
+  let activeKeySlot = backupClient ? 'backup' : null;
+  let backupKeyDead = false;
+  let spareKeyDead = false;
 
-  async function invokeBackup(request) {
-    const mappedModel = mapModelForDeveloperApi(request?.model, modelMap);
+  function getActiveKeyClient() {
+    if (activeKeySlot === 'backup' && backupClient && !backupKeyDead) {
+      return { slot: 'backup', client: backupClient };
+    }
+    if (activeKeySlot === 'spare' && spareClient && !spareKeyDead) {
+      return { slot: 'spare', client: spareClient };
+    }
+    return null;
+  }
+
+  function makeCarefulPausedError() {
+    return markBackupAttempted(
+      new AppError('CAREFUL_PAUSED', 503, 'Careful photo reading paused.')
+    );
+  }
+
+  async function invokeKeyClient(cleanRequest, { isCarefulPhoto }) {
+    if (isCarefulPhoto && now() < keySkipUntil) {
+      throw makeCarefulPausedError();
+    }
+
+    const active = getActiveKeyClient();
+    if (!active) {
+      if (isCarefulPhoto) {
+        throw makeCarefulPausedError();
+      }
+      throw markBackupAttempted(
+        new AppError('ACCESS_DENIED', 403, 'The meal analysis service could not authorize this request.')
+      );
+    }
+
+    const mappedModel = mapModelForDeveloperApi(cleanRequest?.model, modelMap);
     try {
-      return await backupClient.models.generateContent({
-        ...request,
+      return await active.client.models.generateContent({
+        ...cleanRequest,
         model: mappedModel,
       });
     } catch (err) {
       const safeErr = sanitizeErrorSecrets(err, secrets);
-      if (safeErr && typeof safeErr === 'object') {
-        try {
-          Object.defineProperty(safeErr, '_backupAttempted', {
-            value: true,
-            enumerable: false,
-            configurable: true,
-          });
-        } catch {
-          // Ignore non-extensible error objects.
-        }
+      if (cleanRequest?.config?.abortSignal?.aborted || isAbortError(err)) {
+        throw safeErr;
       }
-      throw safeErr;
+
+      // Rate/quota limit: NEVER switch to spare key.
+      if (isKeyRateLimitError(err)) {
+        if (isCarefulPhoto) {
+          const ts = now();
+          const parsed = parseGemini429(err, ts);
+          const nextUntil =
+            parsed.kind === 'day'
+              ? getNextMidnightPacificMs(ts)
+              : ts + (parsed.retryAfterMs !== null && parsed.retryAfterMs > 0
+                  ? parsed.retryAfterMs
+                  : DEFAULT_MINUTE_SKIP_MS);
+          keySkipUntil = Math.max(keySkipUntil, nextUntil);
+          throw makeCarefulPausedError();
+        }
+        throw markBackupAttempted(safeErr);
+      }
+
+      // Invalid/revoked/expired/disabled key: permanently switch to spare if available.
+      if (isBackupKeyDeadError(err)) {
+        if (active.slot === 'backup') {
+          backupKeyDead = true;
+          if (spareClient && !spareKeyDead) {
+            activeKeySlot = 'spare';
+            return invokeKeyClient(cleanRequest, { isCarefulPhoto });
+          }
+          activeKeySlot = null;
+          if (isCarefulPhoto) {
+            throw makeCarefulPausedError();
+          }
+          throw markBackupAttempted(safeErr);
+        }
+        spareKeyDead = true;
+        activeKeySlot = null;
+        if (isCarefulPhoto) {
+          throw makeCarefulPausedError();
+        }
+        throw markBackupAttempted(safeErr);
+      }
+
+      throw markBackupAttempted(safeErr);
     }
   }
 
   return {
     getActiveMode() {
-      if ((!primaryClient && backupClient) || (backupClient && now() < bypassVertexUntil)) {
-        return 'key';
-      }
       if (primaryClient) {
-        return 'vertex';
+        return primaryMode;
+      }
+      if (backupClient) {
+        return 'key';
       }
       return null;
     },
+    hasCarefulBackup() {
+      return Boolean(primaryClient && backupClient);
+    },
+    getCarefulMode() {
+      if (!primaryClient && backupClient) {
+        const keyUsable = Boolean(getActiveKeyClient()) && now() >= keySkipUntil;
+        return keyUsable ? 'key' : 'paused';
+      }
+      if (primaryClient && !backupClient) {
+        return primaryMode === 'vertex' ? 'vertex' : 'key';
+      }
+      if (!primaryClient && !backupClient) {
+        return 'paused';
+      }
+      const ts = now();
+      const keyUsable = Boolean(getActiveKeyClient()) && ts >= keySkipUntil;
+      if (ts < vertexCarefulBypassUntil) {
+        return keyUsable ? 'key' : 'paused';
+      }
+      if (vertexCarefulRefused && !keyUsable) {
+        return 'paused';
+      }
+      return primaryMode === 'vertex' ? 'vertex' : 'key';
+    },
     models: {
       async generateContent(request) {
+        const isCarefulPhoto = request?.purpose === CAREFUL_PHOTO_PURPOSE;
+        const { purpose: _removedPurpose, ...cleanRequest } = request || {};
+
+        // Backup-only mode (no primary configured): everything uses the key.
         if (!primaryClient && backupClient) {
-          return invokeBackup(request);
+          return invokeKeyClient(cleanRequest, { isCarefulPhoto });
         }
-        if (primaryClient && !backupClient) {
+
+        // Primary-only OR any non-careful-photo call: always stay on primary.
+        if (!backupClient || !isCarefulPhoto) {
           try {
-            return await primaryClient.models.generateContent(request);
+            return await primaryClient.models.generateContent(cleanRequest);
           } catch (err) {
             throw sanitizeErrorSecrets(err, secrets);
           }
         }
-        if (now() < bypassVertexUntil) {
-          return invokeBackup(request);
+
+        // Dual mode (Vertex + backup key), careful photo call only:
+        if (now() < vertexCarefulBypassUntil) {
+          return invokeKeyClient(cleanRequest, { isCarefulPhoto: true });
         }
+
         try {
-          const response = await primaryClient.models.generateContent(request);
-          consecutiveFailures = 0;
-          bypassVertexUntil = 0;
+          const response = await primaryClient.models.generateContent(cleanRequest);
+          vertexCarefulBypassUntil = 0;
+          vertexCarefulRefused = false;
           return response;
         } catch (err) {
-          if (request?.config?.abortSignal?.aborted || isAbortError(err)) {
+          if (cleanRequest?.config?.abortSignal?.aborted || isAbortError(err)) {
             throw sanitizeErrorSecrets(err, secrets);
           }
           if (isVertexFailoverError(err)) {
-            consecutiveFailures += 1;
-            if (consecutiveFailures >= failureThreshold) {
-              bypassVertexUntil = now() + cooldownMs;
-            }
-            return invokeBackup(request);
+            vertexCarefulRefused = true;
+            vertexCarefulBypassUntil = now() + vertexCarefulBypassMs;
+            return invokeKeyClient(cleanRequest, { isCarefulPhoto: true });
           }
           throw sanitizeErrorSecrets(err, secrets);
         }
@@ -912,33 +1093,52 @@ export function createFailoverGenAIClient({
 }
 
 /**
- * Instantiates a @google/genai client for Vertex AI, API key, and/or backup API key access,
+ * Instantiates a @google/genai client for Vertex AI, API key, backup API key, and/or spare API key access,
  * or null if unconfigured.
  * @param {import('./config.js').loadConfig extends (...args: any) => infer R ? R : any} config
  * @param {typeof GoogleGenAI} [ClientClass]
- * @param {{ now?: () => number, failureThreshold?: number, cooldownMs?: number, modelMap?: Record<string, string> }} [options]
+ * @param {{ now?: () => number, vertexCarefulBypassMs?: number, modelMap?: Record<string, string> }} [options]
  */
 export function createGenAIClient(config, ClientClass = GoogleGenAI, options = {}) {
   const hasVertexPrimary = config.useVertexAi && Boolean(config.project);
   const hasApiKeyPrimary = !config.useVertexAi && Boolean(config.apiKey);
   const hasBackup = Boolean(config.backupApiKey);
-  const secrets = [config.apiKey, config.backupApiKey].filter(Boolean);
+  const hasSpare = Boolean(config.spareApiKey);
+  const secrets = [config.apiKey, config.backupApiKey, config.spareApiKey].filter(Boolean);
 
   if (!hasVertexPrimary && !hasApiKeyPrimary && !hasBackup) {
     return null;
   }
 
   if (hasVertexPrimary && !hasBackup) {
-    return new ClientClass({
+    const primaryClient = new ClientClass({
       vertexai: true,
       project: config.project,
       location: config.location,
     });
+    return createFailoverGenAIClient({
+      primaryClient,
+      primaryMode: 'vertex',
+      backupClient: null,
+      now: options.now,
+      vertexCarefulBypassMs: options.vertexCarefulBypassMs,
+      modelMap: options.modelMap,
+      secrets,
+    });
   }
 
-  if (hasApiKeyPrimary && !hasBackup) {
-    return new ClientClass({
+  if (hasApiKeyPrimary) {
+    const primaryClient = new ClientClass({
       apiKey: config.apiKey,
+    });
+    return createFailoverGenAIClient({
+      primaryClient,
+      primaryMode: 'key',
+      backupClient: null,
+      now: options.now,
+      vertexCarefulBypassMs: options.vertexCarefulBypassMs,
+      modelMap: options.modelMap,
+      secrets,
     });
   }
 
@@ -952,40 +1152,51 @@ export function createGenAIClient(config, ClientClass = GoogleGenAI, options = {
       vertexai: false,
       apiKey: config.backupApiKey,
     });
+    const spareClient = hasSpare
+      ? new ClientClass({
+          vertexai: false,
+          apiKey: config.spareApiKey,
+        })
+      : null;
     return createFailoverGenAIClient({
       primaryClient,
+      primaryMode: 'vertex',
       backupClient,
+      spareClient,
       now: options.now,
-      failureThreshold: options.failureThreshold,
-      cooldownMs: options.cooldownMs,
+      vertexCarefulBypassMs: options.vertexCarefulBypassMs,
       modelMap: options.modelMap,
       secrets,
     });
   }
 
-  if (!hasVertexPrimary && !hasApiKeyPrimary && hasBackup) {
-    const backupClient = new ClientClass({
-      vertexai: false,
-      apiKey: config.backupApiKey,
-    });
-    return createFailoverGenAIClient({
-      primaryClient: null,
-      backupClient,
-      now: options.now,
-      failureThreshold: options.failureThreshold,
-      cooldownMs: options.cooldownMs,
-      modelMap: options.modelMap,
-      secrets,
-    });
-  }
-
-  return new ClientClass({
-    apiKey: config.apiKey,
+  const backupClient = new ClientClass({
+    vertexai: false,
+    apiKey: config.backupApiKey,
+  });
+  const spareClient = hasSpare
+    ? new ClientClass({
+        vertexai: false,
+        apiKey: config.spareApiKey,
+      })
+    : null;
+  return createFailoverGenAIClient({
+    primaryClient: null,
+    primaryMode: 'key',
+    backupClient,
+    spareClient,
+    now: options.now,
+    vertexCarefulBypassMs: options.vertexCarefulBypassMs,
+    modelMap: options.modelMap,
+    secrets,
   });
 }
 
 function isRetryableError(err) {
   if (err && typeof err === 'object' && err._backupAttempted === true) {
+    return false;
+  }
+  if (err && typeof err === 'object' && err.code === 'CAREFUL_PAUSED') {
     return false;
   }
   if (isTimeoutError(err)) {
@@ -1160,6 +1371,7 @@ export function createGeminiAnalyzer({
     maxOutputTokens,
     timeoutMsOverride,
     maxAttempts = 2,
+    purpose,
     signal,
   }) {
     if (!aiClient) {
@@ -1198,6 +1410,7 @@ export function createGeminiAnalyzer({
       invoke: (attemptSignal) =>
         aiClient.models.generateContent({
           model,
+          ...(purpose ? { purpose } : {}),
           contents: [
             {
               role: 'user',
@@ -1225,7 +1438,16 @@ export function createGeminiAnalyzer({
     return response?.text;
   }
 
+  const hasCarefulBackup = () => Boolean(aiClient?.hasCarefulBackup?.());
+
   return {
+    isCarefulPaused() {
+      return Boolean(
+        now() < skipHydrogenUntil ||
+          (!hasCarefulBackup() && limitTracker?.isSkipped?.(portionModel))
+      );
+    },
+
     async findFood({ imageBase64, mimeType, signal }) {
       const promptLines = [
         'Look at the whole picture and fill "scan" ("trayCompartments", then "besideTheTray") first so nothing is skipped.',
@@ -1289,7 +1511,8 @@ export function createGeminiAnalyzer({
     },
 
     async readPhotoCareful({ imageBase64, mimeType, hints = [], signal }) {
-      if (limitTracker?.isSkipped?.(portionModel) || now() < skipHydrogenUntil) {
+      const usingCarefulBackup = hasCarefulBackup();
+      if ((!usingCarefulBackup && limitTracker?.isSkipped?.(portionModel)) || now() < skipHydrogenUntil) {
         throw new AppError('CAREFUL_COOLDOWN', 503, 'Careful model temporarily bypassed.');
       }
 
@@ -1316,6 +1539,7 @@ export function createGeminiAnalyzer({
           mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
           timeoutMsOverride: carefulPhotoTimeoutMs,
           maxAttempts: 1,
+          purpose: CAREFUL_PHOTO_PURPOSE,
           signal,
         });
         if (typeof text !== 'string' || !text.trim()) {
@@ -1326,6 +1550,9 @@ export function createGeminiAnalyzer({
         return text;
       } catch (err) {
         if (signal?.aborted && isAbortError(err)) {
+          throw err;
+        }
+        if (err?.code === 'CAREFUL_PAUSED') {
           throw err;
         }
         if (

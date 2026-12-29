@@ -112,7 +112,7 @@ export function sanitizeAnalyzeHints(hints) {
  *   onDraft?: (draft: { items: Array<object>, totals: object }) => void,
  *   fetchImpl?: typeof fetch
  * }} params
- * @returns {Promise<{ items: Array<object>, totals: object, checked?: boolean }>}
+ * @returns {Promise<{ items: Array<object>, totals: object, checked?: boolean, checkedByHydrogen?: boolean }>}
  */
 export async function analyzePlatePhoto({
   blob,

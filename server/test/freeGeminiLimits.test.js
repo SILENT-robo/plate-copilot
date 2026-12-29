@@ -3,7 +3,7 @@ import http from 'node:http';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
-import { createFailoverGenAIClient } from '../src/gemini.js';
+import { CAREFUL_PHOTO_PURPOSE, createFailoverGenAIClient } from '../src/gemini.js';
 import {
   createGeminiLimitTracker,
   FLASH_LITE_DAILY_MESSAGE,
@@ -678,14 +678,17 @@ test('Session dedup avoids duplicate Gemini calls for same photo, plan, unknown 
   assert.equal(shapeCalls, 1);
 });
 
-test('/api/health reports vertex, key, failover mode, and active limit without ever leaking secrets', async (t) => {
+test('/api/health reports vertex, key, careful mode, and active limit without ever leaking secrets', async (t) => {
   const secretKey = 'SECRET_API_KEY_NEVER_EXPOSE_12345';
   const backupSecret = 'BACKUP_KEY_NEVER_EXPOSE_67890';
+  let fakeNow = Date.parse('2026-01-15T18:00:00Z');
+  let backupShould429 = false;
 
   // 1. Unconfigured
   const unconfUrl = await startServer(t, { config: loadConfig({}) });
   const unconf = await (await fetch(`${unconfUrl}/api/health`)).json();
   assert.equal(unconf.geminiMode, null);
+  assert.equal(unconf.careful, 'paused');
   assert.equal(unconf.limitActive, false);
 
   // 2. Key mode
@@ -696,14 +699,16 @@ test('/api/health reports vertex, key, failover mode, and active limit without e
   const keyRaw = await (await fetch(`${keyUrl}/api/health`)).text();
   assert.equal(keyRaw.includes(secretKey), false);
   assert.equal(JSON.parse(keyRaw).geminiMode, 'key');
+  assert.equal(JSON.parse(keyRaw).careful, 'key');
 
-  // 3. Vertex mode with failover client switching to key mode
+  // 3. Vertex mode with failover client switching careful mode vertex -> key -> paused
   const failoverClient = createFailoverGenAIClient({
+    now: () => fakeNow,
     primaryClient: {
       models: {
         async generateContent() {
-          const e = new Error('vertex down');
-          e.status = 503;
+          const e = new Error('vertex refused');
+          e.status = 429;
           throw e;
         },
       },
@@ -711,15 +716,17 @@ test('/api/health reports vertex, key, failover mode, and active limit without e
     backupClient: {
       models: {
         async generateContent() {
+          if (backupShould429) {
+            throw make429Error({ kind: 'minute', retryDelay: '30s' });
+          }
           return { text: '{"ok":true}' };
         },
       },
     },
-    failureThreshold: 1,
-    cooldownMs: 60_000,
     secrets: [backupSecret],
   });
   assert.equal(failoverClient.getActiveMode(), 'vertex');
+  assert.equal(failoverClient.getCarefulMode(), 'vertex');
   const vertexUrl = await startServer(t, {
     config: loadConfig({
       GOOGLE_GENAI_USE_VERTEXAI: 'true',
@@ -727,14 +734,37 @@ test('/api/health reports vertex, key, failover mode, and active limit without e
       GEMINI_BACKUP_API_KEY: backupSecret,
     }),
     aiClient: failoverClient,
+    now: () => fakeNow,
   });
   const before = await (await fetch(`${vertexUrl}/api/health`)).text();
   assert.equal(JSON.parse(before).geminiMode, 'vertex');
+  assert.equal(JSON.parse(before).careful, 'vertex');
   assert.equal(before.includes(backupSecret), false);
 
-  // Trigger failover -> health now reports 'key'
-  await failoverClient.models.generateContent({ model: 'gemini-3.1-flash-lite', contents: [] });
-  const after = await (await fetch(`${vertexUrl}/api/health`)).text();
-  assert.equal(JSON.parse(after).geminiMode, 'key');
-  assert.equal(after.includes(backupSecret), false);
+  // Trigger careful failover -> geminiMode stays 'vertex', careful becomes 'key'
+  await failoverClient.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    purpose: CAREFUL_PHOTO_PURPOSE,
+    contents: [],
+  });
+  const afterFailover = await (await fetch(`${vertexUrl}/api/health`)).text();
+  assert.equal(JSON.parse(afterFailover).geminiMode, 'vertex');
+  assert.equal(JSON.parse(afterFailover).careful, 'key');
+  assert.equal(afterFailover.includes(backupSecret), false);
+
+  // Trigger backup key 429 -> careful becomes 'paused' with no secret/limit detail
+  backupShould429 = true;
+  await assert.rejects(() =>
+    failoverClient.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      purpose: CAREFUL_PHOTO_PURPOSE,
+      contents: [],
+    })
+  );
+  const afterPause = await (await fetch(`${vertexUrl}/api/health`)).text();
+  const parsedPause = JSON.parse(afterPause);
+  assert.equal(parsedPause.geminiMode, 'vertex');
+  assert.equal(parsedPause.careful, 'paused');
+  assert.equal(parsedPause.backupConfigured, true);
+  assert.equal(afterPause.includes(backupSecret), false);
 });

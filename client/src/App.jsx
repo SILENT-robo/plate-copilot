@@ -15,6 +15,7 @@ import {
 import { normalizeAllergies, normalizeDislikes } from "./lib/allergens.js";
 import { importWithReload, isChunkLoadError, lazyWithReload } from "./lib/chunkReload.js";
 import { formatUserErrorMessage } from "./lib/errorMessages.js";
+import { fetchServerHealth } from "./lib/healthClient.js";
 import {
   getDefaultMealType,
   getLogicalDayKey,
@@ -264,6 +265,7 @@ export function App() {
 
   // Account & GCS cloud sync state
   const [accountUser, setAccountUser] = useState(null);
+  const [backupConfigured, setBackupConfigured] = useState(false);
   const [syncStatus, setSyncStatus] = useState("idle");
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [syncConflict, setSyncConflict] = useState(null);
@@ -532,6 +534,12 @@ export function App() {
         if (!active || !res?.user) return;
         setAccountUser(res.user);
         hydrateFromCloud();
+      })
+      .catch(() => {});
+    fetchServerHealth()
+      .then((health) => {
+        if (!active || typeof health?.backupConfigured !== "boolean") return;
+        setBackupConfigured(health.backupConfigured);
       })
       .catch(() => {});
     return () => { active = false; };
@@ -2255,6 +2263,7 @@ export function App() {
         targets={homeTargets}
         deviceId={appState.deviceId}
         isOffline={isOffline}
+        backupConfigured={backupConfigured}
         initialSelectedIndex={photoFlow.initialSelectedIndex}
         onSelectFile={handleSelectPhotoFlowFile}
         onChooseAnother={() => {
@@ -2548,7 +2557,7 @@ export function App() {
         activeDayMeals={activeDayMeals}
         activeDayTotals={activeDayTotals} activePlatePlan={activePlatePlan} activePlateMenuDay={activePlateMenuDay}
         messReportCard={null} currentTrayItems={currentTrayItems}
-        accountUser={accountUser} syncStatus={syncStatus} lastSyncedAt={lastSyncedAt} isOffline={isOffline}
+        accountUser={accountUser} backupConfigured={backupConfigured} syncStatus={syncStatus} lastSyncedAt={lastSyncedAt} isOffline={isOffline}
         syncConflict={syncConflict} onResolveSyncConflict={handleResolveSyncConflict}
         externalTargetChange={externalTargetChange}
         menuPlanNeedsRefresh={menuPlanNeedsRefresh}

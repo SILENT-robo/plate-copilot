@@ -30,7 +30,7 @@ export function formatErrorBody(code, message) {
   };
 }
 
-const PER_DAY_TEXT_RE = /PerDay|requests_per_day|\bper\s+day\b|\bdaily\s+(?:limit|quota)\b/i;
+const PER_DAY_TEXT_RE = /PerDay|requests_per_day|\bper\s+day\b|\bdaily\b/i;
 
 function containsPerDayQuotaId(value, depth = 0) {
   if (depth > 6 || value === null || value === undefined) {
@@ -54,13 +54,13 @@ function containsPerDayQuotaId(value, depth = 0) {
     return value.some((item) => containsPerDayQuotaId(item, depth + 1));
   }
   if (typeof value === 'object') {
-    if (typeof value.quotaId === 'string' && value.quotaId.includes('PerDay')) {
+    if (typeof value.quotaId === 'string' && /PerDay|daily/i.test(value.quotaId)) {
       return true;
     }
-    if (typeof value.quotaMetric === 'string' && value.quotaMetric.toLowerCase().includes('per_day')) {
+    if (typeof value.quotaMetric === 'string' && /per_day|daily/i.test(value.quotaMetric)) {
       return true;
     }
-    if (typeof value.quota_metric === 'string' && value.quota_metric.toLowerCase().includes('per_day')) {
+    if (typeof value.quota_metric === 'string' && /per_day|daily/i.test(value.quota_metric)) {
       return true;
     }
     return Object.values(value).some((v) => containsPerDayQuotaId(v, depth + 1));

@@ -206,6 +206,48 @@ export function parseRetryDelayMs(err, nowMs = Date.now()) {
   return out;
 }
 
+function containsResourceExhausted(value, depth = 0) {
+  if (depth > 6 || value === null || value === undefined) {
+    return false;
+  }
+  if (typeof value === 'string') {
+    return /RESOURCE_EXHAUSTED/i.test(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => containsResourceExhausted(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    if (
+      (typeof value.status === 'string' && /RESOURCE_EXHAUSTED/i.test(value.status)) ||
+      (typeof value.code === 'string' && /RESOURCE_EXHAUSTED/i.test(value.code)) ||
+      (typeof value.reason === 'string' && /RESOURCE_EXHAUSTED/i.test(value.reason))
+    ) {
+      return true;
+    }
+    return (
+      containsResourceExhausted(value.message, depth + 1) ||
+      containsResourceExhausted(value.error, depth + 1) ||
+      containsResourceExhausted(value.details, depth + 1)
+    );
+  }
+  return false;
+}
+
+/**
+ * Returns true for HTTP 429 or RESOURCE_EXHAUSTED rate/quota errors.
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isRateLimitError(err) {
+  if (!err || typeof err !== 'object') {
+    return false;
+  }
+  if (getUpstreamStatus(err) === 429) {
+    return true;
+  }
+  return containsResourceExhausted(err);
+}
+
 /**
  * Parses a Gemini 429 error into `{ is429, kind: 'day'|'minute', retryAfterMs, resetAtMs }`.
  * Never hard-codes request counts.
@@ -213,7 +255,7 @@ export function parseRetryDelayMs(err, nowMs = Date.now()) {
  * @param {number} [nowMs]
  */
 export function parseGemini429(err, nowMs = Date.now()) {
-  if (getUpstreamStatus(err) !== 429) {
+  if (!isRateLimitError(err)) {
     return { is429: false, kind: null, retryAfterMs: null, resetAtMs: null };
   }
 

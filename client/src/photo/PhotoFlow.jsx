@@ -41,6 +41,7 @@ export function PhotoFlow({
   targets,
   deviceId = "",
   isOffline = false,
+  backupConfigured = false,
   onSelectFile,
   onChooseAnother,
   onTypeInstead,
@@ -86,6 +87,7 @@ export function PhotoFlow({
         onTypeInstead={onTypeInstead}
         onChooseAnother={onChooseAnother}
         isWrongFile={isWrongFile}
+        backupConfigured={backupConfigured}
         onCancel={onCancel}
         errorMessage={errorMessage}
       />

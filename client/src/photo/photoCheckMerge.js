@@ -672,6 +672,13 @@ export function buildPhotoCheckFlowState({
   };
 }
 
+function didHydrogenCarefulRun(result) {
+  if (typeof result?.checkedByHydrogen === "boolean") {
+    return result.checkedByHydrogen;
+  }
+  return result?.checked === true;
+}
+
 export function resolveParallelPhotoResult({
   requestId,
   result,
@@ -684,8 +691,9 @@ export function resolveParallelPhotoResult({
   allergies = []
 }) {
   const rawItems = Array.isArray(result?.items) ? result.items : [];
+  const hydrogenChecked = didHydrogenCarefulRun(result);
   if (pendingLog && pendingLog.requestId === requestId) {
-    if (result?.checked !== false && rawItems.length > 0 && !shownNameDiffRequestIds.has(requestId)) {
+    if (hydrogenChecked && rawItems.length > 0 && !shownNameDiffRequestIds.has(requestId)) {
       const diff = findPostLogNameDiff(pendingLog.loggedItems, rawItems, {
         renamedIds: pendingLog.renamedIds,
         allergies
@@ -698,7 +706,7 @@ export function resolveParallelPhotoResult({
     return { kind: "post_log_noop" };
   }
   if (openedFromDraft && pfNow && pfNow.mode === "check" && pfNow.requestId === requestId) {
-    if (result?.checked === false) {
+    if (!hydrogenChecked) {
       return { kind: "draft_unchecked" };
     }
     const merged = mergeCarefulResultIntoDraft({

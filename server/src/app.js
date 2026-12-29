@@ -117,7 +117,7 @@ export function createApp(options = {}) {
     options.aiClient !== undefined
       ? options.aiClient
       : geminiConfigured
-        ? createGenAIClient(config)
+        ? createGenAIClient(config, undefined, { now: options.now })
         : null;
 
   const limitTracker =
@@ -304,12 +304,29 @@ export function createApp(options = {}) {
       : typeof aiClient?.getActiveMode === 'function'
         ? aiClient.getActiveMode() || getGeminiMode(config)
         : getGeminiMode(config);
+    let careful = 'paused';
+    if (geminiConfigured) {
+      const clientCareful =
+        typeof aiClient?.getCarefulMode === 'function'
+          ? aiClient.getCarefulMode()
+          : geminiMode === 'vertex'
+            ? 'vertex'
+            : geminiMode === 'key'
+              ? 'key'
+              : 'paused';
+      const analyzerPaused =
+        typeof analyzer?.isCarefulPaused === 'function'
+          ? analyzer.isCarefulPaused()
+          : Boolean(limitTracker?.isSkipped?.(config.portionModel));
+      careful = clientCareful === 'paused' || analyzerPaused ? 'paused' : clientCareful;
+    }
     const { limitActive, activeLimits } = limitTracker.getHealthSummary();
     res.status(200).json({
       ok: true,
       geminiConfigured,
       geminiMode,
       backupConfigured: isBackupConfigured(config),
+      careful,
       limitActive,
       activeLimits,
       maxUploadBytes: config.maxUploadBytes,

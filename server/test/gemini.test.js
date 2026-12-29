@@ -5,7 +5,7 @@ import { isBackupConfigured, isGeminiConfigured, loadConfig } from '../src/confi
 import { analyzeTrayPhoto } from '../src/analyze.js';
 import { mapToAppError } from '../src/errors.js';
 import {
-  BACKUP_COOLDOWN_MS,
+  CAREFUL_PHOTO_PURPOSE,
   createFailoverGenAIClient,
   createGeminiAnalyzer,
   createGenAIClient,
@@ -15,6 +15,7 @@ import {
   isVertexFailoverError,
   mapModelForDeveloperApi,
   sanitizeErrorSecrets,
+  VERTEX_CAREFUL_BYPASS_MS,
 } from '../src/gemini.js';
 
 test('supports Vertex AI mode, API key mode, and unconfigured mode', () => {
@@ -521,6 +522,7 @@ test('failover triggers once on 401/403/429/503, billing, disabled-project, and 
 
     const out = await client.models.generateContent({
       model: 'projects/p/locations/global/publishers/google/models/gemini-3.1-flash-lite@001',
+      purpose: CAREFUL_PHOTO_PURPOSE,
       contents: [],
     });
     assert.deepEqual(out, { text: '{"ok":true}' });
@@ -529,7 +531,35 @@ test('failover triggers once on 401/403/429/503, billing, disabled-project, and 
     assert.equal(seenBackupModel, 'gemini-3.1-flash-lite');
   }
 
-  // Plain 400 invalid argument does NOT fail over
+  // Non-careful calls stay on Vertex and NEVER fail over to the backup key
+  {
+    let vertexCalls = 0;
+    let backupCalls = 0;
+    const client = createFailoverGenAIClient({
+      primaryClient: {
+        models: {
+          async generateContent() {
+            vertexCalls += 1;
+            throw new ApiError({ status: 429, message: 'Resource exhausted' });
+          },
+        },
+      },
+      backupClient: {
+        models: {
+          async generateContent() {
+            backupCalls += 1;
+            return { text: '{"ok":true}' };
+          },
+        },
+      },
+    });
+    await assert.rejects(() => client.models.generateContent({ model: 'gemini-3.1-flash-lite', contents: [] }));
+    await assert.rejects(() => client.models.generateContent({ model: 'gemini-4-hydrogen', contents: [] }));
+    assert.equal(vertexCalls, 2);
+    assert.equal(backupCalls, 0);
+  }
+
+  // Plain 400 invalid argument does NOT fail over even for careful photo calls
   {
     let backupCalls = 0;
     const plain400 = new ApiError({ status: 400, message: 'Invalid JSON schema field' });
@@ -542,7 +572,9 @@ test('failover triggers once on 401/403/429/503, billing, disabled-project, and 
         models: { async generateContent() { backupCalls += 1; return { text: '{}' }; } },
       },
     });
-    await assert.rejects(() => client.models.generateContent({ model: 'gemini-3.1-flash-lite' }));
+    await assert.rejects(() =>
+      client.models.generateContent({ model: 'gemini-4-hydrogen', purpose: CAREFUL_PHOTO_PURPOSE })
+    );
     assert.equal(backupCalls, 0);
   }
 
@@ -561,14 +593,15 @@ test('failover triggers once on 401/403/429/503, billing, disabled-project, and 
     });
     await assert.rejects(() =>
       client.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
+        model: 'gemini-4-hydrogen',
+        purpose: CAREFUL_PHOTO_PURPOSE,
         config: { abortSignal: controller.signal },
       })
     );
     assert.equal(backupCalls, 0);
   }
 
-  // Double-503 through createGeminiAnalyzer calls backup strictly ONCE (no retry after backup failed)
+  // Double-503 on readPhotoCareful through createGeminiAnalyzer calls backup strictly ONCE (no retry after backup failed)
   {
     let vertexCalls = 0;
     let backupCalls = 0;
@@ -594,11 +627,11 @@ test('failover triggers once on 401/403/429/503, billing, disabled-project, and 
     const analyzer = createGeminiAnalyzer({
       aiClient: failoverClient,
       findModel: 'gemini-3.1-flash-lite',
-      portionModel: 'gemini-3.1-flash-lite',
+      portionModel: 'gemini-4-hydrogen',
     });
 
     await assert.rejects(
-      () => analyzer.findFood({ imageBase64: Buffer.from('img').toString('base64'), mimeType: 'image/jpeg' }),
+      () => analyzer.readPhotoCareful({ imageBase64: Buffer.from('img').toString('base64'), mimeType: 'image/jpeg' }),
       (err) => err.code === 'UPSTREAM_ERROR' && !err.message.includes(backupSecret)
     );
     assert.equal(vertexCalls, 1);
@@ -614,7 +647,7 @@ test('failover triggers once on 401/403/429/503, billing, disabled-project, and 
   assert.equal(scrubbed.message.includes('[REDACTED]'), true);
 });
 
-test('failover circuit breaker skips Vertex for 5 minutes after 3 consecutive failures, then retries and resets on success', async () => {
+test('Vertex careful-photo refusal bypasses Vertex for 2 minutes only for careful calls, then retries Vertex and resets on success', async () => {
   let fakeNow = 1_000_000;
   let vertexCalls = 0;
   let backupCalls = 0;
@@ -627,7 +660,7 @@ test('failover circuit breaker skips Vertex for 5 minutes after 3 consecutive fa
         async generateContent() {
           vertexCalls += 1;
           if (vertexShouldFail) {
-            throw new ApiError({ status: 503, message: 'vertex overloaded' });
+            throw new ApiError({ status: 429, message: 'vertex refused hydrogen' });
           }
           return { text: '{"from":"vertex"}' };
         },
@@ -643,35 +676,41 @@ test('failover circuit breaker skips Vertex for 5 minutes after 3 consecutive fa
     },
   });
 
-  // 2 failures, then 1 success -> resets streak (does NOT trip breaker)
-  await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
-  await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
+  // First careful refusal fails over to backup AND activates 2-minute bypass
+  const first = await client.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    purpose: CAREFUL_PHOTO_PURPOSE,
+  });
+  assert.deepEqual(first, { text: '{"from":"backup"}' });
+  assert.equal(vertexCalls, 1);
+  assert.equal(backupCalls, 1);
+  assert.equal(client.getActiveMode(), 'vertex');
+  assert.equal(client.getCarefulMode(), 'key');
+
+  // Non-careful Flash-Lite call during bypass still hits Vertex directly
   vertexShouldFail = false;
-  const okRes = await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
-  assert.deepEqual(okRes, { text: '{"from":"vertex"}' });
-  assert.equal(vertexCalls, 3);
-  assert.equal(backupCalls, 2);
+  const flashRes = await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
+  assert.deepEqual(flashRes, { text: '{"from":"vertex"}' });
+  assert.equal(vertexCalls, 2);
+  assert.equal(backupCalls, 1);
 
-  // 3 consecutive failures -> trips breaker for 5 minutes
+  // Careful calls within 2 minutes go straight to backup without calling Vertex
   vertexShouldFail = true;
-  await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
-  await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
-  await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
-  assert.equal(vertexCalls, 6);
-  assert.equal(backupCalls, 5);
+  fakeNow += VERTEX_CAREFUL_BYPASS_MS - 1_000;
+  await client.models.generateContent({ model: 'gemini-4-hydrogen', purpose: CAREFUL_PHOTO_PURPOSE });
+  await client.models.generateContent({ model: 'gemini-4-hydrogen', purpose: CAREFUL_PHOTO_PURPOSE });
+  assert.equal(vertexCalls, 2);
+  assert.equal(backupCalls, 3);
 
-  // 4th and 5th calls within 5 minutes go straight to backup without calling Vertex
-  fakeNow += BACKUP_COOLDOWN_MS - 1_000;
-  await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
-  await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
-  assert.equal(vertexCalls, 6);
-  assert.equal(backupCalls, 7);
-
-  // After 5 minutes, tries Vertex again and recovers
+  // After 2 minutes, tries Vertex again and recovers
   fakeNow += 1_001;
   vertexShouldFail = false;
-  const recovered = await client.models.generateContent({ model: 'gemini-3.1-flash-lite' });
+  const recovered = await client.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    purpose: CAREFUL_PHOTO_PURPOSE,
+  });
   assert.deepEqual(recovered, { text: '{"from":"vertex"}' });
-  assert.equal(vertexCalls, 7);
-  assert.equal(backupCalls, 7);
+  assert.equal(vertexCalls, 3);
+  assert.equal(backupCalls, 3);
+  assert.equal(client.getCarefulMode(), 'vertex');
 });
