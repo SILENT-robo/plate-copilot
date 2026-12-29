@@ -19,7 +19,7 @@ Plate Copilot is a mess food copilot for Indian college students in hostels, age
 - **Finds the food on a plate** from one photo and estimates each amount. You check it, fix anything that's wrong, then log it.
 - **Understands plain requests** in English, Hindi or a mix, such as "do roti, dal aur thoda dahi" or "make that 2 roti".
 - **Tracks food from outside the mess.** "Ate 3 biscuits" asks which ones. It also reads barcodes and nutrition labels.
-- **Tracks calories, protein, carbs, fat and water** for the day and the week.
+- **Tracks calories, protein, carbs, fat and water** against your goal for the day, the week and the month. Tap any day in the calendar to see what you ate.
 
 ## How it works
 
@@ -30,8 +30,10 @@ Gemini recognises and chooses. Plain code calculates, so a model never adds up c
 | Job | Model |
 |---|---|
 | First reading of a plate photo, menus, day plans, requests | `gemini-3.1-flash-lite` |
-| Second, separate reading of a plate photo (when available), which corrects names and amounts | `gemini-4-hydrogen`, with `gemini-3.5-flash` when Google refuses the call |
+| Second, separate reading of a plate photo, which corrects names and amounts | `gemini-4-hydrogen`, with `gemini-3.5-flash` when Google refuses the call |
 | One retry for harder requests, or when the first attempt fails its checks | `gemini-4-hydrogen`, with `gemini-3.5-flash` when Google refuses the call |
+
+Google refuses most `gemini-4-hydrogen` calls from the live app's new Cloud project, so `gemini-3.5-flash` does most of the work in the last two rows there. The accuracy figure below was measured with `gemini-4-hydrogen`.
 
 A React app talks to a Node.js and Express server. Both run in one container on Google Cloud Run. More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/api-contract.md](docs/api-contract.md).
 
@@ -141,7 +143,7 @@ The same plates were also used while building the app. Dishes nobody could name 
 
 ## Who made it
 
-Made by [SILENT-robo](https://github.com/SILENT-robo) for Gemini 4 Sprints, Hyderabad Edition, December 2026. Gemini 4 Hydrogen wrote the app's code in Google Antigravity.
+Made by [SILENT-robo](https://github.com/SILENT-robo) for Gemini 4 Sprints, Hyderabad Edition, December 2026. The app's code was written in Google Antigravity by Gemini Helium, Gemini 4 Neon and Gemini 4 Hydrogen.
 
 ## Licence
 
