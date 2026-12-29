@@ -44,33 +44,66 @@
   color: var(--ink, #17201C);
 }
 
-.pc-week-target-header {
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
-  margin-bottom: 2px;
+.pc-week-chart {
+  --pc-week-day-w: 2.5rem;
+  --pc-week-val-w: 5.25rem;
+  --pc-week-col-gap: 12px;
+  --pc-week-target-head: 20px;
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--pc-week-day-w) minmax(32px, 1fr) var(--pc-week-val-w);
+  column-gap: var(--pc-week-col-gap);
   min-width: 0;
 }
 
-.pc-week-target-header-track {
-  flex: 1 1 0;
+.pc-week-chart--has-target {
+  grid-template-rows: var(--pc-week-target-head) auto;
+}
+
+.pc-week-bars {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
-  box-sizing: border-box;
+}
+
+.pc-week-chart--has-target .pc-week-bars {
+  grid-row: 2;
+}
+
+.pc-week-target-layer {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  position: relative;
+  min-width: 0;
+  pointer-events: none;
+  z-index: 2;
+  container-type: inline-size;
 }
 
 .pc-week-target-label {
-  display: inline-block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  max-width: calc(
+    100cqw + var(--pc-week-day-w) + var(--pc-week-val-w) + var(--pc-week-col-gap) * 2
+  );
   font-size: 12px;
   line-height: 1.2;
   font-weight: 600;
   color: var(--muted);
-  max-width: 100%;
-  overflow-wrap: break-word;
-}
-
-.pc-week-bars {
-  display: flex;
-  flex-direction: column;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform: translateX(
+    clamp(
+      0px - var(--pc-week-day-w) - var(--pc-week-col-gap),
+      var(--pc-target-pct) * 1cqw - 50%,
+      100cqw + var(--pc-week-val-w) + var(--pc-week-col-gap) - 100%
+    )
+  );
 }
 
 .pc-week-bar-row {
@@ -81,9 +114,10 @@
   background: transparent;
   color: var(--ink);
   font-family: var(--font-sans);
-  display: flex;
+  display: grid;
+  grid-template-columns: var(--pc-week-day-w) minmax(32px, 1fr) var(--pc-week-val-w);
+  column-gap: var(--pc-week-col-gap);
   align-items: center;
-  gap: 12px;
   text-align: left;
   cursor: pointer;
 }
@@ -93,18 +127,16 @@
 }
 
 .pc-week-bar-day {
-  flex: none;
-  width: 2.5em;
-  min-width: 34px;
-  max-width: 24%;
+  width: 100%;
+  min-width: 0;
   font-size: 16px;
   font-weight: 600;
   color: var(--ink);
 }
 
 .pc-week-bar-track {
-  flex: 1 1 0;
-  min-width: 32px;
+  width: 100%;
+  min-width: 0;
   position: relative;
   height: 30px;
 }
@@ -120,17 +152,17 @@
 
 .pc-week-target-line {
   position: absolute;
-  top: -6px;
-  bottom: -6px;
+  top: calc(var(--pc-week-target-head) + 3px);
+  bottom: 3px;
+  left: calc(var(--pc-target-pct) * 1%);
   border-left: 2px dashed var(--ink);
+  transform: translateX(-50%);
   pointer-events: none;
 }
 
 .pc-week-bar-val {
-  flex: none;
-  width: 5.5em;
-  min-width: 74px;
-  max-width: 40%;
+  width: 100%;
+  min-width: 0;
   text-align: right;
   font-size: 15px;
   font-weight: 600;
@@ -454,23 +486,17 @@
     margin: -9px 0;
   }
 
-  .pc-week-target-header {
-    gap: 8px;
-  }
-
-  .pc-week-bar-row {
-    gap: 8px;
+  .pc-week-chart {
+    --pc-week-day-w: 2.25rem;
+    --pc-week-val-w: 4.75rem;
+    --pc-week-col-gap: 8px;
   }
 
   .pc-week-bar-day {
-    width: 2.4em;
-    min-width: 32px;
     font-size: 15px;
   }
 
   .pc-week-bar-val {
-    width: 5.4em;
-    min-width: 68px;
     font-size: 13px;
   }
 
@@ -1091,11 +1117,15 @@ button.pc-day-slot:active {
   flex-direction: column;
 }
 
+.pc-month-chart-plot--has-target {
+  padding-top: 22px;
+}
+
 .pc-month-chart-bars-area {
   position: relative;
   width: 100%;
-  height: 132px;
-  padding-top: 18px;
+  height: 114px;
+  padding: 0;
   box-sizing: border-box;
 }
 
@@ -1103,7 +1133,9 @@ button.pc-day-slot:active {
   position: absolute;
   left: 0;
   right: 0;
+  height: 0;
   border-top: 2px dashed var(--ink);
+  transform: translateY(50%);
   pointer-events: none;
   z-index: 2;
 }
@@ -1111,15 +1143,14 @@ button.pc-day-slot:active {
 .pc-month-chart-target-label {
   position: absolute;
   right: 0;
-  bottom: 4px;
+  bottom: 6px;
   font-size: 12px;
   line-height: 1.2;
   font-weight: 600;
   color: var(--muted);
   background: var(--page);
   padding: 0 2px;
-  max-width: 100%;
-  overflow-wrap: break-word;
+  white-space: nowrap;
 }
 
 .pc-month-bars {

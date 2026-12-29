@@ -484,34 +484,18 @@ export function WeekScreen({
                 })}
               </div>
 
-              <div>
-                {week.bars.hasTarget &&
-                  week.bars.targetPct !== null &&
-                  week.bars.targetLabel && (
-                    <div className="pc-week-target-header" aria-hidden="true">
-                      <span className="pc-week-bar-day" />
-                      <span
-                        className="pc-week-target-header-track"
-                        style={
-                          week.bars.targetPct >= 50
-                            ? {
-                                paddingRight: `${100 - week.bars.targetPct}%`,
-                                textAlign: "right"
-                              }
-                            : {
-                                paddingLeft: `${week.bars.targetPct}%`,
-                                textAlign: "left"
-                              }
-                        }
-                      >
-                        <span className="pc-week-target-label">
-                          {week.bars.targetLabel}
-                        </span>
-                      </span>
-                      <span className="pc-week-bar-val" />
-                    </div>
-                  )}
-
+              <div
+                className={`pc-week-chart${
+                  week.bars.hasTarget && week.bars.targetPct !== null
+                    ? " pc-week-chart--has-target"
+                    : ""
+                }`}
+                style={
+                  week.bars.hasTarget && week.bars.targetPct !== null
+                    ? { "--pc-target-pct": String(week.bars.targetPct) }
+                    : undefined
+                }
+              >
                 <div
                   className="pc-week-bars"
                   role="list"
@@ -534,12 +518,6 @@ export function WeekScreen({
                             style={{ width: `${day.barPct}%` }}
                           />
                         )}
-                        {week.bars.hasTarget && week.bars.targetPct !== null && (
-                          <span
-                            className="pc-week-target-line"
-                            style={{ left: `${week.bars.targetPct}%` }}
-                          />
-                        )}
                       </span>
                       <span
                         className={`pc-week-bar-val${day.hasLogs ? "" : " pc-week-bar-val--muted"}`}
@@ -549,6 +527,17 @@ export function WeekScreen({
                     </button>
                   ))}
                 </div>
+
+                {week.bars.hasTarget && week.bars.targetPct !== null && (
+                  <div className="pc-week-target-layer" aria-hidden="true">
+                    {week.bars.targetLabel && (
+                      <span className="pc-week-target-label">
+                        {week.bars.targetLabel}
+                      </span>
+                    )}
+                    <span className="pc-week-target-line" />
+                  </div>
+                )}
               </div>
 
               <p

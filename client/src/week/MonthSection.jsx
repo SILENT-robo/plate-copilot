@@ -97,11 +97,6 @@ export function MonthSection({
     onChangeMonthKey?.(monthModel.nextMonthKey);
   };
 
-  const targetLabelStyle =
-    chart.targetPct !== null && chart.targetPct > 82
-      ? { top: "4px", bottom: "auto" }
-      : { bottom: "4px", top: "auto" };
-
   return (
     <div className="pc-month-section" data-month-key={monthModel.monthKey}>
       {/* a. Month header with previous and next buttons */}
@@ -344,7 +339,13 @@ export function MonthSection({
                 {chart.srDescription}
               </p>
 
-              <div className="pc-month-chart-plot">
+              <div
+                className={`pc-month-chart-plot${
+                  chart.hasTarget && chart.targetPct !== null
+                    ? " pc-month-chart-plot--has-target"
+                    : ""
+                }`}
+              >
                 <div className="pc-month-chart-bars-area">
                   {chart.hasTarget && chart.targetPct !== null && (
                     <div
@@ -352,10 +353,7 @@ export function MonthSection({
                       style={{ bottom: `${chart.targetPct}%` }}
                       aria-hidden="true"
                     >
-                      <span
-                        className="pc-month-chart-target-label"
-                        style={targetLabelStyle}
-                      >
+                      <span className="pc-month-chart-target-label">
                         {chart.targetLabel}
                       </span>
                     </div>

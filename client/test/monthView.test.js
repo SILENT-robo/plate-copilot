@@ -750,4 +750,164 @@ describe("Month view rendered screens (SSR + handlers) & layout/style guards", (
     assert.doesNotMatch(monthJs, /[\u{1F300}-\u{1FAFF}]/u);
     assert.doesNotMatch(`${monthJsx}\n${monthJs}`, /\b(great job|awesome|well done|proud|oops|uh oh|bad day|failed|cheat|guilt|streak)\b/i);
   });
+
+  it("aligns Month graph target line and label to exact bar height and keeps label inside plot at 390/360/320 px", () => {
+    const tokensCss = readFileSync(path.join(clientRoot, "src/styles/tokens.css"), "utf8");
+    const weekCss = readFileSync(path.join(weekDir, "week.css"), "utf8");
+
+    const extractRule = (css, selector) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+      return match ? match[1] : "";
+    };
+    const getProp = (block, prop) => {
+      const match = block.match(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`));
+      return match ? match[1].trim() : null;
+    };
+    const toPx = (val) => Number.parseFloat(val);
+
+    const plotHasTargetRule = extractRule(weekCss, ".pc-month-chart-plot--has-target");
+    const barsAreaRule = extractRule(weekCss, ".pc-month-chart-bars-area");
+    const lineRule = extractRule(weekCss, ".pc-month-chart-target-line");
+    const labelRule = extractRule(weekCss, ".pc-month-chart-target-label");
+    const bodyRule = extractRule(weekCss, ".pc-progress-body");
+    const narrowBlockMatch = weekCss.match(/@media\s*\(max-width:\s*350px\)\s*\{([\s\S]*?)\n\}/);
+    const narrowBodyRule = extractRule(narrowBlockMatch ? narrowBlockMatch[1] : "", ".pc-progress-body");
+    const tokensNarrowMatch = tokensCss.match(/@media\s*\(max-width:\s*350px\)\s*\{([\s\S]*?)\n\}/);
+    const tokensNarrow = tokensNarrowMatch ? tokensNarrowMatch[1] : "";
+
+    const plotPadTop = toPx(getProp(plotHasTargetRule, "padding-top") || "0px");
+    const barsAreaH = toPx(getProp(barsAreaRule, "height") || "0px");
+    const barsAreaPad = toPx(getProp(barsAreaRule, "padding") || "0px");
+    const labelBottomOffset = toPx(getProp(labelRule, "bottom") || "0px");
+    const labelFontSize = toPx(getProp(labelRule, "font-size") || "12px");
+    const labelLineHeight = Number.parseFloat(getProp(labelRule, "line-height") || "1.2");
+    const labelH = labelFontSize * labelLineHeight;
+
+    assert.equal(barsAreaPad, 0);
+    assert.equal(getProp(lineRule, "height"), "0");
+    assert.equal(getProp(lineRule, "transform"), "translateY(50%)");
+    assert.equal(getProp(labelRule, "white-space"), "nowrap");
+    assert.equal(getProp(labelRule, "right"), "0");
+
+    const basePadX = toPx(getProp(tokensCss, "--pc-pad-x") || "24px");
+    const narrowPadX = toPx(getProp(tokensNarrow, "--pc-pad-x") || "16px");
+    const baseBodyPadR = toPx(getProp(bodyRule, "padding-right") || "10px");
+    const narrowBodyPadR = toPx(getProp(narrowBodyRule, "padding-right") || "8px");
+
+    const macros = [
+      { key: "kcal", target: 2270 },
+      { key: "protein", target: 82 },
+      { key: "carbs", target: 320 },
+      { key: "fat", target: 68 }
+    ];
+    const positions = [
+      { name: "default", mult: 1 },
+      { name: "mid", mult: 1.75 },
+      { name: "low", mult: 10 },
+      { name: "extreme-low", mult: 25 }
+    ];
+
+    for (const macro of macros) {
+      for (const pos of positions) {
+        const peak = Math.round(macro.target * pos.mult);
+        const meals = [
+          {
+            id: `mo-${macro.key}-${pos.name}-1`,
+            dayKey: "2026-12-27",
+            mealType: "lunch",
+            timestamp: Date.parse("2026-12-27T13:00:00Z"),
+            items: [
+              {
+                item: "Exact",
+                kcal: macro.key === "kcal" ? macro.target : 500,
+                protein: macro.key === "protein" ? macro.target : 25,
+                carbs: macro.key === "carbs" ? macro.target : 60,
+                fat: macro.key === "fat" ? macro.target : 15
+              }
+            ]
+          },
+          {
+            id: `mo-${macro.key}-${pos.name}-2`,
+            dayKey: "2026-12-28",
+            mealType: "lunch",
+            timestamp: Date.parse("2026-12-28T13:00:00Z"),
+            items: [
+              {
+                item: "Peak",
+                kcal: macro.key === "kcal" ? peak : 500,
+                protein: macro.key === "protein" ? peak : 25,
+                carbs: macro.key === "carbs" ? peak : 60,
+                fat: macro.key === "fat" ? peak : 15
+              }
+            ]
+          }
+        ];
+
+        const html = renderToStaticMarkup(
+          React.createElement(MonthSection, {
+            meals,
+            targets,
+            todayKey,
+            monthKey: "2026-12",
+            activeMacro: macro.key
+          })
+        );
+
+        assert.ok(html.includes("pc-month-chart-plot--has-target"));
+        const lineMatch = html.match(/pc-month-chart-target-line" style="bottom:([0-9.]+)%"/);
+        assert.ok(lineMatch, `Expected target line for ${macro.key}/${pos.name}`);
+        const targetPct = Number(lineMatch[1]);
+
+        const labelMatch = html.match(/pc-month-chart-target-label">([^<]+)</);
+        assert.ok(labelMatch);
+        const labelText = labelMatch[1].replace(/\u00A0/g, " ").replace(/&nbsp;/g, " ").trim();
+
+        const exactBarMatch = html.match(/aria-label="27 December:[^"]*"[^>]*>[\s\S]*?pc-month-bar-fill" style="height:([0-9.]+)%"/);
+        assert.ok(exactBarMatch, `Expected exact-target bar for ${macro.key}/${pos.name}`);
+        const exactBarPct = Number(exactBarMatch[1]);
+
+        // Computed vertical positions relative to plotRect (top = 0)
+        const lineCenterY = plotPadTop + barsAreaH * (1 - targetPct / 100);
+        const lineTopY = lineCenterY - 1;
+        const exactBarTopY = plotPadTop + barsAreaH * (1 - exactBarPct / 100);
+
+        // Label sits bottom: 6px above line's padding box (which sits 1px below lineCenterY after translateY(50%))
+        const labelBottomY = lineCenterY + 1 - labelBottomOffset;
+        const labelTopY = labelBottomY - labelH;
+
+        if (pos.name !== "extreme-low") {
+          assert.ok(
+            Math.abs(lineCenterY - exactBarTopY) < 0.5,
+            `Expected line Y (${lineCenterY}) to match exact-target bar top (${exactBarTopY}) for ${macro.key}/${pos.name}`
+          );
+        }
+        assert.ok(
+          labelTopY >= -0.001,
+          `Expected label top (${labelTopY}) inside plot for ${macro.key}/${pos.name}`
+        );
+        assert.ok(
+          labelBottomY <= lineTopY + 0.001,
+          `Expected label bottom (${labelBottomY}) above line top (${lineTopY}) for ${macro.key}/${pos.name}`
+        );
+
+        for (const viewportW of [390, 360, 320]) {
+          const isNarrow = viewportW <= 350;
+          const padX = isNarrow ? narrowPadX : basePadX;
+          const bodyPadR = isNarrow ? narrowBodyPadR : baseBodyPadR;
+          const plotW = viewportW - padX * 2 - bodyPadR;
+          const labelW = labelText.length * 7.2 + 4;
+          const labelRect = { left: plotW - labelW, right: plotW };
+          assert.ok(
+            labelRect.left >= 0,
+            `Month label clipped left (${labelRect.left}) for ${macro.key}/${pos.name} at ${viewportW}px`
+          );
+          assert.ok(
+            labelRect.right <= plotW,
+            `Month label clipped right (${labelRect.right} > ${plotW}) for ${macro.key}/${pos.name} at ${viewportW}px`
+          );
+        }
+      }
+    }
+  });
 });

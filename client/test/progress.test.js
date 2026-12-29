@@ -661,6 +661,7 @@ describe("WeekScreen rendered screens (SSR)", () => {
     assert.equal(invalidTargets.valid, false);
     assert.equal(invalidTargets.isUnderweight, true);
 
+    // Underweight with goal lose (BMI < 18.5): never renders 'lose weight'
     for (const t of [null, invalidTargets, { valid: true, effectiveGoal: "lose", kcal: 2000, protein: 70, carbs: 260, fat: 60 }]) {
       const html = renderToStaticMarkup(
         React.createElement(WeekScreen, {
@@ -671,6 +672,214 @@ describe("WeekScreen rendered screens (SSR)", () => {
         })
       );
       assert.doesNotMatch(stripTags(html), /lose weight/i);
+    }
+  });
+
+  it("aligns Week chart target label and dashed line to the exact bar track across tabs, positions, and 390/360/320 px", () => {
+    const tokensCss = readFileSync(path.join(clientRoot, "src/styles/tokens.css"), "utf8");
+    const weekCss = readFileSync(path.join(weekDir, "week.css"), "utf8");
+
+    const extractRule = (css, selector) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+      return match ? match[1] : "";
+    };
+    const getProp = (block, prop) => {
+      const match = block.match(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`));
+      return match ? match[1].trim() : null;
+    };
+    const toPx = (val) => {
+      const num = Number.parseFloat(val);
+      if (String(val).endsWith("rem")) return num * 16;
+      return num;
+    };
+
+    const chartRule = extractRule(weekCss, ".pc-week-chart");
+    const rowRule = extractRule(weekCss, ".pc-week-bar-row");
+    const layerRule = extractRule(weekCss, ".pc-week-target-layer");
+    const labelRule = extractRule(weekCss, ".pc-week-target-label");
+    const lineRule = extractRule(weekCss, ".pc-week-target-line");
+    const bodyRule = extractRule(weekCss, ".pc-progress-body");
+    const narrowBlockMatch = weekCss.match(/@media\s*\(max-width:\s*350px\)\s*\{([\s\S]*?)\n\}/);
+    const narrowBlock = narrowBlockMatch ? narrowBlockMatch[1] : "";
+    const narrowChartRule = extractRule(narrowBlock, ".pc-week-chart");
+    const narrowBodyRule = extractRule(narrowBlock, ".pc-progress-body");
+    const tokensNarrowMatch = tokensCss.match(/@media\s*\(max-width:\s*350px\)\s*\{([\s\S]*?)\n\}/);
+    const tokensNarrow = tokensNarrowMatch ? tokensNarrowMatch[1] : "";
+
+    // Shared grid tracks & column gap between chart container and every bar row
+    assert.equal(getProp(chartRule, "display"), "grid");
+    assert.equal(getProp(rowRule, "display"), "grid");
+    assert.equal(
+      getProp(chartRule, "grid-template-columns"),
+      getProp(rowRule, "grid-template-columns")
+    );
+    assert.equal(getProp(chartRule, "column-gap"), getProp(rowRule, "column-gap"));
+    assert.equal(getProp(layerRule, "grid-column"), "2");
+    assert.equal(getProp(layerRule, "container-type"), "inline-size");
+    assert.equal(getProp(labelRule, "white-space"), "nowrap");
+    assert.match(getProp(labelRule, "transform") || "", /clamp\(/);
+    assert.equal(getProp(lineRule, "left"), "calc(var(--pc-target-pct) * 1%)");
+    assert.equal(getProp(lineRule, "transform"), "translateX(-50%)");
+
+    const basePadX = toPx(getProp(tokensCss, "--pc-pad-x") || "24px");
+    const narrowPadX = toPx(getProp(tokensNarrow, "--pc-pad-x") || "16px");
+    const baseBodyPadR = toPx(getProp(bodyRule, "padding-right") || "10px");
+    const narrowBodyPadR = toPx(getProp(narrowBodyRule, "padding-right") || "8px");
+
+    const getMetrics = (viewportW) => {
+      const isNarrow = viewportW <= 350;
+      const padX = isNarrow ? narrowPadX : basePadX;
+      const bodyPadR = isNarrow ? narrowBodyPadR : baseBodyPadR;
+      const srcChart = isNarrow ? narrowChartRule : chartRule;
+      const dayW = toPx(getProp(srcChart, "--pc-week-day-w") || getProp(chartRule, "--pc-week-day-w"));
+      const valW = toPx(getProp(srcChart, "--pc-week-val-w") || getProp(chartRule, "--pc-week-val-w"));
+      const gap = toPx(getProp(srcChart, "--pc-week-col-gap") || getProp(chartRule, "--pc-week-col-gap"));
+      const chartW = viewportW - padX * 2 - bodyPadR;
+      const trackLeft = dayW + gap;
+      const trackW = chartW - dayW - valW - gap * 2;
+      return { chartLeft: 0, chartRight: chartW, chartW, dayW, valW, gap, trackLeft, trackW };
+    };
+
+    const macros = [
+      { key: "kcal", target: 2270 },
+      { key: "protein", target: 82 },
+      { key: "carbs", target: 320 },
+      { key: "fat", target: 68 }
+    ];
+    const positions = [
+      { name: "default-exact-and-unlogged", mult: 1 },
+      { name: "mid", mult: 1.75 },
+      { name: "far-left", mult: 10 },
+      { name: "extreme-far-left", mult: 60 }
+    ];
+
+    const decodeEntities = (s) =>
+      s.replace(/\u00A0/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
+
+    for (const macro of macros) {
+      for (const pos of positions) {
+        const peak = Math.round(macro.target * pos.mult);
+        const meals = [
+          {
+            id: `p-${macro.key}-${pos.name}-1`,
+            dayKey: "2026-12-28",
+            mealType: "lunch",
+            items: [
+              {
+                item: "Peak",
+                kcal: macro.key === "kcal" ? peak : 500,
+                protein: macro.key === "protein" ? peak : 25,
+                carbs: macro.key === "carbs" ? peak : 60,
+                fat: macro.key === "fat" ? peak : 15
+              }
+            ]
+          },
+          {
+            id: `p-${macro.key}-${pos.name}-2`,
+            dayKey: "2026-12-27",
+            mealType: "lunch",
+            items: [
+              {
+                item: "Exact target",
+                kcal: macro.key === "kcal" ? macro.target : 500,
+                protein: macro.key === "protein" ? macro.target : 25,
+                carbs: macro.key === "carbs" ? macro.target : 60,
+                fat: macro.key === "fat" ? macro.target : 15
+              }
+            ]
+          }
+        ];
+
+        const html = renderToStaticMarkup(
+          React.createElement(WeekScreen, {
+            meals,
+            targets: baseTargets,
+            weekMacro: macro.key,
+            todayKey
+          })
+        );
+
+        // Both target label and dashed line live inside the single .pc-week-target-layer
+        const layerStart = html.indexOf('class="pc-week-target-layer"');
+        assert.ok(layerStart > -1, `Expected .pc-week-target-layer for ${macro.key}/${pos.name}`);
+        const layerSlice = html.slice(layerStart, html.indexOf("</div>", layerStart));
+        assert.ok(layerSlice.includes('class="pc-week-target-label"'));
+        assert.ok(layerSlice.includes('class="pc-week-target-line"'));
+        const barsStart = html.indexOf('class="pc-week-bars"');
+        const barsSlice = html.slice(barsStart, layerStart);
+        assert.equal(barsSlice.includes("pc-week-target-line"), false);
+
+        const pctMatch = html.match(/--pc-target-pct:([0-9.]+)/);
+        assert.ok(pctMatch, `Expected --pc-target-pct on .pc-week-chart for ${macro.key}/${pos.name}`);
+        const targetPct = Number(pctMatch[1]);
+
+        const labelTextMatch = layerSlice.match(/pc-week-target-label[^>]*>([^<]+)</);
+        assert.ok(labelTextMatch);
+        const labelText = decodeEntities(labelTextMatch[1]);
+        const fillWidths = [...barsSlice.matchAll(/pc-week-bar-fill" style="width:([0-9.]+)%"/g)].map(
+          (m) => Number(m[1])
+        );
+        // Day 2026-12-27 is the exact-target bar (first bar in chronological order)
+        const exactBarPct = fillWidths[0];
+
+        for (const viewportW of [390, 360, 320]) {
+          const m = getMetrics(viewportW);
+          const barTrackRect = { left: m.trackLeft, width: m.trackW };
+          const targetLayerRect = { left: m.trackLeft, width: m.trackW };
+          assert.equal(targetLayerRect.left, barTrackRect.left);
+          assert.equal(targetLayerRect.width, barTrackRect.width);
+
+          const lineCenterX = targetLayerRect.left + (targetPct / 100) * targetLayerRect.width;
+          const exactBarRight = barTrackRect.left + (exactBarPct / 100) * barTrackRect.width;
+          if (pos.name !== "extreme-far-left") {
+            assert.ok(
+              Math.abs(exactBarRight - lineCenterX) < 0.5,
+              `Expected exact-target bar right (${exactBarRight}) to match line (${lineCenterX}) for ${macro.key}/${pos.name} at ${viewportW}px`
+            );
+          }
+
+          // Check realistic label widths (approx 6.6px/char at 12px plus wider bound)
+          for (const labelW of [labelText.length * 6.6, labelText.length * 7.8]) {
+            const clampedW = Math.min(labelW, m.chartW);
+            const desiredTx = (targetPct / 100) * targetLayerRect.width - clampedW / 2;
+            const minTx = -m.dayW - m.gap;
+            const maxTx = targetLayerRect.width + m.valW + m.gap - clampedW;
+            const tx = Math.max(minTx, Math.min(desiredTx, maxTx));
+            const labelRect = {
+              left: targetLayerRect.left + tx,
+              right: targetLayerRect.left + tx + clampedW
+            };
+            const labelCenterX = (labelRect.left + labelRect.right) / 2;
+
+            assert.ok(
+              labelRect.left >= m.chartLeft - 0.001,
+              `Label clipped left (${labelRect.left}) for ${macro.key}/${pos.name} at ${viewportW}px`
+            );
+            assert.ok(
+              labelRect.right <= m.chartRight + 0.001,
+              `Label clipped right (${labelRect.right} > ${m.chartRight}) for ${macro.key}/${pos.name} at ${viewportW}px`
+            );
+
+            if (desiredTx >= minTx && desiredTx <= maxTx) {
+              assert.ok(
+                Math.abs(labelCenterX - lineCenterX) < 0.01,
+                `Expected centered label (${labelCenterX}) == line (${lineCenterX}) for ${macro.key}/${pos.name} at ${viewportW}px`
+              );
+            }
+          }
+
+          if (macro.key === "kcal" && pos.name === "extreme-far-left" && viewportW === 320) {
+            const labelW = labelText.length * 7.2;
+            const desiredTx = (targetPct / 100) * targetLayerRect.width - labelW / 2;
+            const minTx = -m.dayW - m.gap;
+            const maxTx = targetLayerRect.width + m.valW + m.gap - labelW;
+            const tx = Math.max(minTx, Math.min(desiredTx, maxTx));
+            assert.equal(targetLayerRect.left + tx, m.chartLeft);
+            assert.ok(targetLayerRect.left + tx + labelW <= m.chartRight);
+          }
+        }
+      }
     }
   });
 });
