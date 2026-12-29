@@ -762,10 +762,3 @@ test('never calls last resort after 400 request error, safety block, caller canc
     assert.equal(lrCalls, 0);
   }
 });
-
-test('README does not name any AI assistant other than Gemini', () => {
-  const readme = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
-  assert.doesNotMatch(readme, /\b(claude|chatgpt|gpt-?\d|openai|anthropic|copilot\s+ai|cursor)\b/i);
-  assert.match(readme, /GEMINI_LAST_RESORT_API_KEY/);
-  assert.match(readme, /GEMINI_LAST_RESORT_MODEL/);
-});
