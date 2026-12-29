@@ -23,13 +23,13 @@ import { calculateDayPlan, calculateMealNutrition } from './calculate.js';
 import { createCommandHandler } from './commandRoute.js';
 import { getGeminiMode, isBackupConfigured, isGeminiConfigured, loadConfig } from './config.js';
 import { getDefaultDishCatalog } from './dishes.js';
-import { AppError, formatErrorBody, isAbortError, mapToAppError } from './errors.js';
+import { AppError, formatErrorBody, isAbortError, isTimeoutError, mapToAppError } from './errors.js';
 import { createFoodShapeHandler } from './foodShapeRoute.js';
 import { createOffClient } from './offClient.js';
 import { openProductsDb } from './productsDb.js';
 import { createProductResolver, createProductsRouter } from './productsRoute.js';
 import { createSpaFallbackHandler, createStaticAssetMiddleware } from './staticAssets.js';
-import { createGeminiAnalyzer, createGenAIClient } from './gemini.js';
+import { createGeminiAnalyzer, createGenAIClient, MENU_LINK_GEMINI_TIMEOUT_MS } from './gemini.js';
 import { abortableSleep, createGeminiLimitTracker } from './geminiLimits.js';
 import {
   DAMAGED_IMAGE_CODE,
@@ -45,12 +45,16 @@ import {
 } from './rateLimit.js';
 import {
   buildSectionsText,
+  detectMultipleWeeksInText,
   extractDaySectionsFromText,
   extractHtmlMenuContent,
   extractPlainTextMenu,
   getKolkataDateInfo,
+  getSiteFrontPageUrl,
   isSignInUrl,
   MAX_EXTRACTED_PAGE_CHARS,
+  MENU_LINK_HALF_SPLIT_CHARS,
+  splitMenuTextIntoTwoHalves,
 } from './menuLinkExtract.js';
 import {
   SAFE_FETCH_TIMEOUT_MS,
@@ -717,13 +721,62 @@ export function createApp(options = {}) {
     NO_MENU: "That page doesn't show a menu. Take a screenshot of it and choose that.",
     SIGN_IN: 'That page needs a sign-in. Take a screenshot of it and choose that.',
     REFUSED: "That isn't a link I can open.",
+    TIMEOUT: 'That page took too long to read. Try again, or choose a file.',
+    UPSTREAM: 'Could not read that page right now. Try again, or choose a file.',
   });
 
-  const MENU_LINK_TOTAL_TIMEOUT_MS = 19_000;
+  const menuLinkGeminiTimeoutMs =
+    typeof options.menuLinkGeminiTimeoutMs === 'number' && options.menuLinkGeminiTimeoutMs > 0
+      ? options.menuLinkGeminiTimeoutMs
+      : MENU_LINK_GEMINI_TIMEOUT_MS;
+  const MENU_LINK_TOTAL_TIMEOUT_MS =
+    typeof options.menuLinkTotalTimeoutMs === 'number' && options.menuLinkTotalTimeoutMs > 0
+      ? options.menuLinkTotalTimeoutMs
+      : Math.max(32_000, menuLinkGeminiTimeoutMs + SAFE_FETCH_TIMEOUT_MS + 4_000);
+
+  function mapMenuLinkError(err) {
+    if (err instanceof SafeFetchError) {
+      if (err.code === 'REFUSED_URL') {
+        return new AppError('REFUSED_URL', 400, MENU_LINK_MESSAGES.REFUSED);
+      }
+      if (err.code === 'LINK_SIGN_IN_REQUIRED') {
+        return new AppError('LINK_SIGN_IN_REQUIRED', 422, MENU_LINK_MESSAGES.SIGN_IN);
+      }
+      if (err.code === 'TIMEOUT') {
+        return new AppError('TIMEOUT', 504, MENU_LINK_MESSAGES.TIMEOUT);
+      }
+      return new AppError('LINK_FETCH_FAILED', 502, MENU_LINK_MESSAGES.OPEN);
+    }
+
+    const appErr = err instanceof AppError ? err : mapToAppError(err);
+
+    if (
+      appErr.code === 'TIMEOUT' ||
+      appErr.status === 504 ||
+      isTimeoutError(err)
+    ) {
+      return new AppError('TIMEOUT', 504, MENU_LINK_MESSAGES.TIMEOUT);
+    }
+    if (appErr.code === 'DAMAGED_IMAGE') {
+      return new AppError('LINK_FETCH_FAILED', 502, MENU_LINK_MESSAGES.OPEN);
+    }
+    if (
+      appErr.code === 'UPSTREAM_ERROR' ||
+      appErr.code === 'UNREADABLE_REPLY' ||
+      appErr.code === 'EMPTY_REPLY'
+    ) {
+      return new AppError(appErr.code, 502, MENU_LINK_MESSAGES.UPSTREAM);
+    }
+    if (/\bphoto\b/i.test(appErr.message)) {
+      return new AppError(appErr.code, appErr.status, MENU_LINK_MESSAGES.UPSTREAM);
+    }
+    return appErr;
+  }
 
   async function extractMenuFromPageText({
     pageText,
     daySections: providedSections,
+    hasMultipleWeeks = false,
     todayIsoDate,
     todayWeekday,
     signal,
@@ -738,7 +791,10 @@ export function createApp(options = {}) {
 
     const remainingMs = () => Math.max(0, requestDeadline - nowFn());
 
-    const callOne = async (text, { maxAttempts = 2, maxTimeoutMs = 12_000 } = {}) => {
+    const callOne = async (
+      text,
+      { maxAttempts = 1, maxTimeoutMs = menuLinkGeminiTimeoutMs } = {}
+    ) => {
       const timeoutMsOverride = Math.min(maxTimeoutMs, Math.max(1_000, remainingMs()));
       const rawText = await analyzer.extractMenuFromText({
         pageText: text,
@@ -762,20 +818,16 @@ export function createApp(options = {}) {
     };
 
     const runTwoHalves = async () => {
-      const mid = Math.ceil(activeSections.length / 2);
-      const firstHalfText = buildSectionsText(
-        activeSections.slice(0, mid),
-        null,
-        MAX_EXTRACTED_PAGE_CHARS
-      );
-      const secondHalfText = buildSectionsText(
-        activeSections.slice(mid),
-        null,
-        MAX_EXTRACTED_PAGE_CHARS
-      );
+      const [firstHalfText, secondHalfText] = splitMenuTextIntoTwoHalves(pageText, activeSections);
+      if (!secondHalfText) {
+        return callOne(firstHalfText || pageText, {
+          maxAttempts: 1,
+          maxTimeoutMs: menuLinkGeminiTimeoutMs,
+        });
+      }
       const settled = await Promise.allSettled([
-        callOne(firstHalfText, { maxAttempts: 1, maxTimeoutMs: 12_000 }),
-        callOne(secondHalfText, { maxAttempts: 1, maxTimeoutMs: 12_000 }),
+        callOne(firstHalfText, { maxAttempts: 1, maxTimeoutMs: menuLinkGeminiTimeoutMs }),
+        callOne(secondHalfText, { maxAttempts: 1, maxTimeoutMs: menuLinkGeminiTimeoutMs }),
       ]);
       if (signal?.aborted) {
         throw signal.reason || new DOMException('Request cancelled', 'AbortError');
@@ -798,18 +850,24 @@ export function createApp(options = {}) {
       return mergeMenuDays(okDays);
     };
 
+    const multiWeek = Boolean(hasMultipleWeeks) || detectMultipleWeeksInText(pageText);
+    const shouldSplit =
+      multiWeek ||
+      pageText.length > MENU_LINK_HALF_SPLIT_CHARS ||
+      (activeSections.length >= 5 && (totalDishLines >= 140 || pageText.length >= 10_000));
+
     let result;
-    if (activeSections.length >= 5 && (totalDishLines >= 140 || pageText.length >= 10_000)) {
+    if (shouldSplit) {
       result = await runTwoHalves();
     } else {
       try {
-        result = await callOne(pageText, { maxAttempts: 2, maxTimeoutMs: 12_000 });
+        result = await callOne(pageText, { maxAttempts: 1, maxTimeoutMs: menuLinkGeminiTimeoutMs });
       } catch (err) {
         if (
           !signal?.aborted &&
           err instanceof AppError &&
           err.code === 'UNREADABLE_REPLY' &&
-          activeSections.length >= 4 &&
+          (activeSections.length >= 4 || pageText.length > 10_000) &&
           remainingMs() > 3_000
         ) {
           result = await runTwoHalves();
@@ -846,7 +904,7 @@ export function createApp(options = {}) {
         try {
           const retryResult = await callOne(missingText, {
             maxAttempts: 1,
-            maxTimeoutMs: 10_000,
+            maxTimeoutMs: Math.min(10_000, menuLinkGeminiTimeoutMs),
           });
           if (Array.isArray(retryResult?.days) && retryResult.days.length > 0) {
             result = mergeMenuDays([result?.days || [], retryResult.days]);
@@ -904,18 +962,6 @@ export function createApp(options = {}) {
       const fetchTimeoutMs = () =>
         Math.min(SAFE_FETCH_TIMEOUT_MS, Math.max(100, requestDeadline - nowFn()));
 
-      const mapFetchError = (err) => {
-        if (err instanceof SafeFetchError) {
-          if (err.code === 'REFUSED_URL') {
-            return new AppError('REFUSED_URL', 400, MENU_LINK_MESSAGES.REFUSED);
-          }
-          if (err.code === 'LINK_SIGN_IN_REQUIRED') {
-            return new AppError('LINK_SIGN_IN_REQUIRED', 422, MENU_LINK_MESSAGES.SIGN_IN);
-          }
-        }
-        return new AppError('LINK_FETCH_FAILED', 502, MENU_LINK_MESSAGES.OPEN);
-      };
-
       const readBinaryMenu = async (buffer) => {
         const detectedMime =
           Buffer.isBuffer(buffer) && buffer.length > 0
@@ -936,37 +982,49 @@ export function createApp(options = {}) {
         return validateMenuOutput(parsed);
       };
 
-      try {
-        let fetched;
+      const tryFrontPageFallback = async (finalUrl) => {
+        const frontPageUrl = getSiteFrontPageUrl(finalUrl);
+        if (!frontPageUrl || requestDeadline - nowFn() <= 500) {
+          return { days: [] };
+        }
+        let frontFetched;
         try {
-          fetched = await safeFetchImpl(body.url, {
+          frontFetched = await safeFetchImpl(frontPageUrl, {
             signal: abortController.signal,
             timeoutMs: fetchTimeoutMs(),
           });
         } catch (err) {
           if (abortController.signal.aborted && isAbortError(err)) {
-            return;
+            return { aborted: true };
           }
-          throw mapFetchError(err);
+          if (err instanceof SafeFetchError && err.code === 'REFUSED_URL') {
+            throw err;
+          }
+          return { days: [] };
         }
-
         if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
-          return;
+          return { aborted: true };
         }
+        if (isSignInUrl(frontFetched.finalUrl)) {
+          return { days: [] };
+        }
+        return readFetchedMenu(frontFetched, { allowFrontPageFallback: false });
+      };
 
+      const readFetchedMenu = async (fetched, { allowFrontPageFallback }) => {
         if (isSignInUrl(fetched.finalUrl)) {
-          res.status(422).json(formatErrorBody('LINK_SIGN_IN_REQUIRED', MENU_LINK_MESSAGES.SIGN_IN));
-          return;
+          return { signIn: true };
         }
 
-        let result;
         if (fetched.kind === 'pdf' || fetched.kind === 'image') {
-          result = await readBinaryMenu(fetched.buffer);
-        } else if (fetched.kind === 'html') {
+          const result = await readBinaryMenu(fetched.buffer);
+          return { days: result?.days || [] };
+        }
+
+        if (fetched.kind === 'html') {
           const extracted = extractHtmlMenuContent(fetched.buffer.toString('utf8'), fetched.finalUrl);
           if (extracted.looksLikeSignIn) {
-            res.status(422).json(formatErrorBody('LINK_SIGN_IN_REQUIRED', MENU_LINK_MESSAGES.SIGN_IN));
-            return;
+            return { signIn: true };
           }
 
           const pageText = extracted.hasMeals ? extracted.text : extracted.jsonFallbackText;
@@ -979,69 +1037,107 @@ export function createApp(options = {}) {
               });
             } catch (err) {
               if (abortController.signal.aborted && isAbortError(err)) {
-                return;
+                return { aborted: true };
               }
-              throw mapFetchError(err);
+              throw mapMenuLinkError(err);
             }
             if (isSignInUrl(asset.finalUrl)) {
-              res.status(422).json(formatErrorBody('LINK_SIGN_IN_REQUIRED', MENU_LINK_MESSAGES.SIGN_IN));
-              return;
+              return { signIn: true };
             }
             if (asset.kind === 'pdf' || asset.kind === 'image') {
-              result = await readBinaryMenu(asset.buffer);
-            } else {
-              res.status(200).json({ days: [], message: MENU_LINK_MESSAGES.NO_MENU });
-              return;
+              const result = await readBinaryMenu(asset.buffer);
+              return { days: result?.days || [] };
             }
-          } else if (!pageText) {
-            res.status(200).json({ days: [], message: MENU_LINK_MESSAGES.NO_MENU });
-            return;
-          } else {
-            const { isoDate, weekday } = getKolkataDateInfo(new Date(nowFn()));
-            result = await extractMenuFromPageText({
-              pageText,
-              daySections: extracted.hasMeals ? extracted.daySections : null,
-              todayIsoDate: isoDate,
-              todayWeekday: weekday,
-              signal: abortController.signal,
-              requestDeadline,
-            });
+            return { days: [] };
           }
-        } else if (fetched.kind === 'text') {
-          const pageText = extractPlainTextMenu(fetched.buffer.toString('utf8'));
+
           if (!pageText) {
-            res.status(200).json({ days: [], message: MENU_LINK_MESSAGES.NO_MENU });
-            return;
+            if (allowFrontPageFallback) {
+              return tryFrontPageFallback(fetched.finalUrl);
+            }
+            return { days: [] };
           }
+
           const { isoDate, weekday } = getKolkataDateInfo(new Date(nowFn()));
-          result = await extractMenuFromPageText({
+          const result = await extractMenuFromPageText({
             pageText,
-            daySections: null,
+            daySections: extracted.hasMeals ? extracted.daySections : null,
+            hasMultipleWeeks: extracted.hasMultipleWeeks,
             todayIsoDate: isoDate,
             todayWeekday: weekday,
             signal: abortController.signal,
             requestDeadline,
           });
-        } else {
-          res.status(502).json(formatErrorBody('LINK_FETCH_FAILED', MENU_LINK_MESSAGES.OPEN));
-          return;
+          if (
+            (!result || !Array.isArray(result.days) || result.days.length === 0) &&
+            allowFrontPageFallback
+          ) {
+            return tryFrontPageFallback(fetched.finalUrl);
+          }
+          return { days: result?.days || [] };
+        }
+
+        if (fetched.kind === 'text') {
+          const pageText = extractPlainTextMenu(fetched.buffer.toString('utf8'));
+          if (!pageText) {
+            return { days: [] };
+          }
+          const { isoDate, weekday } = getKolkataDateInfo(new Date(nowFn()));
+          const result = await extractMenuFromPageText({
+            pageText,
+            daySections: null,
+            hasMultipleWeeks: false,
+            todayIsoDate: isoDate,
+            todayWeekday: weekday,
+            signal: abortController.signal,
+            requestDeadline,
+          });
+          return { days: result?.days || [] };
+        }
+
+        throw new AppError('LINK_FETCH_FAILED', 502, MENU_LINK_MESSAGES.OPEN);
+      };
+
+      try {
+        let fetched;
+        try {
+          fetched = await safeFetchImpl(body.url, {
+            signal: abortController.signal,
+            timeoutMs: fetchTimeoutMs(),
+          });
+        } catch (err) {
+          if (abortController.signal.aborted && isAbortError(err)) {
+            return;
+          }
+          throw mapMenuLinkError(err);
         }
 
         if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
           return;
         }
 
-        if (!result || !Array.isArray(result.days) || result.days.length === 0) {
+        const outcome = await readFetchedMenu(fetched, { allowFrontPageFallback: true });
+
+        if (outcome?.aborted || abortController.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
+        }
+
+        if (outcome?.signIn) {
+          res.status(422).json(formatErrorBody('LINK_SIGN_IN_REQUIRED', MENU_LINK_MESSAGES.SIGN_IN));
+          return;
+        }
+
+        if (!outcome || !Array.isArray(outcome.days) || outcome.days.length === 0) {
           res.status(200).json({ days: [], message: MENU_LINK_MESSAGES.NO_MENU });
           return;
         }
 
-        res.status(200).json({ days: result.days, message: null });
+        res.status(200).json({ days: outcome.days, message: null });
       } catch (err) {
         if (abortController.signal.aborted && isAbortError(err)) {
           return;
         }
-        const appErr = err instanceof AppError ? err : mapToAppError(err);
+        const appErr = mapMenuLinkError(err);
         if (!res.headersSent) {
           res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
         }

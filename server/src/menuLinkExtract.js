@@ -11,6 +11,7 @@
  */
 
 export const MAX_EXTRACTED_PAGE_CHARS = 60_000;
+export const MENU_LINK_HALF_SPLIT_CHARS = 30_000;
 
 const MAX_TREE_DEPTH = 200;
 const MAX_TREE_NODES = 200_000;
@@ -1234,13 +1235,296 @@ function parseHtmlToTree(html, baseUrl) {
   return { root, hasPasswordInput, jsonCandidates, assetCandidates };
 }
 
+const WEEK_LABEL_RE =
+  /\b(?:week\s*(?:[1-9]|one|two|three|four|a|b|c|d)|(?:odd|even)\s+week)\b/gi;
+
+function collectDateInfoFromText(text) {
+  const dateKeys = new Set();
+  const isoTimestamps = [];
+  if (typeof text !== 'string' || !text) {
+    return { dateKeys, isoTimestamps };
+  }
+
+  for (const m of text.matchAll(new RegExp(ISO_DATE_RE.source, 'g'))) {
+    const info = parseIsoDateInfo(m[0]);
+    if (info) {
+      dateKeys.add(info.iso);
+      isoTimestamps.push(Date.parse(`${info.iso}T00:00:00Z`));
+    }
+  }
+  for (const m of text.matchAll(new RegExp(DMY_SLASH_RE.source, 'g'))) {
+    const iso = `${Number(m[3])}-${pad2(Number(m[2]))}-${pad2(Number(m[1]))}`;
+    const info = parseIsoDateInfo(iso);
+    if (info) {
+      dateKeys.add(info.iso);
+      isoTimestamps.push(Date.parse(`${info.iso}T00:00:00Z`));
+    }
+  }
+  for (const m of text.matchAll(new RegExp(DM_TEXT_RE.source, 'gi'))) {
+    const day = Number(m[1]);
+    const monthName = m[2].toLowerCase();
+    const month = MONTH_NAME_MAP[monthName];
+    const year = m[3] ? Number(m[3]) : null;
+    if (month && year) {
+      const iso = `${year}-${pad2(month)}-${pad2(day)}`;
+      const info = parseIsoDateInfo(iso);
+      if (info) {
+        dateKeys.add(info.iso);
+        isoTimestamps.push(Date.parse(`${info.iso}T00:00:00Z`));
+      }
+    } else if (month) {
+      dateKeys.add(`${pad2(month)}-${pad2(day)}`);
+    }
+  }
+  for (const m of text.matchAll(new RegExp(MD_TEXT_RE.source, 'gi'))) {
+    const monthName = m[1].toLowerCase();
+    const month = MONTH_NAME_MAP[monthName];
+    const day = Number(m[2]);
+    const year = m[3] ? Number(m[3]) : null;
+    if (month && year) {
+      const iso = `${year}-${pad2(month)}-${pad2(day)}`;
+      const info = parseIsoDateInfo(iso);
+      if (info) {
+        dateKeys.add(info.iso);
+        isoTimestamps.push(Date.parse(`${info.iso}T00:00:00Z`));
+      }
+    } else if (month) {
+      dateKeys.add(`${pad2(month)}-${pad2(day)}`);
+    }
+  }
+
+  return { dateKeys, isoTimestamps };
+}
+
+/**
+ * Returns true if the menu text appears to span multiple weeks:
+ * - more than 7 distinct dates
+ * - an ISO date span of at least 8 days between earliest and latest date
+ * - at least 2 distinct week labels (e.g. Week 1 & Week 2, Odd Week & Even Week)
+ * - 8 or more day marker lines ("== Day ... ==")
+ * Normal single-week menus (7 days spanning 6 days) return false.
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function detectMultipleWeeksInText(text) {
+  if (typeof text !== 'string' || !text.trim()) return false;
+
+  const { dateKeys, isoTimestamps } = collectDateInfoFromText(text);
+  if (dateKeys.size > 7) return true;
+
+  if (isoTimestamps.length >= 2) {
+    let minTs = isoTimestamps[0];
+    let maxTs = isoTimestamps[0];
+    for (let i = 1; i < isoTimestamps.length; i += 1) {
+      if (isoTimestamps[i] < minTs) minTs = isoTimestamps[i];
+      if (isoTimestamps[i] > maxTs) maxTs = isoTimestamps[i];
+    }
+    const spanDays = (maxTs - minTs) / 86_400_000;
+    if (spanDays >= 8) return true;
+  }
+
+  const weekLabels = new Set();
+  for (const m of text.matchAll(WEEK_LABEL_RE)) {
+    weekLabels.add(m[0].toLowerCase().replace(/\s+/g, ' '));
+    if (weekLabels.size >= 2) return true;
+  }
+
+  let dayMarkerCount = 0;
+  for (const rawLine of text.split(/\r?\n/)) {
+    if (DAY_MARKER_LINE_RE.test(rawLine.trim())) {
+      dayMarkerCount += 1;
+      if (dayMarkerCount >= 8) return true;
+    }
+  }
+
+  return false;
+}
+
+function detectMultipleWeeksInRawSections(rawSections) {
+  if (!Array.isArray(rawSections) || rawSections.length === 0) return false;
+
+  const isoTimestamps = [];
+  const weekdayCounts = new Map();
+  let hasRepeatedWeekdayWithDiffDate = false;
+  const weekdayDate = new Map();
+
+  for (const sec of rawSections) {
+    if (!sec) continue;
+    const day = sec.day || '';
+    const dateIso = sec.dateIso || '';
+    if (dateIso) {
+      const ts = Date.parse(`${dateIso}T00:00:00Z`);
+      if (Number.isFinite(ts)) isoTimestamps.push(ts);
+    }
+    if (day) {
+      weekdayCounts.set(day, (weekdayCounts.get(day) || 0) + 1);
+      if (dateIso) {
+        const prev = weekdayDate.get(day);
+        if (prev && prev !== dateIso) {
+          hasRepeatedWeekdayWithDiffDate = true;
+        } else if (!prev) {
+          weekdayDate.set(day, dateIso);
+        }
+      }
+    }
+  }
+
+  if (hasRepeatedWeekdayWithDiffDate) return true;
+  if (isoTimestamps.length >= 2) {
+    const minTs = Math.min(...isoTimestamps);
+    const maxTs = Math.max(...isoTimestamps);
+    if ((maxTs - minTs) / 86_400_000 >= 8) return true;
+  }
+  if (rawSections.length > 7) {
+    for (const count of weekdayCounts.values()) {
+      if (count >= 2) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Splits menu text into two non-empty balanced halves for parallel Gemini calls.
+ * Prefers section boundaries when active sections cover at least 70% of the text,
+ * otherwise splits on a nearby day marker, week heading, newline, space, or comma.
+ * @param {string} pageText
+ * @param {Array<{ day: string, text: string }>} [activeSections]
+ * @returns {[string, string]}
+ */
+export function splitMenuTextIntoTwoHalves(pageText, activeSections = []) {
+  const cleanText = String(pageText || '').trim();
+  if (cleanText.length <= 1) return [cleanText, ''];
+
+  const validSections = Array.isArray(activeSections)
+    ? activeSections.filter((s) => s && typeof s.text === 'string' && s.text.trim())
+    : [];
+
+  if (validSections.length >= 2) {
+    const joinedSections = buildSectionsText(validSections, null, MAX_EXTRACTED_PAGE_CHARS);
+    if (joinedSections.length >= cleanText.length * 0.7) {
+      const totalLen = validSections.reduce((sum, s) => sum + s.text.trim().length + 1, 0);
+      const target = totalLen / 2;
+      let running = 0;
+      let bestIdx = 1;
+      let bestDiff = Infinity;
+      for (let i = 1; i < validSections.length; i += 1) {
+        running += validSections[i - 1].text.trim().length + 1;
+        const diff = Math.abs(running - target);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = i;
+        }
+      }
+      const firstHalf = buildSectionsText(
+        validSections.slice(0, bestIdx),
+        null,
+        MAX_EXTRACTED_PAGE_CHARS
+      ).trim();
+      const secondHalf = buildSectionsText(
+        validSections.slice(bestIdx),
+        null,
+        MAX_EXTRACTED_PAGE_CHARS
+      ).trim();
+      const cap = Math.max(MENU_LINK_HALF_SPLIT_CHARS, Math.ceil(cleanText.length * 0.85));
+      if (firstHalf && secondHalf && firstHalf.length <= cap && secondHalf.length <= cap) {
+        return [firstHalf, secondHalf];
+      }
+    }
+  }
+
+  const mid = Math.floor(cleanText.length / 2);
+  const windowRadius = Math.max(1, Math.floor(cleanText.length * 0.15));
+  const winStart = Math.max(1, mid - windowRadius);
+  const winEnd = Math.min(cleanText.length - 1, mid + windowRadius);
+
+  // Prefer day marker or Week heading line starts within ±15% of midpoint
+  let bestHeadingPos = -1;
+  let bestHeadingDist = Infinity;
+  let lineStart = 0;
+  while (lineStart < cleanText.length) {
+    const nextNl = cleanText.indexOf('\n', lineStart);
+    const lineEnd = nextNl === -1 ? cleanText.length : nextNl;
+    if (lineStart >= winStart && lineStart <= winEnd) {
+      const lineText = cleanText.slice(lineStart, lineEnd).trim();
+      if (
+        DAY_MARKER_LINE_RE.test(lineText) ||
+        /^(?:week\s*(?:[1-9]|one|two|three|four|a|b|c|d)|(?:odd|even)\s+week)\b/i.test(lineText)
+      ) {
+        const dist = Math.abs(lineStart - mid);
+        if (dist < bestHeadingDist) {
+          bestHeadingDist = dist;
+          bestHeadingPos = lineStart;
+        }
+      }
+    }
+    if (nextNl === -1) break;
+    lineStart = nextNl + 1;
+  }
+
+  let splitAt = bestHeadingPos;
+  if (splitAt === -1) {
+    const prevNl = cleanText.lastIndexOf('\n', mid);
+    const nextNl = cleanText.indexOf('\n', mid);
+    if (prevNl > 0 && nextNl !== -1) {
+      splitAt = mid - prevNl <= nextNl - mid ? prevNl : nextNl;
+    } else if (prevNl > 0) {
+      splitAt = prevNl;
+    } else if (nextNl !== -1 && nextNl < cleanText.length - 1) {
+      splitAt = nextNl;
+    }
+  }
+
+  if (splitAt === -1 || splitAt <= 0 || splitAt >= cleanText.length - 1) {
+    let bestDelim = -1;
+    let bestDist = Infinity;
+    for (const ch of [' ', ',']) {
+      const p = cleanText.lastIndexOf(ch, mid);
+      const n = cleanText.indexOf(ch, mid);
+      if (p > 0 && Math.abs(mid - p) < bestDist) {
+        bestDist = Math.abs(mid - p);
+        bestDelim = p + 1;
+      }
+      if (n !== -1 && n < cleanText.length - 1 && Math.abs(n - mid) < bestDist) {
+        bestDist = Math.abs(n - mid);
+        bestDelim = n + 1;
+      }
+    }
+    splitAt = bestDelim !== -1 ? bestDelim : mid;
+  }
+
+  const first = cleanText.slice(0, splitAt).trim();
+  const second = cleanText.slice(splitAt).trim();
+  if (!first || !second) {
+    return [cleanText.slice(0, mid).trim(), cleanText.slice(mid).trim()];
+  }
+  return [first, second];
+}
+
+/**
+ * Returns the same-site front page URL (origin + "/") if `finalUrl` is a
+ * non-root HTTP(S) page (or has a query string); otherwise returns null.
+ * @param {string} finalUrl
+ * @returns {string | null}
+ */
+export function getSiteFrontPageUrl(finalUrl) {
+  if (typeof finalUrl !== 'string' || !finalUrl.trim()) return null;
+  try {
+    const parsed = new URL(finalUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.pathname === '/' && !parsed.search) return null;
+    return `${parsed.origin}/`;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Extracts structured readable menu text with day/meal markers, selective
  * hidden-panel retention, newest-week-by-weekday selection, optional JSON
  * fallback, single clear linked PDF/image asset URL, and sign-in status.
  * @param {string} html
  * @param {string} [baseUrl]
- * @returns {{ text: string, jsonFallbackText: string, linkedMenuAssetUrl: string | null, looksLikeSignIn: boolean, hasMeals: boolean, daySections: Array<{ day: string, dateLabel: string, text: string, dishLineCount: number }>, detectedDays: string[] }}
+ * @returns {{ text: string, jsonFallbackText: string, linkedMenuAssetUrl: string | null, looksLikeSignIn: boolean, hasMeals: boolean, hasMultipleWeeks: boolean, daySections: Array<{ day: string, dateLabel: string, text: string, dishLineCount: number }>, detectedDays: string[] }}
  */
 export function extractHtmlMenuContent(html, baseUrl = '') {
   if (typeof html !== 'string' || !html.trim()) {
@@ -1250,6 +1534,7 @@ export function extractHtmlMenuContent(html, baseUrl = '') {
       linkedMenuAssetUrl: null,
       looksLikeSignIn: false,
       hasMeals: false,
+      hasMultipleWeeks: false,
       daySections: [],
       detectedDays: [],
     };
@@ -1494,6 +1779,10 @@ export function extractHtmlMenuContent(html, baseUrl = '') {
   const text = built.text;
   const hasMeals = MEAL_WORD_RE.test(text);
   const jsonFallbackText = hasMeals ? '' : tryExtractJsonFallback(jsonCandidates);
+  const rawHasMultipleWeeks = detectMultipleWeeksInRawSections(rawSections);
+  const hasMultipleWeeks = Boolean(
+    rawHasMultipleWeeks || detectMultipleWeeksInText(text || jsonFallbackText)
+  );
 
   const uniqueAssets = [...new Set(assetCandidates)];
   const linkedMenuAssetUrl = uniqueAssets.length === 1 ? uniqueAssets[0] : null;
@@ -1509,6 +1798,7 @@ export function extractHtmlMenuContent(html, baseUrl = '') {
     linkedMenuAssetUrl,
     looksLikeSignIn,
     hasMeals,
+    hasMultipleWeeks,
     daySections: built.daySections,
     detectedDays: built.detectedDays,
   };

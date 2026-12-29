@@ -7,6 +7,7 @@ export const MENU_LINK_ERROR_OPEN = "Couldn't open that link. Check it and try a
 export const MENU_LINK_ERROR_NO_MENU = "That page doesn't show a menu. Take a screenshot of it and choose that.";
 export const MENU_LINK_ERROR_SIGN_IN = "That page needs a sign-in. Take a screenshot of it and choose that.";
 export const MENU_LINK_ERROR_REFUSED = "That isn't a link I can open.";
+export const MENU_LINK_ERROR_TIMEOUT = "That page took too long to read. Try again, or choose a file.";
 
 const EXPLICIT_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const FULL_URL_RE = /\bhttps?:\/\/[^\s<>'"]+/i;
@@ -14,13 +15,77 @@ const WWW_URL_RE = /\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s<>'"]*)?/i;
 const BARE_DOMAIN_RE =
   /(?:^|[\s(])((?:[a-z0-9-]+\.)+(?:com|in|org|net|edu|ac\.in|co\.in|edu\.in|gov\.in|info|io|app|dev|site|xyz|me|co|page|link|online|web|club|tech|store|shop|cloud|live)(?:\/[^\s<>'"]*)?)/i;
 
-const TRAILING_PUNCT_RE = /[.,!?;:)'"\]]+$/;
+const LEADING_PUNCT_RE = /^[<(\["']+/;
+const TRAILING_PUNCT_RE = /[.,!?;:'"\]>]+$/;
 const MEAL_TYPES = ["breakfast", "lunch", "snacks", "dinner"];
 
+function stripEnclosingPunctuation(raw) {
+  let out = String(raw || "").trim();
+  out = out.replace(LEADING_PUNCT_RE, "");
+  out = out.replace(TRAILING_PUNCT_RE, "");
+  while (out.endsWith(")")) {
+    const opens = (out.match(/\(/g) || []).length;
+    const closes = (out.match(/\)/g) || []).length;
+    if (closes > opens) {
+      out = out.slice(0, -1).replace(TRAILING_PUNCT_RE, "");
+    } else {
+      break;
+    }
+  }
+  return out.trim();
+}
+
+function extractUrlCandidateFromText(trimmed) {
+  const fullMatch = FULL_URL_RE.exec(trimmed);
+  if (fullMatch) return fullMatch[0];
+  const wwwMatch = WWW_URL_RE.exec(trimmed);
+  if (wwwMatch) return wwwMatch[0];
+  const bareMatch = BARE_DOMAIN_RE.exec(trimmed);
+  if (bareMatch) return bareMatch[1];
+  return "";
+}
+
+function lowercaseSchemeAndHost(urlStr) {
+  const match = /^(https?):\/\/([^/?#]*)(.*)$/i.exec(urlStr);
+  if (!match) return urlStr;
+  const scheme = match[1].toLowerCase();
+  const authority = match[2];
+  const rest = match[3] || "";
+
+  // Preserve userinfo if present (so validation still cleanly refuses it)
+  const atIdx = authority.lastIndexOf("@");
+  const userinfo = atIdx === -1 ? "" : authority.slice(0, atIdx + 1);
+  const hostPort = atIdx === -1 ? authority : authority.slice(atIdx + 1);
+
+  let lowerHostPort = hostPort.toLowerCase();
+  if (lowerHostPort.startsWith("[")) {
+    const closeIdx = lowerHostPort.indexOf("]");
+    if (closeIdx !== -1) {
+      const host = lowerHostPort.slice(0, closeIdx + 1);
+      const port = lowerHostPort.slice(closeIdx + 1);
+      lowerHostPort = `${host}${port}`;
+    }
+  } else {
+    const colonIdx = lowerHostPort.indexOf(":");
+    if (colonIdx === -1) {
+      lowerHostPort = lowerHostPort.replace(/\.+$/, "");
+    } else {
+      const host = lowerHostPort.slice(0, colonIdx).replace(/\.+$/, "");
+      const port = lowerHostPort.slice(colonIdx);
+      lowerHostPort = `${host}${port}`;
+    }
+  }
+
+  return `${scheme}://${userinfo}${lowerHostPort}${rest}`;
+}
+
 /**
- * Prepends "https://" when a user types a bare domain without any scheme.
- * Leaves existing http://, https://, or other explicit schemes (like ftp: / javascript:) intact
- * so invalid schemes are cleanly refused.
+ * Prepends "https://" when a user types a bare domain without any scheme,
+ * strips spaces and enclosing/trailing punctuation, lowercases scheme and host
+ * (preserving path/query/hash case without adding an extra trailing slash),
+ * and extracts a link when pasted inside a sentence.
+ * Leaves other explicit schemes (like ftp: / javascript:) intact so invalid
+ * schemes are cleanly refused.
  * @param {unknown} raw
  * @returns {string}
  */
@@ -28,13 +93,23 @@ export function normalizeMenuLinkInput(raw) {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  if (/^https?:\/\//i.test(trimmed)) {
-    return trimmed.replace(/^https?:\/\//i, (m) => m.toLowerCase());
+
+  let candidate = trimmed;
+  if (/\s/.test(trimmed)) {
+    candidate = extractUrlCandidateFromText(trimmed);
+    if (!candidate) return "";
   }
-  if (EXPLICIT_SCHEME_RE.test(trimmed)) {
-    return trimmed;
+
+  candidate = stripEnclosingPunctuation(candidate);
+  if (!candidate) return "";
+
+  if (/^https?:\/\//i.test(candidate)) {
+    return lowercaseSchemeAndHost(candidate);
   }
-  return `https://${trimmed}`;
+  if (EXPLICIT_SCHEME_RE.test(candidate)) {
+    return candidate;
+  }
+  return lowercaseSchemeAndHost(`https://${candidate}`);
 }
 
 /**
@@ -55,6 +130,23 @@ export function getDisplayHostFromUrl(rawUrl) {
 }
 
 /**
+ * Normalizes and validates a user-submitted menu link input.
+ * @param {unknown} raw
+ * @returns {{ ok: true, url: string, host: string, error: "" } | { ok: false, url: "", host: "", error: string }}
+ */
+export function resolveMenuLinkSubmission(raw) {
+  const url = normalizeMenuLinkInput(raw);
+  if (!url || !/^https?:\/\//i.test(url)) {
+    return { ok: false, url: "", host: "", error: MENU_LINK_ERROR_REFUSED };
+  }
+  const host = getDisplayHostFromUrl(url);
+  if (!host || !host.includes(".")) {
+    return { ok: false, url: "", host: "", error: MENU_LINK_ERROR_REFUSED };
+  }
+  return { ok: true, url, host, error: "" };
+}
+
+/**
  * Detects whether bar text is or contains a web link.
  * @param {unknown} text
  * @returns {{ url: string, host: string } | null}
@@ -64,24 +156,9 @@ export function detectMenuLinkInText(text) {
   const trimmed = text.trim();
   if (!trimmed) return null;
 
-  let candidate = "";
-  const fullMatch = FULL_URL_RE.exec(trimmed);
-  if (fullMatch) {
-    candidate = fullMatch[0];
-  } else {
-    const wwwMatch = WWW_URL_RE.exec(trimmed);
-    if (wwwMatch) {
-      candidate = wwwMatch[0];
-    } else {
-      const bareMatch = BARE_DOMAIN_RE.exec(trimmed);
-      if (bareMatch) {
-        candidate = bareMatch[1];
-      }
-    }
-  }
-
-  if (!candidate) return null;
-  candidate = candidate.replace(TRAILING_PUNCT_RE, "");
+  const rawCandidate = extractUrlCandidateFromText(trimmed);
+  if (!rawCandidate) return null;
+  const candidate = stripEnclosingPunctuation(rawCandidate);
   if (!candidate) return null;
 
   const url = normalizeMenuLinkInput(candidate);

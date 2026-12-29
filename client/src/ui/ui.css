@@ -264,6 +264,8 @@ button.pc-dish-row:active {
   display: flex;
   gap: 10px;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   flex: none;
 }
 
@@ -590,6 +592,8 @@ a.pc-list-row:active {
 .pc-select,
 .pc-textarea {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 52px;
   box-sizing: border-box;
   border: 2px solid var(--line);

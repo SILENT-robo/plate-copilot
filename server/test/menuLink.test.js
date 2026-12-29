@@ -3,14 +3,18 @@ import http from 'node:http';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
-import { MENU_MAX_OUTPUT_TOKENS } from '../src/gemini.js';
+import { MENU_LINK_GEMINI_TIMEOUT_MS, MENU_MAX_OUTPUT_TOKENS } from '../src/gemini.js';
 import {
+  detectMultipleWeeksInText,
   extractHtmlMenuContent,
+  getSiteFrontPageUrl,
   isNonDishMenuLine,
   isSignInUrl,
   MAX_EXTRACTED_PAGE_CHARS,
+  MENU_LINK_HALF_SPLIT_CHARS,
+  splitMenuTextIntoTwoHalves,
 } from '../src/menuLinkExtract.js';
-import { safeFetch } from '../src/safeFetch.js';
+import { safeFetch, SafeFetchError } from '../src/safeFetch.js';
 
 const PUBLIC_IP = '93.184.216.34';
 const TINY_PDF = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n');
@@ -1055,4 +1059,395 @@ test('POST /api/menu-link refuses invalid payloads and private URLs without leak
   const body = await res.json();
   assert.equal(body.error.message, "That isn't a link I can open.");
   assert.equal(JSON.stringify(body).includes('169.254'), false);
+});
+
+test('POST /api/menu-link gives Gemini 20 seconds and uses link-safe error messages (never "photo")', async (t) => {
+  const site = await createFakeSite(t, (_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('Monday Breakfast: Poha, Tea');
+  });
+
+  // 1. Default Gemini timeout is 20,000 ms
+  {
+    let seenTimeout = 0;
+    const baseUrl = await startTestApp(t, {
+      safeFetchImpl: site.safeFetchImpl,
+      aiClient: {
+        models: {
+          async generateContent(params) {
+            seenTimeout = params.config.httpOptions.timeout;
+            return {
+              text: JSON.stringify({
+                isMenu: true,
+                days: [
+                  {
+                    day: 'monday',
+                    meals: { breakfast: [{ dish: 'Poha', type: 'veg' }], lunch: [], snacks: [], dinner: [] },
+                  },
+                ],
+              }),
+            };
+          },
+        },
+      },
+    });
+
+    const res = await fetch(`${baseUrl}/api/menu-link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://timeout-check.example.com/menu.txt' }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(MENU_LINK_GEMINI_TIMEOUT_MS, 20_000);
+    assert.equal(seenTimeout, 20_000);
+  }
+
+  // 2. Gemini timeout returns 504 with exact link timeout message (never "photo")
+  {
+    const baseUrl = await startTestApp(t, {
+      safeFetchImpl: site.safeFetchImpl,
+      menuLinkGeminiTimeoutMs: 1_000,
+      menuLinkTotalTimeoutMs: 1_200,
+      aiClient: {
+        models: {
+          async generateContent(params) {
+            return new Promise((_resolve, reject) => {
+              params.config.abortSignal?.addEventListener('abort', () => {
+                reject(params.config.abortSignal.reason || new DOMException('Timed out', 'TimeoutError'));
+              });
+            });
+          },
+        },
+      },
+    });
+
+    const res = await fetch(`${baseUrl}/api/menu-link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://slow-gemini.example.com/menu.txt' }),
+    });
+    const body = await res.json();
+    assert.equal(res.status, 504, JSON.stringify(body));
+    assert.equal(body.error.message, 'That page took too long to read. Try again, or choose a file.');
+    assert.doesNotMatch(body.error.message, /\bphoto\b/i);
+  }
+
+  // 3. safeFetch timeout returns 504 with exact link timeout message
+  {
+    const baseUrl = await startTestApp(t, {
+      safeFetchImpl: async () => {
+        throw new SafeFetchError('TIMEOUT');
+      },
+      aiClient: { models: { async generateContent() { throw new Error('Should not run'); } } },
+    });
+
+    const res = await fetch(`${baseUrl}/api/menu-link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://slow-site.example.com/' }),
+    });
+    const body = await res.json();
+    assert.equal(res.status, 504, JSON.stringify(body));
+    assert.equal(body.error.message, 'That page took too long to read. Try again, or choose a file.');
+    assert.doesNotMatch(body.error.message, /\bphoto\b/i);
+  }
+
+  // 4. Upstream error and damaged linked image never mention "photo"
+  {
+    const baseUrl = await startTestApp(t, {
+      safeFetchImpl: site.safeFetchImpl,
+      aiClient: {
+        models: {
+          async generateContent() {
+            const err = new Error('unable to process input image');
+            err.status = 400;
+            throw err;
+          },
+        },
+      },
+    });
+
+    const res = await fetch(`${baseUrl}/api/menu-link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://err.example.com/menu.txt' }),
+    });
+    assert.equal(res.status, 502);
+    const body = await res.json();
+    assert.doesNotMatch(body.error.message, /\bphoto\b/i);
+  }
+});
+
+test('POST /api/menu-link splits >30,000 char pages and multi-week pages into two parallel halves', async (t) => {
+  assert.equal(detectMultipleWeeksInText('== Monday 2026-12-21 ==\nPoha\n== Sunday 2026-12-27 ==\nDosa'), false);
+  assert.equal(detectMultipleWeeksInText('Week 1\nMonday: Poha\nWeek 2\nMonday: Idli'), true);
+  assert.equal(detectMultipleWeeksInText('2026-12-01 Poha\n2026-12-15 Idli'), true);
+  assert.equal(getSiteFrontPageUrl('https://tikmit.com/week/full?id=2026-12-21_to_2026-12-27'), 'https://tikmit.com/');
+  assert.equal(getSiteFrontPageUrl('https://tikmit.com/'), null);
+
+  const [h1, h2] = splitMenuTextIntoTwoHalves('Line A\nLine B\nLine C\nLine D');
+  assert.ok(h1.length > 0 && h2.length > 0);
+
+  // Case A: > 30,000 chars plain text (no day sections)
+  const over30kText = Array.from({ length: 1_200 }, (_, i) => `Dish Item Number ${i + 1} with dal and roti`).join('\n');
+  assert.ok(over30kText.length > MENU_LINK_HALF_SPLIT_CHARS);
+
+  const siteA = await createFakeSite(t, (_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end(over30kText);
+  });
+
+  let inFlightA = 0;
+  let maxConcurrentA = 0;
+  let callsA = 0;
+  const baseUrlA = await startTestApp(t, {
+    safeFetchImpl: siteA.safeFetchImpl,
+    aiClient: {
+      models: {
+        async generateContent() {
+          callsA += 1;
+          inFlightA += 1;
+          maxConcurrentA = Math.max(maxConcurrentA, inFlightA);
+          await new Promise((r) => setTimeout(r, 30));
+          inFlightA -= 1;
+          return {
+            text: JSON.stringify({
+              isMenu: true,
+              days: [
+                {
+                  day: callsA === 1 ? 'monday' : 'tuesday',
+                  meals: { breakfast: [{ dish: `Poha ${callsA}`, type: 'veg' }], lunch: [], snacks: [], dinner: [] },
+                },
+              ],
+            }),
+          };
+        },
+      },
+    },
+  });
+
+  const resA = await fetch(`${baseUrlA}/api/menu-link`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: 'https://long.example.com/menu.txt' }),
+  });
+  assert.equal(resA.status, 200);
+  assert.equal(callsA, 2);
+  assert.equal(maxConcurrentA, 2);
+
+  // Case B: multi-week HTML table (< 30,000 chars, < 5 day sections)
+  const multiWeekHtml = `<!doctype html><html><body>
+    <h1>Week 1</h1>
+    <table><tr><td>Monday 2026-12-14</td><td>Breakfast</td><td>Idli</td></tr></table>
+    <h1>Week 2</h1>
+    <table><tr><td>Monday 2026-12-21</td><td>Breakfast</td><td>Poha</td></tr></table>
+  </body></html>`;
+  const siteB = await createFakeSite(t, (_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(multiWeekHtml);
+  });
+
+  let inFlightB = 0;
+  let maxConcurrentB = 0;
+  let callsB = 0;
+  const baseUrlB = await startTestApp(t, {
+    safeFetchImpl: siteB.safeFetchImpl,
+    aiClient: {
+      models: {
+        async generateContent() {
+          callsB += 1;
+          inFlightB += 1;
+          maxConcurrentB = Math.max(maxConcurrentB, inFlightB);
+          await new Promise((r) => setTimeout(r, 30));
+          inFlightB -= 1;
+          return {
+            text: JSON.stringify({
+              isMenu: true,
+              days: [
+                {
+                  day: 'monday',
+                  meals: { breakfast: [{ dish: callsB === 1 ? 'Idli' : 'Poha', type: 'veg' }], lunch: [], snacks: [], dinner: [] },
+                },
+              ],
+            }),
+          };
+        },
+      },
+    },
+  });
+
+  const resB = await fetch(`${baseUrlB}/api/menu-link`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: 'https://multiweek.example.com/menu' }),
+  });
+  assert.equal(resB.status, 200);
+  assert.equal(callsB, 2);
+  assert.equal(maxConcurrentB, 2);
+});
+
+test('POST /api/menu-link falls back once to same-site front page with full SSRF checks', async (t) => {
+  // 1. Subpage empty, front page has dishes -> reads front page once
+  {
+    const fetchedPaths = [];
+    const site = await createFakeSite(t, (req, res) => {
+      fetchedPaths.push(req.url);
+      if (req.url?.startsWith('/week/full')) {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<html><body><div id="app">Loading week...</div></body></html>');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html><body><h2>Monday</h2><h3>Breakfast</h3><div>Poha</div><div>Tea</div></body></html>');
+    });
+
+    const baseUrl = await startTestApp(t, {
+      safeFetchImpl: site.safeFetchImpl,
+      aiClient: {
+        models: {
+          async generateContent() {
+            return {
+              text: JSON.stringify({
+                isMenu: true,
+                days: [
+                  {
+                    day: 'monday',
+                    meals: { breakfast: [{ dish: 'Poha', type: 'veg' }, { dish: 'Tea', type: 'veg' }], lunch: [], snacks: [], dinner: [] },
+                  },
+                ],
+              }),
+            };
+          },
+        },
+      },
+    });
+
+    const res = await fetch(`${baseUrl}/api/menu-link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://tikmit.com/week/full?id=2026-12-21_to_2026-12-27' }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(fetchedPaths, ['/week/full?id=2026-12-21_to_2026-12-27', '/']);
+    assert.equal(body.days.length, 1);
+    assert.equal(body.days[0].meals.breakfast[0].dish, 'Poha');
+  }
+
+  // 2. Subpage empty, front page redirects to /other (also empty) -> tries front page ONLY once
+  {
+    const fetchedPaths = [];
+    const site = await createFakeSite(t, (req, res) => {
+      fetchedPaths.push(req.url);
+      if (req.url === '/') {
+        res.writeHead(302, { Location: '/other' });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html><body><div>Nothing here</div></body></html>');
+    });
+
+    const baseUrl = await startTestApp(t, {
+      safeFetchImpl: site.safeFetchImpl,
+      aiClient: { models: { async generateContent() { throw new Error('Should not call Gemini'); } } },
+    });
+
+    const res = await fetch(`${baseUrl}/api/menu-link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://tikmit.com/week/empty' }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(fetchedPaths, ['/week/empty', '/', '/other']);
+    assert.deepEqual(body.days, []);
+    assert.equal(body.message, "That page doesn't show a menu. Take a screenshot of it and choose that.");
+  }
+
+  // 3. Subpage empty, front page redirects to private IP -> refused with 400
+  {
+    const site = await createFakeSite(t, (req, res) => {
+      if (req.url === '/') {
+        res.writeHead(302, { Location: 'http://169.254.169.254/latest/meta-data/' });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html><body><div>Empty</div></body></html>');
+    });
+
+    const baseUrl = await startTestApp(t, {
+      safeFetchImpl: site.safeFetchImpl,
+      aiClient: { models: { async generateContent() { throw new Error('Should not call Gemini'); } } },
+    });
+
+    const res = await fetch(`${baseUrl}/api/menu-link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://tikmit.com/week/ssrf' }),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.error.message, "That isn't a link I can open.");
+  }
+
+  // 4. Already on front page "/" with no dishes -> does NOT fetch "/" twice
+  {
+    const fetchedPaths = [];
+    const site = await createFakeSite(t, (req, res) => {
+      fetchedPaths.push(req.url);
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html><body><div>No dishes</div></body></html>');
+    });
+
+    const baseUrl = await startTestApp(t, {
+      safeFetchImpl: site.safeFetchImpl,
+      aiClient: { models: { async generateContent() { throw new Error('Should not call Gemini'); } } },
+    });
+
+    const res = await fetch(`${baseUrl}/api/menu-link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://tikmit.com/' }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(fetchedPaths, ['/']);
+  }
+
+  // 5. Sign-in subpage -> 422 sign-in error, never falls back to "/"
+  {
+    const fetchedPaths = [];
+    const site = await createFakeSite(t, (req, res) => {
+      fetchedPaths.push(req.url);
+      if (req.url === '/private') {
+        res.writeHead(401, { 'Content-Type': 'text/html' });
+        res.end('Unauthorized');
+        return;
+      }
+      if (req.url === '/login-form') {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<html><body><form><input type="password" /></form></body></html>');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html><body><h2>Monday Breakfast</h2><p>Poha</p></body></html>');
+    });
+
+    const baseUrl = await startTestApp(t, {
+      safeFetchImpl: site.safeFetchImpl,
+      aiClient: { models: { async generateContent() { throw new Error('Should not call Gemini'); } } },
+    });
+
+    for (const p of ['/private', '/login-form']) {
+      fetchedPaths.length = 0;
+      const res = await fetch(`${baseUrl}/api/menu-link`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: `https://tikmit.com${p}` }),
+      });
+      assert.equal(res.status, 422);
+      assert.deepEqual(fetchedPaths, [p]);
+    }
+  }
 });

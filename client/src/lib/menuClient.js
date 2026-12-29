@@ -4,7 +4,8 @@ import {
   getDisplayHostFromUrl,
   MENU_LINK_ERROR_OPEN,
   MENU_LINK_ERROR_REFUSED,
-  normalizeMenuLinkInput
+  MENU_LINK_ERROR_TIMEOUT,
+  resolveMenuLinkSubmission
 } from "./menuLink.js";
 import { generateUuidV4 } from "./uuid.js";
 
@@ -185,15 +186,27 @@ export async function uploadMenuLink({
     throw new MenuClientError("OFFLINE", OFFLINE_CHUNK_ERROR_MESSAGE);
   }
 
-  const normalized = normalizeMenuLinkInput(url);
-  if (!normalized) {
+  const resolved = resolveMenuLinkSubmission(url);
+  if (!resolved.ok) {
     throw new MenuClientError("REFUSED_URL", MENU_LINK_ERROR_REFUSED);
   }
+  const normalized = resolved.url;
 
   const headers = { "Content-Type": "application/json" };
   if (deviceId) {
     headers["X-Device-Id"] = deviceId;
   }
+
+  const sanitizeLinkErrorMessage = (code, rawMessage, status) => {
+    if (code === "TIMEOUT" || status === 504) {
+      return MENU_LINK_ERROR_TIMEOUT;
+    }
+    const clean = typeof rawMessage === "string" ? rawMessage.trim() : "";
+    if (!clean || /\bphoto\b/i.test(clean)) {
+      return MENU_LINK_ERROR_OPEN;
+    }
+    return clean;
+  };
 
   let response;
   try {
@@ -221,18 +234,20 @@ export async function uploadMenuLink({
       errorBody = null;
     }
     const code = errorBody?.error?.code || "LINK_FETCH_FAILED";
-    const message = errorBody?.error?.message || MENU_LINK_ERROR_OPEN;
+    const message = sanitizeLinkErrorMessage(code, errorBody?.error?.message, response.status);
     throw new MenuClientError(code, message, response.status);
   }
 
   const data = await response.json();
   if (data?.error) {
-    throw new MenuClientError(data.error.code, data.error.message, response.status);
+    const code = data.error.code || "LINK_FETCH_FAILED";
+    const message = sanitizeLinkErrorMessage(code, data.error.message, response.status);
+    throw new MenuClientError(code, message, response.status);
   }
   return {
     ...data,
     sourceUrl: normalized,
-    sourceHost: getDisplayHostFromUrl(normalized)
+    sourceHost: resolved.host || getDisplayHostFromUrl(normalized)
   };
 }
 

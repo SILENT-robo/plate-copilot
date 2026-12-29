@@ -24,6 +24,7 @@ import {
 } from './geminiLimits.js';
 
 export const DEFAULT_CALL_TIMEOUT_MS = 12_000;
+export const MENU_LINK_GEMINI_TIMEOUT_MS = 20_000;
 export const MENU_MAX_OUTPUT_TOKENS = 16_384;
 export const HYDROGEN_TIMEOUT_MULTIPLIER = 3;
 export const HYDROGEN_PORTION_TIMEOUT_MS = 14_000;
@@ -1087,7 +1088,7 @@ async function callWithTimeoutAndRetry({
         throw new AppError('RATE_LIMIT_MINUTE', 429, FLASH_LITE_MINUTE_MESSAGE);
       }
 
-      const canRetry = attempt === 0 && isRetryableError(normalizedErr);
+      const canRetry = attempt < maxAttempts - 1 && isRetryableError(normalizedErr);
       if (canRetry) {
         continue;
       }
@@ -1386,7 +1387,7 @@ export function createGeminiAnalyzer({
         promptText: promptLines.join('\n'),
         responseSchema: MENU_SCHEMA,
         maxOutputTokens: MENU_MAX_OUTPUT_TOKENS,
-        timeoutMsOverride,
+        timeoutMsOverride: timeoutMsOverride ?? MENU_LINK_GEMINI_TIMEOUT_MS,
         maxAttempts,
         signal,
       });

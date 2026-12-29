@@ -29,6 +29,8 @@
 .pc-onb-body {
   flex: 1 1 0;
   min-height: 0;
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -36,7 +38,17 @@
 
 .pc-onb-body--scroll {
   overflow-y: auto;
+  overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
+}
+
+.pc-onb-tray-wrap {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  flex: none;
+  overflow-x: clip;
+  overflow-y: visible;
 }
 
 /* Headings sized precisely to storyboard */
@@ -178,6 +190,8 @@
   flex-direction: column;
   gap: 10px;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   flex: none;
 }
 

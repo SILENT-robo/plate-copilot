@@ -1,7 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
-import { normalizeMenuLinkInput } from "../lib/menuLink.js";
+import { MENU_LINK_ERROR_REFUSED, resolveMenuLinkSubmission } from "../lib/menuLink.js";
 import { TrayView } from "../tray/TrayView.jsx";
-import { Button, ButtonRow, Disclaimer, FirstTapButton, ScreenFrame, TopBar } from "../ui/index.js";
+import {
+  Button,
+  ButtonRow,
+  Disclaimer,
+  FirstTapButton,
+  ScreenFrame,
+  TopBar,
+  blurActiveKeyboard
+} from "../ui/index.js";
 import { attachFormKeyboardFocusHandlers } from "../ui/formKeyboardFocus.js";
 import {
   checkSampleMenuAvailable,
@@ -89,13 +97,14 @@ export function MenuAskScreen({
 
   const handleSubmitLink = (event) => {
     event?.preventDefault?.();
-    const normalized = normalizeMenuLinkInput(urlValue);
-    if (!normalized) {
-      setLocalError("That isn't a link I can open.");
+    const resolved = resolveMenuLinkSubmission(urlValue);
+    if (!resolved.ok) {
+      setLocalError(resolved.error || MENU_LINK_ERROR_REFUSED);
       return;
     }
     setLocalError("");
-    onSubmitUrl?.(normalized);
+    blurActiveKeyboard(urlInputRef.current);
+    onSubmitUrl?.(resolved.url);
   };
 
   const displayedError = localError || errorMessage;
@@ -110,12 +119,14 @@ export function MenuAskScreen({
       >
         {!hideTrayForKeyboard && <div className="pc-spacer" />}
         {!hideTrayForKeyboard && (
-          <TrayView
-            items={[]}
-            width="var(--pc-onb-ask-w, 330px)"
-            height="var(--pc-onb-ask-h, 247px)"
-            animationTrigger={null}
-          />
+          <div className="pc-onb-tray-wrap">
+            <TrayView
+              items={[]}
+              width="var(--pc-onb-ask-w, 330px)"
+              height="var(--pc-onb-ask-h, 247px)"
+              animationTrigger={null}
+            />
+          </div>
         )}
         <h1 className="pc-onb-h1-ask">What’s your mess serving?</h1>
         <p className="pc-sentence pc-sentence--lg">
@@ -163,10 +174,10 @@ export function MenuAskScreen({
         />
 
         {linkMode ? (
-          <form className="pc-onb-link-form" onSubmit={handleSubmitLink}>
+          <form className="pc-onb-link-form" noValidate onSubmit={handleSubmitLink}>
             <input
               ref={urlInputRef}
-              type="url"
+              type="text"
               className="pc-input"
               placeholder="https://"
               aria-label="Menu website link"
