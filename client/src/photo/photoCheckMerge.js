@@ -5,12 +5,19 @@
  */
 
 import { cleanDishName, findDishSpec } from "../../../data/dishesTable.js";
-import { normalizeDishPhoneticKey } from "../../../data/dishMatch.js";
+import { isVagueDishName, normalizeDishPhoneticKey } from "../../../data/dishMatch.js";
+import {
+  isEggDishName,
+  isNonVegDishName,
+  matchIngredientWords,
+  normalizeAllergies
+} from "../lib/allergens.js";
 import { formatDishName } from "../lib/dishFormat.js";
 import { recalculateItemFromGrams } from "../lib/nutrition.js";
 import { isValidBox2d, resolvePhotoPortionType } from "./labelBoxes.js";
 
 export const BOX_MATCH_MIN_IOU = 0.25;
+export const POST_LOG_KCAL_DIFF_THRESHOLD = 0.25;
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
 
@@ -112,6 +119,178 @@ function areNamesEquivalent(nameA, nameB) {
   const phonA = normalizeDishPhoneticKey(nameA);
   const phonB = normalizeDishPhoneticKey(nameB);
   return Boolean(phonA && phonB && phonA === phonB);
+}
+
+const MEAT_ONLY_RE =
+  /\b(chicken|murgh|mutton|lamb|goat|pork|beef|meat|bacon|ham|sausage|salami|pepperoni|turkey|duck|nonveg|non veg)\b/;
+const KEEMA_RE = /\b(keema|kheema)\b/;
+const PLANT_KEEMA_RE = /\b(veg|soya|soy|nutrela|mock|plant|paneer|mushroom)\s+(keema|kheema)\b/;
+
+function isTokenSubset(tokensA, tokensB) {
+  const setA = tokensA instanceof Set ? tokensA : new Set(tokensA || []);
+  const setB = tokensB instanceof Set ? tokensB : new Set(tokensB || []);
+  if (setA.size === 0 || setB.size === 0) return false;
+  let aInB = true;
+  for (const tok of setA) {
+    if (!setB.has(tok)) {
+      aInB = false;
+      break;
+    }
+  }
+  if (aInB) return true;
+  for (const tok of setB) {
+    if (!setA.has(tok)) return false;
+  }
+  return true;
+}
+
+function isWordSubset(nameA, nameB) {
+  const cleanA = cleanDishName(nameA);
+  const cleanB = cleanDishName(nameB);
+  if (!cleanA || !cleanB) return false;
+  if (isTokenSubset(cleanA.split(" ").filter(Boolean), cleanB.split(" ").filter(Boolean))) {
+    return true;
+  }
+  const phonA = normalizeDishPhoneticKey(nameA);
+  const phonB = normalizeDishPhoneticKey(nameB);
+  if (!phonA || !phonB) return false;
+  return isTokenSubset(phonA.split(" ").filter(Boolean), phonB.split(" ").filter(Boolean));
+}
+
+function areNamesSameDishOrRefinement(nameA, nameB) {
+  const cleanA = cleanDishName(nameA);
+  const cleanB = cleanDishName(nameB);
+  if (!cleanA || !cleanB) return false;
+  if (cleanA === cleanB) return true;
+  const phonA = normalizeDishPhoneticKey(nameA);
+  const phonB = normalizeDishPhoneticKey(nameB);
+  if (phonA && phonB && phonA === phonB) return true;
+
+  const specA = findDishSpec(nameA);
+  const specB = findDishSpec(nameB);
+  if (specA?.dish && specB?.dish && cleanDishName(specA.dish) === cleanDishName(specB.dish)) {
+    return true;
+  }
+  if (isWordSubset(nameA, nameB)) return true;
+  if (specA?.dish && !isVagueDishName(nameA) && isWordSubset(specA.dish, nameB)) return true;
+  if (specB?.dish && !isVagueDishName(nameB) && isWordSubset(nameA, specB.dish)) return true;
+  return false;
+}
+
+function extractDietAndAllergens(item) {
+  const name = getItemRawName(item);
+  const clean = cleanDishName(name);
+  const spec = findDishSpec(name);
+  const allergenSet = new Set();
+
+  for (const id of matchIngredientWords(name)) allergenSet.add(id);
+  if (spec && spec.allergensKnown !== false && Array.isArray(spec.allergens)) {
+    for (const id of spec.allergens) allergenSet.add(id);
+  }
+  if (item && item.allergensKnown !== false && Array.isArray(item.allergens)) {
+    for (const id of item.allergens) allergenSet.add(id);
+  }
+  if (/\bnuts?\b/.test(clean)) allergenSet.add("tree_nuts");
+  if (!/\beggless\b/.test(clean) && /\b(omelet|omlet|amlet)\b/.test(clean)) {
+    allergenSet.add("egg");
+  }
+
+  const egg = isEggDishName(name) || allergenSet.has("egg");
+  const fish = allergenSet.has("fish") || allergenSet.has("shellfish");
+  const meat =
+    MEAT_ONLY_RE.test(clean) ||
+    (KEEMA_RE.test(clean) && !PLANT_KEEMA_RE.test(clean)) ||
+    (isNonVegDishName(name) && !fish);
+
+  return { egg, meat, fish, allergenSet };
+}
+
+function normalizeWatchedAllergies(allergies = []) {
+  const out = new Set(normalizeAllergies(allergies));
+  if (Array.isArray(allergies)) {
+    for (const raw of allergies) {
+      if (typeof raw !== "string") continue;
+      const key = raw.trim().toLowerCase();
+      if (key === "nut" || key === "nuts") {
+        out.add("peanut");
+        out.add("tree_nuts");
+      }
+    }
+  }
+  return [...out];
+}
+
+function hasDietOrAllergyChange(loggedItem, carefulItem, allergies = []) {
+  const oldInfo = extractDietAndAllergens(loggedItem);
+  const newInfo = extractDietAndAllergens(carefulItem);
+  if (oldInfo.egg !== newInfo.egg || oldInfo.meat !== newInfo.meat || oldInfo.fish !== newInfo.fish) {
+    return true;
+  }
+  for (const id of normalizeWatchedAllergies(allergies)) {
+    if (oldInfo.allergenSet.has(id) !== newInfo.allergenSet.has(id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isFiniteNonNeg(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isFinitePos(value) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function getExplicitKcalPer100g(item) {
+  if (isFiniteNonNeg(item?.per100g?.kcal)) return item.per100g.kcal;
+  if (isFiniteNonNeg(item?.kcal) && isFinitePos(item?.grams)) {
+    return (item.kcal * 100) / item.grams;
+  }
+  return null;
+}
+
+function exceedsKcalThreshold(oldVal, newVal) {
+  if (oldVal === 0) return newVal > 0;
+  return Math.abs(newVal - oldVal) > oldVal * POST_LOG_KCAL_DIFF_THRESHOLD;
+}
+
+function hasSignificantCalorieChange(loggedItem, carefulItem) {
+  const oldExp = getExplicitKcalPer100g(loggedItem);
+  const newExp = getExplicitKcalPer100g(carefulItem);
+  if (oldExp !== null && newExp !== null) {
+    return exceedsKcalThreshold(oldExp, newExp);
+  }
+  if (isFiniteNonNeg(loggedItem?.kcal) && isFiniteNonNeg(carefulItem?.kcal)) {
+    return exceedsKcalThreshold(loggedItem.kcal, carefulItem.kcal);
+  }
+  const oldVal = oldExp ?? (isFiniteNonNeg(findDishSpec(getItemRawName(loggedItem))?.per100g?.kcal)
+    ? findDishSpec(getItemRawName(loggedItem)).per100g.kcal
+    : null);
+  const newVal = newExp ?? (isFiniteNonNeg(findDishSpec(getItemRawName(carefulItem))?.per100g?.kcal)
+    ? findDishSpec(getItemRawName(carefulItem)).per100g.kcal
+    : null);
+  if (oldVal !== null && newVal !== null) {
+    return exceedsKcalThreshold(oldVal, newVal);
+  }
+  return false;
+}
+
+/**
+ * Decide whether the post-log careful reading should prompt to change a logged item's name.
+ * Suppresses prompts when one name is just a more/less exact form or known spelling/synonym
+ * of the other, unless diet or a watched allergy changes or calories change by more than 25%.
+ */
+export function shouldAskPostLogNameDiff(loggedItem, carefulItem, { allergies = [] } = {}) {
+  const oldName = getItemRawName(loggedItem);
+  const newName = getItemRawName(carefulItem);
+  if (!oldName || !newName) return false;
+  if (cleanDishName(oldName) === cleanDishName(newName)) return false;
+  if (!areNamesSameDishOrRefinement(oldName, newName)) return true;
+  return (
+    hasDietOrAllergyChange(loggedItem, carefulItem, allergies) ||
+    hasSignificantCalorieChange(loggedItem, carefulItem)
+  );
 }
 
 /**
@@ -352,7 +531,7 @@ export function formatNameCorrectionPrompt(carefulName, loggedName) {
  * CAREFUL result, matching by box overlap first, then name.
  * Returns the first differing name that the user did not manually rename, or null.
  */
-export function findPostLogNameDiff(loggedItems = [], carefulItems = [], { renamedIds = new Set() } = {}) {
+export function findPostLogNameDiff(loggedItems = [], carefulItems = [], { renamedIds = new Set(), allergies = [] } = {}) {
   const safeLogged = Array.isArray(loggedItems) ? loggedItems : [];
   const safeCareful = Array.isArray(carefulItems) ? carefulItems : [];
   const renamedSet = renamedIds instanceof Set ? renamedIds : new Set(renamedIds || []);
@@ -366,7 +545,7 @@ export function findPostLogNameDiff(loggedItems = [], carefulItems = [], { renam
     const oldName = getItemRawName(loggedItem);
     const newName = getItemRawName(carefulItem);
     if (!oldName || !newName) continue;
-    if (!areNamesEquivalent(oldName, newName)) {
+    if (shouldAskPostLogNameDiff(loggedItem, carefulItem, { allergies })) {
       return {
         itemId: loggedItem.id || null,
         loggedIndex: pair.oldIndex,
@@ -501,13 +680,15 @@ export function resolveParallelPhotoResult({
   pendingLog,
   edits,
   shownNameDiffRequestIds,
-  normalizeItem
+  normalizeItem,
+  allergies = []
 }) {
   const rawItems = Array.isArray(result?.items) ? result.items : [];
   if (pendingLog && pendingLog.requestId === requestId) {
     if (result?.checked !== false && rawItems.length > 0 && !shownNameDiffRequestIds.has(requestId)) {
       const diff = findPostLogNameDiff(pendingLog.loggedItems, rawItems, {
-        renamedIds: pendingLog.renamedIds
+        renamedIds: pendingLog.renamedIds,
+        allergies
       });
       if (diff) {
         shownNameDiffRequestIds.add(requestId);
@@ -609,6 +790,8 @@ export async function runParallelPhotoFlow({
   getPendingLog,
   clearPendingLog,
   getEdits,
+  getAllergies,
+  allergies,
   shownNameDiffRequestIds,
   setPhotoNameCorrection,
   scheduleClearChecked
@@ -677,7 +860,8 @@ export async function runParallelPhotoFlow({
       pendingLog: getPendingLog(),
       edits: getEdits(),
       shownNameDiffRequestIds,
-      normalizeItem: normItem
+      normalizeItem: normItem,
+      allergies: typeof getAllergies === "function" ? getAllergies() : allergies || []
     });
     if (outcome.kind === "post_log_diff" || outcome.kind === "post_log_noop") {
       clearPendingLog();

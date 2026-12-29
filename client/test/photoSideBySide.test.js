@@ -396,3 +396,172 @@ test("2c: result after Log never mutates logged meal, prompts once on Home, and 
   assert.equal(updated.items[0].kcal, 143); // round(1.5 * 95)
   assert.equal(loggedMeal.items[0].item, "Lobia"); // original untouched
 });
+
+test("post-log name check skips refinements and synonyms unless diet, allergy, or kcal > 25% changes", () => {
+  assert.ok(mergeMod, "client/src/photo/photoCheckMerge.js must exist");
+  const { findPostLogNameDiff, resolveParallelPhotoResult } = mergeMod;
+  const box = [100, 100, 300, 300];
+
+  const checkPair = (oldItem, newItem, opts) =>
+    findPostLogNameDiff([{ id: "i1", box_2d: box, ...oldItem }], [{ box_2d: box, ...newItem }], opts);
+
+  // Word-subset pairs in both directions -> do NOT ask
+  const subsetPairs = [
+    ["Dal", "Yellow dal"],
+    ["Rice", "Steamed white rice"],
+    ["Curd", "Plain curd"],
+    ["Roti", "Butter roti"]
+  ];
+  for (const [a, b] of subsetPairs) {
+    assert.equal(checkPair({ item: a }, { item: b }), null, `${a} -> ${b} should not ask`);
+    assert.equal(checkPair({ item: b }, { item: a }), null, `${b} -> ${a} should not ask`);
+  }
+  // Curd vs Plain curd with milk allergy -> both contain milk, still do NOT ask
+  assert.equal(checkPair({ item: "Curd" }, { item: "Plain curd" }, { allergies: ["milk"] }), null);
+  assert.equal(checkPair({ item: "Plain curd" }, { item: "Curd" }, { allergies: ["milk"] }), null);
+  // Roti vs Butter roti with <= 25% kcal change (240 vs 272 at 80 g) -> do NOT ask without milk allergy
+  assert.equal(
+    checkPair(
+      { item: "Roti", grams: 80, kcal: 240, per100g: { kcal: 300 } },
+      { item: "Butter roti", grams: 80, kcal: 272, per100g: { kcal: 340 } }
+    ),
+    null
+  );
+
+  // Known spellings and synonyms -> do NOT ask
+  const synonymPairs = [
+    ["Roti", "Chapati"],
+    ["Roti", "Chapathi"],
+    ["Chapati", "Chapathi"],
+    ["Curd", "Dahi"],
+    ["Steamed rice", "Plain rice"],
+    ["Plain rice", "White rice"],
+    ["Steamed rice", "White rice"],
+    ["Plain rice", "Steamed white rice"]
+  ];
+  for (const [a, b] of synonymPairs) {
+    assert.equal(checkPair({ item: a }, { item: b }), null, `${a} -> ${b} should not ask`);
+    assert.equal(checkPair({ item: b }, { item: a }), null, `${b} -> ${a} should not ask`);
+  }
+
+  // Diet changes -> MUST ask even when one name is a subset and kcal change <= 25%
+  assert.equal(
+    checkPair(
+      { item: "Fried rice", grams: 150, kcal: 263, per100g: { kcal: 175 } },
+      { item: "Egg fried rice", grams: 150, kcal: 285, per100g: { kcal: 190 } }
+    )?.promptText,
+    "Egg fried rice, not fried rice?"
+  );
+  assert.equal(
+    checkPair(
+      { item: "Biryani", grams: 150, kcal: 263, per100g: { kcal: 175 } },
+      { item: "Chicken biryani", grams: 150, kcal: 293, per100g: { kcal: 195 } }
+    )?.promptText,
+    "Chicken biryani, not biryani?"
+  );
+  assert.equal(
+    checkPair(
+      { item: "Curry", grams: 150, kcal: 210, per100g: { kcal: 140 } },
+      { item: "Fish curry", grams: 150, kcal: 218, per100g: { kcal: 145 } }
+    )?.promptText,
+    "Fish curry, not curry?"
+  );
+
+  // Allergy changes -> MUST ask when user has that allergy (even when kcal change <= 25%)
+  assert.equal(
+    checkPair(
+      { item: "Roti", grams: 80, kcal: 240, per100g: { kcal: 300 } },
+      { item: "Butter roti", grams: 80, kcal: 272, per100g: { kcal: 340 } },
+      { allergies: ["milk"] }
+    )?.promptText,
+    "Butter roti, not roti?"
+  );
+  assert.equal(
+    checkPair(
+      { item: "Paratha", grams: 70, kcal: 200, per100g: { kcal: 286 } },
+      { item: "Paneer paratha", grams: 70, kcal: 200, per100g: { kcal: 286 } },
+      { allergies: ["milk"] }
+    )?.promptText,
+    "Paneer paratha, not paratha?"
+  );
+  assert.equal(
+    checkPair(
+      { item: "Chutney", grams: 30, kcal: 50, per100g: { kcal: 167 } },
+      { item: "Peanut chutney", grams: 30, kcal: 55, per100g: { kcal: 183 } },
+      { allergies: ["peanut"] }
+    )?.promptText,
+    "Peanut chutney, not chutney?"
+  );
+  assert.equal(
+    checkPair(
+      { item: "Halwa", grams: 100, kcal: 240, per100g: { kcal: 240 } },
+      { item: "Badam halwa", grams: 100, kcal: 260, per100g: { kcal: 260 } },
+      { allergies: ["tree_nuts"] }
+    )?.promptText,
+    "Badam halwa, not halwa?"
+  );
+  assert.equal(
+    checkPair(
+      { item: "Halwa", grams: 100, kcal: 240, per100g: { kcal: 240 } },
+      { item: "Badam halwa", grams: 100, kcal: 260, per100g: { kcal: 260 } },
+      { allergies: ["nuts"] }
+    )?.promptText,
+    "Badam halwa, not halwa?"
+  );
+
+  // Calorie threshold boundary: <= 25% skipped, > 25% asks
+  assert.equal(checkPair({ item: "Dal", kcal: 200 }, { item: "Yellow dal", kcal: 250 }), null);
+  assert.equal(
+    checkPair({ item: "Dal", kcal: 200 }, { item: "Yellow dal", kcal: 251 })?.promptText,
+    "Yellow dal, not dal?"
+  );
+  // Table fallback: Dal (110 kcal/100g) vs Dal makhani (150 kcal/100g, +36%) asks
+  assert.equal(
+    checkPair({ item: "Dal" }, { item: "Dal makhani" })?.promptText,
+    "Dal makhani, not dal?"
+  );
+  // Preserved logged grams: compare per100g when grams differ
+  assert.equal(
+    checkPair(
+      { item: "Dal", grams: 150, kcal: 165, per100g: { kcal: 110 } },
+      { item: "Yellow dal", grams: 100, kcal: 110, per100g: { kcal: 110 } }
+    ),
+    null
+  );
+
+  // Really different dishes -> MUST ask
+  assert.equal(
+    checkPair({ item: "Rajma" }, { item: "Mixed gravy sabzi" })?.promptText,
+    "Mixed gravy sabzi, not rajma?"
+  );
+
+  // resolveParallelPhotoResult forwards allergies
+  const baseArgs = {
+    requestId: "req-allergy",
+    result: {
+      checked: true,
+      items: [{ item: "Butter roti", grams: 80, kcal: 272, per100g: { kcal: 340 }, box_2d: box }]
+    },
+    openedFromDraft: true,
+    pfNow: null,
+    pendingLog: {
+      requestId: "req-allergy",
+      mealId: "m-allergy",
+      loggedItems: [{ id: "r1", item: "Roti", grams: 80, kcal: 240, per100g: { kcal: 300 }, box_2d: box }],
+      renamedIds: new Set()
+    },
+    edits: null,
+    normalizeItem: (raw, id) => normalizeAnalyzedItem(raw, id)
+  };
+  assert.equal(
+    resolveParallelPhotoResult({ ...baseArgs, shownNameDiffRequestIds: new Set(), allergies: [] }).kind,
+    "post_log_noop"
+  );
+  const milkOutcome = resolveParallelPhotoResult({
+    ...baseArgs,
+    shownNameDiffRequestIds: new Set(),
+    allergies: ["milk"]
+  });
+  assert.equal(milkOutcome.kind, "post_log_diff");
+  assert.equal(milkOutcome.correction.promptText, "Butter roti, not roti?");
+});

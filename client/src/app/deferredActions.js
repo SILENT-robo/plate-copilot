@@ -510,6 +510,7 @@ export async function selectPhotoFlowFileTask({
         pendingPostLogCheckRef.current = null;
       },
       getEdits: () => (draftEditsRef.current?.requestId === requestId ? draftEditsRef.current : null),
+      getAllergies: () => stateRef.current.preferences?.allergies || [],
       shownNameDiffRequestIds: shownNameDiffRequestIdsRef.current,
       setPhotoNameCorrection,
       scheduleClearChecked: (rid) => {
