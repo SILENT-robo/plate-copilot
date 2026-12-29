@@ -279,3 +279,97 @@ test('handler rejects invalid request bodies and respects rate limiter 429', asy
   assert.equal(res429.body.error.code, 'RATE_LIMIT_MINUTE');
   assert.equal(geminiCalls, 0);
 });
+
+test('server prompt instructs bowl for wet dishes and post-validation/cache rewrite bad shapes to bowl', async () => {
+  const capturedPrompts = [];
+  const badShapesByName = new Map([
+    ['brown gravy curry', 'liquid'],
+    ['paneer curry', 'cube'],
+    ['masala gravy', 'liquid'],
+    ['white gravy', 'liquid'],
+    ['soya chunk butter masala', 'lump'],
+    ['babycorn pasanda', 'cylinder'],
+    ['rasam', 'liquid'],
+    ['tomato soup', 'liquid'],
+    ['yellow dal', 'lump'],
+    ['masala dosa', 'cube'],
+    ['masala peanuts', 'lump'],
+    ['masala chai', 'liquid'],
+    ['masala oats', 'lump'],
+    ['paneer tikka', 'cube'],
+    ['jeera rice', 'cylinder'],
+    ['cut fruit', 'cube'],
+  ]);
+
+  const handler = createFoodShapeHandler({
+    aiClient: {
+      models: {
+        async generateContent(req) {
+          capturedPrompts.push(req);
+          const raw = req.contents[0].parts[0].text;
+          const m = /<untrusted_food_json>(\{[\s\S]*?\})<\/untrusted_food_json>/.exec(raw);
+          const parsedInput = JSON.parse(m[1]);
+          const key = parsedInput.name.toLowerCase();
+          return {
+            text: JSON.stringify({
+              baseShape: badShapesByName.get(key) || 'liquid',
+              sizeCm: { width: 6, height: 6, depth: 6 },
+              colors: ['#6B3E26'],
+              surface: 'glossy',
+              toppings: [],
+            }),
+          };
+        },
+      },
+    },
+  });
+
+  const wetDishes = [
+    'Brown gravy curry',
+    'Paneer curry',
+    'Masala gravy',
+    'White gravy',
+    'Soya chunk butter masala',
+    'Babycorn pasanda',
+    'Rasam',
+    'Tomato soup',
+    'Yellow dal',
+  ];
+
+  for (const name of wetDishes) {
+    const res = createMockRes();
+    await handler({ body: { name }, ip: '127.0.0.1' }, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.recipe.baseShape, 'bowl', `Expected bowl for ${name}`);
+    assert.equal(res.body.recipe.placement, 'tray_well', `Expected tray_well for ${name}`);
+    assert.equal(res.body.recipe.source, 'gemini', `Expected gemini source for ${name}, got ${res.body.recipe.source}`);
+
+    // Cached repeat call stays corrected
+    const resCached = createMockRes();
+    await handler({ body: { name }, ip: '127.0.0.1' }, resCached);
+    assert.equal(resCached.body.cached, true, `Expected cached=true for ${name}, got ${JSON.stringify(resCached.body)}`);
+    assert.equal(resCached.body.recipe.baseShape, 'bowl', `Expected cached bowl for ${name}`);
+  }
+
+  assert.ok(capturedPrompts.length > 0);
+  const sysInst = capturedPrompts[0].config.systemInstruction;
+  assert.match(sysInst, /curries,\s*gravies,\s*dals/i);
+  assert.match(sysInst, /"bowl"/);
+
+  // Exceptions MUST NOT be rewritten to bowl
+  const nonWetExceptions = [
+    ['Masala dosa', 'cube'],
+    ['Masala peanuts', 'lump'],
+    ['Masala chai', 'liquid'],
+    ['Masala oats', 'lump'],
+    ['Paneer tikka', 'cube'],
+    ['Jeera rice', 'cylinder'],
+    ['Cut fruit', 'cube'],
+  ];
+  for (const [name, expectedShape] of nonWetExceptions) {
+    const res = createMockRes();
+    await handler({ body: { name }, ip: '127.0.0.1' }, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.recipe.baseShape, expectedShape, `Exception ${name} must stay ${expectedShape}`);
+  }
+});

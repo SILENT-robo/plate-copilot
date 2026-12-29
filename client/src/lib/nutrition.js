@@ -173,9 +173,11 @@ export function normalizeAnalyzedItem(rawItem, id) {
         ? workingItem.packGrams
         : typeof workingItem.gramsPerUnit === "number" && workingItem.gramsPerUnit > 0
           ? workingItem.gramsPerUnit
-          : unitCount > 0 && grams > 0
-            ? round1(grams / unitCount)
-            : 30
+          : spec && (spec.unit === "pieces" || spec.unit === "slice") && spec.gramsPerUnit > 0
+            ? spec.gramsPerUnit
+            : unitCount > 0 && grams > 0
+              ? round1(grams / unitCount)
+              : 30
     : null;
 
   const followUp = {};

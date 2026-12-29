@@ -1,4 +1,5 @@
 import {
+  correctWetDishShapeRecipe,
   findHandmadeShapeRecipe,
   getFallbackShapeRecipe,
   normalizeShapeQuery,
@@ -55,6 +56,20 @@ function getCachedRecipe(key) {
 }
 
 /**
+ * Validates and corrects a stored or cached client ShapeRecipe (e.g. from localStorage).
+ * @param {object} recipe
+ * @param {string} [name]
+ * @param {string} [category]
+ */
+export function sanitizeClientShapeRecipe(recipe, name = '', category = '') {
+  if (!recipe || typeof recipe !== 'object' || Array.isArray(recipe)) {
+    return getFallbackShapeRecipe(name, category);
+  }
+  const validated = validateShapeRecipe(recipe, name, category);
+  return correctWetDishShapeRecipe(validated, name, category);
+}
+
+/**
  * Clears the client-side in-memory ShapeRecipe cache and in-flight map.
  */
 export function clearFoodShapeCache() {
@@ -101,7 +116,11 @@ export async function requestFoodShapeRecipe({
   const cacheKey = normalizeShapeQuery(cleanName) || cleanName.toLowerCase();
   const cached = getCachedRecipe(cacheKey);
   if (cached) {
-    return cached;
+    const corrected = correctWetDishShapeRecipe(cached, cleanName, cleanCategory);
+    if (corrected !== cached) {
+      setCachedRecipe(cacheKey, corrected);
+    }
+    return corrected;
   }
 
   if (typeof fetchImpl !== 'function') {

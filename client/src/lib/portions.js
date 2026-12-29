@@ -711,7 +711,37 @@ export function formatNaturalPortionParts(item, { nbsp = false } = {}) {
   const isMomos = item.category === "momo" || MOMOS_RE.test(name);
   const isPizza = item.category === "pizza" || PIZZA_RE.test(name);
 
-  let qty = item.quantity > 0 && Number.isFinite(item.quantity) ? item.quantity : null;
+  const isContainerUnit = Boolean(COUNT_UNIT_LABELS[type] || COUNT_UNIT_LABELS[unit]);
+  const isPhotoLike =
+    item.fromPhoto === true ||
+    Boolean(item.box_2d || item.boxes_2d || item.labelPos || item.labelPositions);
+  const hasExplicitNonOneQty =
+    typeof item.quantity === "number" &&
+    Number.isFinite(item.quantity) &&
+    item.quantity > 0 &&
+    item.quantity !== 1;
+  let qty = null;
+  if ((isPhotoLike || !hasExplicitNonOneQty) && !isContainerUnit && grams !== null && grams > 0) {
+    if (type === "ml" || unit === "ml") qty = grams;
+    else if (type === "katori" || unit === "katori") qty = grams / KATORI_GRAMS;
+    else if (type === "cup" || unit === "cup") qty = grams / CUP_GRAMS;
+    else if (type === "glass" || unit === "glass") qty = grams / GLASS_GRAMS;
+    else if (type === "tbsp" || unit === "tablespoon") qty = grams / TBSP_GRAMS;
+    else if (type === "tsp" || unit === "teaspoon") qty = grams / TSP_GRAMS;
+    else if (type === "handful" || unit === "handful") qty = grams / HANDFUL_GRAMS;
+    else if (type === "bowl" || unit === "bowl") qty = grams / 180;
+    else if (type === "plate" || unit === "plate") {
+      const spec = lookupSpec(name);
+      const plateG = spec?.unit === "plate" && spec.gramsPerUnit > 0 ? spec.gramsPerUnit : PLATE_GRAMS;
+      qty = grams / plateG;
+    } else {
+      const step = getPortionStepGrams(item);
+      if (step > 0) qty = grams / step;
+    }
+  }
+  if (qty === null) {
+    qty = item.quantity > 0 && Number.isFinite(item.quantity) ? item.quantity : null;
+  }
   if (qty === null) {
     if ((unit === "pieces" || type === "countable" || type === "slice") && item.count > 0) {
       qty = item.count;

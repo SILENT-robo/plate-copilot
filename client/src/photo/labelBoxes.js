@@ -4,17 +4,21 @@
  */
 
 import { formatDishName, formatNumberUnit } from "../lib/dishFormat.js";
-import { stepItemPortion } from "../lib/nutrition.js";
+import { recalculateItemFromGrams, stepItemPortion } from "../lib/nutrition.js";
 import {
   CUP_GRAMS,
   GLASS_GRAMS,
   HANDFUL_GRAMS,
   KATORI_GRAMS,
+  MAX_ITEM_GRAMS,
+  PLATE_GRAMS,
   TBSP_GRAMS,
+  TSP_GRAMS,
   classifyPortionType,
   formatFractionNumber,
   formatNaturalPortion,
-  getPortionStepGrams
+  getPortionStepGrams,
+  lookupDishPortion
 } from "../lib/portions.js";
 import { isCondimentDishName } from "../../../data/dishMatch.js";
 import {
@@ -205,9 +209,88 @@ export function normalizePhotoItemForDisplay(item) {
   };
 }
 
+const HALF_STEP_PHOTO_TYPES = new Set([
+  "katori",
+  "cup",
+  "glass",
+  "tbsp",
+  "tsp",
+  "bowl",
+  "plate"
+]);
+
+const PACK_CONTAINER_PHOTO_TYPES = new Set([
+  "packet",
+  "small_packet",
+  "bottle",
+  "can",
+  "bar",
+  "scoop"
+]);
+
 /**
- * Steps a photo item's portion up (+1) or down (-1), ensuring spoonable dishes
- * always step by half a katori (75 g), never by piece.
+ * Computes the natural-unit quantity derived from the item's grams (the single
+ * source of truth for both display text and + / - stepping).
+ * @param {object} item
+ * @returns {{ type: string, denom: number, qty: number }}
+ */
+export function getPhotoDisplayQuantity(item) {
+  const type = resolvePhotoPortionType(item);
+  const name = item?.item || item?.dish || item?.name || "";
+  let denom = 0;
+  if (type === "katori") denom = KATORI_GRAMS;
+  else if (type === "cup") denom = CUP_GRAMS;
+  else if (type === "glass") denom = GLASS_GRAMS;
+  else if (type === "tbsp") denom = TBSP_GRAMS;
+  else if (type === "tsp") denom = TSP_GRAMS;
+  else if (type === "handful") denom = HANDFUL_GRAMS;
+  else if (type === "bowl") denom = 180;
+  else if (type === "plate") {
+    const spec = lookupDishPortion(name);
+    denom = spec?.unit === "plate" && spec.gramsPerUnit > 0 ? spec.gramsPerUnit : PLATE_GRAMS;
+  } else if (type === "countable" || type === "slice") {
+    denom = getPortionStepGrams(item) || 40;
+  }
+
+  const isPhotoLike = item?.fromPhoto === true || hasValidLabelBox(item);
+  const hasExplicitNonOneQty =
+    typeof item?.quantity === "number" &&
+    Number.isFinite(item.quantity) &&
+    item.quantity > 0 &&
+    item.quantity !== 1;
+
+  let qty;
+  if (
+    (isPhotoLike || !hasExplicitNonOneQty) &&
+    typeof item?.grams === "number" &&
+    Number.isFinite(item.grams) &&
+    item.grams >= 0 &&
+    denom > 0
+  ) {
+    qty = item.grams / denom;
+  } else if (
+    typeof item?.quantity === "number" &&
+    Number.isFinite(item.quantity) &&
+    item.quantity > 0
+  ) {
+    qty = item.quantity;
+  } else if (
+    type !== "katori" &&
+    typeof item?.count === "number" &&
+    Number.isFinite(item.count) &&
+    item.count > 0
+  ) {
+    qty = item.count;
+  } else {
+    qty = 1;
+  }
+
+  return { type, denom, qty };
+}
+
+/**
+ * Steps a photo item's portion up (+1) or down (-1), starting from the amount
+ * currently shown on screen (derived from grams).
  * @param {object} item
  * @param {1 | -1} direction
  * @returns {object}
@@ -215,6 +298,52 @@ export function normalizePhotoItemForDisplay(item) {
 export function stepPhotoItemPortion(item, direction) {
   if (!item || typeof item !== "object") return item;
   const normalized = normalizePhotoItemForDisplay(item);
+  const type = resolvePhotoPortionType(normalized);
+  const step = getPortionStepGrams(normalized);
+  if (
+    typeof normalized.grams !== "number" ||
+    !Number.isFinite(normalized.grams) ||
+    step <= 0
+  ) {
+    return normalized;
+  }
+  if (
+    type === "grams" ||
+    type === "ml" ||
+    PACK_CONTAINER_PHOTO_TYPES.has(type)
+  ) {
+    return stepItemPortion(normalized, direction);
+  }
+  const { denom, qty } = getPhotoDisplayQuantity(normalized);
+  if (HALF_STEP_PHOTO_TYPES.has(type) && denom > 0) {
+    const shownQty = Math.max(0.5, Math.round(qty * 2) / 2);
+    const nextQty = Math.max(0, Math.round((shownQty + direction * 0.5) * 10) / 10);
+    const nextGrams = Math.min(MAX_ITEM_GRAMS, Math.max(0, Math.round(nextQty * denom * 10) / 10));
+    return recalculateItemFromGrams(normalized, nextGrams);
+  }
+  if (type === "handful") {
+    const shownCount = Math.max(1, Math.round(qty));
+    const nextCount = Math.max(0, shownCount + direction);
+    return recalculateItemFromGrams(
+      normalized,
+      Math.min(MAX_ITEM_GRAMS, Math.max(0, nextCount * step))
+    );
+  }
+  if (type === "countable" || type === "slice") {
+    const shownQty =
+      qty > 0 && !Number.isInteger(qty)
+        ? Math.max(0.5, Math.round(qty * 2) / 2)
+        : Math.max(1, Math.round(qty));
+    const nextCount = !Number.isInteger(shownQty)
+      ? direction > 0
+        ? Math.ceil(shownQty)
+        : Math.floor(shownQty)
+      : Math.max(0, shownQty + direction);
+    return recalculateItemFromGrams(
+      normalized,
+      Math.min(MAX_ITEM_GRAMS, Math.max(0, nextCount * step))
+    );
+  }
   return stepItemPortion(normalized, direction);
 }
 
@@ -253,43 +382,7 @@ export function formatPhotoPortion(item) {
     if (natural) return natural;
   }
 
-  let qty =
-    typeof item.quantity === "number" &&
-    Number.isFinite(item.quantity) &&
-    item.quantity > 0
-      ? item.quantity
-      : null;
-
-  if (qty === null) {
-    if (
-      type === "countable" &&
-      typeof item.count === "number" &&
-      Number.isFinite(item.count)
-    ) {
-      qty = item.count;
-    } else if (typeof item.grams === "number" && Number.isFinite(item.grams)) {
-      const denom =
-        type === "katori"
-          ? KATORI_GRAMS
-          : type === "cup"
-            ? CUP_GRAMS
-            : type === "glass"
-              ? GLASS_GRAMS
-              : type === "tbsp"
-                ? TBSP_GRAMS
-                : type === "handful"
-                  ? HANDFUL_GRAMS
-                  : getPortionStepGrams(item) || KATORI_GRAMS;
-      qty = denom > 0 ? item.grams / denom : 1;
-    } else if (typeof item.quantity === "number" && Number.isFinite(item.quantity)) {
-      qty = item.quantity;
-    } else {
-      qty =
-        type !== "katori" && typeof item.count === "number" && Number.isFinite(item.count)
-          ? item.count
-          : 1;
-    }
-  }
+  const { qty } = getPhotoDisplayQuantity(item);
 
   if (item.asTake === true) {
     const safeTake = type === "countable" || type === "handful" ? Math.max(1, Math.round(qty)) : Math.max(0.5, qty);

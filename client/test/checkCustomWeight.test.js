@@ -725,3 +725,143 @@ test('CSS preserves row height and fits Weight/Volume input cleanly at 390, 360,
   assert.match(css, /\.pc-check-step-amount-stack\s+\.pc-check-step-amount-tappable\s*\{[\s\S]*?text-underline-offset:\s*2px/);
   assert.match(css, /\.pc-check-size-input\s*\{[\s\S]*?width:\s*84px/);
 });
+
+test('Weight box highlights the quick amount matching the displayed line text and +/- start from shown amount', () => {
+  const normOpt = (s) => String(s || '').replace(/\u00A0/g, ' ').trim();
+  const activeLabels = (cfg) => cfg.options.filter((o) => o.active).map((o) => normOpt(o.label));
+
+  // Bug report item: quantity 1, grams 200 -> shows "1½ katori" / "200 g" -> highlights "1½ katori"
+  const curry200 = normalizeAnalyzedItem({
+    id: 'curry-200',
+    item: 'Brown gravy curry',
+    unit: 'katori',
+    quantity: 1,
+    count: 1,
+    grams: 200,
+    fromPhoto: true,
+    per100g: { kcal: 120, protein: 4, carbs: 10, fat: 7 },
+    kcal: 240,
+    protein: 8,
+    carbs: 20,
+    fat: 14,
+    nutritionSource: 'gemini-estimate',
+  }, 'curry-200');
+  const curry200Parts = formatCheckLogPortionParts(curry200);
+  assert.equal(normOpt(curry200Parts.primary), '1½ katori');
+  assert.equal(normOpt(curry200Parts.size), '200 g');
+  assert.deepEqual(activeLabels(getItemSizePickerConfig(curry200)), ['1½ katori']);
+
+  // + and - start from shown 1½ katori -> 2 katori (300 g) and 1 katori (150 g)
+  const curry200Plus = stepCheckLogItem([curry200], 0, 1).items[0];
+  assert.equal(curry200Plus.grams, 300);
+  assert.equal(normOpt(formatCheckLogPortionParts(curry200Plus).primary), '2 katori');
+  const curry200Minus = stepCheckLogItem([curry200], 0, -1).items[0];
+  assert.equal(curry200Minus.grams, 150);
+  assert.equal(normOpt(formatCheckLogPortionParts(curry200Minus).primary), '1 katori');
+
+  // Photo items with quantity 1 and grams of ½, 1½, 2, 2½ (none), and custom 188 g (none)
+  const curryHalf = { ...curry200, grams: 75, quantity: 1 };
+  assert.equal(normOpt(formatCheckLogPortionParts(curryHalf).primary), '½ katori');
+  assert.deepEqual(activeLabels(getItemSizePickerConfig(curryHalf)), ['½ katori']);
+  assert.equal(stepCheckLogItem([curryHalf], 0, 1).items[0].grams, 150);
+  assert.ok(stepCheckLogItem([curryHalf], 0, -1).removed);
+
+  const curryOneHalf = { ...curry200, grams: 225, quantity: 1 };
+  assert.equal(normOpt(formatCheckLogPortionParts(curryOneHalf).primary), '1½ katori');
+  assert.deepEqual(activeLabels(getItemSizePickerConfig(curryOneHalf)), ['1½ katori']);
+
+  const curryTwo = { ...curry200, grams: 300, quantity: 1 };
+  assert.equal(normOpt(formatCheckLogPortionParts(curryTwo).primary), '2 katori');
+  assert.deepEqual(activeLabels(getItemSizePickerConfig(curryTwo)), ['2 katori']);
+  assert.equal(stepCheckLogItem([curryTwo], 0, 1).items[0].grams, 375);
+  assert.equal(stepCheckLogItem([curryTwo], 0, -1).items[0].grams, 225);
+
+  const curryTwoHalf = { ...curry200, grams: 375, quantity: 1 };
+  assert.equal(normOpt(formatCheckLogPortionParts(curryTwoHalf).primary), '2½ katori');
+  assert.deepEqual(activeLabels(getItemSizePickerConfig(curryTwoHalf)), []);
+
+  // 1¼ katori (187.5 g): highlight MUST always equal the exact text shown on the line
+  const curryOneQuarter = { ...curry200, grams: 187.5, quantity: 1 };
+  const qtrShown = normOpt(formatCheckLogPortionParts(curryOneQuarter).primary);
+  const qtrActive = activeLabels(getItemSizePickerConfig(curryOneQuarter));
+  assert.ok(qtrActive.length === 0 || qtrActive[0] === qtrShown);
+
+  // Custom 188 g (approx 1¼ katori): line shows "188 g", highlights NONE
+  const curryCustom188 = applyCustomGramsToItem(curry200, 188);
+  assert.equal(normOpt(formatCheckLogPortionParts(curryCustom188).primary), '188 g');
+  assert.deepEqual(activeLabels(getItemSizePickerConfig(curryCustom188)), []);
+
+  // Photo roti with quantity 1 and grams 80 (2 rotis) -> shows "2", highlights "2", steps to 3 (120 g) / 1 (40 g)
+  const photoRoti = normalizeAnalyzedItem({
+    id: 'photo-roti',
+    item: 'Chapati',
+    unit: 'pieces',
+    quantity: 1,
+    count: 1,
+    grams: 80,
+    fromPhoto: true,
+    per100g: { kcal: 300, protein: 10, carbs: 53.3, fat: 4.4 },
+    kcal: 240,
+    protein: 8,
+    carbs: 42.6,
+    fat: 3.5,
+    nutritionSource: 'typical-value',
+  }, 'photo-roti');
+  assert.equal(normOpt(formatCheckLogPortionParts(photoRoti).primary), '2');
+  assert.deepEqual(activeLabels(getItemSizePickerConfig(photoRoti)), ['2']);
+  assert.equal(stepCheckLogItem([photoRoti], 0, 1).items[0].grams, 120);
+  assert.equal(stepCheckLogItem([photoRoti], 0, -1).items[0].grams, 40);
+
+  // Photo tea with quantity 1 and grams 225 (1½ cups) -> shows "1½ cups", highlights "1½ cups"
+  const photoTea = normalizeAnalyzedItem({
+    id: 'photo-tea',
+    item: 'Tea',
+    unit: 'cup',
+    quantity: 1,
+    count: 1,
+    grams: 225,
+    fromPhoto: true,
+    per100g: { kcal: 40, protein: 1.5, carbs: 5, fat: 1.5 },
+    kcal: 90,
+    protein: 3.4,
+    carbs: 11.3,
+    fat: 3.4,
+    nutritionSource: 'typical-value',
+  }, 'photo-tea');
+  assert.equal(normOpt(formatCheckLogPortionParts(photoTea).primary), '1½ cups');
+  assert.deepEqual(activeLabels(getItemSizePickerConfig(photoTea)), ['1½ cups']);
+  assert.equal(stepCheckLogItem([photoTea], 0, 1).items[0].grams, 300);
+  assert.equal(stepCheckLogItem([photoTea], 0, -1).items[0].grams, 150);
+
+  // Packet: Lay's 1 packet / 50 g -> highlights "50 g", + -> 2 packets (100 g)
+  const packet = makePacket();
+  assert.equal(normOpt(formatCheckLogPortionParts(packet).primary), '1 packet');
+  assert.equal(normOpt(formatCheckLogPortionParts(packet).size), '50 g');
+  assert.deepEqual(activeLabels(getItemSizePickerConfig(packet)), ['50 g']);
+  const packetPlus = stepCheckLogItem([packet], 0, 1).items[0];
+  assert.equal(packetPlus.grams, 100);
+  assert.equal(normOpt(formatCheckLogPortionParts(packetPlus).primary), '2 packets');
+
+  // Interactive CheckLogScreen verification for curry200
+  const changes = [];
+  const m = mountComponent(CheckLogScreen, {
+    mode: 'draft',
+    source: 'photo',
+    mealType: 'dinner',
+    items: [curry200],
+    onChangeDraft: (payload) => changes.push(payload),
+  });
+  m.clickAmount('Brown gravy curry');
+  const pressedButtons = m.findAll(
+    (n) =>
+      n.type === 'button' &&
+      String(n.props?.className || '').includes('pc-check-which-btn') &&
+      n.props?.['aria-pressed'] === true
+  );
+  assert.equal(pressedButtons.length, 1);
+  assert.equal(normOpt(m.textOf(pressedButtons[0])), '1½ katori');
+
+  m.clickStep('Brown gravy curry', 1);
+  assert.equal(changes[0].items[0].grams, 300);
+  assert.equal(normOpt(formatCheckLogPortionParts(changes[0].items[0]).primary), '2 katori');
+});

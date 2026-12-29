@@ -12,6 +12,7 @@
 
 import { ThinkingLevel } from '@google/genai';
 import {
+  correctWetDishShapeRecipe,
   findHandmadeShapeRecipe,
   getFallbackShapeRecipe,
   normalizeShapeQuery,
@@ -36,6 +37,7 @@ const SHAPE_RECIPE_SYSTEM_INSTRUCTION = [
   '2. Use realistic physical dimensions in centimetres for ONE typical piece, pack, cup, glass, or serving pile (each axis between 0.5 and 24).',
   '3. Choose plain food or plain pack base colours only. NEVER include text, brand names, logos, web addresses, URLs, code, SVG, or descriptions.',
   '4. Do not invent brown curry styling for unknown, dry, baked, sweet, snack, or drink items.',
+  '5. Curries, gravies, dals, sabzis, sambar, rasam, kadhi, stews, and soups MUST use baseShape "bowl" (NEVER "liquid", "cube", "cylinder", or "lump"). Use "liquid" ONLY for drinks served in a glass or cup.',
 ].join('\n');
 
 function serializeUntrustedJson(value) {
@@ -301,7 +303,11 @@ export function createFoodShapeHandler({
     const cacheKey = normalizeShapeQuery(name) || name.toLowerCase();
     const cachedRecipe = cache.get(cacheKey);
     if (cachedRecipe) {
-      res.status(200).json({ recipe: cachedRecipe, cached: true });
+      const corrected = correctWetDishShapeRecipe(cachedRecipe, name, category);
+      if (corrected !== cachedRecipe) {
+        cache.set(cacheKey, corrected);
+      }
+      res.status(200).json({ recipe: corrected, cached: true });
       return;
     }
 

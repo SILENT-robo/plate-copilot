@@ -11,7 +11,11 @@ import {
   getFallbackShapeRecipe,
   validateShapeRecipe,
 } from '../../data/foodShapeRecipes.js';
-import { clearFoodShapeCache, requestFoodShapeRecipe } from '../src/lib/shapeClient.js';
+import {
+  clearFoodShapeCache,
+  requestFoodShapeRecipe,
+  sanitizeClientShapeRecipe,
+} from '../src/lib/shapeClient.js';
 
 const EXPECTED_BASE_SHAPES = [
   'round_biscuit', 'square_biscuit', 'cream_sandwich', 'bar', 'cube',
@@ -374,6 +378,122 @@ test('shapeClient skips network for handmade foods and caches/dedupes unknown fo
   });
   assert.equal(recovered.source, 'gemini');
   assert.equal(calls, 3);
+
+  clearFoodShapeCache();
+});
+
+test('validateShapeRecipe and shapeClient rewrite bad wet-dish shapes to bowl and preserve exceptions', async () => {
+  clearFoodShapeCache();
+  const wetCases = [
+    ['Brown gravy curry', 'liquid', '#6B3E26'],
+    ['Paneer curry', 'cube', '#FDF5E6'],
+    ['Masala gravy', 'liquid', '#A04818'],
+    ['White gravy', 'liquid', '#F4EFE0'],
+    ['Soya chunk butter masala', 'lump', '#B84418'],
+    ['Babycorn pasanda', 'cylinder', '#D8A24A'],
+    ['Rasam', 'liquid', '#9E2A12'],
+    ['Tomato soup', 'liquid', '#C83B1A'],
+  ];
+
+  for (const [name, badShape, color] of wetCases) {
+    const validated = validateShapeRecipe(
+      {
+        baseShape: badShape,
+        sizeCm: { width: 3, height: 3, depth: 3 },
+        colors: [color],
+        surface: 'smooth',
+        toppings: [],
+        placement: badShape === 'liquid' ? 'glass' : 'tray_main',
+        source: 'gemini',
+      },
+      name
+    );
+    assert.equal(validated.baseShape, 'bowl', `Expected bowl for ${name}`);
+    assert.equal(validated.placement, 'tray_well', `Expected tray_well for ${name}`);
+    assert.equal(validated.colors[0], color);
+
+    const sanitized = sanitizeClientShapeRecipe(
+      {
+        baseShape: badShape,
+        sizeCm: { width: 3, height: 3, depth: 3 },
+        colors: [color],
+        surface: 'smooth',
+        toppings: [],
+        placement: badShape === 'liquid' ? 'glass' : 'tray_main',
+        source: 'gemini',
+      },
+      name
+    );
+    assert.equal(sanitized.baseShape, 'bowl', `Expected sanitized bowl for ${name}`);
+    assert.equal(sanitized.placement, 'tray_well');
+  }
+
+  // Exceptions keep their original shape
+  for (const [name, shape] of [
+    ['Tea', 'liquid'],
+    ['Buttermilk', 'liquid'],
+    ['Cold coffee', 'liquid'],
+    ['Masala chai', 'liquid'],
+    ['Masala dosa', 'cube'],
+    ['Masala peanuts', 'lump'],
+    ['Masala oats', 'lump'],
+    ['Paneer tikka', 'cube'],
+    ['Jeera rice', 'cylinder'],
+    ['Cut fruit', 'cube'],
+    ['Thums Up', 'bottle'],
+  ]) {
+    const v = validateShapeRecipe(
+      {
+        baseShape: shape,
+        sizeCm: { width: 6, height: 6, depth: 6 },
+        colors: ['#D4A359'],
+        surface: 'smooth',
+        toppings: [],
+        source: 'gemini',
+      },
+      name
+    );
+    assert.equal(v.baseShape, shape, `Exception ${name} must stay ${shape}`);
+  }
+
+  // requestFoodShapeRecipe corrects wet dishes returned by server and caches corrected bowl
+  let fetchCalls = 0;
+  const badServerFetch = async () => {
+    fetchCalls += 1;
+    return {
+      ok: true,
+      async json() {
+        return {
+          recipe: {
+            baseShape: 'cylinder',
+            sizeCm: { width: 4, height: 6, depth: 4 },
+            colors: ['#D8A24A'],
+            surface: 'smooth',
+            toppings: [],
+            placement: 'tray_main',
+            source: 'gemini',
+          },
+          cached: false,
+        };
+      },
+    };
+  };
+
+  const first = await requestFoodShapeRecipe({
+    name: 'Babycorn pasanda',
+    fetchImpl: badServerFetch,
+  });
+  assert.equal(first.baseShape, 'bowl');
+  assert.equal(first.placement, 'tray_well');
+  assert.equal(fetchCalls, 1);
+
+  const second = await requestFoodShapeRecipe({
+    name: 'Babycorn pasanda',
+    fetchImpl: badServerFetch,
+  });
+  assert.equal(second.baseShape, 'bowl');
+  assert.equal(second.placement, 'tray_well');
+  assert.equal(fetchCalls, 1);
 
   clearFoodShapeCache();
 });

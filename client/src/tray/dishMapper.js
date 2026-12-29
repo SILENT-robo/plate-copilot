@@ -8,6 +8,7 @@ import {
   derivePlacement,
   findHandmadeShapeRecipe,
   getFallbackShapeRecipe,
+  isWetBowlDishName,
   validateShapeRecipe
 } from "../../../data/foodShapeRecipes.js";
 
@@ -951,17 +952,173 @@ const NOT_FRUIT_PRODUCT_RE =
 
 const BAD_FRUIT_RECIPE_SHAPES = new Set(["liquid", "bottle", "can", "leaf_pile"]);
 
+const BOWL_UNIT_SET = new Set(["katori", "katoris", "bowl", "bowls"]);
+const GLASS_OR_CUP_UNIT_SET = new Set(["glass", "glasses", "cup", "cups"]);
+const DRINK_UNIT_SET = new Set([
+  "cup",
+  "cups",
+  "glass",
+  "glasses",
+  "ml",
+  "bottle",
+  "bottles",
+  "can",
+  "cans"
+]);
+
+const NON_WET_MESS_KINDS = new Set([
+  "paneer_tikka",
+  "chicken_tikka",
+  "fried_chicken",
+  "chicken_dry",
+  "fish_fry",
+  "paneer_dry",
+  "plain_paneer",
+  "omelette",
+  "boiled_egg",
+  "bhel",
+  "peanuts",
+  "gulab_jamun",
+  "rasgulla",
+  "jalebi",
+  "laddu",
+  "barfi",
+  "banana",
+  "apple",
+  "cut_fruit",
+  "whole_fruit",
+  "salad"
+]);
+
+const EXPLICIT_DRINK_NAME_RE =
+  /\b(?:tea|chai|coffee|milk|doodh|dudh|buttermilk|chaas|chaach|mattha|lassi|juice|water|soda|cola|coke|pepsi|sprite|thum(?:s|bs)\s+up|fanta|mirinda|limca|maaza|frooti|cold\s+drink|soft\s+drink|energy\s+drink|shake|milkshake|smoothie|lemonade|nimbu\s+pani|shikanji|sharbat)\b/i;
+
+const SOLID_DRINK_WORD_EXCLUDE_RE =
+  /\b(?:milk\s+cake|milk\s+barfi|milk\s+burfi|milk\s+bread|dairy\s+milk|tea\s+biscuit|coffee\s+cake|ice\s+cream)\b/i;
+
+const NON_WET_NAME_EXCEPTION_RE =
+  /\b(?:rice|chawal|pulao|pulav|biryani|khichdi|pongal|poha|upma|oats|daliya|dalia|cornflakes|muesli|quinoa|noodles?|maggi|maggie|yippee|ramen|chowmein|pasta|macaroni|roti|chapati|chapathi|phulka|fulka|parath?a|parotta|naan|kulcha|puri|poori|bhatur[ae]|bhakri|thepla|dosa|uttapam|uthappam|chilla|cheela|bread|toast|bun|pav|pao|sandwich|burger|roll|wrap|frankie|pizza|idli|vada|wada|samosa|kachori|pakor[ae]|pakod[ae]|bhajiya|bonda|cutlet|tikki|puffs?|patties|patty|momos?|dhokla|papad|papadum|fryums?|chips?|crisps?|kurkure|namkeen|bhujia|bhujiya|sev|mixture|peanuts?|singdana|moongfali|popcorn|biscuits?|cookies?|rusks?|khari|wafers?|chocolate|chikki|cake|pastry|brownie|muffin|doughnut|donut|fries|khakh?ra|mathri|makhana|bhel|bhelpuri|jhalmuri|chaat|salad|kachumber|sprouts|cut\s+fruit|fruit\s+salad|whole\s+fruit|fruit|apple|banana|mango|orange|papaya|watermelon|guava|grapes?|kiwi|pomegranate|dragon\s*fruit|pineapple|melon|muskmelon|pear|chikoo|lychee|omel+et+e|boiled\s+egg|fish\s+fry|fried\s+fish|fried\s+chicken|dry\s+chicken|chicken\s+dry|dry\s+paneer|raw\s+paneer|plain\s+paneer|paneer\s+tikka|tandoori\s+paneer|chicken\s+tikka|tandoori\s+chicken|gulab\s+jamun|rasgulla|jalebi|lad+u|ladoo|barfi|burfi|peda|garam\s+masala|chaat\s+masala|masala\s+powder|curry\s+powder|curry\s+leaves?|sambh?ar\s+powder|rasam\s+powder|spice\s+mix|seasoning)\b/i;
+
+const EXPLICIT_WET_NAME_ALLOW_RE =
+  /\b(?:kadhi|kadi|kheer|payasam|sambh?ar\s+vada|vada\s+in\s+sambh?ar|medu\s+vada\s+in\s+sambh?ar|(?:paneer|chicken)\s+tikka\s+(?:masala|gravy|curry))\b/i;
+
 function isFruitItem(item, name) {
   if (item?.form === "fruit" || item?.category === "fruit") return true;
   if (!name) return false;
   return FRUIT_ITEM_RE.test(name) && !NOT_FRUIT_PRODUCT_RE.test(name);
 }
 
+function getItemUnits(item) {
+  if (!item || typeof item !== "object") return [];
+  return [item.unit, item.portionType, item.originalUnit]
+    .filter((u) => typeof u === "string" && u.trim())
+    .map((u) => u.trim().toLowerCase());
+}
+
+function isRasamInGlassOrCup(item, name) {
+  if (!name || !/\brasam\b/i.test(name)) return false;
+  return getItemUnits(item).some((u) => GLASS_OR_CUP_UNIT_SET.has(u));
+}
+
+function isExplicitDrinkName(name) {
+  if (!name) return false;
+  return EXPLICIT_DRINK_NAME_RE.test(name) && !SOLID_DRINK_WORD_EXCLUDE_RE.test(name);
+}
+
+function isDrinkForTray(item, name, messVisual) {
+  if (isRasamInGlassOrCup(item, name)) return true;
+  if (messVisual?.isDrink === true) return true;
+  if (isExplicitDrinkName(name)) return true;
+  const units = getItemUnits(item);
+  if (
+    units.some((u) => DRINK_UNIT_SET.has(u)) &&
+    !isWetBowlDishName(name, item?.category || "")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isNonWetTrayException(item, name, messVisual) {
+  if (isFruitItem(item, name)) return true;
+  if (
+    messVisual &&
+    (messVisual.isBigArea ||
+      messVisual.isBread ||
+      messVisual.isSalad ||
+      NON_WET_MESS_KINDS.has(messVisual.kind))
+  ) {
+    return true;
+  }
+  if (!name) return false;
+  if (EXPLICIT_WET_NAME_ALLOW_RE.test(name)) return false;
+  return NON_WET_NAME_EXCEPTION_RE.test(name);
+}
+
+function isWetCurryForTray(item, name, messVisual) {
+  if (isDrinkForTray(item, name, messVisual)) return false;
+  if (isNonWetTrayException(item, name, messVisual)) return false;
+  if (isWetBowlDishName(name, item?.category || "")) return true;
+  return getItemUnits(item).some((u) => BOWL_UNIT_SET.has(u));
+}
+
+function rgbToHsl(r, g, b) {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return { h: 0, s: 0, l };
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h;
+  if (max === rn) {
+    h = (gn - bn) / d + (gn < bn ? 6 : 0);
+  } else if (max === gn) {
+    h = (bn - rn) / d + 2;
+  } else {
+    h = (rn - gn) / d + 4;
+  }
+  return { h: h * 60, s, l };
+}
+
+function isSensibleCurryFoodColor(hex) {
+  if (typeof hex !== "string") return false;
+  const clean = hex.trim();
+  if (!/^#[0-9a-fA-F]{6}$/.test(clean)) return false;
+  const r = parseInt(clean.slice(1, 3), 16);
+  const g = parseInt(clean.slice(3, 5), 16);
+  const b = parseInt(clean.slice(5, 7), 16);
+  const { h, s, l } = rgbToHsl(r, g, b);
+  if (l < 0.08 || l > 0.965) return false;
+  if (h >= 165 && h <= 325 && s > 0.18) return false;
+  if (h >= 75 && h < 165 && (s > 0.78 || l > 0.72)) return false;
+  if (s < 0.06 && l < 0.85) return false;
+  return true;
+}
+
+function pickCurryColorFromRecipe(rawRecipe) {
+  const first = rawRecipe?.colors?.[0];
+  if (isSensibleCurryFoodColor(first)) {
+    return parseInt(first.trim().slice(1), 16);
+  }
+  return UNKNOWN_CURRY_VISUAL.color;
+}
+
+function darkenHexInt(colorInt, factor = 0.8) {
+  const r = Math.max(0, Math.min(255, Math.round(((colorInt >> 16) & 255) * factor)));
+  const g = Math.max(0, Math.min(255, Math.round(((colorInt >> 8) & 255) * factor)));
+  const b = Math.max(0, Math.min(255, Math.round((colorInt & 255) * factor)));
+  return (r << 16) | (g << 8) | b;
+}
+
 /**
  * Resolves a validated ShapeRecipe for an item when it has an explicit `shapeRecipe`,
  * matches a handmade packaged/outside recipe, or is an unknown non-mess food.
- * Returns null for recognized mess dishes (unless `item.shapeRecipe` is explicitly attached
- * or the name explicitly specifies a packaged variant like "packet milk" or "whey shake").
+ * Returns null for recognized mess dishes (unless the name explicitly specifies a
+ * packaged variant like "packet milk" or "whey shake"), wet curry/gravy dishes,
+ * and rasam in a glass/cup so the tray's own models are always preferred.
  * Fruits NEVER resolve to liquid/glass/bottle/leaf_pile — they use the 3D fruit models!
  */
 export function resolveItemShapeRecipe(item, name, messVisual) {
@@ -977,8 +1134,11 @@ export function resolveItemShapeRecipe(item, name, messVisual) {
     }
     return null;
   }
-  if (item?.shapeRecipe && typeof item.shapeRecipe === "object" && !Array.isArray(item.shapeRecipe)) {
-    return validateShapeRecipe(item.shapeRecipe, name, item.category || "");
+  if (isRasamInGlassOrCup(item, name)) {
+    return null;
+  }
+  if (isWetCurryForTray(item, name, messVisual)) {
+    return null;
   }
   const handmade = findHandmadeShapeRecipe(name);
   if (messVisual && messVisual.kind !== "unknown_curry") {
@@ -986,6 +1146,9 @@ export function resolveItemShapeRecipe(item, name, messVisual) {
       return handmade;
     }
     return null;
+  }
+  if (item?.shapeRecipe && typeof item.shapeRecipe === "object" && !Array.isArray(item.shapeRecipe)) {
+    return validateShapeRecipe(item.shapeRecipe, name, item.category || "");
   }
   if (handmade) {
     return handmade;
@@ -1086,7 +1249,24 @@ export function buildTrayLayout(items = [], suggestedDish = "") {
     if (!name) continue;
     const messVisual = mapDishToVisual(name);
     const recipe = resolveItemShapeRecipe(raw, name, messVisual);
-    const visual = recipe ? makeRecipeVisualStub(recipe) : messVisual;
+    let visual;
+    if (recipe) {
+      visual = makeRecipeVisualStub(recipe);
+    } else if (isRasamInGlassOrCup(raw, name)) {
+      visual = { ...messVisual, isDrink: true, slotPriority: 90 };
+    } else if (
+      isWetCurryForTray(raw, name, messVisual) &&
+      messVisual.kind === "unknown_curry"
+    ) {
+      const curryColor = pickCurryColorFromRecipe(raw?.shapeRecipe);
+      visual = makeVisual({
+        ...UNKNOWN_CURRY_VISUAL,
+        color: curryColor,
+        accentColor: darkenHexInt(curryColor)
+      });
+    } else {
+      visual = messVisual;
+    }
     const count = recipe ? getRecipeItemCount(raw) : getItemCount(raw, visual);
     const suggested = matchesSuggested(raw, name, suggestedNorm);
     normalized.push({

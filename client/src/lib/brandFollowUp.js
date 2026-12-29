@@ -20,6 +20,15 @@ import {
   getUsualPackSize,
   syncItemGramsAndValues
 } from "../../../data/packagedSizes.js";
+import {
+  formatNaturalPortionParts,
+  getPortionStepGrams
+} from "./portions.js";
+import {
+  formatPhotoPortion,
+  normalizePhotoItemForDisplay,
+  resolvePhotoPortionType
+} from "../photo/labelBoxes.js";
 
 export const MAGGI_PACKET_GRAMS = 70;
 export const BRAND_CALORIE_SPREAD_THRESHOLD = 0.1;
@@ -1913,9 +1922,87 @@ function formatCurrentWeightValue(val, isCustom) {
   return Math.max(1, Math.round(val));
 }
 
+function normalizeOptionText(text) {
+  return String(text || "").replace(/\u00A0/g, " ").trim();
+}
+
+/**
+ * Single source of truth for displaying an item's portion on CheckLogScreen
+ * and matching the highlighted quick amount button.
+ * @param {object} item
+ * @returns {string}
+ */
+export function formatDisplayedPortion(item) {
+  if (!item || typeof item !== "object") return "";
+  if ((item.lookupStatus === "loading" || item.lookupStatus === "failed") && (item.grams === null || item.grams === undefined)) {
+    if (item.unit) {
+      const formattedPending = formatPhotoPortion(item);
+      if (formattedPending && !/^0(?:\s|\u00A0|$)/.test(formattedPending)) {
+        return formattedPending;
+      }
+    }
+    return String(item.quantity || item.count || 1);
+  }
+  const normalized = normalizePhotoItemForDisplay(item);
+  const formatted = formatPhotoPortion(normalized);
+  if (formatted && !/^0(?:\s|\u00A0|$)/.test(formatted)) {
+    return formatted;
+  }
+  const type = resolvePhotoPortionType(normalized);
+  const minStep = getPortionStepGrams(normalized);
+  if (minStep > 0) {
+    const safeItem = {
+      ...normalized,
+      grams: minStep,
+      count: type === "countable" ? 1 : normalized.count
+    };
+    return formatPhotoPortion(safeItem);
+  }
+  return type === "countable" ? "1" : "½\u00A0katori";
+}
+
+/**
+ * Single source of truth for { primary, size, text } portion display on CheckLogScreen
+ * and quick-amount highlight matching.
+ * @param {object} item
+ * @returns {{ primary: string, size: string | null, text: string }}
+ */
+export function formatDisplayedPortionParts(item) {
+  if (!item || typeof item !== "object") return { primary: "", size: null, text: "" };
+  const text = formatDisplayedPortion(item);
+  if ((item.lookupStatus === "loading" || item.lookupStatus === "failed") && (item.grams === null || item.grams === undefined)) {
+    return { primary: text, size: null, text };
+  }
+  const normalized = normalizePhotoItemForDisplay(item);
+  const parts = formatNaturalPortionParts(normalized, { nbsp: true });
+  if (parts && parts.primary && parts.size) {
+    return parts;
+  }
+  const rawUnit = String(normalized.unit || "").trim().toLowerCase();
+  const portionType = String(normalized.portionType || "").trim().toLowerCase();
+  if (
+    rawUnit === "grams" ||
+    rawUnit === "ml" ||
+    portionType === "grams" ||
+    portionType === "ml" ||
+    /^\d+(?:\.\d+)?[\s\u00A0]*(?:g|ml)$/i.test(text.trim())
+  ) {
+    return { primary: text, size: null, text };
+  }
+  const realGrams = getItemRealGrams(normalized);
+  if (realGrams !== null && realGrams > 0) {
+    const rounded = Math.max(1, Math.round(realGrams));
+    const suffix = isLiquidItem(normalized) ? "ml" : "g";
+    const size = `${rounded}\u00A0${suffix}`;
+    return { primary: text, size, text: `${text}, ${size}` };
+  }
+  return { primary: text, size: null, text };
+}
+
 /**
  * Build the single calm Size:/Amount: picker config for any CheckLogScreen row.
  * Weight/Volume box is always shown first with the item's current grams/ml, followed by quick amounts.
+ * Highlighted quick amount ALWAYS strictly equals the displayed portion text (from the same function).
  * @param {object} item
  * @returns {object}
  */
@@ -1940,6 +2027,9 @@ export function getItemSizePickerConfig(item) {
   const unitSuffix = isLiquid ? "ml" : "g";
   const weightLabel = isLiquid ? "Volume" : "Weight";
   const isCustom = item.customGrams === true;
+  const displayed = formatDisplayedPortionParts(item);
+  const shownPrimary = normalizeOptionText(displayed.primary);
+  const shownSize = normalizeOptionText(displayed.size).replace(/\s+each$/i, "");
 
   if (isPackaged) {
     const maxSingle = isLiquid ? 750 : 600;
@@ -2022,16 +2112,18 @@ export function getItemSizePickerConfig(item) {
     }
 
     for (const g of pickedSizes) {
+      const label = formatSizeLabel(g, { isLiquid, kind, baseSingle });
+      const optNorm = normalizeOptionText(label);
       const active =
         isPackUnit &&
         !(kind === "biscuits" && rawUnit === "pieces") &&
-        currentPackSize !== null &&
-        Math.abs(currentPackSize - g) < 0.5;
+        Boolean(shownSize) &&
+        (optNorm === shownSize || optNorm.endsWith(`, ${shownSize}`));
       options.push({
         key: `g:${g}`,
         kind: "pack_size",
         grams: g,
-        label: formatSizeLabel(g, { isLiquid, kind, baseSingle }),
+        label,
         active
       });
     }
@@ -2085,14 +2177,17 @@ export function getItemSizePickerConfig(item) {
         isLiquid,
         autoOpen: false,
         currentSize: currentWeight,
-        options: [0.5, 1, 1.5, 2].map((q) => ({
-          key: `q:${q}`,
-          kind: "amount",
-          qty: q,
-          unit: item.originalUnit,
-          label: formatAmountOptLabel(origNorm, q),
-          active: false
-        }))
+        options: [0.5, 1, 1.5, 2].map((q) => {
+          const label = formatAmountOptLabel(origNorm, q);
+          return {
+            key: `q:${q}`,
+            kind: "amount",
+            qty: q,
+            unit: item.originalUnit,
+            label,
+            active: Boolean(shownPrimary) && normalizeOptionText(label) === shownPrimary
+          };
+        })
       };
     }
 
@@ -2108,13 +2203,16 @@ export function getItemSizePickerConfig(item) {
       isLiquid,
       autoOpen: false,
       currentSize: curG,
-      options: baseOpts.map((g) => ({
-        key: `g:${g}`,
-        kind: "custom_grams",
-        grams: g,
-        label: `${g}\u00A0${unitSuffix}`,
-        active: realGrams !== null && Math.abs(realGrams - g) < 0.5
-      }))
+      options: baseOpts.map((g) => {
+        const label = `${g}\u00A0${unitSuffix}`;
+        return {
+          key: `g:${g}`,
+          kind: "custom_grams",
+          grams: g,
+          label,
+          active: Boolean(shownPrimary) && normalizeOptionText(label) === shownPrimary
+        };
+      })
     };
   }
 
@@ -2130,13 +2228,16 @@ export function getItemSizePickerConfig(item) {
       isLiquid,
       autoOpen: false,
       currentSize: null,
-      options: baseOpts.map((g) => ({
-        key: `g:${g}`,
-        kind: "custom_grams",
-        grams: g,
-        label: `${g}\u00A0${unitSuffix}`,
-        active: false
-      }))
+      options: baseOpts.map((g) => {
+        const label = `${g}\u00A0${unitSuffix}`;
+        return {
+          key: `g:${g}`,
+          kind: "custom_grams",
+          grams: g,
+          label,
+          active: Boolean(shownPrimary) && normalizeOptionText(label) === shownPrimary
+        };
+      })
     };
   }
 
@@ -2157,13 +2258,16 @@ export function getItemSizePickerConfig(item) {
     isLiquid,
     autoOpen: false,
     currentSize: currentQty,
-    options: [0.5, 1, 1.5, 2].map((q) => ({
-      key: `q:${q}`,
-      kind: "amount",
-      qty: q,
-      unit: item.unit || rawUnit,
-      label: formatAmountOptLabel(rawUnit, q),
-      active: Math.abs(currentQty - q) < 0.05
-    }))
+    options: [0.5, 1, 1.5, 2].map((q) => {
+      const label = formatAmountOptLabel(rawUnit, q);
+      return {
+        key: `q:${q}`,
+        kind: "amount",
+        qty: q,
+        unit: item.unit || rawUnit,
+        label,
+        active: Boolean(shownPrimary) && normalizeOptionText(label) === shownPrimary
+      };
+    })
   };
 }

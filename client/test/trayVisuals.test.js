@@ -1255,3 +1255,228 @@ test("Round 6: mixed mess + outside + packaged meals render together with recipe
 
   pool.dispose();
 });
+
+test("wet dishes with bad saved Gemini recipes render as curries in steel wells while exceptions stay unchanged", async () => {
+  const { buildTraySceneGroup, createResourcePool, countGroupTriangles } = await import("../src/tray/trayModel.js");
+
+  const brownGravyCurry = {
+    dish: "Brown gravy curry",
+    unit: "katori",
+    quantity: 1.5,
+    source: "gemini",
+    shapeRecipe: {
+      baseShape: "liquid",
+      sizeCm: { width: 6.8, height: 10.5, depth: 6.8 },
+      colors: ["#6B3E26"],
+      surface: "glossy",
+      toppings: [],
+      placement: "glass",
+      source: "gemini"
+    }
+  };
+
+  const paneerCurry = {
+    dish: "Paneer curry",
+    unit: "katori",
+    quantity: 1,
+    source: "gemini",
+    shapeRecipe: {
+      baseShape: "cube",
+      sizeCm: { width: 3, height: 3, depth: 3 },
+      colors: ["#FDF5E6"],
+      surface: "smooth",
+      toppings: [],
+      placement: "tray_main",
+      source: "gemini"
+    }
+  };
+
+  const masalaGravy = {
+    dish: "Masala gravy",
+    unit: "katori",
+    quantity: 1,
+    shapeRecipe: {
+      baseShape: "liquid",
+      sizeCm: { width: 6.8, height: 10.5, depth: 6.8 },
+      colors: ["#A04818"],
+      surface: "glossy",
+      toppings: [],
+      placement: "glass",
+      source: "gemini"
+    }
+  };
+
+  const whiteGravy = {
+    dish: "White gravy",
+    unit: "katori",
+    quantity: 1,
+    shapeRecipe: {
+      baseShape: "liquid",
+      sizeCm: { width: 6.8, height: 10.5, depth: 6.8 },
+      colors: ["#F4EFE0"],
+      surface: "smooth",
+      toppings: [],
+      placement: "glass",
+      source: "gemini"
+    }
+  };
+
+  const soyaButterMasala = {
+    dish: "Soya chunk butter masala",
+    unit: "katori",
+    quantity: 1,
+    shapeRecipe: {
+      baseShape: "lump",
+      sizeCm: { width: 6, height: 4, depth: 6 },
+      colors: ["#B84418"],
+      surface: "smooth",
+      toppings: [],
+      placement: "tray_main",
+      source: "gemini"
+    }
+  };
+
+  const babycornPasanda = {
+    dish: "Babycorn pasanda",
+    unit: "katori",
+    quantity: 1,
+    shapeRecipe: {
+      baseShape: "cylinder",
+      sizeCm: { width: 5, height: 7, depth: 5 },
+      colors: ["#0000FF"], // nonsensible food color -> fallback to neutral brown
+      surface: "smooth",
+      toppings: [],
+      placement: "tray_main",
+      source: "gemini"
+    }
+  };
+
+  const rasamKatori = {
+    dish: "Rasam",
+    unit: "katori",
+    quantity: 1,
+    shapeRecipe: {
+      baseShape: "liquid",
+      sizeCm: { width: 6.8, height: 10.5, depth: 6.8 },
+      colors: ["#9E2A12"],
+      surface: "glossy",
+      toppings: [],
+      placement: "glass",
+      source: "gemini"
+    }
+  };
+
+  // Every single wet dish lands in a well (never glass, never bigArea)
+  for (const item of [
+    brownGravyCurry,
+    paneerCurry,
+    masalaGravy,
+    whiteGravy,
+    soyaButterMasala,
+    babycornPasanda,
+    rasamKatori
+  ]) {
+    const lay = buildTrayLayout([item]);
+    assert.equal(lay.glass, null, `${item.dish} must NOT go in glass`);
+    assert.equal(lay.bigArea.length, 0, `${item.dish} must NOT go on big area`);
+    assert.equal(lay.besideTray.length, 0, `${item.dish} must NOT go beside tray`);
+    assert.equal(lay.wells.length, 1, `${item.dish} must go in a well`);
+    assert.equal(lay.wells[0].recipe, null, `${item.dish} must use tray curry model, not attached recipe`);
+  }
+
+  // Exact visual details for reported and unknown curries
+  const brownLay = buildTrayLayout([brownGravyCurry]);
+  assert.equal(brownLay.wells[0].kind, "unknown_curry");
+  assert.equal(brownLay.wells[0].visual.color, 0x6b3e26);
+
+  const paneerLay = buildTrayLayout([paneerCurry]);
+  assert.equal(paneerLay.wells[0].kind, "butter_paneer");
+  assert.equal(paneerLay.wells[0].visual.color, 0xc84414);
+
+  const whiteLay = buildTrayLayout([whiteGravy]);
+  assert.equal(whiteLay.wells[0].kind, "unknown_curry");
+  assert.equal(whiteLay.wells[0].visual.color, 0xf4efe0);
+
+  const soyaLay = buildTrayLayout([soyaButterMasala]);
+  assert.equal(soyaLay.wells[0].kind, "soya_chunks");
+
+  const pasandaLay = buildTrayLayout([babycornPasanda]);
+  assert.equal(pasandaLay.wells[0].kind, "unknown_curry");
+  assert.equal(pasandaLay.wells[0].visual.color, UNKNOWN_CURRY_VISUAL.color);
+
+  const rasamLay = buildTrayLayout([rasamKatori]);
+  assert.equal(rasamLay.wells[0].kind, "rasam");
+
+  // Rasam in glass or cup stays in the glass
+  for (const unit of ["glass", "cup"]) {
+    const rasamDrink = buildTrayLayout([{ dish: "Rasam", unit, quantity: 1 }]);
+    assert.ok(rasamDrink.glass, `Rasam in ${unit} should be in glass`);
+    assert.equal(rasamDrink.glass.kind, "rasam");
+    assert.equal(rasamDrink.wells.length, 0);
+  }
+
+  // Exceptions stay completely unchanged
+  for (const [dish, expectedKind] of [
+    ["Tea", "tea"],
+    ["Buttermilk", "buttermilk"],
+    ["Cold coffee", "cold_coffee"],
+    ["Masala chai", "tea"]
+  ]) {
+    const lay = buildTrayLayout([{ dish, unit: "cup", quantity: 1 }]);
+    assert.ok(lay.glass, `${dish} must stay in glass`);
+    assert.equal(lay.glass.kind, expectedKind);
+    assert.equal(lay.wells.length, 0);
+  }
+
+  const thumsUp = buildTrayLayout([{ dish: "Thums Up", unit: "bottle", quantity: 1 }]);
+  assert.equal(thumsUp.besideTray.length, 1);
+  assert.equal(thumsUp.besideTray[0].recipe?.baseShape, "bottle");
+  assert.equal(thumsUp.wells.length, 0);
+
+  const paneerTikka = buildTrayLayout([{ dish: "Paneer tikka", unit: "pieces", quantity: 4 }]);
+  assert.equal(paneerTikka.wells.length, 1);
+  assert.equal(paneerTikka.wells[0].kind, "paneer_tikka");
+
+  const masalaDosa = buildTrayLayout([{ dish: "Masala dosa", unit: "pieces", quantity: 1 }]);
+  assert.equal(masalaDosa.bigArea.length, 1);
+  assert.equal(masalaDosa.bigArea[0].kind, "masala_dosa");
+
+  const jeeraRiceKatori = buildTrayLayout([{ dish: "Jeera rice", unit: "katori", quantity: 1.5 }]);
+  assert.equal(jeeraRiceKatori.bigArea.length, 1);
+  assert.equal(jeeraRiceKatori.bigArea[0].kind, "jeera_rice");
+
+  const cutFruitKatori = buildTrayLayout([{ dish: "Cut fruit", unit: "katori", quantity: 1 }]);
+  assert.equal(cutFruitKatori.wells.length, 1);
+  assert.equal(cutFruitKatori.wells[0].kind, "cut_fruit");
+
+  const masalaPeanuts = buildTrayLayout([{ dish: "Masala peanuts", unit: "handful", quantity: 1 }]);
+  assert.equal(masalaPeanuts.wells.length, 1);
+  assert.equal(masalaPeanuts.wells[0].kind, "peanuts");
+
+  const masalaOats = buildTrayLayout([{ dish: "Masala oats", unit: "katori", quantity: 1 }]);
+  assert.equal(masalaOats.bigArea.length, 1);
+  assert.equal(masalaOats.bigArea[0].kind, "oats");
+
+  // Full plate of 7 dishes places every dish cleanly with zero overflow
+  const sevenDishLayout = buildTrayLayout([
+    brownGravyCurry,
+    paneerCurry,
+    soyaButterMasala,
+    babycornPasanda,
+    rasamKatori,
+    { dish: "Chapati", unit: "pieces", count: 3, quantity: 3 },
+    { dish: "Jeera rice", unit: "katori", quantity: 1 }
+  ]);
+  assert.equal(sevenDishLayout.overflow.length, 0);
+  assert.equal(sevenDishLayout.totalPlaced, 7);
+  assert.equal(sevenDishLayout.wells.length, 5);
+  assert.equal(sevenDishLayout.bigArea.length, 2);
+  assert.equal(sevenDishLayout.glass, null);
+
+  const pool = createResourcePool();
+  const group = buildTraySceneGroup(sevenDishLayout, pool);
+  assert.equal(group.userData.foodEntries.length, 7);
+  const tris = countGroupTriangles(group);
+  assert.ok(tris > 0 && tris < 60000, `7-dish tray exceeded 60k triangles: ${tris}`);
+  pool.dispose();
+});

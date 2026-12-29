@@ -163,6 +163,100 @@ export function derivePlacement(baseShape) {
   return 'tray_main';
 }
 
+const BAD_WET_DISH_SHAPES = new Set(['liquid', 'cube', 'cylinder', 'lump']);
+
+const EXPLICIT_WET_COMPOUND_RE =
+  /\b(?:kadhi|kadi|kheer|payasam|sambh?ar\s+vada|vada\s+in\s+sambh?ar|medu\s+vada\s+in\s+sambh?ar|(?:paneer|chicken)\s+tikka\s+(?:masala|gravy|curry))\b/i;
+
+const NON_WET_DRINK_RE =
+  /\b(?:tea|chai|coffee|milk|doodh|dudh|buttermilk|chaas|chaach|mattha|lassi|juice|water|soda|cola|coke|pepsi|sprite|thum(?:s|bs)\s+up|fanta|mirinda|limca|maaza|frooti|cold\s+drink|soft\s+drink|energy\s+drink|shake|milkshake|smoothie|lemonade|nimbu\s+pani|shikanji|sharbat|cooler|beverage|squash)\b/i;
+
+const NON_WET_SPICE_RE =
+  /\b(?:garam\s+masala|chaat\s+masala|pav\s+bhaji\s+masala|chole\s+masala\s+powder|masala\s+powder|curry\s+powder|curry\s+leaves?|sambh?ar\s+powder|rasam\s+powder|spice\s+mix|seasoning|magic\s+masala)\b/i;
+
+const NON_WET_GRAIN_RE =
+  /\b(?:rice|chawal|pulao|pulav|biryani|khichdi|pongal|poha|upma|oats|daliya|dalia|cornflakes|muesli|quinoa|noodles?|maggi|maggie|yippee|ramen|chowmein|pasta|macaroni)\b/i;
+
+const NON_WET_BREAD_RE =
+  /\b(?:roti|chapati|chapathi|phulka|fulka|parath?a|parotta|naan|kulcha|puri|poori|bhatur[ae]|bhakri|thepla|dosa|uttapam|uthappam|chilla|cheela|bread|toast|bun|pav|pao|sandwich|burger|roll|wrap|frankie|pizza)\b/i;
+
+const NON_WET_DRY_ITEM_RE =
+  /\b(?:idli|vada|wada|samosa|kachori|pakor[ae]|pakod[ae]|bhajiya|bonda|cutlet|tikki|puffs?|patties|patty|momos?|dhokla|papad|papadum|fryums?|chips?|crisps?|kurkure|namkeen|bhujia|bhujiya|sev|mixture|peanuts?|singdana|moongfali|popcorn|biscuits?|cookies?|rusks?|khari|wafers?|chocolate|chikki|cake|pastry|brownie|muffin|doughnut|donut|fries|khakh?ra|mathri|makhana|bhel|bhelpuri|jhalmuri|chaat|salad|kachumber|sprouts|cut\s+fruit|fruit\s+salad|whole\s+fruit|fruit|apple|banana|mango|orange|papaya|watermelon|guava|grapes?|kiwi|pomegranate|dragon\s*fruit|pineapple|melon|muskmelon|pear|chikoo|lychee|omel+et+e|boiled\s+egg|fish\s+fry|fried\s+fish|fried\s+chicken|dry\s+chicken|chicken\s+dry|dry\s+paneer|raw\s+paneer|plain\s+paneer|paneer\s+tikka|tandoori\s+paneer|chicken\s+tikka|tandoori\s+chicken|gulab\s+jamun|rasgulla|jalebi|lad+u|ladoo|barfi|burfi|peda)\b/i;
+
+const WET_BOWL_KEYWORD_RE =
+  /\b(?:curr(?:y|ies)|grav(?:y|ies)|masala|sab[zj]i|sub[zj]i|da+l|dhal|sambh?ar|rasam|kadhi|kadi|korma|kurma|qorma|makhani|makhni|pasanda|kofta|jhol|stew|soup|raita|kheer|payasam|chutney|chatni|curd|dahi|yogh?urt|bhurji|rajm[ae]h?|chhole|chole|kootu|avial|handi|kadai|karahi|do\s+pyaza|shahi|rogan\s+josh|vindaloo|nihari|salan|lababdar|saag|palak|halwa|custard|manchurian|gatte|dum\s+aloo|butter\s+chicken|butter\s+paneer|matar\s+paneer|chilli\s+paneer|chilli\s+chicken|mix(?:ed)?\s+veg|soya\s+chunks)\b/i;
+
+/**
+ * Returns true if the food name represents a wet bowl dish (curry, gravy, dal,
+ * sabzi, soup, rasam, etc.) and NOT a drink, spice powder, rice, bread, snack,
+ * dry piece, fruit, or salad.
+ * @param {string} [name]
+ * @param {string} [category]
+ * @returns {boolean}
+ */
+export function isWetBowlDishName(name = '', category = '') {
+  const normName = normalizeShapeQuery(name);
+  const normCat = normalizeShapeQuery(category);
+  const combined = `${normCat} ${normName}`.trim();
+  if (!combined) return false;
+
+  if (EXPLICIT_WET_COMPOUND_RE.test(normName) || EXPLICIT_WET_COMPOUND_RE.test(combined)) {
+    return true;
+  }
+
+  if (
+    NON_WET_DRINK_RE.test(normName) ||
+    NON_WET_SPICE_RE.test(normName) ||
+    NON_WET_GRAIN_RE.test(normName) ||
+    NON_WET_BREAD_RE.test(normName) ||
+    NON_WET_DRY_ITEM_RE.test(normName)
+  ) {
+    return false;
+  }
+
+  if (
+    NON_WET_DRINK_RE.test(normCat) ||
+    NON_WET_SPICE_RE.test(normCat) ||
+    NON_WET_GRAIN_RE.test(normCat) ||
+    NON_WET_BREAD_RE.test(normCat) ||
+    NON_WET_DRY_ITEM_RE.test(normCat)
+  ) {
+    return false;
+  }
+
+  return WET_BOWL_KEYWORD_RE.test(combined);
+}
+
+/**
+ * Corrects bad wet-dish baseShapes ("liquid", "cube", "cylinder", "lump") to "bowl"
+ * (placement "tray_well") while keeping colors, surface, toppings, and source.
+ * @param {object} recipe
+ * @param {string} [name]
+ * @param {string} [category]
+ */
+export function correctWetDishShapeRecipe(recipe, name = '', category = '') {
+  if (!recipe || typeof recipe !== 'object' || Array.isArray(recipe)) {
+    return recipe;
+  }
+  if (!BAD_WET_DISH_SHAPES.has(recipe.baseShape)) {
+    return recipe;
+  }
+  if (!isWetBowlDishName(name, category)) {
+    return recipe;
+  }
+  return {
+    baseShape: 'bowl',
+    sizeCm: { width: 11.5, height: 5.8, depth: 11.5 },
+    colors: Array.isArray(recipe.colors) ? [...recipe.colors] : ['#EFE8D8', '#DCD0BA'],
+    surface: recipe.surface,
+    toppings: Array.isArray(recipe.toppings)
+      ? recipe.toppings.map((t) => ({ kind: t.kind, color: t.color, amount: t.amount }))
+      : [],
+    placement: 'tray_well',
+    source: recipe.source,
+  };
+}
+
 function round2(value) {
   return Math.round(value * 100) / 100;
 }
@@ -416,6 +510,8 @@ export function getFallbackShapeRecipe(name = '', category = '') {
     def = FALLBACK_DEFS.clear_drink;
   } else if (/\b(drink|beverage|juice|cola|pepsi|coke|tea|chai|coffee|squash|sharbat|mocktail|energy drink)\b/.test(combined)) {
     def = FALLBACK_DEFS.drink;
+  } else if (isWetBowlDishName(name, category)) {
+    def = FALLBACK_DEFS.bowl_light;
   } else if (/\b(biscuit|biscuits|cookie|cookies|cracker|crackers|rusk|khari|wafer biscuit)\b/.test(combined)) {
     def = FALLBACK_DEFS.biscuit;
   } else if (/\b(chip|chips|crisp|crisps|namkeen|bhujia|sev|mixture|nachos|popcorn|fryums|snack|snacks|kurkure|puffcorn)\b/.test(combined)) {
@@ -523,15 +619,19 @@ export function validateShapeRecipe(raw, fallbackName = '', fallbackCategory = '
   const rawSource = typeof raw.source === 'string' ? raw.source.trim().toLowerCase() : '';
   const source = RECIPE_SOURCE_SET.has(rawSource) ? rawSource : 'gemini';
 
-  return {
-    baseShape,
-    sizeCm,
-    colors: finalColors,
-    surface,
-    toppings,
-    placement: derivePlacement(baseShape),
-    source,
-  };
+  return correctWetDishShapeRecipe(
+    {
+      baseShape,
+      sizeCm,
+      colors: finalColors,
+      surface,
+      toppings,
+      placement: derivePlacement(baseShape),
+      source,
+    },
+    fallbackName,
+    fallbackCategory
+  );
 }
 
 /**

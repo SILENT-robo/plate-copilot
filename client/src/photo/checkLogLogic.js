@@ -43,6 +43,8 @@ import {
   areSamePackagedKind,
   buildTypicalProductForFood,
   findPresetProductForQuery,
+  formatDisplayedPortion,
+  formatDisplayedPortionParts,
   formatTrustSourceLabel,
   getAteOutsideChoices,
   getBrandAskKey,
@@ -299,35 +301,7 @@ export function hasUnresolvedLookupItems(items) {
 }
 
 export function formatCheckLogPortionParts(item) {
-  if (!item || typeof item !== "object") return { primary: "", size: null, text: "" };
-  const text = formatCheckLogPortion(item);
-  if ((item.lookupStatus === "loading" || item.lookupStatus === "failed") && (item.grams === null || item.grams === undefined)) {
-    return { primary: text, size: null, text };
-  }
-  const normalized = normalizePhotoItemForDisplay(item);
-  const parts = formatNaturalPortionParts(normalized, { nbsp: true });
-  if (parts && parts.primary && parts.size) {
-    return parts;
-  }
-  const rawUnit = String(normalized.unit || "").trim().toLowerCase();
-  const portionType = String(normalized.portionType || "").trim().toLowerCase();
-  if (
-    rawUnit === "grams" ||
-    rawUnit === "ml" ||
-    portionType === "grams" ||
-    portionType === "ml" ||
-    /^\d+(?:\.\d+)?[\s\u00A0]*(?:g|ml)$/i.test(text.trim())
-  ) {
-    return { primary: text, size: null, text };
-  }
-  const realGrams = getItemRealGrams(normalized);
-  if (realGrams !== null && realGrams > 0) {
-    const rounded = Math.max(1, Math.round(realGrams));
-    const suffix = isLiquidItem(normalized) ? "ml" : "g";
-    const size = `${rounded}\u00A0${suffix}`;
-    return { primary: text, size, text: `${text}, ${size}` };
-  }
-  return { primary: text, size: null, text };
+  return formatDisplayedPortionParts(item);
 }
 
 /**
@@ -337,32 +311,7 @@ export function formatCheckLogPortionParts(item) {
  * @returns {string}
  */
 export function formatCheckLogPortion(item) {
-  if (!item || typeof item !== "object") return "";
-  if ((item.lookupStatus === "loading" || item.lookupStatus === "failed") && (item.grams === null || item.grams === undefined)) {
-    if (item.unit) {
-      const formattedPending = formatPhotoPortion(item);
-      if (formattedPending && !/^0(?:\s|\u00A0|$)/.test(formattedPending)) {
-        return formattedPending;
-      }
-    }
-    return String(item.quantity || item.count || 1);
-  }
-  const normalized = normalizePhotoItemForDisplay(item);
-  const formatted = formatPhotoPortion(normalized);
-  if (formatted && !/^0(?:\s|\u00A0|$)/.test(formatted)) {
-    return formatted;
-  }
-  const type = resolvePhotoPortionType(normalized);
-  const minStep = getPortionStepGrams(normalized);
-  if (minStep > 0) {
-    const safeItem = {
-      ...normalized,
-      grams: minStep,
-      count: type === "countable" ? 1 : normalized.count
-    };
-    return formatPhotoPortion(safeItem);
-  }
-  return type === "countable" ? "1" : formatNumberUnit("½", "katori");
+  return formatDisplayedPortion(item);
 }
 
 /**
