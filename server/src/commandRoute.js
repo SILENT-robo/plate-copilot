@@ -31,6 +31,7 @@ import {
   applyParsedAmountToItem,
   doesMentionMatchItem,
   extractMentionedFoodsFromText,
+  getPackagedWeightContainerUnit,
   hasBrandInText,
   reapplyAmountFromTranscript,
 } from '../../data/amountParser.js';
@@ -1076,6 +1077,7 @@ async function resolveSingleFoodItemWithProduct({
         ? resolved.item.quantity
         : finalRequestedQty);
   const per100g = product.per100g || withHandmade.per100g;
+  let explicitPackWeight = null;
   let grams = preserveParsedAmount
     ? (finalRequestedUnit === 'grams' || finalRequestedUnit === 'ml'
         ? Math.max(1, Math.min(2000, Math.round(finalRequestedQty)))
@@ -1084,6 +1086,35 @@ async function resolveSingleFoodItemWithProduct({
         ? resolved.item.grams
         : determineResolvedGrams({ item: withHandmade, product, unit: effectiveUnit, quantity: effectiveQty }));
   const targetDishName = product.displayName || product.name || rawName;
+  const isPackagedResolved =
+    resolved.item?.form === 'packaged' ||
+    product.form === 'packaged' ||
+    resolved.item?.form === 'drink' ||
+    product.form === 'drink' ||
+    withHandmade.isPackaged === true;
+  if (isPackagedResolved && (finalRequestedUnit === 'grams' || finalRequestedUnit === 'ml')) {
+    const packWeight = Math.max(1, Math.min(2000, Math.round(finalRequestedQty)));
+    const containerUnit = getPackagedWeightContainerUnit(
+      {
+        item: targetDishName,
+        brand: product.brand || explicitBrand || '',
+        category: resolved.item?.category || product.category || withHandmade.category || '',
+        form: resolved.item?.form || product.form || withHandmade.form || '',
+        unit: product.unit,
+        isPackaged: true,
+      },
+      finalRequestedUnit
+    );
+    if (containerUnit) {
+      effectiveUnit = containerUnit;
+      effectiveQty = 1;
+      grams = packWeight;
+      explicitPackWeight = packWeight;
+    }
+  }
+  if (effectiveUnit === 'small_packet' && grams / Math.max(1, effectiveQty) >= 60) {
+    effectiveUnit = 'packet';
+  }
   if (effectiveUnit === 'plate' && !isPlateUnitDish(targetDishName, dishCatalog)) {
     const targetUnit = getCanonicalDishUnit(targetDishName, 'plate', {
       allowUserUnit: false,
@@ -1132,7 +1163,9 @@ async function resolveSingleFoodItemWithProduct({
     productId: needsBrandChoice ? null : product.id || null,
     brand: brandMismatch ? (resolved.readBrand || product.brand || explicitBrand || '') : needsBrandChoice ? '' : product.brand || explicitBrand || null,
     brandResolved: !needsBrandChoice,
-    packGrams: Number.isFinite(resolved.item?.packGrams) ? resolved.item.packGrams : (Number.isFinite(product.packGrams) ? product.packGrams : null),
+    packGrams: explicitPackWeight !== null
+      ? explicitPackWeight
+      : (Number.isFinite(resolved.item?.packGrams) ? resolved.item.packGrams : (Number.isFinite(product.packGrams) ? product.packGrams : null)),
     packSizesG: Array.isArray(product.packSizesG) ? [...product.packSizesG] : [],
     allergens: Array.isArray(product.allergens) ? [...product.allergens] : [],
     allergensKnown: typeof product.allergensKnown === 'boolean' ? product.allergensKnown : false,
@@ -1252,6 +1285,35 @@ async function enrichPayloadWithProducts(payload, { productResolver, dishCatalog
           ...(enriched.per100g ? { per100g: enriched.per100g } : {}),
         },
         nutrition: enriched,
+      });
+      continue;
+    }
+
+    if ((act.type === 'draft_rename_item' || act.type === 'rename_logged_item') && (act.args?.newItem || act.args?.toDish || act.args?.newDish)) {
+      const targetName = String(act.args.newItem || act.args.toDish || act.args.newDish).trim();
+      const enriched = await resolveSingleFoodItemWithProduct({
+        item: {
+          item: targetName,
+          quantity: 1,
+          count: 1,
+        },
+        productResolver,
+        dishCatalog,
+        savedProducts,
+        transcript: transcript || payload.transcript || '',
+        signal,
+      });
+      if (enriched?._rejected) {
+        rejectedItems.push(enriched);
+        continue;
+      }
+      nextActions.push({
+        ...act,
+        nutrition: {
+          ...enriched,
+          needsBrandChoice: false,
+          brandResolved: true,
+        },
       });
       continue;
     }

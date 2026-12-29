@@ -126,17 +126,25 @@ test("Item 12: tapping Kurkure on '1 packet (50 g)' chips keeps packet unit/coun
   assert.equal(applied.portionType, "packet");
   assert.equal(applied.count, 1);
   assert.equal(applied.quantity, 1);
-  assert.equal(applied.grams, 55);
-  assert.equal(applied.packGrams, 55);
-  assert.equal(applied.kcal, Math.round(551 * 0.55));
-  assert.equal(formatCheckLogPortion(applied), "1\u00A0packet (55\u00A0g)");
+  assert.equal(applied.grams, 50);
+  assert.equal(applied.packGrams, 50);
+  assert.equal(applied.kcal, Math.round(551 * 0.50));
+  assert.equal(formatCheckLogPortion(applied), "1\u00A0packet (50\u00A0g)");
 
   // Multiple packets preserved
   const twoPackets = { ...chipsPacket, count: 2, quantity: 2, grams: 100 };
   const appliedTwo = applyProductToItem(twoPackets, badKurkure);
   assert.equal(appliedTwo.unit, "packet");
   assert.equal(appliedTwo.count, 2);
-  assert.equal(appliedTwo.grams, 110);
+  assert.equal(appliedTwo.grams, 100);
+  assert.equal(appliedTwo.packGrams, 50);
+
+  // When base packet has NO size set yet, product packGrams is used
+  const noSizePacket = { id: "chips-nosize", item: "Chips", count: 1, quantity: 1, unit: "packet" };
+  const appliedNoSize = applyProductToItem(noSizePacket, badKurkure);
+  assert.equal(appliedNoSize.unit, "packet");
+  assert.equal(appliedNoSize.grams, 55);
+  assert.equal(appliedNoSize.packGrams, 55);
 
   // Even with NO unit on base item or wrong "bar" on base item, chips/Kurkure/crisps/namkeen NEVER become "bar"
   for (const name of ["Chips", "Kurkure", "Potato crisps", "Aloo bhujia namkeen", "Masala mixture"]) {
@@ -191,7 +199,7 @@ test("Item 12: EVERY category in CATEGORY_PRESETS preserves user's unit/count an
         `${preset.category}/${brand.displayName} scales grams linearly`
       );
 
-      // 3) User explicitly starts with "1 packet" -> stays "packet" and takes brand's packGrams
+      // 3) User explicitly starts with "1 packet" (50 g) -> stays "packet" and keeps existing line size
       const basePacket = {
         id: `pkt-${preset.category}`,
         item: preset.typical.displayName,
@@ -203,11 +211,24 @@ test("Item 12: EVERY category in CATEGORY_PRESETS preserves user's unit/count an
       const resPacket = applyProductToItem(basePacket, brand);
       assert.equal(resPacket.unit, "packet", `${preset.category}/${brand.displayName} keeps packet unit`);
       assert.equal(resPacket.count, 1, `${preset.category}/${brand.displayName} keeps packet count`);
+      assert.equal(resPacket.grams, 50, `${preset.category}/${brand.displayName} keeps existing 50 g packet size`);
+
+      // 3b) When base packet has NO size set yet -> falls back to brand's packGrams
+      const basePacketNoSize = {
+        id: `pkt-nosize-${preset.category}`,
+        item: preset.typical.displayName,
+        unit: "packet",
+        count: 1,
+        quantity: 1
+      };
+      const resPacketNoSize = applyProductToItem(basePacketNoSize, brand);
+      assert.equal(resPacketNoSize.unit, "packet", `${preset.category}/${brand.displayName} keeps packet unit (no size)`);
+      assert.equal(resPacketNoSize.count, 1, `${preset.category}/${brand.displayName} keeps packet count (no size)`);
       if (typeof brand.packGrams === "number" && brand.packGrams > 0) {
         assert.equal(
-          resPacket.grams,
+          resPacketNoSize.grams,
           brand.packGrams,
-          `${preset.category}/${brand.displayName} takes product packGrams ${brand.packGrams}`
+          `${preset.category}/${brand.displayName} takes product packGrams ${brand.packGrams} when line has no size`
         );
       }
 

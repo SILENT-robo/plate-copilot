@@ -433,6 +433,9 @@ export function classifyPortionType(item) {
   if (PIZZA_RE.test(name) || item.category === "pizza") return "slice";
   if (MOMOS_RE.test(name) || item.category === "momo") return "countable";
 
+  // Explicit "grams" on non-drink stays grams (before packaged snack regexes!)
+  if (explicitUnit === "grams") return "grams";
+
   // Instant noodles packet (Maggi / Yippee)
   if (NOODLES_PACK_RE.test(name) && !/\b(cup|cuppa)\b/i.test(name)) return "packet";
   if (CHIPS_SNACK_RE.test(name)) return "packet";
@@ -441,9 +444,6 @@ export function classifyPortionType(item) {
   if (item.nutritionSource === "user-entry" && typeof item.grams !== "number") {
     return "custom";
   }
-
-  // Explicit "grams" on non-drink stays grams
-  if (explicitUnit === "grams") return "grams";
 
   const spec = lookupSpec(name);
   if (spec) {
@@ -733,20 +733,35 @@ export function formatNaturalPortion(item, { nbsp = false } = {}) {
     }
   }
 
-  const key = COUNT_UNIT_LABELS[type] ? type : COUNT_UNIT_LABELS[unit] ? unit : "";
-  if (key) {
-    const count = Math.max(1, Math.round(qty));
-    const [sing, plur] = COUNT_UNIT_LABELS[key];
-    const word = count === 1 ? sing : plur;
-    if (key === "bar" || key === "scoop") return `${count}${sp}${word}`;
-    if (key === "packet" && NOODLES_PACK_RE.test(name) && !CHIPS_SNACK_RE.test(name)) return `${count}${sp}${word}`;
-    const suffix = key === "bottle" || key === "can" ? "ml" : "g";
-    const size = grams || (key !== "small_packet" && item.packGrams > 0 ? Math.round(item.packGrams * count) : null);
-    return size ? `${count}${sp}${word} (${size}${sp}${suffix})` : `${count}${sp}${word}`;
+  if (type === "grams" || unit === "grams") {
+    return `${grams || Math.max(1, Math.round(qty))}${sp}${isDrink ? "ml" : "g"}`;
   }
 
   if (type === "ml" || unit === "ml") {
     return `${Math.max(1, unit === "ml" && qty >= 10 ? Math.round(qty) : (grams || Math.round(qty)))}${sp}ml`;
+  }
+
+  const key = COUNT_UNIT_LABELS[type] ? type : COUNT_UNIT_LABELS[unit] ? unit : "";
+  if (key) {
+    const count = Math.max(1, Math.round(qty));
+    const perUnitSize =
+      typeof item.packGrams === "number" && Number.isFinite(item.packGrams) && item.packGrams > 0
+        ? Math.round(item.packGrams)
+        : (grams && count > 0 ? Math.round(grams / count) : null);
+    // Point 4: a packet of 60 g or more is NEVER called small
+    const effectiveKey = key === "small_packet" && perUnitSize !== null && perUnitSize >= 60 ? "packet" : key;
+    const [sing, plur] = COUNT_UNIT_LABELS[effectiveKey];
+    const word = count === 1 ? sing : plur;
+    if (effectiveKey === "scoop" && !item.customGrams) return `${count}${sp}${word}`;
+    if (effectiveKey === "bar" && !perUnitSize) return `${count}${sp}${word}`;
+    const suffix = effectiveKey === "bottle" || effectiveKey === "can" || isDrink ? "ml" : "g";
+    const size = perUnitSize || (effectiveKey !== "small_packet" && item.packGrams > 0 ? Math.round(item.packGrams) : null);
+    if (size) {
+      return count > 1
+        ? `${count}${sp}${word} (${size}${sp}${suffix} each)`
+        : `${count}${sp}${word} (${size}${sp}${suffix})`;
+    }
+    return `${count}${sp}${word}`;
   }
   if (type === "tsp" || unit === "teaspoon") {
     const clamped = Math.max(0.5, qty);
@@ -771,9 +786,6 @@ export function formatNaturalPortion(item, { nbsp = false } = {}) {
     }
     const count = Math.max(1, Math.round(qty));
     return isFruit || isMomos ? `${count}${sp}${count === 1 ? "piece" : "pieces"}` : String(count);
-  }
-  if (type === "grams" || unit === "grams") {
-    return `${grams || Math.max(1, Math.round(qty))}${sp}${isDrink ? "ml" : "g"}`;
   }
   return "";
 }

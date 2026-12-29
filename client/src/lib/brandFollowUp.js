@@ -5,9 +5,14 @@
  */
 
 import { cleanDishName, getAllergenLabel, normalizeAllergies } from "./allergens.js";
-import { hasBrandInText, reapplyAmountFromTranscript } from "../../../data/amountParser.js";
+import {
+  getPackagedWeightContainerUnit,
+  hasBrandInText,
+  reapplyAmountFromTranscript
+} from "../../../data/amountParser.js";
 import { hasKnownBrand, shortenChoiceLabel } from "../../../data/indianBrands.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
+import { MAX_ITEM_GRAMS } from "../../../data/limits.js";
 
 export const MAGGI_PACKET_GRAMS = 70;
 export const BRAND_CALORIE_SPREAD_THRESHOLD = 0.1;
@@ -1362,19 +1367,21 @@ export function applyProductToItem(item, product, { packGrams = null, unit = "",
   const resolvedName = prod.displayName || prod.name || base.item || "Food item";
   const hasExplicitUnit = Boolean(String(unit || "").trim());
   const hasBaseUnit = Boolean(String(base.unit || "").trim());
+  const baseUnitNorm = normalizeNaturalUnit(base.unit);
   let resolvedUnit = normalizeNaturalUnit(
     hasExplicitUnit ? unit : hasBaseUnit ? base.unit : prod.unit || "pieces"
   );
   if (resolvedUnit === "bar" && (isSavorySnackNoBar(prod, resolvedName) || isSavorySnackNoBar(base))) {
     resolvedUnit = "packet";
   }
-  const isPackUnit =
-    resolvedUnit === "packet" ||
-    resolvedUnit === "small_packet" ||
-    resolvedUnit === "full_packet" ||
-    resolvedUnit === "bottle" ||
-    resolvedUnit === "can" ||
-    resolvedUnit === "bar";
+  const isPackUnitCheck = (u) =>
+    u === "packet" ||
+    u === "small_packet" ||
+    u === "full_packet" ||
+    u === "bottle" ||
+    u === "can" ||
+    u === "bar";
+  let isPackUnit = isPackUnitCheck(resolvedUnit);
 
   const existingAmount =
     typeof base.quantity === "number" && Number.isFinite(base.quantity) && base.quantity > 0
@@ -1389,32 +1396,100 @@ export function applyProductToItem(item, product, { packGrams = null, unit = "",
       : existingAmount;
 
   let effectiveCountFromItem = countFromItem;
+  let transcriptPackGrams = null;
   if (typeof base.sourceTranscript === "string" && base.sourceTranscript.trim()) {
     const reapplied = reapplyAmountFromTranscript(base.sourceTranscript, base, prod);
     if (reapplied.parsed?.explicit && typeof reapplied.parsed.amount === "number" && reapplied.parsed.amount > 0) {
-      effectiveCountFromItem = reapplied.parsed.amount;
-      if (reapplied.parsed.unit && !hasExplicitUnit) {
-        resolvedUnit = normalizeNaturalUnit(reapplied.parsed.unit);
-        if (resolvedUnit === "bar" && (isSavorySnackNoBar(prod, resolvedName) || isSavorySnackNoBar(base))) {
-          resolvedUnit = "packet";
+      if (reapplied.parsed.unit === "grams" || reapplied.parsed.unit === "ml") {
+        const containerUnit = getPackagedWeightContainerUnit(
+          {
+            item: resolvedName,
+            brand: prod.brand || base.brand || "",
+            category: prod.category || base.category || "",
+            form: prod.form || base.form || "",
+            unit: prod.unit || base.unit,
+            isPackaged: true
+          },
+          reapplied.parsed.unit
+        );
+        if (containerUnit) {
+          transcriptPackGrams = Math.max(1, Math.min(MAX_ITEM_GRAMS, Math.round(reapplied.parsed.amount)));
+          effectiveCountFromItem = 1;
+          if (!hasExplicitUnit) {
+            resolvedUnit = containerUnit;
+            isPackUnit = isPackUnitCheck(resolvedUnit);
+          }
+        } else {
+          effectiveCountFromItem = reapplied.parsed.amount;
+          if (reapplied.parsed.unit && !hasExplicitUnit) {
+            resolvedUnit = normalizeNaturalUnit(reapplied.parsed.unit);
+            isPackUnit = isPackUnitCheck(resolvedUnit);
+          }
+        }
+      } else {
+        effectiveCountFromItem = reapplied.parsed.amount;
+        if (reapplied.parsed.unit && !hasExplicitUnit) {
+          resolvedUnit = normalizeNaturalUnit(reapplied.parsed.unit);
+          if (resolvedUnit === "bar" && (isSavorySnackNoBar(prod, resolvedName) || isSavorySnackNoBar(base))) {
+            resolvedUnit = "packet";
+          }
+          isPackUnit = isPackUnitCheck(resolvedUnit);
         }
       }
     }
   }
 
+  const explicitPackGrams =
+    typeof packGrams === "number" && Number.isFinite(packGrams) && packGrams > 0
+      ? packGrams
+      : null;
+  const baseHasPackUnit = isPackUnitCheck(baseUnitNorm);
+  const existingLineSize =
+    explicitPackGrams === null && transcriptPackGrams === null && isPackUnit && baseHasPackUnit
+      ? typeof base.packGrams === "number" && Number.isFinite(base.packGrams) && base.packGrams > 0
+        ? base.packGrams
+        : typeof base.gramsPerPiece === "number" && Number.isFinite(base.gramsPerPiece) && base.gramsPerPiece > 0
+          ? base.gramsPerPiece
+          : typeof base.grams === "number" && Number.isFinite(base.grams) && base.grams > 0 && existingAmount > 0
+            ? Math.round((base.grams / existingAmount) * 10) / 10
+            : null
+      : null;
+
   let gramsPerUnit;
-  if (typeof packGrams === "number" && Number.isFinite(packGrams) && packGrams > 0) {
-    gramsPerUnit = packGrams;
+  if (explicitPackGrams !== null) {
+    gramsPerUnit = explicitPackGrams;
+  } else if (transcriptPackGrams !== null) {
+    gramsPerUnit = transcriptPackGrams;
+  } else if (existingLineSize !== null) {
+    gramsPerUnit = existingLineSize;
   } else {
     gramsPerUnit = getGramsPerNaturalUnit(prod, resolvedUnit);
   }
 
-  const nextCount = isPackUnit && !quantity && !(typeof base.sourceTranscript === "string" && base.sourceTranscript.trim())
+  // Rule 4: a packet of 60 g or more is NEVER called small
+  if (resolvedUnit === "small_packet" && gramsPerUnit >= 60) {
+    resolvedUnit = "packet";
+  }
+
+  const preservedPieceGrams =
+    typeof base.pieceGrams === "number" && Number.isFinite(base.pieceGrams) && base.pieceGrams > 0
+      ? base.pieceGrams
+      : baseUnitNorm === "pieces" && typeof base.gramsPerPiece === "number" && base.gramsPerPiece > 0
+        ? base.gramsPerPiece
+        : normalizeNaturalUnit(prod.unit) === "pieces" && typeof prod.gramsPerUnit === "number" && prod.gramsPerUnit > 0
+          ? prod.gramsPerUnit
+          : null;
+
+  const hasTranscriptOverride =
+    transcriptPackGrams !== null ||
+    Boolean(typeof base.sourceTranscript === "string" && base.sourceTranscript.trim());
+  const nextCount = isPackUnit && !quantity && !hasTranscriptOverride
     ? Math.max(1, Math.round(existingAmount))
     : effectiveCountFromItem;
+  const effectivePerPack = explicitPackGrams ?? transcriptPackGrams ?? existingLineSize;
   const nextGrams = Math.round(
-    (typeof packGrams === "number" && packGrams > 0 && isPackUnit
-      ? packGrams * Math.max(1, Math.round(nextCount))
+    (effectivePerPack !== null && isPackUnit
+      ? effectivePerPack * Math.max(1, Math.round(nextCount))
       : nextCount * gramsPerUnit) * 10
   ) / 10;
 
@@ -1488,7 +1563,8 @@ export function applyProductToItem(item, product, { packGrams = null, unit = "",
     baseLow: nextGrams,
     baseHigh: nextGrams,
     gramsPerPiece: gramsPerUnit,
-    packGrams: typeof packGrams === "number" && packGrams > 0 ? packGrams : prod.packGrams ?? null,
+    ...(preservedPieceGrams !== null ? { pieceGrams: preservedPieceGrams } : {}),
+    packGrams: explicitPackGrams ?? transcriptPackGrams ?? existingLineSize ?? (isPackUnit ? gramsPerUnit : prod.packGrams ?? null),
     packSizesG: Array.isArray(prod.packSizesG) ? [...prod.packSizesG] : [],
     per100g,
     kcal,
@@ -1501,6 +1577,9 @@ export function applyProductToItem(item, product, { packGrams = null, unit = "",
     confidence: "high",
     brandResolved: true,
     needsBrandChoice: false,
+    brandMismatch: false,
+    brandCandidates: [],
+    notSure: false,
     shapeRecipe: prod.shapeRecipe || base.shapeRecipe || null
   };
 }
@@ -1564,5 +1643,380 @@ export function getProductAllergenInfo(productOrItem, userAllergies = []) {
     matchedAllergens: [],
     badgeText: null,
     message: ""
+  };
+}
+
+/* ── Packaged kind, explicit-add detection, preset fallback, and size picker ─ */
+
+const PACKAGED_KIND_PATTERNS = Object.freeze([
+  ["chips", /\b(chips?|crisps?|wafers?|lay'?s|kurkure|bingo|balaji|uncle\s*chipps?|too\s*yumm|doritos|pringles|cheetos|nachos?|rings|puffs?|cruncho)\b/i],
+  ["namkeen", /\b(namkeen|bhujia|mixture|sev|chivda|haldiram'?s?|bikaji|bikano|moong\s*dal|makhana)\b/i],
+  ["biscuits", /\b(biscuits?|cookies?|biskut|biskit|cracker|crackers|parle[\s-]*g|parle|marie(?:\s+gold)?|good\s*day|oreo|bourbon|hide\s*(?:&|and)\s*seek|britannia|sunfeast|dark\s*fantasy|monaco|krackjack|50[\s-]*50|jim\s*jam|tiger|unibic)\b/i],
+  ["noodles", /\b(instant\s*noodles?|cup\s*noodles?|noodles?|maggi|yippee|top\s*ramen|wai\s*wai|ramen|nissin|ching'?s)\b/i],
+  ["cold_drink", /\b(cold\s*drink|soft\s*drink|soda|cola|coca[\s-]*cola|coke|pepsi|thum(?:s|bs)\s*up|sprite|fanta|mirinda|limca|maaza|frooti|mountain\s*dew|7\s*up|sting|red\s*bull|monster|appy\s*fizz|paper\s*boat|energy\s*drink)\b/i],
+  ["protein_bar", /\b(protein\s*bar|energy\s*bar|yoga\s*bar|yogabar|ritebite|max\s*protein|whole\s*truth)\b/i],
+  ["chocolate", /\b(chocolate|chocolate\s*bar|choclate|dairy\s*milk|cadbury|kit[\s-]*kat|5\s*star|five\s*star|munch|perk|snickers|bournville|milkybar)\b/i]
+]);
+
+/**
+ * Classify a food/product item or text into a packaged food kind, or "" if unknown.
+ * @param {object | string} itemOrText
+ * @returns {"chips" | "namkeen" | "biscuits" | "noodles" | "cold_drink" | "protein_bar" | "chocolate" | ""}
+ */
+export function getPackagedFoodKind(itemOrText) {
+  const hay = typeof itemOrText === "string"
+    ? itemOrText
+    : [
+        itemOrText?.category,
+        itemOrText?.item,
+        itemOrText?.dish,
+        itemOrText?.name,
+        itemOrText?.displayName,
+        itemOrText?.brand
+      ]
+        .filter(Boolean)
+        .join(" ");
+  if (!hay.trim()) return "";
+  for (const [kind, re] of PACKAGED_KIND_PATTERNS) {
+    if (re.test(hay)) return kind;
+  }
+  return "";
+}
+
+/**
+ * True when two items/texts belong to the same packaged kind (chips & namkeen are treated
+ * together when checking whether an unbranded snack line should be replaced).
+ */
+export function areSamePackagedKind(a, b) {
+  const ka = getPackagedFoodKind(a);
+  const kb = getPackagedFoodKind(b);
+  if (!ka || !kb) return false;
+  if (ka === kb) return true;
+  if ((ka === "chips" && kb === "namkeen") || (ka === "namkeen" && kb === "chips")) {
+    return true;
+  }
+  return false;
+}
+
+const EXPLICIT_ADD_NEW_LINE_RE =
+  /^(?:(?:please|pls|plz|hey)\s+)?(?:also|and|add|plus|another|extra|aur|ek\s+aur|or\s+ek|saath\s+mein|saath\s+me)\b|\b(?:bhi|too|as\s+well)\s*[.!?]*$/i;
+
+/**
+ * True when the person explicitly asked to ADD another line rather than answer an open
+ * "Which ones?" question (e.g. "also lays", "and a kurkure", "add lays", "aur ek lays").
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function isExplicitAddNewLineUtterance(text) {
+  const clean = String(text || "").trim();
+  if (!clean) return false;
+  return EXPLICIT_ADD_NEW_LINE_RE.test(clean);
+}
+
+/**
+ * Match a typed brand/variant query (e.g. "Lay's magic masala", "kurkure", "dairy milk")
+ * against built-in presets for offline/fallback nutrition lookup.
+ * @param {string} query
+ * @returns {object | null}
+ */
+export function findPresetProductForQuery(query) {
+  const raw = String(query || "").trim();
+  if (!raw) return null;
+  const normKey = (s) =>
+    String(s || "")
+      .toLowerCase()
+      .replace(/['’`]/g, "")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  const qNorm = normKey(raw);
+  if (!qNorm) return null;
+
+  for (const preset of CATEGORY_PRESETS) {
+    for (const brand of preset.brands || []) {
+      const candidates = [brand.displayName, brand.brand, brand.name].filter(Boolean);
+      for (const c of candidates) {
+        const cNorm = normKey(c);
+        if (!cNorm) continue;
+        if (qNorm === cNorm || qNorm.startsWith(`${cNorm} `) || new RegExp(`\\b${cNorm}\\b`).test(qNorm)) {
+          const pretty =
+            raw === raw.toLowerCase()
+              ? raw
+                  .split(/\s+/)
+                  .map((w) =>
+                    normKey(w) === normKey(brand.brand) && brand.brand
+                      ? brand.brand
+                      : w.charAt(0).toUpperCase() + w.slice(1)
+                  )
+                  .join(" ")
+              : raw;
+          return {
+            ...brand,
+            per100g: { ...brand.per100g },
+            packSizesG: Array.isArray(brand.packSizesG) ? [...brand.packSizesG] : [],
+            displayName: qNorm === cNorm ? brand.displayName : pretty,
+            name: qNorm === cNorm ? brand.name : pretty
+          };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+const DEFAULT_SIZES_BY_KIND = Object.freeze({
+  chips: [25, 50, 90],
+  namkeen: [25, 50, 90],
+  biscuits: [50, 100],
+  chocolate: [13, 25, 40],
+  noodles: [70, 280],
+  cold_drink: [200, 250, 600, 750],
+  protein_bar: [30, 50, 60]
+});
+
+const MESS_DEFAULT_UNIT_LABELS = Object.freeze({
+  katori: (q) => `${q === 0.5 ? "½" : q === 1.5 ? "1½" : q}\u00A0katori`,
+  cup: (q) => `${q === 0.5 ? "½" : q === 1.5 ? "1½" : q}\u00A0${q <= 1 ? "cup" : "cups"}`,
+  glass: (q) => `${q === 0.5 ? "½" : q === 1.5 ? "1½" : q}\u00A0${q <= 1 ? "glass" : "glasses"}`,
+  tablespoon: (q) => `${q === 0.5 ? "½" : q === 1.5 ? "1½" : q}\u00A0tbsp`,
+  teaspoon: (q) => `${q === 0.5 ? "½" : q === 1.5 ? "1½" : q}\u00A0tsp`,
+  handful: (q) => `${q === 0.5 ? "½" : q === 1.5 ? "1½" : q}\u00A0${q <= 1 ? "handful" : "handfuls"}`,
+  bowl: (q) => `${q === 0.5 ? "½" : q === 1.5 ? "1½" : q}\u00A0${q <= 1 ? "bowl" : "bowls"}`,
+  plate: (q) => `${q === 0.5 ? "½" : q === 1.5 ? "1½" : q}\u00A0${q <= 1 ? "plate" : "plates"}`
+});
+
+/**
+ * True when an item should show the packaged "Size:" picker row rather than
+ * the regular "Amount:" (½, 1, 1½, 2) row.
+ * @param {object | null | undefined} item
+ * @returns {boolean}
+ */
+export function isPackagedFoodForSizePicker(item) {
+  if (!item || typeof item !== "object") return false;
+  if (item.isPackaged === true || item.form === "packaged") return true;
+  if (item.brandResolved === true || item.needsBrandChoice === true) return true;
+  if (item.productId) return true;
+  if (item.nutritionSource === "open-food-facts" || item.nutritionSource === "from-packet") return true;
+  if (typeof item.brand === "string" && item.brand.trim().length > 0) return true;
+  const u = normalizeNaturalUnit(item.unit);
+  if (u === "packet" || u === "small_packet" || u === "full_packet" || u === "bottle" || u === "can" || u === "bar") {
+    return true;
+  }
+  const name = String(item.item || item.dish || item.name || "").trim();
+  if (isMessDishName(name)) return false;
+  return Boolean(getPackagedFoodKind(item));
+}
+
+function formatSizeLabel(grams, { isLiquid, kind, baseSingle }) {
+  const rounded = Math.round(grams * 10) / 10;
+  const numText = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  const unitSuffix = isLiquid ? "ml" : "g";
+  const sizeText = `${numText}\u00A0${unitSuffix}`;
+  if (!isLiquid && (kind === "noodles" || baseSingle >= 50) && rounded >= 140 && rounded > baseSingle * 1.6) {
+    const ratio = rounded / baseSingle;
+    const mult = Math.round(ratio);
+    if (mult >= 2 && mult <= 12 && Math.abs(ratio - mult) <= 0.08) {
+      return `${mult}-pack, ${sizeText}`;
+    }
+  }
+  return sizeText;
+}
+
+/**
+ * Build the single calm Size:/Amount: picker config for any CheckLogScreen row.
+ * - Packaged foods: "Size:" with up to 4 sensible sizes smallest first + "Type grams".
+ *   Product's own sensible sizes come first in priority; category defaults fill up to 4.
+ *   Biscuits include "1 biscuit" alongside 50 g / 100 g.
+ *   Cold drinks use ml (200, 250, 600, 750 ml).
+ * - Other foods: "Amount:" with ½, 1, 1½, and 2 of its unit + "Type grams".
+ * @param {object} item
+ * @returns {object}
+ */
+export function getItemSizePickerConfig(item) {
+  if (!item || typeof item !== "object") {
+    return { mode: "other", label: "Amount:", autoPackLabel: "Amount:", unitSuffix: "g", isLiquid: false, showTypeGrams: true, autoOpen: false, options: [] };
+  }
+  const isPackaged = isPackagedFoodForSizePicker(item);
+  const kind = getPackagedFoodKind(item);
+  const rawUnit = normalizeNaturalUnit(item.unit);
+  const isLiquid =
+    kind === "cold_drink" ||
+    item.form === "drink" ||
+    rawUnit === "bottle" ||
+    rawUnit === "can" ||
+    rawUnit === "ml" ||
+    /\b(drink|cola|coke|pepsi|sprite|thums?\s*up|maaza|frooti|juice|milk|lassi)\b/i.test(
+      `${item.category || ""} ${item.item || item.name || ""}`
+    );
+  const unitSuffix = isLiquid ? "ml" : "g";
+
+  if (isPackaged) {
+    const maxSingle = isLiquid ? 750 : 600;
+    const minSingle = isLiquid ? 50 : 5;
+    const rawQty =
+      typeof item.quantity === "number" && Number.isFinite(item.quantity) && item.quantity > 0
+        ? item.quantity
+        : typeof item.count === "number" && Number.isFinite(item.count) && item.count > 0
+          ? item.count
+          : 1;
+    const isPackUnit =
+      rawUnit === "packet" ||
+      rawUnit === "small_packet" ||
+      rawUnit === "full_packet" ||
+      rawUnit === "bottle" ||
+      rawUnit === "can" ||
+      rawUnit === "bar";
+    const currentPackSize =
+      typeof item.packGrams === "number" && Number.isFinite(item.packGrams) && item.packGrams > 0
+        ? Math.round(item.packGrams * 10) / 10
+        : isPackUnit && typeof item.grams === "number" && item.grams > 0
+          ? Math.round((item.grams / Math.max(1, Math.round(rawQty))) * 10) / 10
+          : null;
+
+    const pickedSizes = [];
+    const addProductSize = (rawG) => {
+      const g = Math.round(Number(rawG) * 10) / 10;
+      if (!Number.isFinite(g) || g < minSingle || g >= 1000 || g > maxSingle) return;
+      if (pickedSizes.some((existing) => Math.abs(existing - g) / Math.max(existing, g) <= 0.03)) return;
+      pickedSizes.push(g);
+    };
+
+    const maxNumericSlots = kind === "biscuits" ? 3 : 4;
+    if (Array.isArray(item.packSizesG)) {
+      for (const s of item.packSizesG) {
+        if (pickedSizes.length >= maxNumericSlots) break;
+        addProductSize(s);
+      }
+    }
+    if (currentPackSize !== null && pickedSizes.length < maxNumericSlots) {
+      addProductSize(currentPackSize);
+    }
+
+    const defaults = DEFAULT_SIZES_BY_KIND[kind] || (isLiquid ? [200, 250, 600, 750] : [25, 50, 100]);
+    for (const defG of defaults) {
+      if (pickedSizes.length >= maxNumericSlots) break;
+      if (pickedSizes.some((existing) => Math.abs(existing - defG) / Math.max(existing, defG) <= 0.1)) continue;
+      pickedSizes.push(defG);
+    }
+
+    pickedSizes.sort((a, b) => a - b);
+
+    const baseSingle =
+      kind === "noodles"
+        ? 70
+        : currentPackSize !== null && pickedSizes.includes(currentPackSize)
+          ? currentPackSize
+          : pickedSizes[0] || 50;
+
+    const options = [];
+    if (kind === "biscuits") {
+      const pieceGrams =
+        typeof item.pieceGrams === "number" && Number.isFinite(item.pieceGrams) && item.pieceGrams > 0
+          ? item.pieceGrams
+          : rawUnit === "pieces" && typeof item.gramsPerPiece === "number" && item.gramsPerPiece > 0
+            ? item.gramsPerPiece
+            : rawUnit === "pieces" && typeof item.grams === "number" && item.grams > 0 && rawQty > 0
+              ? Math.round((item.grams / rawQty) * 10) / 10
+              : 7;
+      options.push({
+        key: "one_biscuit",
+        kind: "one_biscuit",
+        grams: pieceGrams,
+        label: "1 biscuit",
+        active: rawUnit === "pieces"
+      });
+    }
+
+    for (const g of pickedSizes) {
+      const active =
+        !(kind === "biscuits" && rawUnit === "pieces") &&
+        currentPackSize !== null &&
+        Math.abs(currentPackSize - g) < 0.5;
+      options.push({
+        key: `g:${g}`,
+        kind: "pack_size",
+        grams: g,
+        label: formatSizeLabel(g, { isLiquid, kind, baseSingle }),
+        active
+      });
+    }
+
+    const autoPackChoices = getPackSizeChoices(item);
+    return {
+      mode: "packaged",
+      label: "Size:",
+      autoPackLabel: "Pack size:",
+      unitSuffix,
+      isLiquid,
+      showTypeGrams: true,
+      autoOpen: autoPackChoices.length > 1 && item.brandResolved === true,
+      currentSize: currentPackSize,
+      options
+    };
+  }
+
+  // Other (non-packaged) foods: "Amount:" with ½, 1, 1½, and 2 of its unit + "Type grams"
+  const name = String(item.item || item.dish || item.name || "").trim();
+  const isFruitOrMomo = /\b(dragon\s*fruit|apple|banana|mango|orange|papaya|watermelon|guava|grapes?|kiwi|pomegranate|momos?|dumplings?)\b/i.test(name);
+  const isSliceWord = /\b(pizza|cake|pastry|brownie)\b/i.test(name);
+
+  if (rawUnit === "grams" || rawUnit === "ml") {
+    const curG = typeof item.grams === "number" && Number.isFinite(item.grams) && item.grams > 0 ? Math.round(item.grams) : 100;
+    const baseOpts = isLiquid ? [100, 200, 250, 500] : [50, 100, 150, 200];
+    return {
+      mode: "other",
+      label: "Amount:",
+      autoPackLabel: "Amount:",
+      unitSuffix,
+      isLiquid,
+      showTypeGrams: true,
+      autoOpen: false,
+      currentSize: curG,
+      options: baseOpts.map((g) => ({
+        key: `g:${g}`,
+        kind: "custom_grams",
+        grams: g,
+        label: `${g}\u00A0${unitSuffix}`,
+        active: Math.abs(curG - g) < 0.5
+      }))
+    };
+  }
+
+  const currentQty =
+    typeof item.quantity === "number" && Number.isFinite(item.quantity) && item.quantity > 0
+      ? item.quantity
+      : typeof item.count === "number" && Number.isFinite(item.count) && item.count > 0
+        ? item.count
+        : 1;
+
+  const formatAmountOptLabel = (q) => {
+    const frac = q === 0.5 ? "½" : q === 1.5 ? "1½" : String(q);
+    if (MESS_DEFAULT_UNIT_LABELS[rawUnit]) {
+      return MESS_DEFAULT_UNIT_LABELS[rawUnit](q);
+    }
+    if (rawUnit === "slice" && isSliceWord) {
+      return `${frac}\u00A0${q <= 1 ? "slice" : "slices"}`;
+    }
+    if (rawUnit === "pieces" && isFruitOrMomo) {
+      return `${frac}\u00A0${q <= 1 ? "piece" : "pieces"}`;
+    }
+    return frac;
+  };
+
+  return {
+    mode: "other",
+    label: "Amount:",
+    autoPackLabel: "Amount:",
+    unitSuffix,
+    isLiquid,
+    showTypeGrams: true,
+    autoOpen: false,
+    currentSize: currentQty,
+    options: [0.5, 1, 1.5, 2].map((q) => ({
+      key: `q:${q}`,
+      kind: "amount",
+      qty: q,
+      label: formatAmountOptLabel(q),
+      active: Math.abs(currentQty - q) < 0.05
+    }))
   };
 }

@@ -1382,6 +1382,88 @@ function getDefaultSingleUnit(item, spec) {
   return 'katori';
 }
 
+const PACKAGED_PLAIN_MESS_EXCLUDE_RE =
+  /^(?:plain\s+)?(?:paneer|rice|steamed\s+rice|dal|yellow\s+dal|curd|dahi|milk|chapati|roti|idli|dosa|poha|upma|salad|chole|rajma|sambar|kadhi|sabzi|sabji|khichdi|pulao|biryani|raita|tea|chai|coffee|lassi|buttermilk|butter|ghee|sugar|salt|egg|boiled\s+egg|banana|apple)$/i;
+
+const PACKAGED_CONTAINER_SNACK_RE =
+  /\b(chips?|crisps?|wafers?|kurkure|bingo|balaji|uncle\s*chipps?|too\s*yumm|lay'?s|namkeen|bhujia|mixture|sev|chivda|nachos?|doritos|pringles|cheetos|puffs?|rings|makhana|maggi|yippee|top\s*ramen|wai\s*wai|ramen|instant\s*noodles?|noodles?|biscuits?|cookies?|parle[\s-]*g|oreo|bourbon|good\s*day|marie|hide\s*(?:&|and)\s*seek|monaco|krackjack|jim\s*jam|dark\s*fantasy|50[\s-]*50|rusk|popcorn)\b/i;
+
+const PACKAGED_CONTAINER_DRINK_RE =
+  /\b(cold\s*drink|soft\s*drink|soda|cola|coca[\s-]*cola|coke|pepsi|sprite|fanta|mirinda|limca|thum(?:s|bs)\s*up|maaza|frooti|mountain\s*dew|7\s*up|sting|red\s*bull|monster|gatorade|appy\s*fizz|paper\s*boat|amul\s*kool|energy\s*drink|tropicana|b\s*natural|minute\s*maid)\b/i;
+
+const PACKAGED_CONTAINER_BAR_RE =
+  /\b(chocolate|dairy\s*milk|kit[\s-]*kat|5\s*star|five\s*star|munch|perk|snickers|bournville|milkybar|protein\s*bar|energy\s*bar|yoga\s*bar|max\s*protein|ritebite|whole\s*truth|chikki)\b/i;
+
+/**
+ * Return the container unit ('packet' | 'bottle' | 'can' | 'bar') when an explicit
+ * gram/ml weight describes the pack size of a single packaged item (e.g. "52 g lays"
+ * -> 'packet', "250 ml coke" -> 'bottle'). Returns null for non-packaged/mess foods
+ * so "100 g paneer", "150 g rice", "250 ml milk", and "Salad 120 g" stay grams/ml.
+ * @param {object} item
+ * @param {string} parsedUnit
+ * @returns {'packet' | 'bottle' | 'can' | 'bar' | null}
+ */
+export function getPackagedWeightContainerUnit(item, parsedUnit) {
+  if (parsedUnit !== 'grams' && parsedUnit !== 'ml') return null;
+  const name = String(item?.item || item?.dish || item?.name || '').trim();
+  const brand = String(item?.brand || '').trim();
+  const category = String(item?.category || '').trim().toLowerCase();
+  const unit = normalizeUnitToken(item?.unit);
+  const hay = `${name} ${brand} ${category}`.trim();
+  if (!hay) return null;
+
+  const explicitlyPackaged =
+    item?.isPackaged === true ||
+    item?.form === 'packaged' ||
+    Boolean(brand) ||
+    unit === 'packet' ||
+    unit === 'small_packet' ||
+    unit === 'bottle' ||
+    unit === 'can' ||
+    unit === 'bar';
+
+  if (!explicitlyPackaged && PACKAGED_PLAIN_MESS_EXCLUDE_RE.test(name)) {
+    return null;
+  }
+
+  const isDrink =
+    item?.form === 'drink' ||
+    category === 'cold_drink' ||
+    category === 'cold drink' ||
+    category === 'energy_drink' ||
+    category === 'juice' ||
+    PACKAGED_CONTAINER_DRINK_RE.test(hay);
+
+  if (parsedUnit === 'ml' && isDrink && (explicitlyPackaged || PACKAGED_CONTAINER_DRINK_RE.test(hay))) {
+    if (unit === 'can' || /\bcan\b/i.test(hay)) return 'can';
+    if (/\b(frooti|tetra|packet|pack|pouch)\b/i.test(hay)) return 'packet';
+    return 'bottle';
+  }
+
+  if (isDrink && (explicitlyPackaged || PACKAGED_CONTAINER_DRINK_RE.test(hay))) {
+    if (unit === 'can' || /\bcan\b/i.test(hay)) return 'can';
+    if (/\b(frooti|tetra|packet|pack|pouch)\b/i.test(hay)) return 'packet';
+    return 'bottle';
+  }
+
+  const isSavoryNoBar =
+    /\b(chips?|crisps?|wafers?|kurkure|bingo|balaji|uncle\s*chipps?|too\s*yumm|lay'?s|namkeen|bhujia|mixture|sev|chivda|nachos?|doritos|pringles|cheetos|puffs?|rings|makhana)\b/i.test(hay);
+
+  if (!isSavoryNoBar && (unit === 'bar' || category === 'chocolate' || category === 'protein_bar' || category === 'protein bar' || PACKAGED_CONTAINER_BAR_RE.test(hay))) {
+    return 'bar';
+  }
+
+  if (
+    explicitlyPackaged ||
+    PACKAGED_CONTAINER_SNACK_RE.test(hay) ||
+    ['chips', 'namkeen', 'biscuits', 'noodles', 'wafers', 'popcorn', 'rusk'].includes(category)
+  ) {
+    return 'packet';
+  }
+
+  return null;
+}
+
 /**
  * Apply parsed user amount to an item so the person's number ALWAYS wins over
  * model count, quantity, grams, and category rules.
@@ -1524,10 +1606,25 @@ export function applyParsedAmountToItem(item, parsed, { dishCatalog = null, tran
   // All other foods: person's explicit number ALWAYS wins
   if (parsed?.explicit && typeof parsed.amount === 'number' && parsed.amount > 0) {
     const qty = parsed.amount;
+    if (parsed.unit === 'grams' || parsed.unit === 'ml') {
+      const containerUnit = getPackagedWeightContainerUnit(out, parsed.unit);
+      if (containerUnit) {
+        const packSize = Math.max(1, Math.min(2000, Math.round(qty)));
+        out.unit = containerUnit;
+        out.quantity = 1;
+        out.count = 1;
+        out.packGrams = packSize;
+        out.gramsPerPiece = packSize;
+        out.grams = packSize;
+        out.low = packSize;
+        out.high = packSize;
+        return out;
+      }
+    }
     const isPriceSmallPack =
       PRICE_SMALL_PACK_RE.test(tLower) &&
       (!parsed.unit || parsed.unit === 'packet' || parsed.unit === 'pieces');
-    const unit = isPriceSmallPack
+    let unit = isPriceSmallPack
       ? 'small_packet'
       : parsed.unit || getDefaultSingleUnit(out, spec);
     if (unit === 'plate' && !isPlateUnitDish(itemName, dishCatalog)) {
@@ -1546,6 +1643,9 @@ export function applyParsedAmountToItem(item, parsed, { dishCatalog = null, tran
       return out;
     }
     const grams = computeGramsForUnit(unit, qty, spec, itemName, brand, existingPerUnitGrams);
+    if (unit === 'small_packet' && grams !== null && grams / Math.max(1, qty) >= 60) {
+      unit = 'packet';
+    }
     const isCountable = unit === 'pieces' || unit === 'slice';
 
     out.unit = unit;
@@ -1696,6 +1796,24 @@ export function reapplyAmountFromTranscript(transcript, item, product = null, { 
     form: product?.form || base.form || '',
   };
   const applied = applyParsedAmountToItem(mergedForApply, parsed, { dishCatalog, transcript: text });
+  if (parsed.unit === 'grams' || parsed.unit === 'ml') {
+    const containerUnit = getPackagedWeightContainerUnit(mergedForApply, parsed.unit);
+    if (containerUnit) {
+      const packSize = Math.max(1, Math.min(2000, Math.round(parsed.amount)));
+      return {
+        parsed,
+        item: {
+          ...base,
+          unit: containerUnit,
+          quantity: 1,
+          count: 1,
+          packGrams: packSize,
+          gramsPerPiece: packSize,
+          grams: packSize,
+        },
+      };
+    }
+  }
   const nextQty = applied.quantity;
   const nextUnit = parsed.unit ? applied.unit : (base.unit || product?.unit || applied.unit);
   const isCountable = nextUnit === 'pieces' || nextUnit === 'slice';

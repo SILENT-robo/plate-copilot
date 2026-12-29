@@ -907,6 +907,7 @@ export function clampItemToMealLimit(item, { isMealItem = false } = {}) {
  */
 export function repairImpossibleItemAmount(item, { isMealItem = false } = {}) {
   if (!item || typeof item !== 'object') return { item, repaired: false };
+  if (item.customGrams === true) return { item, repaired: false };
   const name = getEntryName(item);
   if (!name || isSmallAmountAllowedDish(name)) return { item, repaired: false };
 

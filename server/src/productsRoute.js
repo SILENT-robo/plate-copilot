@@ -13,6 +13,7 @@ import {
 } from '../../data/foodShapeRecipes.js';
 import {
   extractLeadingAmountAndUnit,
+  getPackagedWeightContainerUnit,
   reapplyAmountFromTranscript,
 } from '../../data/amountParser.js';
 import {
@@ -1120,6 +1121,35 @@ export function createProductResolver({
       form: effectiveForm,
       priceHint,
     });
+    let explicitPackWeight = null;
+    const isExplicitWeightInput =
+      (reapplied.parsed?.explicit && (reapplied.parsed.unit === 'grams' || reapplied.parsed.unit === 'ml')) ||
+      unit === 'grams' ||
+      unit === 'ml';
+    if (isExplicitWeightInput) {
+      const rawWeight = reapplied.parsed?.explicit ? reapplied.parsed.amount : quantity;
+      const packWeight = Math.max(1, Math.min(2000, Math.round(Number(rawWeight) || grams || 50)));
+      const containerUnit = getPackagedWeightContainerUnit(
+        {
+          item: product.displayName || product.name || query,
+          brand: product.brand || brand || '',
+          category: effectiveCategory || product.category || '',
+          form: effectiveForm,
+          unit: product.unit,
+          isPackaged: true,
+        },
+        reapplied.parsed?.unit === 'ml' || unit === 'ml' ? 'ml' : 'grams'
+      );
+      if (containerUnit) {
+        effectiveUnit = containerUnit;
+        effectiveQty = 1;
+        grams = packWeight;
+        explicitPackWeight = packWeight;
+      }
+    }
+    if (effectiveUnit === 'small_packet' && grams / Math.max(1, effectiveQty) >= 60) {
+      effectiveUnit = 'packet';
+    }
     if (effectiveUnit === 'plate' && !isPlateUnitDish(product.displayName || product.name, dishCatalog)) {
       const targetUnit = getCanonicalDishUnit(product.displayName || product.name, 'plate', {
         allowUserUnit: false,
@@ -1178,7 +1208,9 @@ export function createProductResolver({
         brand: needsBrandChoice ? '' : product.brand,
         brandResolved: !needsBrandChoice,
         needsBrandChoice,
-        packGrams: effectiveUnit === 'small_packet' ? grams : product.packGrams,
+        packGrams: explicitPackWeight !== null
+          ? explicitPackWeight
+          : (effectiveUnit === 'small_packet' ? grams : product.packGrams),
         packSizesG: product.packSizesG,
         shapeRecipe: product.shapeRecipe,
         ...(userText ? { sourceTranscript: userText.slice(0, 240) } : {}),

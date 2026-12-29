@@ -448,10 +448,10 @@ test('full path with real data/products.sqlite.gz covers all 10 brief points', a
       check(item, ui) {
         assert.equal(item.unit, 'packet');
         assert.equal(item.grams, 70);
-        assert.equal(ui.checkUnit.replace(/\u00A0/g, ' '), '1 packet');
-        assert.equal(ui.homeUnit.replace(/\u00A0/g, ' '), '1 packet');
-        assert.equal(ui.barUnit.replace(/\u00A0/g, ' '), '1 packet');
-        assert.match(ui.dayLabel.replace(/\u00A0/g, ' '), /1 packet/);
+        assert.equal(ui.checkUnit.replace(/\u00A0/g, ' '), '1 packet (70 g)');
+        assert.equal(ui.homeUnit.replace(/\u00A0/g, ' '), '1 packet (70 g)');
+        assert.equal(ui.barUnit.replace(/\u00A0/g, ' '), '1 packet (70 g)');
+        assert.match(ui.dayLabel.replace(/\u00A0/g, ' '), /1 packet \(70 g\)/);
         assert.doesNotMatch(ui.checkUnit, /katori/i);
         assert.doesNotMatch(ui.homeUnit, /katori/i);
       },

@@ -1,8 +1,17 @@
 import {
   LOOKUP_FAILED_TEXT,
   buildDraftItemsFromAction,
-  resolvePendingDraftItems
+  resolvePendingDraftItems,
+  resolveRenamedItem
 } from "../agent/actionFoodLookup.js";
+import {
+  applyCustomGramsToItem,
+  applyPackSizeToItem,
+  getPricePackGramsForItem,
+  isExplicitAddNewLineUtterance,
+  isPackagedFoodForSizePicker
+} from "../photo/checkLogLogic.js";
+import { applyProductToItem, areSamePackagedKind } from "../lib/brandFollowUp.js";
 import { resolveDayToken } from "../agent/actionValidator.js";
 import { detectExplicitMealName, extractItemsFromFoodAction } from "../agent/mealAddRouting.js";
 import { buildCommandContext } from "../agent/privacyGuard.js";
@@ -1058,23 +1067,29 @@ export function createAgentHandlers({
         matched = true;
         const oldAmount = formatCleanPortion(it);
         let nextItem = it;
-        if (Number.isFinite(gramsArg) && gramsArg > 0) {
-          const per100g = it.per100g || lookupDishPortion(itemName)?.per100g;
-          const factor = per100g ? gramsArg / 100 : gramsArg / (Number(it.grams) || gramsArg);
-          const resolvedUnit = unitArg || it.unit || lookupDishPortion(itemName)?.unit;
-          const isCountable = resolvedUnit === "pieces" || resolvedUnit === "slice";
-          nextItem = {
-            ...it,
-            grams: Math.round(gramsArg),
-            kcal: per100g ? Math.round(factor * per100g.kcal) : Math.round((Number(it.kcal) || 0) * factor),
-            protein: per100g ? Math.round(factor * (per100g.protein || 0) * 10) / 10 : Math.round((Number(it.protein) || 0) * factor * 10) / 10,
-            carbs: per100g ? Math.round(factor * (per100g.carbs || 0) * 10) / 10 : Math.round((Number(it.carbs) || 0) * factor * 10) / 10,
-            fat: per100g ? Math.round(factor * (per100g.fat || 0) * 10) / 10 : Math.round((Number(it.fat) || 0) * factor * 10) / 10
-          };
-          if (Number.isFinite(qty) && qty > 0) {
-            nextItem.quantity = qty;
-            nextItem.unit = resolvedUnit;
-            if (isCountable) nextItem.count = qty < 1 ? 1 : Math.round(qty);
+        if (unitArg === "small_packet") {
+          nextItem = applyPackSizeToItem(it, getPricePackGramsForItem(it, 10), { preferSmallUnit: true });
+        } else if (Number.isFinite(gramsArg) && gramsArg > 0) {
+          if (isPackagedFoodForSizePicker(it)) {
+            nextItem = applyPackSizeToItem(it, Math.round(gramsArg), { customGrams: true });
+          } else {
+            const per100g = it.per100g || lookupDishPortion(itemName)?.per100g;
+            const factor = per100g ? gramsArg / 100 : gramsArg / (Number(it.grams) || gramsArg);
+            const resolvedUnit = unitArg || it.unit || lookupDishPortion(itemName)?.unit;
+            const isCountable = resolvedUnit === "pieces" || resolvedUnit === "slice";
+            nextItem = {
+              ...it,
+              grams: Math.round(gramsArg),
+              kcal: per100g ? Math.round(factor * per100g.kcal) : Math.round((Number(it.kcal) || 0) * factor),
+              protein: per100g ? Math.round(factor * (per100g.protein || 0) * 10) / 10 : Math.round((Number(it.protein) || 0) * factor * 10) / 10,
+              carbs: per100g ? Math.round(factor * (per100g.carbs || 0) * 10) / 10 : Math.round((Number(it.carbs) || 0) * factor * 10) / 10,
+              fat: per100g ? Math.round(factor * (per100g.fat || 0) * 10) / 10 : Math.round((Number(it.fat) || 0) * factor * 10) / 10
+            };
+            if (Number.isFinite(qty) && qty > 0) {
+              nextItem.quantity = qty;
+              nextItem.unit = resolvedUnit;
+              if (isCountable) nextItem.count = qty < 1 ? 1 : Math.round(qty);
+            }
           }
         } else {
           const computed = computeDishNutrition(
@@ -1523,26 +1538,22 @@ export function createAgentHandlers({
         };
       }
       let renamed = false;
-      const nextItems = (target.items || []).map((it) => {
-        if (renamed || !dishMatchesNeedle(it?.item || it?.dish || it?.name, fromDish)) return it;
+      const nextItems = [];
+      for (const it of (target.items || [])) {
+        if (renamed || !dishMatchesNeedle(it?.item || it?.dish || it?.name, fromDish)) {
+          nextItems.push(it);
+          continue;
+        }
         renamed = true;
-        const computed = computeDishNutrition(toDish, it.quantity || it.count || 1, it.unit);
-        return normalizeAnalyzedItem(
-          {
-            ...it,
-            item: formatDishName(toDish),
-            quantity: computed.quantity,
-            unit: computed.unit,
-            grams: computed.grams,
-            kcal: computed.kcal,
-            protein: computed.protein,
-            carbs: computed.carbs,
-            fat: computed.fat,
-            per100g: computed.per100g
-          },
-          it.id || generateUuidV4()
-        );
-      });
+        const resolved = await resolveRenamedItem(it, toDish, {
+          preResolved: action.nutrition || null,
+          resolveProductFn,
+          fetchImpl,
+          deviceId: latest.deviceId || "",
+          isOffline
+        });
+        nextItems.push(resolved);
+      }
       const prevMeal = target;
       const nextMeal = { ...target, items: nextItems };
       handleUpdateMeal(nextMeal);
@@ -1594,16 +1605,13 @@ export function createAgentHandlers({
           }
           if (direction === "set" && Number.isFinite(Number(targetGrams)) && Number(targetGrams) > 0) {
             const g = Math.round(Number(targetGrams));
-            const per100g = it.per100g || lookupDishPortion(it.item)?.per100g;
-            const factor = per100g ? g / 100 : g / (Number(it.grams) || g);
-            return {
-              ...it,
-              grams: g,
-              kcal: per100g ? Math.round(factor * per100g.kcal) : Math.round((Number(it.kcal) || 0) * factor),
-              protein: per100g ? round1(factor * (per100g.protein || 0)) : round1((Number(it.protein) || 0) * factor),
-              carbs: per100g ? round1(factor * (per100g.carbs || 0)) : round1((Number(it.carbs) || 0) * factor),
-              fat: per100g ? round1(factor * (per100g.fat || 0)) : round1((Number(it.fat) || 0) * factor)
-            };
+            if (isPackagedFoodForSizePicker(it)) {
+              return applyPackSizeToItem(it, g, { customGrams: true });
+            }
+            return applyCustomGramsToItem(it, g);
+          }
+          if (action.args?.unit === "small_packet") {
+            return applyPackSizeToItem(it, getPricePackGramsForItem(it, 10), { preferSmallUnit: true });
           }
           const nextGrams = getNextSteppedGrams(it, direction === "down" ? -1 : 1);
           if (nextGrams <= 0) return null;
@@ -1639,8 +1647,53 @@ export function createAgentHandlers({
       });
       if (normalized.length === 0) return { ok: false, showLogged: false, heading: "Nothing added.", reason: "Say which dish to add." };
       const prevDraft = latest.mealDraft || null;
+      const allowReplace = !isExplicitAddNewLineUtterance(action.transcript || "");
+      const mergeOrReplace = (existingList, incomingList) => {
+        if (!allowReplace) return mergeMealItems(existingList, incomingList);
+        const working = (Array.isArray(existingList) ? existingList : []).map((it) => ({ ...it }));
+        const rest = [];
+        for (const inc of incomingList) {
+          const incHasBrand = Boolean(inc?.brand || inc?.brandResolved || inc?.nutritionSource === "open-food-facts");
+          const matchIdx = incHasBrand
+            ? working.findIndex(
+                (ex) =>
+                  ex &&
+                  !ex.brandResolved &&
+                  !ex.brand &&
+                  (ex.needsBrandChoice === true || ex.nutritionSource === "typical-value") &&
+                  areSamePackagedKind(ex, inc)
+              )
+            : -1;
+          if (matchIdx >= 0) {
+            const ex = working[matchIdx];
+            working[matchIdx] = normalizeAnalyzedItem(
+              applyProductToItem(ex, {
+                id: inc.productId || inc.id || null,
+                name: inc.item || inc.name || "",
+                displayName: inc.displayName || inc.item || inc.name || "",
+                brand: inc.brand || "",
+                per100g: inc.per100g || ex.per100g,
+                unit: inc.unit || ex.unit || "packet",
+                gramsPerUnit: inc.packGrams || inc.gramsPerPiece || ex.packGrams || 50,
+                packGrams: inc.packGrams ?? ex.packGrams ?? null,
+                packSizesG: Array.isArray(inc.packSizesG) ? inc.packSizesG : [],
+                allergens: Array.isArray(inc.allergens) ? inc.allergens : [],
+                allergensKnown: Boolean(inc.allergensKnown),
+                nutritionSource: inc.nutritionSource || "open-food-facts",
+                category: inc.category || ex.category || "",
+                form: inc.form || ex.form || "",
+                shapeRecipe: inc.shapeRecipe || ex.shapeRecipe || null
+              }),
+              ex.id || generateUuidV4()
+            );
+          } else {
+            rest.push(inc);
+          }
+        }
+        return rest.length > 0 ? mergeMealItems(working, rest) : working;
+      };
       const nextDraft = prevDraft
-        ? { ...prevDraft, items: mergeMealItems(prevDraft.items || [], normalized) }
+        ? { ...prevDraft, items: mergeOrReplace(prevDraft.items || [], normalized) }
         : { id: generateUuidV4(), mealType: activeMealType, dayKey: todayKey, source: "text", items: normalized, createdAt: Date.now() };
       persistState((prev) => ({ ...prev, mealDraft: nextDraft }));
       const openCheck = typeof onOpenMealDraft === "function";
@@ -1710,12 +1763,22 @@ export function createAgentHandlers({
         return { ok: false, showLogged: false, heading: "Nothing renamed.", reason: "No waiting meal to edit." };
       }
       let renamed = false;
-      const nextItems = draft.items.map((it) => {
-        if (renamed || !dishMatchesNeedle(it?.item || it?.dish || it?.name, fromDish)) return it;
+      const nextItems = [];
+      for (const it of draft.items) {
+        if (renamed || !dishMatchesNeedle(it?.item || it?.dish || it?.name, fromDish)) {
+          nextItems.push(it);
+          continue;
+        }
         renamed = true;
-        const c = computeDishNutrition(toDish, it.quantity || it.count || 1, it.unit);
-        return normalizeAnalyzedItem({ ...it, item: formatDishName(toDish), quantity: c.quantity, unit: c.unit, grams: c.grams, kcal: c.kcal, protein: c.protein, carbs: c.carbs, fat: c.fat, per100g: c.per100g }, it.id || generateUuidV4());
-      });
+        const resolved = await resolveRenamedItem(it, toDish, {
+          preResolved: action.nutrition || null,
+          resolveProductFn,
+          fetchImpl,
+          deviceId: latest.deviceId || "",
+          isOffline
+        });
+        nextItems.push(resolved);
+      }
       if (!renamed) {
         return { ok: false, showLogged: false, heading: `${formatDishName(fromDish)} not in draft.`, reason: "Nothing changed." };
       }

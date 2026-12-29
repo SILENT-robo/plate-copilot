@@ -12,10 +12,17 @@
  * and cannot be logged with 0 kcal in silence.
  */
 
-import { reapplyAmountFromTranscript } from "../../../data/amountParser.js";
+import {
+  getPackagedWeightContainerUnit,
+  reapplyAmountFromTranscript
+} from "../../../data/amountParser.js";
 import { matchDish } from "../../../data/dishMatch.js";
 import { findDishSpec } from "../../../data/dishesTable.js";
-import { applyProductToItem } from "../lib/brandFollowUp.js";
+import {
+  applyProductToItem,
+  findPresetProductForQuery,
+  getPackagedFoodKind
+} from "../lib/brandFollowUp.js";
 import { normalizeUnquantifiedMealItems } from "../lib/commandRouter.js";
 import { formatDishName } from "../lib/dishFormat.js";
 import { applyAutoRememberedPrepToItems, tagTranscriptPrepSpecificity } from "../lib/dishFollowUp.js";
@@ -319,11 +326,34 @@ export async function resolveActionItemViaProducts(
         ? res.item.quantity
         : quantity;
     let effectiveUnit = res.item?.unit || unit || res.product.unit || "";
+    let explicitPackGrams = null;
     if (sourceTranscript) {
       const reapplied = reapplyAmountFromTranscript(sourceTranscript, pendingItem, res.product);
       if (reapplied.parsed?.explicit && Number(reapplied.parsed.amount) > 0) {
-        effectiveQty = Number(reapplied.parsed.amount);
-        if (reapplied.parsed.unit) effectiveUnit = reapplied.parsed.unit;
+        if (reapplied.parsed.unit === "grams" || reapplied.parsed.unit === "ml") {
+          const containerUnit = getPackagedWeightContainerUnit(
+            {
+              item: res.product.displayName || res.product.name || pendingItem.item,
+              brand: res.product.brand || "",
+              category: res.product.category || "",
+              form: res.product.form || "",
+              unit: res.product.unit,
+              isPackaged: true
+            },
+            reapplied.parsed.unit
+          );
+          if (containerUnit) {
+            explicitPackGrams = Math.max(1, Math.min(2000, Math.round(Number(reapplied.parsed.amount))));
+            effectiveQty = 1;
+            effectiveUnit = containerUnit;
+          } else {
+            effectiveQty = Number(reapplied.parsed.amount);
+            effectiveUnit = reapplied.parsed.unit;
+          }
+        } else {
+          effectiveQty = Number(reapplied.parsed.amount);
+          if (reapplied.parsed.unit) effectiveUnit = reapplied.parsed.unit;
+        }
       }
     }
     const applied = applyProductToItem(
@@ -332,10 +362,15 @@ export async function resolveActionItemViaProducts(
         item: pendingItem.item,
         quantity: effectiveQty,
         count: effectiveQty,
+        ...(explicitPackGrams !== null ? { packGrams: explicitPackGrams, grams: explicitPackGrams } : {}),
         ...(sourceTranscript ? { sourceTranscript } : {})
       },
       res.product,
-      { quantity: effectiveQty, unit: effectiveUnit }
+      {
+        quantity: effectiveQty,
+        unit: effectiveUnit,
+        ...(explicitPackGrams !== null ? { packGrams: explicitPackGrams } : {})
+      }
     );
 
     let finalGrams = applied.grams;
@@ -396,6 +431,179 @@ export async function resolveActionItemViaProducts(
   }
 
   return makeFailed();
+}
+
+/**
+ * Resolve a renamed item so nutrition is ALWAYS looked up again (never left at 0 kcal, 0 g)
+ * and all open follow-up questions ("Which ones?", "Not sure. Is it", "How was it made?")
+ * are closed. Keeps existing packet count and size when renaming to a packaged product.
+ *
+ * @param {object} existingItem
+ * @param {string} toDish
+ * @param {{
+ *   preResolved?: object | null,
+ *   resolveProductFn?: Function | null,
+ *   fetchImpl?: typeof fetch,
+ *   deviceId?: string,
+ *   isOffline?: boolean,
+ *   signal?: AbortSignal
+ * }} [options]
+ * @returns {Promise<object>}
+ */
+export async function resolveRenamedItem(
+  existingItem,
+  toDish,
+  {
+    preResolved = null,
+    resolveProductFn = null,
+    fetchImpl = globalThis.fetch,
+    deviceId = "",
+    isOffline = false,
+    signal
+  } = {}
+) {
+  const base = existingItem && typeof existingItem === "object" ? existingItem : {};
+  const targetName = String(toDish || "").trim();
+  const clearFlags = {
+    needsBrandChoice: false,
+    brandResolved: true,
+    brandMismatch: false,
+    brandCandidates: [],
+    notSure: false,
+    dishQuestionResolved: true,
+    twoCallsDisagree: false,
+    menuDisagrees: false,
+    alternatives: [],
+    prepResolved: true,
+    prepUnspecified: false,
+    prepUnresolved: false,
+    confidence: "high"
+  };
+
+  if (!targetName) {
+    return normalizeAnalyzedItem({ ...base, ...clearFlags }, base.id || generateUuidV4());
+  }
+
+  const applyResolvedProduct = (prod) => {
+    const applied = applyProductToItem(base, prod);
+    return normalizeAnalyzedItem(
+      stripLookupMeta({
+        ...applied,
+        ...clearFlags,
+        item: prod.displayName || prod.name || formatDishName(targetName) || targetName
+      }),
+      base.id || generateUuidV4()
+    );
+  };
+
+  // 1. Pre-resolved product nutrition attached by server (e.g. commandRoute enrichPayloadWithProducts)
+  if (preResolved && preResolved.per100g && typeof preResolved.per100g.kcal === "number") {
+    return applyResolvedProduct({
+      id: preResolved.productId || preResolved.id || null,
+      name: preResolved.item || preResolved.name || targetName,
+      displayName: preResolved.displayName || preResolved.item || formatDishName(targetName) || targetName,
+      brand: preResolved.brand || "",
+      per100g: { ...preResolved.per100g },
+      unit: preResolved.unit || base.unit || "packet",
+      gramsPerUnit: preResolved.gramsPerUnit || preResolved.packGrams || base.packGrams || 50,
+      packGrams: preResolved.packGrams ?? null,
+      packSizesG: Array.isArray(preResolved.packSizesG) ? preResolved.packSizesG : [],
+      allergens: Array.isArray(preResolved.allergens) ? preResolved.allergens : [],
+      allergensKnown: Boolean(preResolved.allergensKnown),
+      nutritionSource: preResolved.nutritionSource || "open-food-facts",
+      category: preResolved.category || base.category || "",
+      form: preResolved.form || base.form || "",
+      shapeRecipe: preResolved.shapeRecipe || base.shapeRecipe || null
+    });
+  }
+
+  // 2. Unbranded mess dish in data/dishesTable.js (skip if targetName looks like a packaged brand)
+  const targetKind = getPackagedFoodKind(targetName);
+  if (!targetKind) {
+    const spec = findDishSpec(targetName) || matchDish(targetName);
+    if (spec) {
+      const qty =
+        typeof base.quantity === "number" && Number.isFinite(base.quantity) && base.quantity > 0
+          ? base.quantity
+          : typeof base.count === "number" && Number.isFinite(base.count) && base.count > 0
+            ? base.count
+            : 1;
+      const computed = computeDishNutrition(spec.dish, qty, spec.unit);
+      const isCountable = computed.unit === "pieces" || computed.unit === "slice";
+      return normalizeAnalyzedItem(
+        stripLookupMeta({
+          ...base,
+          ...clearFlags,
+          item: spec.allergensKnown === false ? formatDishName(targetName) : spec.dish,
+          quantity: computed.quantity,
+          unit: computed.unit,
+          count: isCountable ? Math.max(1, Math.round(computed.quantity)) : 1,
+          grams: computed.grams,
+          kcal: computed.kcal,
+          protein: computed.protein,
+          carbs: computed.carbs,
+          fat: computed.fat,
+          per100g: { ...spec.per100g },
+          allergens: spec.allergensKnown === false ? [] : [...(spec.allergens || [])],
+          allergensKnown: spec.allergensKnown !== false,
+          nutritionSource: "typical-value"
+        }),
+        base.id || generateUuidV4()
+      );
+    }
+  }
+
+  // 3. Look up via /api/products/resolve (or injected resolveProductFn)
+  if (!isOffline || typeof resolveProductFn === "function") {
+    try {
+      const qty =
+        typeof base.quantity === "number" && Number.isFinite(base.quantity) && base.quantity > 0
+          ? base.quantity
+          : 1;
+      const params = {
+        query: targetName,
+        quantity: qty,
+        unit: base.unit || undefined,
+        includeShape: true,
+        allowGemini: !isOffline,
+        deviceId,
+        ...(signal ? { signal } : {})
+      };
+      const res =
+        typeof resolveProductFn === "function"
+          ? await resolveProductFn(params)
+          : await resolveProduct({ ...params, fetchImpl });
+      if (res?.product?.per100g && typeof res.product.per100g.kcal === "number") {
+        const enriched = res.shapeRecipe && !res.product.shapeRecipe
+          ? { ...res.product, shapeRecipe: res.shapeRecipe }
+          : res.product;
+        return applyResolvedProduct(enriched);
+      }
+    } catch (err) {
+      if (err?.name === "AbortError" && signal?.aborted) throw err;
+      // fall through to preset fallback
+    }
+  }
+
+  // 4. Built-in Indian brand preset fallback (never silently leave 0 kcal, 0 g!)
+  const presetMatch = findPresetProductForQuery(targetName);
+  if (presetMatch && presetMatch.per100g) {
+    return applyResolvedProduct(presetMatch);
+  }
+
+  // 5. Last resort: keep existing valid per100g/macros instead of wiping to 0 kcal, 0 g
+  const hasExistingValidNutrition =
+    typeof base.kcal === "number" && Number.isFinite(base.kcal) && base.kcal > 0 &&
+    typeof base.grams === "number" && Number.isFinite(base.grams) && base.grams > 0;
+  return normalizeAnalyzedItem(
+    stripLookupMeta({
+      ...base,
+      ...clearFlags,
+      item: formatDishName(targetName) || targetName,
+      ...(hasExistingValidNutrition ? {} : { nutritionSource: base.nutritionSource || "user-entry" })
+    }),
+    base.id || generateUuidV4()
+  );
 }
 
 /**

@@ -25,15 +25,28 @@ import {
   recordPrepAnswer,
   selectOpenQuestionsForMeal
 } from "../lib/dishFollowUp.js";
-import { applyProductToItem } from "../lib/brandFollowUp.js";
+import {
+  applyProductToItem,
+  areSamePackagedKind,
+  findPresetProductForQuery,
+  isExplicitAddNewLineUtterance
+} from "../lib/brandFollowUp.js";
 import { detectMealType, dishMatchesNeedle, formatCleanPortion, normalizeUnquantifiedMealItems } from "../lib/commandRouter.js";
 import { getMealLabel, MEAL_TYPES } from "../lib/dayBoundary.js";
 import {
   LOOKUP_FAILED_TEXT,
   buildDraftItemsFromAction,
-  resolvePendingDraftItems
+  resolvePendingDraftItems,
+  resolveRenamedItem
 } from "../agent/actionFoodLookup.js";
-import { hasUnresolvedLookupItems } from "../photo/checkLogLogic.js";
+import { resolveProduct } from "../lib/productsClient.js";
+import {
+  applyCustomGramsToItem,
+  applyPackSizeToItem,
+  getPricePackGramsForItem,
+  hasUnresolvedLookupItems,
+  parseBarSizeChangeCommand
+} from "../photo/checkLogLogic.js";
 import { extractItemsFromFoodAction, isAddFoodUtterance, resolveFoodAddActions } from "../agent/mealAddRouting.js";
 import { formatDishName } from "../lib/dishFormat.js";
 import { calculateMealTotals, normalizeAnalyzedItem } from "../lib/nutrition.js";
@@ -53,6 +66,135 @@ const ANSWER_ONLY_TYPES = new Set([
 function getLatestMealSnapshot(rawMeal, meals) {
   if (!rawMeal || !rawMeal.id || !Array.isArray(meals)) return rawMeal;
   return meals.find((m) => m && m.id === rawMeal.id) || rawMeal;
+}
+
+async function resolveAndApplyBrandReply(
+  targetItem,
+  matchedReply,
+  { resolveProductFn = null, fetchImpl = globalThis.fetch, deviceId = "", isOffline = false, signal } = {}
+) {
+  let prod = matchedReply?.choice || null;
+  if (matchedReply?.queryToResolve) {
+    let resolvedProd = null;
+    if (!isOffline || typeof resolveProductFn === "function") {
+      try {
+        const params = {
+          query: matchedReply.queryToResolve,
+          quantity: typeof targetItem?.quantity === "number" && targetItem.quantity > 0 ? targetItem.quantity : 1,
+          unit: targetItem?.unit || undefined,
+          includeShape: true,
+          allowGemini: !isOffline,
+          deviceId,
+          ...(signal ? { signal } : {})
+        };
+        const res =
+          typeof resolveProductFn === "function"
+            ? await resolveProductFn(params)
+            : await resolveProduct({ ...params, fetchImpl });
+        if (res?.product?.per100g && typeof res.product.per100g.kcal === "number") {
+          resolvedProd = res.shapeRecipe && !res.product.shapeRecipe
+            ? { ...res.product, shapeRecipe: res.shapeRecipe }
+            : res.product;
+        }
+      } catch (err) {
+        if (err?.name === "AbortError" && signal?.aborted) throw err;
+      }
+    }
+    if (resolvedProd) {
+      prod = resolvedProd;
+    } else {
+      const preset = findPresetProductForQuery(matchedReply.queryToResolve);
+      if (preset) {
+        prod = preset;
+      } else if (prod) {
+        prod = {
+          ...prod,
+          displayName: formatDishName(matchedReply.queryToResolve) || prod.displayName || prod.name
+        };
+      }
+    }
+  }
+  if (!prod) return null;
+  const applied = applyProductToItem(targetItem, prod);
+  return normalizeAnalyzedItem(
+    {
+      ...applied,
+      brandResolved: true,
+      needsBrandChoice: false,
+      brandMismatch: false,
+      brandCandidates: [],
+      notSure: false
+    },
+    targetItem?.id || generateUuidV4()
+  );
+}
+
+/**
+ * When adding incoming branded packaged items to a list that already contains an
+ * unbranded line of the same kind (e.g. "Chips" without a brand), replace that
+ * unbranded line instead of counting both — unless the user explicitly said an
+ * add-word ("also", "and", "add", "aur ek").
+ */
+export function replaceUnbrandedSameKindOrMerge(
+  existingItems = [],
+  incomingItems = [],
+  { allowReplaceUnbranded = true } = {}
+) {
+  if (!allowReplaceUnbranded || !Array.isArray(incomingItems) || incomingItems.length === 0) {
+    return mergeMealItems(existingItems, incomingItems);
+  }
+  let working = (Array.isArray(existingItems) ? existingItems : []).map((it) => ({ ...it }));
+  const leftovers = [];
+
+  for (const inc of incomingItems) {
+    if (!inc || typeof inc !== "object") continue;
+    const incHasBrand = Boolean(inc.brand || inc.brandResolved || inc.nutritionSource === "open-food-facts");
+    const matchIdx = incHasBrand
+      ? working.findIndex(
+          (ex) =>
+            ex &&
+            !ex.brandResolved &&
+            !ex.brand &&
+            (ex.needsBrandChoice === true || ex.nutritionSource === "typical-value") &&
+            areSamePackagedKind(ex, inc)
+        )
+      : -1;
+    if (matchIdx >= 0) {
+      const ex = working[matchIdx];
+      const applied = applyProductToItem(ex, {
+        id: inc.productId || inc.id || null,
+        name: inc.item || inc.name || "",
+        displayName: inc.displayName || inc.item || inc.name || "",
+        brand: inc.brand || "",
+        per100g: inc.per100g || ex.per100g,
+        unit: inc.unit || ex.unit || "packet",
+        gramsPerUnit: inc.packGrams || inc.gramsPerPiece || ex.packGrams || 50,
+        packGrams: inc.packGrams ?? ex.packGrams ?? null,
+        packSizesG: Array.isArray(inc.packSizesG) ? inc.packSizesG : [],
+        allergens: Array.isArray(inc.allergens) ? inc.allergens : [],
+        allergensKnown: Boolean(inc.allergensKnown),
+        nutritionSource: inc.nutritionSource || "open-food-facts",
+        category: inc.category || ex.category || "",
+        form: inc.form || ex.form || "",
+        shapeRecipe: inc.shapeRecipe || ex.shapeRecipe || null
+      });
+      working[matchIdx] = normalizeAnalyzedItem(
+        {
+          ...applied,
+          brandResolved: true,
+          needsBrandChoice: false,
+          brandMismatch: false,
+          brandCandidates: [],
+          notSure: false
+        },
+        ex.id || generateUuidV4()
+      );
+    } else {
+      leftovers.push(inc);
+    }
+  }
+
+  return leftovers.length > 0 ? mergeMealItems(working, leftovers) : working;
 }
 
 /**
@@ -572,6 +714,7 @@ export async function submitAgentCommand({
   onActionDone = null,
   sendCommand = null,
   fetchImpl = globalThis.fetch,
+  resolveProductFn = null,
   onStep = null,
   now = new Date(),
   isOffline = false,
@@ -706,31 +849,44 @@ export async function submitAgentCommand({
         nextItem = applyWhichDishChoice(targetItem, matchedReply.choice);
         nextMemory = recordPhotoNameCorrection(nextMemory, targetItem.item || targetItem.dish || "", nextItem.item);
         statusLabel = `${nextItem.item}`;
-      } else if (matchedReply.questionKind === "which_brand" && matchedReply.choice) {
-        nextItem = applyProductToItem(targetItem, matchedReply.choice);
-        statusLabel = `${nextItem.item}`;
-      }
-      const nextItems = latestDraft.items.map((it, idx) => (idx === matchedReply.itemIndex ? nextItem : it));
-      if (typeof handlers?.open_draft_check === "function") {
-        await handlers.open_draft_check({
-          type: "log_meal",
-          args: { mealType: latestDraft.mealType, day: latestDraft.dayKey, items: nextItems },
-          nutrition: { items: nextItems }
+      } else if (matchedReply.questionKind === "which_brand") {
+        const replaced = await resolveAndApplyBrandReply(targetItem, matchedReply, {
+          resolveProductFn,
+          fetchImpl,
+          deviceId,
+          isOffline,
+          signal
         });
-      }
-      onSetAgentFlow?.(null);
-      onDismiss?.();
-      return {
-        action: "answered_open_question",
-        sentToServer: false,
-        answeredQuestion: {
-          ...matchedReply,
-          nextItem,
-          nextItems,
-          memoryUpdate: nextMemory,
-          statusLabel
+        if (!replaced) {
+          // fall through to normal command flow
+        } else {
+          nextItem = replaced;
+          statusLabel = `${nextItem.item}`;
         }
-      };
+      }
+      if (nextItem !== targetItem || matchedReply.questionKind !== "which_brand") {
+        const nextItems = latestDraft.items.map((it, idx) => (idx === matchedReply.itemIndex ? nextItem : it));
+        if (typeof handlers?.open_draft_check === "function") {
+          await handlers.open_draft_check({
+            type: "log_meal",
+            args: { mealType: latestDraft.mealType, day: latestDraft.dayKey, items: nextItems },
+            nutrition: { items: nextItems }
+          });
+        }
+        onSetAgentFlow?.(null);
+        onDismiss?.();
+        return {
+          action: "answered_open_question",
+          sentToServer: false,
+          answeredQuestion: {
+            ...matchedReply,
+            nextItem,
+            nextItems,
+            memoryUpdate: nextMemory,
+            statusLabel
+          }
+        };
+      }
     }
   }
 
@@ -1006,23 +1162,74 @@ export async function applyDraftCommand({
         nextItem = applyWhichDishChoice(targetItem, matchedReply.choice);
         memoryUpdate = recordPhotoNameCorrection(memoryUpdate, targetItem.item || targetItem.dish || "", nextItem.item);
         msg = `Updated to ${nextItem.item}.`;
-      } else if (matchedReply.questionKind === "which_brand" && matchedReply.choice) {
-        nextItem = applyProductToItem(targetItem, matchedReply.choice);
-        msg = `Updated to ${nextItem.item}.`;
-      }
-      const nextItems = draftItems.map((it, idx) => (idx === matchedReply.itemIndex ? nextItem : it));
-      return {
-        ok: true,
-        nextMealType: draftMealType,
-        nextItems,
-        statusMessage: msg,
-        answeredQuestion: {
-          ...matchedReply,
-          nextItem,
-          memoryUpdate
+      } else if (matchedReply.questionKind === "which_brand") {
+        const replaced = await resolveAndApplyBrandReply(targetItem, matchedReply, {
+          resolveProductFn,
+          fetchImpl,
+          deviceId,
+          isOffline,
+          signal
+        });
+        if (replaced) {
+          nextItem = replaced;
+          msg = `Updated to ${nextItem.item}.`;
+        } else {
+          nextItem = null;
         }
-      };
+      }
+      if (nextItem) {
+        const nextItems = draftItems.map((it, idx) => (idx === matchedReply.itemIndex ? nextItem : it));
+        return {
+          ok: true,
+          nextMealType: draftMealType,
+          nextItems,
+          statusMessage: msg,
+          answeredQuestion: {
+            ...matchedReply,
+            nextItem,
+            memoryUpdate
+          }
+        };
+      }
     }
+  }
+
+  // Point 1 (bar): Deterministic size-change phrases ("make it 50 g", "it was the small packet",
+  // "chote wala", "₹10 wala", "half the packet") handled BEFORE makeQtyMatch so "50 g" never becomes 50 packets!
+  const sizeCmd = parseBarSizeChangeCommand(clean);
+  if (sizeCmd && Array.isArray(draftItems) && draftItems.length > 0) {
+    const targetIdx = (() => {
+      const openPackIdx = draftItems.findIndex((it) => it && ["packet", "small_packet", "bottle", "can", "bar"].includes(String(it.unit || "").toLowerCase()));
+      return openPackIdx >= 0 ? openPackIdx : draftItems.length - 1;
+    })();
+    const targetItem = draftItems[targetIdx];
+    let updatedItem = targetItem;
+    if (sizeCmd.kind === "grams") {
+      updatedItem = applyCustomGramsToItem(targetItem, sizeCmd.grams);
+    } else if (sizeCmd.kind === "small_packet") {
+      const smallGrams = getPricePackGramsForItem(targetItem, 10);
+      updatedItem = applyPackSizeToItem(targetItem, smallGrams, { preferSmallUnit: true });
+    } else if (sizeCmd.kind === "price_pack") {
+      const priceGrams = getPricePackGramsForItem(targetItem, sizeCmd.rupees);
+      updatedItem = applyPackSizeToItem(targetItem, priceGrams, { preferSmallUnit: priceGrams < 60 });
+    } else if (sizeCmd.kind === "half_packet") {
+      const curCount = Math.max(1, Math.round(Number(targetItem.quantity ?? targetItem.count) || 1));
+      const curSize =
+        typeof targetItem.packGrams === "number" && targetItem.packGrams > 0
+          ? targetItem.packGrams
+          : typeof targetItem.grams === "number" && targetItem.grams > 0
+            ? targetItem.grams / curCount
+            : 50;
+      const halfG = Math.max(1, Math.round(curSize / 2));
+      updatedItem = applyCustomGramsToItem(targetItem, halfG);
+    }
+    const nextItems = draftItems.map((it, idx) => (idx === targetIdx ? updatedItem : it));
+    return {
+      ok: true,
+      nextMealType: draftMealType,
+      nextItems,
+      statusMessage: `${formatDishName(updatedItem.item)}: ${formatCleanPortion(updatedItem)}.`
+    };
   }
 
   const lower = clean.toLowerCase();
@@ -1073,7 +1280,7 @@ export async function applyDraftCommand({
       };
     }
   }
-  const makeQtyMatch = /^(?:make\s+it|change\s+(?:it\s+)?to|set\s+(?:it\s+)?to)\s+(\d+(?:\.\d+)?)\b/i.exec(clean);
+  const makeQtyMatch = /^(?:make\s+it|change\s+(?:it\s+)?to|set\s+(?:it\s+)?to)\s+(\d+(?:\.\d+)?)(?!\s*(?:g|gm|gms|grams?|ml|mls)\b)\b/i.exec(clean);
   if (makeQtyMatch && draftSnapshot.items.length > 0) {
     const qty = Number(makeQtyMatch[1]);
     const targetItem =
@@ -1195,6 +1402,17 @@ export async function applyDraftCommand({
           if (matched || !isMatch) return it;
           matched = true;
           const unit = args.unit || it.unit || lookupDishPortion(itemName)?.unit || "katori";
+          if (args.unit === "small_packet") {
+            const smallG = getPricePackGramsForItem(it, 10);
+            const updated = applyPackSizeToItem(it, smallG, { preferSmallUnit: true });
+            messages.push(`${formatDishName(updated.item)}: ${formatCleanPortion(updated)}.`);
+            return updated;
+          }
+          if (op === "set" && Number.isFinite(Number(args.grams)) && Number(args.grams) > 0 && (args.unit === "grams" || args.unit === "ml" || qtyRaw === undefined)) {
+            const updated = applyCustomGramsToItem(it, Math.round(Number(args.grams)));
+            messages.push(`${formatDishName(updated.item)}: ${formatCleanPortion(updated)}.`);
+            return updated;
+          }
           if (op === "set" && Number.isFinite(Number(qtyRaw)) && Number(qtyRaw) > 0) {
             const qty = Number(qtyRaw);
             const c = computeDishNutrition(itemName, qty, unit, it.per100g);
@@ -1236,8 +1454,9 @@ export async function applyDraftCommand({
     if (type === "draft_add_item" || type === "add_item_to_logged_meal") {
       const normList = await resolveActionDraftItems(act);
       if (normList.length === 0) continue;
-      nextItems = mergeMealItems(nextItems, normList);
-      messages.push(`Added ${normList.map((it) => formatDishName(it.item)).join(", ")}.`);
+      const allowReplace = !isExplicitAddNewLineUtterance(clean);
+      nextItems = replaceUnbrandedSameKindOrMerge(nextItems, normList, { allowReplaceUnbranded: allowReplace });
+      messages.push(`Updated ${normList.map((it) => formatDishName(it.item)).join(", ")}.`);
       continue;
     }
     if (type === "draft_remove_item" || type === "remove_item_from_logged_meal") {
@@ -1258,35 +1477,33 @@ export async function applyDraftCommand({
       const toDish = String(args.newItem || args.toDish || args.newDish || "").trim();
       if (!fromDish || !toDish) continue;
       let renamed = false;
-      nextItems = nextItems.map((it) => {
-        if (renamed || !dishMatchesNeedle(it.item || it.dish || it.name, fromDish)) return it;
+      const updatedList = [];
+      for (const it of nextItems) {
+        if (renamed || !dishMatchesNeedle(it.item || it.dish || it.name, fromDish)) {
+          updatedList.push(it);
+          continue;
+        }
         renamed = true;
-        const c = computeDishNutrition(toDish, it.quantity || it.count || 1, it.unit);
-        return normalizeAnalyzedItem(
-          {
-            ...it,
-            item: formatDishName(toDish),
-            quantity: c.quantity,
-            unit: c.unit,
-            count: c.unit === "pieces" || c.unit === "slice" ? Math.max(1, Math.round(c.quantity)) : 1,
-            grams: c.grams,
-            kcal: c.kcal,
-            protein: c.protein,
-            carbs: c.carbs,
-            fat: c.fat,
-            per100g: c.per100g
-          },
-          it.id || generateUuidV4()
-        );
-      });
+        const resolved = await resolveRenamedItem(it, toDish, {
+          preResolved: act.nutrition || null,
+          resolveProductFn,
+          fetchImpl,
+          deviceId,
+          isOffline,
+          signal
+        });
+        updatedList.push(resolved);
+      }
+      nextItems = updatedList;
       if (renamed) messages.push(`Renamed ${formatDishName(fromDish)} to ${formatDishName(toDish)}.`);
       continue;
     }
     if (type === "log_meal") {
       const normList = await resolveActionDraftItems(act);
       if (normList.length > 0) {
-        nextItems = mergeMealItems(nextItems, normList);
-        messages.push(`Added ${normList.map((it) => formatDishName(it.item)).join(", ")}.`);
+        const allowReplace = !isExplicitAddNewLineUtterance(clean);
+        nextItems = replaceUnbrandedSameKindOrMerge(nextItems, normList, { allowReplaceUnbranded: allowReplace });
+        messages.push(`Updated ${normList.map((it) => formatDishName(it.item)).join(", ")}.`);
       } else if (args.mealType && MEAL_TYPES.includes(args.mealType)) {
         nextMealType = args.mealType;
         messages.push(`Moved to ${getMealLabel(args.mealType).toLowerCase()}.`);

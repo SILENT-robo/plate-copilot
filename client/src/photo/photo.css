@@ -1023,6 +1023,41 @@ button.pc-photo-label:focus-visible {
   font-variant-numeric: proportional-nums;
 }
 
+.pc-check-step-amount-btn {
+  appearance: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  font-family: var(--font-sans);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.pc-check-step-amount-btn:active {
+  opacity: 0.65;
+}
+
+.pc-check-step-amount-btn:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.pc-check-step-amount-tappable {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--muted);
+  text-underline-offset: 4px;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pc-check-inline-panel {
   margin: 4px 0 8px;
   padding: 10px;
@@ -1208,9 +1243,20 @@ button.pc-photo-label:focus-visible {
   }
 }
 
+@media (max-width: 380px) {
+  .pc-check-step-amount-tappable {
+    max-width: 118px;
+  }
+
+  .pc-check-step-amount {
+    min-width: 52px;
+    font-size: 14px;
+  }
+}
+
 @media (max-width: 350px) {
   .pc-check-row {
-    gap: 6px;
+    gap: 4px;
   }
 
   .pc-check-row-name-btn {
@@ -1219,11 +1265,16 @@ button.pc-photo-label:focus-visible {
 
   .pc-check-stepper {
     gap: 2px;
+    max-width: 196px;
   }
 
   .pc-check-step-amount {
-    min-width: 58px;
-    font-size: 14px;
+    min-width: 44px;
+    font-size: 13px;
+  }
+
+  .pc-check-step-amount-tappable {
+    max-width: 98px;
   }
 
   .pc-check-footer .pc-btn {
@@ -1373,16 +1424,53 @@ button.pc-photo-label:focus-visible {
 
 .pc-check-pack-row {
   display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 6px 0 4px;
+  border-top: 1px solid var(--line);
+}
+
+.pc-check-pack-line {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin: 0 0 6px;
 }
 
 .pc-check-pack-label {
   font-size: 13px;
   font-weight: 600;
   color: var(--muted);
+}
+
+.pc-check-size-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.pc-check-size-input {
+  width: 96px;
+  min-width: 72px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: proportional-nums;
+}
+
+.pc-check-size-unit {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted);
+  flex: none;
 }
 
 .pc-check-packet-confirm {

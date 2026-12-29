@@ -27,11 +27,16 @@ import {
 import {
   LOOKUP_FAILED_TEXT,
   LOOKUP_LOADING_TEXT,
-  resolveActionItemViaProducts
+  resolveActionItemViaProducts,
+  resolveRenamedItem
 } from "../agent/actionFoodLookup.js";
 import {
   BRAND_ACTION_LABELS,
   MEAL_TYPE_OPTIONS,
+  applyAmountChoiceToItem,
+  applyCustomGramsToItem,
+  applyOneBiscuitToItem,
+  applyPackSizeToItem,
   applyProductToItem,
   buildCheckLogSummaryParts,
   buildPacketProductFromResponse,
@@ -51,6 +56,7 @@ import {
   getAteOutsideChoices,
   getBrandAskKey,
   getBrandChoicesForFood,
+  getItemSizePickerConfig,
   getMealMenuDishesForSlot,
   getPackSizeChoices,
   getProductAllergenInfo,
@@ -171,6 +177,11 @@ export function CheckLogScreen({
   const [isSearchingProducts, setIsSearchingProducts] = useState(false);
   const [justSavedFav, setJustSavedFav] = useState(false);
   const [barDraft, setBarDraft] = useState("");
+  const [openSizeIndex, setOpenSizeIndex] = useState(null);
+  const [dismissedAutoPackKeys, setDismissedAutoPackKeys] = useState(() => new Set());
+  const [typingGrams, setTypingGrams] = useState(false);
+  const [typedGramsText, setTypedGramsText] = useState("");
+  const [gramsError, setGramsError] = useState("");
 
   const [containerSize, setContainerSize] = useState(DEFAULT_HERO_SIZE);
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
@@ -352,13 +363,100 @@ export function CheckLogScreen({
   };
 
   const handleSelectMealType = (nextType) => {
+    closeSizeRow();
     setDraftMealType(nextType);
     setMealPickerOpen(false);
     onChangeMealType?.(nextType);
     emitDraftChange(nextType, draftItems);
   };
 
+  const getRowKey = (item, idx) => item?.id || `${formatItemDisplayName(item) || "Item"}-${idx}`;
+
+  const activeSizeInfo = useMemo(() => {
+    if (renamingIndex !== null || addOpen || mealPickerOpen) {
+      return { index: null, isAutoPackOpen: false, rowKey: null, config: null };
+    }
+    if (openSizeIndex !== null && draftItems[openSizeIndex]) {
+      const it = draftItems[openSizeIndex];
+      const config = getItemSizePickerConfig(it);
+      return {
+        index: openSizeIndex,
+        isAutoPackOpen: false,
+        rowKey: getRowKey(it, openSizeIndex),
+        config
+      };
+    }
+    for (let i = 0; i < draftItems.length; i += 1) {
+      const it = draftItems[i];
+      const rk = getRowKey(it, i);
+      if (dismissedAutoPackKeys.has(rk)) continue;
+      const cfg = getItemSizePickerConfig(it);
+      if (cfg.autoOpen && cfg.options.length > 1) {
+        return {
+          index: i,
+          isAutoPackOpen: true,
+          rowKey: rk,
+          config: cfg
+        };
+      }
+    }
+    return { index: null, isAutoPackOpen: false, rowKey: null, config: null };
+  }, [draftItems, openSizeIndex, dismissedAutoPackKeys, renamingIndex, addOpen, mealPickerOpen]);
+
+  const closeSizeRow = () => {
+    if (activeSizeInfo.isAutoPackOpen && activeSizeInfo.rowKey) {
+      const rk = activeSizeInfo.rowKey;
+      setDismissedAutoPackKeys((prev) => {
+        if (prev.has(rk)) return prev;
+        const next = new Set(prev);
+        next.add(rk);
+        return next;
+      });
+    }
+    setOpenSizeIndex(null);
+    setTypingGrams(false);
+    setTypedGramsText("");
+    setGramsError("");
+  };
+
+  const handleToggleSizeRow = (idx, rowKey, isCurrentlyOpen) => {
+    setRenamingIndex(null);
+    setRenameQuery("");
+    setAddOpen(false);
+    setAddQuery("");
+    setMealPickerOpen(false);
+    setTypingGrams(false);
+    setTypedGramsText("");
+    setGramsError("");
+    if (isCurrentlyOpen) {
+      if (activeSizeInfo.isAutoPackOpen && activeSizeInfo.rowKey === rowKey) {
+        setDismissedAutoPackKeys((prev) => {
+          const next = new Set(prev);
+          next.add(rowKey);
+          return next;
+        });
+      }
+      setOpenSizeIndex(null);
+      return;
+    }
+    setOpenSizeIndex(idx);
+  };
+
+  // Close the open size/amount row when tapping anywhere else on the screen
+  useEffect(() => {
+    if (activeSizeInfo.index === null) return undefined;
+    const handleOutsideClick = (e) => {
+      const target = e.target;
+      if (!target || typeof target.closest !== "function") return;
+      if (target.closest(".pc-check-pack-row, .pc-check-step-amount-btn")) return;
+      closeSizeRow();
+    };
+    document.addEventListener("pointerdown", handleOutsideClick);
+    return () => document.removeEventListener("pointerdown", handleOutsideClick);
+  }, [activeSizeInfo.index, activeSizeInfo.isAutoPackOpen, activeSizeInfo.rowKey]);
+
   const handleStep = (index, direction) => {
+    closeSizeRow();
     const targetItem = draftItems[index];
     pushEditHistory();
     const result = stepCheckLogItem(draftItems, index, direction);
@@ -412,6 +510,7 @@ export function CheckLogScreen({
   };
 
   const handleToggleRename = (index) => {
+    closeSizeRow();
     setAddOpen(false);
     setAddQuery("");
     setPendingAllergenAdd(null);
@@ -453,24 +552,40 @@ export function CheckLogScreen({
     });
   };
 
-  const handlePickCustomRename = (index, customText) => {
+  const handlePickCustomRename = async (index, customText) => {
     const trimmed = String(customText || "").trim();
     const current = draftItems[index];
     if (!current || !trimmed) return;
     pushEditHistory();
-    const updatedBase = renameItemToCatalogEntry(current, { dish: trimmed, spec: findDishSpec(trimmed) });
-    const updated = {
-      ...updatedBase,
-      notSure: false,
-      dishQuestionResolved: true,
-      twoCallsDisagree: false,
-      menuDisagrees: false,
-      alternatives: []
-    };
-    const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
-    setDraftItems(nextItems);
     setRenamingIndex(null);
     setRenameQuery("");
+    const spec = findDishSpec(trimmed);
+    let updated;
+    if (spec) {
+      const updatedBase = renameItemToCatalogEntry(current, { dish: trimmed, spec });
+      updated = {
+        ...updatedBase,
+        notSure: false,
+        dishQuestionResolved: true,
+        twoCallsDisagree: false,
+        menuDisagrees: false,
+        brandResolved: true,
+        needsBrandChoice: false,
+        brandMismatch: false,
+        brandCandidates: [],
+        alternatives: []
+      };
+    } else {
+      updated = normalizePhotoItemForDisplay(
+        await resolveRenamedItem(current, trimmed, {
+          resolveProductFn: onResolveProduct,
+          deviceId,
+          isOffline
+        })
+      );
+    }
+    const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
+    setDraftItems(nextItems);
     if (source === "photo" || current.fromPhoto) {
       onRecordDishMemory?.(
         recordPhotoNameCorrection(dishMemory, current.item || current.dish || "", updated.item)
@@ -517,6 +632,7 @@ export function CheckLogScreen({
   };
 
   const handleOpenAdd = () => {
+    closeSizeRow();
     setRenamingIndex(null);
     setRenameQuery("");
     setMealPickerOpen(false);
@@ -605,35 +721,45 @@ export function CheckLogScreen({
     }
   };
 
-  const handleSelectPackSize = (index, grams) => {
+  const handleSelectSizeOption = (index, opt) => {
     const current = draftItems[index];
-    if (!current || !Number.isFinite(grams) || grams <= 0) return;
+    if (!current || !opt) return;
     pushEditHistory();
-    const updated = normalizePhotoItemForDisplay(
-      applyProductToItem(
-        current,
-        {
-          id: current.productId,
-          name: current.item,
-          displayName: current.item,
-          brand: current.brand || "",
-          per100g: current.per100g,
-          unit: current.unit || "packet",
-          gramsPerUnit: grams,
-          packGrams: grams,
-          packSizesG: current.packSizesG || [],
-          allergens: current.allergens || [],
-          allergensKnown: current.allergensKnown,
-          nutritionSource: current.nutritionSource,
-          category: current.category || "",
-          barcode: current.barcode || null,
-          shapeRecipe: current.shapeRecipe || null
-        },
-        { packGrams: grams, unit: current.unit || "packet" }
-      )
-    );
+    let updated = current;
+    if (opt.kind === "one_biscuit") {
+      updated = applyOneBiscuitToItem(current, opt.grams);
+    } else if (opt.kind === "pack_size") {
+      updated = applyPackSizeToItem(current, opt.grams);
+    } else if (opt.kind === "amount") {
+      updated = applyAmountChoiceToItem(current, opt.qty);
+    } else if (opt.kind === "custom_grams") {
+      updated = applyCustomGramsToItem(current, opt.grams);
+    }
     const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
     setDraftItems(nextItems);
+    setTypingGrams(false);
+    setTypedGramsText("");
+    setGramsError("");
+    emitDraftChange(draftMealType, nextItems, {
+      type: "change",
+      itemId: current.id || null
+    });
+  };
+
+  const handleSubmitTypedGrams = (index, unitSuffix = "g") => {
+    const raw = String(typedGramsText || "").trim();
+    const parsed = Math.round(Number(raw));
+    if (!raw || !Number.isFinite(parsed) || parsed < 1 || parsed > 2000) {
+      setGramsError(`Enter 1 to 2,000 ${unitSuffix}.`);
+      return;
+    }
+    const current = draftItems[index];
+    if (!current) return;
+    pushEditHistory();
+    const updated = normalizePhotoItemForDisplay(applyCustomGramsToItem(current, parsed));
+    const nextItems = draftItems.map((it, i) => (i === index ? updated : it));
+    setDraftItems(nextItems);
+    closeSizeRow();
     emitDraftChange(draftMealType, nextItems, {
       type: "change",
       itemId: current.id || null
@@ -1315,7 +1441,10 @@ export function CheckLogScreen({
             const trustLabel = formatTrustSourceLabel(item.nutritionSource);
             const packetMissingNote = formatPacketMissingMacroNote(item);
             const activeQuestion = openQuestions.get(idx) || null;
-            const packSizeOptions = getPackSizeChoices(item);
+            const isSizeRowOpen = activeSizeInfo.index === idx;
+            const sizeConfig = isSizeRowOpen ? activeSizeInfo.config : null;
+            const isAutoPackRow = isSizeRowOpen && activeSizeInfo.isAutoPackOpen;
+            const sizeRowLabel = isAutoPackRow ? "Pack size:" : sizeConfig?.label || "Size:";
             const shouldShowProductAllergen =
               item.brandResolved ||
               item.allergensKnown === false ||
@@ -1386,7 +1515,15 @@ export function CheckLogScreen({
                     >
                       −
                     </button>
-                    <span className="pc-check-step-amount">{portionText}</span>
+                    <button
+                      type="button"
+                      className="pc-check-step-amount pc-check-step-amount-btn"
+                      aria-expanded={isSizeRowOpen}
+                      aria-label={`Change ${displayName} amount: ${portionText}`}
+                      onClick={() => handleToggleSizeRow(idx, rowKey, isSizeRowOpen)}
+                    >
+                      <span className="pc-check-step-amount-tappable">{portionText}</span>
+                    </button>
                     <button
                       type="button"
                       className="pc-check-step-btn"
@@ -1456,23 +1593,69 @@ export function CheckLogScreen({
                   </div>
                 ) : null}
 
-                {packSizeOptions.length > 1 && item.brandResolved ? (
-                  <div className="pc-check-pack-row" role="group" aria-label={`Pack size for ${displayName}`}>
-                    <span className="pc-check-pack-label">Pack size:</span>
-                    {packSizeOptions.map((opt) => {
-                      const active = Math.abs((Number(item.packGrams) || 0) - opt.grams) < 0.5;
-                      return (
+                {isSizeRowOpen && sizeConfig && sizeConfig.options.length > 0 ? (
+                  <div className="pc-check-pack-row" role="group" aria-label={`${sizeRowLabel.replace(":", "")} for ${displayName}`}>
+                    <div className="pc-check-pack-line">
+                      <span className="pc-check-pack-label">{sizeRowLabel}</span>
+                      {sizeConfig.options.map((opt) => (
                         <button
-                          key={opt.grams}
+                          key={opt.key || opt.grams || opt.qty}
                           type="button"
-                          aria-pressed={active}
-                          className={`pc-check-which-btn${active ? " pc-check-which-btn--active" : ""}`}
-                          onClick={() => handleSelectPackSize(idx, opt.grams)}
+                          aria-pressed={Boolean(opt.active)}
+                          className={`pc-check-which-btn${opt.active ? " pc-check-which-btn--active" : ""}`}
+                          onClick={() => handleSelectSizeOption(idx, opt)}
                         >
                           {opt.label}
                         </button>
-                      );
-                    })}
+                      ))}
+                      {sizeConfig.showTypeGrams ? (
+                        <button
+                          type="button"
+                          className="pc-check-which-link"
+                          aria-expanded={typingGrams}
+                          onClick={() => {
+                            setTypingGrams((prev) => !prev);
+                            setTypedGramsText("");
+                            setGramsError("");
+                          }}
+                        >
+                          Type grams
+                        </button>
+                      ) : null}
+                    </div>
+                    {typingGrams ? (
+                      <form
+                        className="pc-check-size-input-row"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleSubmitTypedGrams(idx, sizeConfig.unitSuffix || "g");
+                        }}
+                      >
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={1}
+                          max={2000}
+                          step={1}
+                          className="pc-check-size-input"
+                          value={typedGramsText}
+                          onChange={(e) => {
+                            setTypedGramsText(e.target.value);
+                            if (gramsError) setGramsError("");
+                          }}
+                          placeholder={`1–2000`}
+                          aria-label={`Grams for ${displayName}`}
+                          autoFocus
+                        />
+                        <span className="pc-check-size-unit">{sizeConfig.unitSuffix || "g"}</span>
+                        <button type="submit" className="pc-check-which-submit">
+                          Done
+                        </button>
+                      </form>
+                    ) : null}
+                    {gramsError ? (
+                      <span className="pc-check-row-allergen" role="alert">{gramsError}</span>
+                    ) : null}
                   </div>
                 ) : null}
 

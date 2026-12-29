@@ -21,7 +21,9 @@ import {
   buildTypicalProductForFood,
   getBrandAskKey,
   getBrandChoicesForFood,
+  getPackagedFoodKind,
   getProductAllergenInfo,
+  isExplicitAddNewLineUtterance,
   shouldAskWhichBrand
 } from "./brandFollowUp.js";
 import { formatDishName } from "./dishFormat.js";
@@ -1174,16 +1176,33 @@ const PREP_REPLY_SYNONYMS = Object.freeze({
   roasted: ["roasted", "baked", "dry roasted", "sekha"]
 });
 
+function normalizeBrandMatchKey(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/['’`]/g, "")
+    .replace(/[-_]+/g, " ")
+    .replace(/[.,!?"]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const BRAND_ANSWER_WRAPPER_RE =
+  /^(?:no,?\s*)?(?:it\s+was|it'?s|its|that\s+was|that'?s|thats|they\s+were|this\s+is|this\s+was|actually|ye|yeh)?\s*(?:the\s+|a\s+|an\s+|one\s+|ek\s+)?(.+?)[.!?]*$/i;
+
 /**
- * Match a short bar reply ("with ghee", "it's rajma", "fried", "parle-g") against
- * active open questions on the meal draft.
+ * Match a short bar reply ("with ghee", "it's rajma", "fried", "parle-g", "lays",
+ * "Lay's magic masala", "kurkure") against active open questions on the meal draft.
+ * Returns null for explicit add utterances ("also lays", "and a kurkure", "add lays", "aur ek lays").
  * @param {string} rawText
  * @param {Map<number, object>} openQuestions
- * @returns {{ itemIndex: number, questionKind: string, choice: object | null, isCustomDish?: boolean, dishName?: string } | null}
+ * @returns {object | null}
  */
 export function matchReplyToOpenQuestion(rawText, openQuestions) {
   const trimmed = String(rawText || "").trim();
   if (!trimmed || !(openQuestions instanceof Map) || openQuestions.size === 0) {
+    return null;
+  }
+  if (isExplicitAddNewLineUtterance(trimmed)) {
     return null;
   }
   const norm = normalizeReplyText(trimmed);
@@ -1206,16 +1225,67 @@ export function matchReplyToOpenQuestion(rawText, openQuestions) {
     }
   }
 
-  // 2. Check "which_brand" replies (e.g. "parle-g", "maggi", "not sure")
-  for (const [idx, q] of openQuestions.entries()) {
-    if (q.kind !== "which_brand") continue;
-    if (norm === "not sure" || norm === "idk" || norm === "dont know") {
-      return { itemIndex: idx, questionKind: "which_brand", choice: q.typicalProduct || null, dismiss: true };
-    }
-    for (const prod of q.choices || []) {
-      const dk = normalizeReplyText(prod.displayName || prod.name || "");
-      if (dk && (norm === dk || (norm.length >= 3 && dk.includes(norm)))) {
-        return { itemIndex: idx, questionKind: "which_brand", choice: prod };
+  // 2. Check "which_brand" replies (e.g. "lays", "Lay's magic masala", "kurkure", "parle-g", "not sure")
+  const hasMultiItemConnector = /\b(and|aur|with|plus|saath)\b|[,+;]/i.test(trimmed);
+  const brandWrapMatch = BRAND_ANSWER_WRAPPER_RE.exec(trimmed);
+  const brandCandidateText = (brandWrapMatch && brandWrapMatch[1] ? brandWrapMatch[1] : trimmed).trim();
+  const brandCandNorm = normalizeBrandMatchKey(brandCandidateText);
+
+  if (!hasMultiItemConnector) {
+    for (const [idx, q] of openQuestions.entries()) {
+      if (q.kind !== "which_brand") continue;
+      if (norm === "not sure" || norm === "idk" || norm === "dont know") {
+        return { itemIndex: idx, questionKind: "which_brand", choice: q.typicalProduct || null, dismiss: true };
+      }
+      // 2a. Exact match on a choice label / brand / name (apostrophe- & hyphen-insensitive)
+      for (const prod of q.choices || []) {
+        const dk = normalizeBrandMatchKey(prod.displayName || prod.name || "");
+        const bk = normalizeBrandMatchKey(prod.brand || "");
+        if (dk && brandCandNorm === dk) {
+          return { itemIndex: idx, questionKind: "which_brand", choice: prod };
+        }
+        if (bk && brandCandNorm === bk) {
+          return { itemIndex: idx, questionKind: "which_brand", choice: prod };
+        }
+      }
+      // 2b. Choice brand + extra flavour/variant words (e.g. "Lay's magic masala")
+      for (const prod of q.choices || []) {
+        const dk = normalizeBrandMatchKey(prod.displayName || prod.name || "");
+        const bk = normalizeBrandMatchKey(prod.brand || "");
+        const keys = [dk, bk].filter((k) => k && k.length >= 3);
+        const isVariant = keys.some(
+          (k) =>
+            brandCandNorm.startsWith(`${k} `) ||
+            new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(brandCandNorm)
+        );
+        if (isVariant) {
+          return {
+            itemIndex: idx,
+            questionKind: "which_brand",
+            choice: prod,
+            queryToResolve: brandCandidateText
+          };
+        }
+        if (dk && brandCandNorm.length >= 3 && dk.includes(brandCandNorm)) {
+          return { itemIndex: idx, questionKind: "which_brand", choice: prod };
+        }
+      }
+      // 2c. Any other brand/product of the SAME packaged kind (e.g. "doritos" when "Chips" is open)
+      const qKind =
+        getPackagedFoodKind(q.askKey || "") ||
+        getPackagedFoodKind((q.choices || [])[0] || "") ||
+        getPackagedFoodKind(q.typicalProduct || "");
+      const candKind = getPackagedFoodKind(brandCandidateText);
+      const isSameKind =
+        Boolean(qKind && candKind) &&
+        (qKind === candKind || (qKind === "chips" && candKind === "namkeen") || (qKind === "namkeen" && candKind === "chips"));
+      if (isSameKind && brandCandNorm.split(/\s+/).length <= 5) {
+        return {
+          itemIndex: idx,
+          questionKind: "which_brand",
+          choice: null,
+          queryToResolve: brandCandidateText
+        };
       }
     }
   }

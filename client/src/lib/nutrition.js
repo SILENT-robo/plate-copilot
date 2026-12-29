@@ -122,15 +122,41 @@ export function normalizeAnalyzedItem(rawItem, id) {
   }
   const normalizedInput = workingItem;
   const explicitUnit = normalizeUnitString(workingItem.unit);
-  const portionType = classifyPortionType({ ...normalizedInput, unit: explicitUnit || undefined });
+  const grams = typeof workingItem.grams === "number" && Number.isFinite(workingItem.grams) ? workingItem.grams : isPendingLookup ? null : 0;
+  const rawCount = typeof workingItem.count === "number" && Number.isFinite(workingItem.count) ? workingItem.count : 1;
+  const provisionalUnitCount =
+    typeof workingItem.quantity === "number" && Number.isFinite(workingItem.quantity) && workingItem.quantity > 0
+      ? workingItem.quantity
+      : rawCount;
+  let effectiveUnit = explicitUnit;
+  if (effectiveUnit === "small_packet") {
+    const perUnit =
+      typeof workingItem.packGrams === "number" && Number.isFinite(workingItem.packGrams) && workingItem.packGrams > 0
+        ? workingItem.packGrams
+        : (grams && provisionalUnitCount > 0 ? grams / provisionalUnitCount : 0);
+    if (perUnit >= 60) {
+      effectiveUnit = "packet";
+    }
+  }
+  const portionType = classifyPortionType({ ...normalizedInput, unit: effectiveUnit || undefined });
   const spec = lookupDishPortion(normalizedName);
   // Preserve explicit unit (e.g. packet, bottle, ml, slice, pieces) instead of letting mess spec overwrite it!
   const resolvedUnit =
-    explicitUnit || spec?.unit || portionTypeToUnit(portionType) || undefined;
-  const grams = typeof workingItem.grams === "number" && Number.isFinite(workingItem.grams) ? workingItem.grams : isPendingLookup ? null : 0;
-  const rawCount = typeof workingItem.count === "number" && Number.isFinite(workingItem.count) ? workingItem.count : 1;
-  const isPieceResolved = resolvedUnit === "pieces" || resolvedUnit === "slice";
-  const count = isPieceResolved || !resolvedUnit ? rawCount : 1;
+    effectiveUnit || spec?.unit || portionTypeToUnit(portionType) || undefined;
+  const isPieceResolved =
+    resolvedUnit === "pieces" ||
+    resolvedUnit === "slice" ||
+    resolvedUnit === "packet" ||
+    resolvedUnit === "small_packet" ||
+    resolvedUnit === "bottle" ||
+    resolvedUnit === "can" ||
+    resolvedUnit === "bar" ||
+    resolvedUnit === "scoop";
+  const count = isPieceResolved || !resolvedUnit
+    ? (typeof workingItem.quantity === "number" && Number.isFinite(workingItem.quantity) && workingItem.quantity > 0 && resolvedUnit !== "pieces" && resolvedUnit !== "slice"
+        ? Math.max(1, Math.round(workingItem.quantity))
+        : rawCount)
+    : 1;
   const quantity =
     (resolvedUnit === "grams" || resolvedUnit === "ml") && grams > 0
       ? round1(grams)
@@ -193,7 +219,9 @@ export function normalizeAnalyzedItem(rawItem, id) {
     ...(workingItem.category ? { category: workingItem.category } : {}),
     ...(workingItem.barcode ? { barcode: workingItem.barcode } : {}),
     ...(typeof workingItem.gramsPerUnit === "number" && Number.isFinite(workingItem.gramsPerUnit) ? { gramsPerUnit: workingItem.gramsPerUnit } : {}),
+    ...(typeof workingItem.pieceGrams === "number" && Number.isFinite(workingItem.pieceGrams) && workingItem.pieceGrams > 0 ? { pieceGrams: workingItem.pieceGrams } : {}),
     ...(typeof workingItem.packGrams === "number" && Number.isFinite(workingItem.packGrams) ? { packGrams: workingItem.packGrams } : {}),
+    ...(workingItem.customGrams === true ? { customGrams: true } : {}),
     ...(Array.isArray(workingItem.packSizesG) ? { packSizesG: [...workingItem.packSizesG] } : {}),
     ...(Array.isArray(workingItem.allergens) ? { allergens: [...workingItem.allergens] } : {}),
     ...(typeof workingItem.allergensKnown === "boolean" ? { allergensKnown: workingItem.allergensKnown } : {}),

@@ -26,6 +26,7 @@ import {
 } from "../lib/nutrition.js";
 import {
   KATORI_GRAMS,
+  MAX_ITEM_GRAMS,
   classifyPortionType,
   computeNutritionFromGrams,
   getPortionStepGrams,
@@ -37,13 +38,19 @@ import {
   BRAND_ACTION_LABELS,
   MAGGI_PACKET_GRAMS,
   applyProductToItem,
+  areSamePackagedKind,
   buildTypicalProductForFood,
+  findPresetProductForQuery,
   formatTrustSourceLabel,
   getAteOutsideChoices,
   getBrandAskKey,
   getBrandChoicesForFood,
+  getItemSizePickerConfig,
   getPackSizeChoices,
+  getPackagedFoodKind,
   getProductAllergenInfo,
+  isExplicitAddNewLineUtterance,
+  isPackagedFoodForSizePicker,
   shouldAskWhichBrand
 } from "../lib/brandFollowUp.js";
 import { generateUuidV4 } from "../lib/uuid.js";
@@ -72,17 +79,23 @@ export {
   BRAND_ACTION_LABELS,
   MAGGI_PACKET_GRAMS,
   applyProductToItem,
+  areSamePackagedKind,
   buildFavouriteSignature,
   buildTypicalProductForFood,
+  findPresetProductForQuery,
   formatPacketMissingMacroNote,
   formatTrustSourceLabel,
   getAteOutsideChoices,
   getBrandAskKey,
   getBrandChoicesForFood,
+  getItemSizePickerConfig,
   getMealMenuDishesForSlot,
   getPackSizeChoices,
+  getPackagedFoodKind,
   getProductAllergenInfo,
+  isExplicitAddNewLineUtterance,
   isFavouriteDuplicate,
+  isPackagedFoodForSizePicker,
   isWrongFileError,
   normalizeMenuDishes,
   shouldAskWhichBrand
@@ -1183,4 +1196,339 @@ export function findExistingLineToReplaceForPacket(draftItems = [], product = nu
     return prodFam >= 0 && itemFam === prodFam;
   });
   return anyFamilyMatch;
+}
+
+/* ── Point 1: Pure packet size, 1 biscuit, amount, and custom grams helpers ─ */
+
+const PACK_UNIT_SET = new Set(["packet", "small_packet", "full_packet", "bottle", "can", "bar"]);
+
+function scaleItemMacrosStrict(item, totalGrams) {
+  const safeGrams = Math.max(1, Math.min(MAX_ITEM_GRAMS, Math.round(totalGrams * 10) / 10));
+  const isFromPacket = item?.nutritionSource === "from-packet";
+  const per100g = item?.per100g && typeof item.per100g === "object" ? item.per100g : null;
+  if (per100g) {
+    const factor = safeGrams / 100;
+    const calc = (val, isInt) => {
+      if (val === null || val === undefined || !Number.isFinite(Number(val))) {
+        return isFromPacket ? null : null;
+      }
+      const scaled = Number(val) * factor;
+      return isInt ? Math.round(scaled) : Math.round(scaled * 10) / 10;
+    };
+    return {
+      kcal: calc(per100g.kcal, true),
+      protein: calc(per100g.protein, false),
+      carbs: calc(per100g.carbs, false),
+      fat: calc(per100g.fat, false)
+    };
+  }
+  const prevGrams = typeof item?.grams === "number" && Number.isFinite(item.grams) && item.grams > 0 ? item.grams : 0;
+  if (prevGrams > 0) {
+    const ratio = safeGrams / prevGrams;
+    const scale = (val, isInt) => {
+      if (val === null || val === undefined || !Number.isFinite(Number(val))) return null;
+      return isInt ? Math.round(Number(val) * ratio) : Math.round(Number(val) * ratio * 10) / 10;
+    };
+    return {
+      kcal: scale(item.kcal, true),
+      protein: scale(item.protein, false),
+      carbs: scale(item.carbs, false),
+      fat: scale(item.fat, false)
+    };
+  }
+  return {
+    kcal: item?.kcal ?? null,
+    protein: item?.protein ?? null,
+    carbs: item?.carbs ?? null,
+    fat: item?.fat ?? null
+  };
+}
+
+/**
+ * Change the size of ONE packet/bottle/can/bar while keeping the number of packets.
+ * Enforces Rule 4: a packet of 60 g or more is NEVER called "small_packet".
+ * @param {object} item
+ * @param {number} sizeGrams
+ * @param {{ preferSmallUnit?: boolean, customGrams?: boolean }} [opts]
+ * @returns {object}
+ */
+export function applyPackSizeToItem(item, sizeGrams, { preferSmallUnit = false, customGrams = false } = {}) {
+  if (!item || typeof item !== "object") return item;
+  const clampedSize = Math.max(1, Math.min(MAX_ITEM_GRAMS, Math.round(Number(sizeGrams) || 0)));
+  if (!(clampedSize > 0)) return item;
+
+  const rawUnit = String(item.unit || "").trim().toLowerCase();
+  const isLiquid =
+    item.form === "drink" ||
+    rawUnit === "bottle" ||
+    rawUnit === "can" ||
+    getPackagedFoodKind(item) === "cold_drink";
+  const alreadyPackUnit = PACK_UNIT_SET.has(rawUnit);
+  const rawCount =
+    alreadyPackUnit
+      ? (typeof item.quantity === "number" && Number.isFinite(item.quantity) && item.quantity > 0
+          ? Math.max(1, Math.round(item.quantity))
+          : typeof item.count === "number" && Number.isFinite(item.count) && item.count > 0
+            ? Math.max(1, Math.round(item.count))
+            : 1)
+      : 1;
+
+  const maxCount = Math.max(1, Math.floor(MAX_ITEM_GRAMS / clampedSize));
+  const nextCount = Math.min(rawCount, maxCount);
+  const totalGrams = Math.round(nextCount * clampedSize * 10) / 10;
+
+  let nextUnit = alreadyPackUnit
+    ? (rawUnit === "full_packet" ? "packet" : rawUnit)
+    : isLiquid
+      ? "bottle"
+      : getPackagedFoodKind(item) === "chocolate" || getPackagedFoodKind(item) === "protein_bar"
+        ? "bar"
+        : "packet";
+
+  if (preferSmallUnit && clampedSize < 60 && nextUnit === "packet") {
+    nextUnit = "small_packet";
+  }
+  // Rule 4: packet >= 60 g is never small_packet
+  if (nextUnit === "small_packet" && clampedSize >= 60) {
+    nextUnit = "packet";
+  }
+
+  const preservedPieceGrams =
+    typeof item.pieceGrams === "number" && Number.isFinite(item.pieceGrams) && item.pieceGrams > 0
+      ? item.pieceGrams
+      : rawUnit === "pieces" && typeof item.gramsPerPiece === "number" && item.gramsPerPiece > 0
+        ? item.gramsPerPiece
+        : null;
+
+  const macros = scaleItemMacrosStrict(item, totalGrams);
+  const updated = {
+    ...item,
+    unit: nextUnit,
+    portionType: nextUnit,
+    count: nextCount,
+    quantity: nextCount,
+    packGrams: clampedSize,
+    gramsPerPiece: clampedSize,
+    grams: totalGrams,
+    low: totalGrams,
+    high: totalGrams,
+    baseGrams: totalGrams,
+    baseLow: totalGrams,
+    baseHigh: totalGrams,
+    kcal: macros.kcal,
+    protein: macros.protein,
+    carbs: macros.carbs,
+    fat: macros.fat,
+    ...(preservedPieceGrams !== null ? { pieceGrams: preservedPieceGrams } : {}),
+    ...(customGrams ? { customGrams: true } : {})
+  };
+  return normalizePhotoItemForDisplay(updated);
+}
+
+/**
+ * Switch a biscuit line back to "1 biscuit" (unit: "pieces").
+ * @param {object} item
+ * @param {number} [pieceGrams]
+ * @returns {object}
+ */
+export function applyOneBiscuitToItem(item, pieceGrams = null) {
+  if (!item || typeof item !== "object") return item;
+  const g =
+    typeof pieceGrams === "number" && Number.isFinite(pieceGrams) && pieceGrams > 0
+      ? Math.round(pieceGrams * 10) / 10
+      : typeof item.pieceGrams === "number" && Number.isFinite(item.pieceGrams) && item.pieceGrams > 0
+        ? item.pieceGrams
+        : 7;
+  const macros = scaleItemMacrosStrict(item, g);
+  return normalizePhotoItemForDisplay({
+    ...item,
+    unit: "pieces",
+    portionType: "countable",
+    count: 1,
+    quantity: 1,
+    gramsPerPiece: g,
+    pieceGrams: g,
+    grams: g,
+    low: g,
+    high: g,
+    baseGrams: g,
+    baseLow: g,
+    baseHigh: g,
+    kcal: macros.kcal,
+    protein: macros.protein,
+    carbs: macros.carbs,
+    fat: macros.fat,
+    customGrams: false
+  });
+}
+
+/**
+ * Set a non-packaged food item to ½, 1, 1½, or 2 of its unit.
+ * @param {object} item
+ * @param {number} qty
+ * @returns {object}
+ */
+export function applyAmountChoiceToItem(item, qty) {
+  if (!item || typeof item !== "object") return item;
+  const safeQty = Math.max(0.25, Math.min(20, Number(qty) || 1));
+  const rawUnit = String(item.unit || "").trim().toLowerCase() || "katori";
+  const spec = findDishSpec(item.item || item.dish || item.name || "");
+  let unitGrams = 150;
+  if (rawUnit === "katori") unitGrams = 150;
+  else if (rawUnit === "cup") unitGrams = 150;
+  else if (rawUnit === "glass") unitGrams = 200;
+  else if (rawUnit === "tablespoon" || rawUnit === "tbsp") unitGrams = 15;
+  else if (rawUnit === "teaspoon" || rawUnit === "tsp") unitGrams = 5;
+  else if (rawUnit === "handful") unitGrams = 15;
+  else if (rawUnit === "pieces" || rawUnit === "slice") {
+    unitGrams =
+      typeof item.gramsPerPiece === "number" && item.gramsPerPiece > 0
+        ? item.gramsPerPiece
+        : spec?.gramsPerUnit > 0
+          ? spec.gramsPerUnit
+          : rawUnit === "slice"
+            ? 35
+            : 40;
+  } else if (spec?.gramsPerUnit > 0) {
+    unitGrams = spec.gramsPerUnit;
+  }
+  const totalGrams = Math.round(safeQty * unitGrams * 10) / 10;
+  const macros = scaleItemMacrosStrict(item, totalGrams);
+  const isCountable = rawUnit === "pieces" || rawUnit === "slice";
+  return normalizePhotoItemForDisplay({
+    ...item,
+    quantity: safeQty,
+    count: isCountable ? (safeQty < 1 ? 1 : Math.round(safeQty)) : 1,
+    grams: totalGrams,
+    low: totalGrams,
+    high: totalGrams,
+    baseGrams: totalGrams,
+    baseLow: totalGrams,
+    baseHigh: totalGrams,
+    kcal: macros.kcal,
+    protein: macros.protein,
+    carbs: macros.carbs,
+    fat: macros.fat,
+    customGrams: false
+  });
+}
+
+/**
+ * Apply user-typed grams or ml (1 to 2,000) to either a packaged food (changes size
+ * per packet, keeping packet count) or any other food (sets grams/ml directly).
+ * @param {object} item
+ * @param {number} grams
+ * @returns {object}
+ */
+export function applyCustomGramsToItem(item, grams) {
+  if (!item || typeof item !== "object") return item;
+  const num = Math.round(Number(grams));
+  if (!Number.isFinite(num) || num < 1 || num > MAX_ITEM_GRAMS) return item;
+  if (isPackagedFoodForSizePicker(item)) {
+    return applyPackSizeToItem(item, num, { customGrams: true });
+  }
+  const rawUnit = String(item.unit || "").trim().toLowerCase();
+  const isLiquid =
+    item.form === "drink" ||
+    rawUnit === "ml" ||
+    rawUnit === "glass" ||
+    rawUnit === "cup" ||
+    rawUnit === "bottle" ||
+    rawUnit === "can";
+  const nextUnit = isLiquid ? "ml" : "grams";
+  const macros = scaleItemMacrosStrict(item, num);
+  return {
+    ...item,
+    unit: nextUnit,
+    portionType: nextUnit,
+    quantity: num,
+    count: 1,
+    grams: num,
+    low: num,
+    high: num,
+    baseGrams: num,
+    baseLow: num,
+    baseHigh: num,
+    kcal: macros.kcal,
+    protein: macros.protein,
+    carbs: macros.carbs,
+    fat: macros.fat,
+    customGrams: true
+  };
+}
+
+/**
+ * Return the default weight in grams for a ₹5/₹10/₹20 price pack of a packaged food.
+ * "₹10 wala" for chips is strictly 25 g.
+ */
+export function getPricePackGramsForItem(item, rupees = 10) {
+  const kind = getPackagedFoodKind(item);
+  if (rupees <= 5) {
+    if (kind === "chips") return 14;
+    if (kind === "namkeen") return 18;
+    if (kind === "chocolate") return 10;
+    return 15;
+  }
+  if (rupees === 10) {
+    if (kind === "chips") return 25;
+    if (kind === "namkeen") return 35;
+    if (kind === "biscuits") return 50;
+    if (kind === "chocolate") return 13;
+    return 25;
+  }
+  if (rupees === 20) {
+    if (kind === "chips") return 50;
+    if (kind === "namkeen") return 70;
+    if (kind === "biscuits") return 100;
+    if (kind === "chocolate") return 25;
+    return 50;
+  }
+  return 25;
+}
+
+/**
+ * Deterministically parse bar size-change phrases on the check screen:
+ * - "make it 50 g", "change it to 90 g", "50 g", "250 ml"
+ * - "it was the small packet", "small packet", "chote wala", "chhote wala", "chota wala"
+ * - "₹10 wala", "10 rs wala", "10 rupay wala", "10 wala"
+ * - "half the packet", "aadha packet", "half the bottle", "half of it"
+ * @param {string} text
+ * @returns {{ kind: "grams", grams: number, unit: "grams" | "ml" } | { kind: "small_packet" } | { kind: "price_pack", rupees: number } | { kind: "half_packet" } | null}
+ */
+export function parseBarSizeChangeCommand(text) {
+  const clean = String(text || "").trim();
+  if (!clean) return null;
+
+  const gramsMatch =
+    /^(?:make\s+it|change\s+(?:it\s+)?to|set\s+(?:it\s+)?to|it\s+was|it'?s|use|size)?\s*(\d+(?:\.\d+)?)\s*(g|gm|gms|gram|grams|ml|mls|millilitres?|milliliters?)\s*(?:packet|pack|bottle|can|bar|one|wala)?[.!?]*$/i.exec(clean);
+  if (gramsMatch) {
+    const val = Math.round(Number(gramsMatch[1]));
+    if (Number.isFinite(val) && val >= 1 && val <= MAX_ITEM_GRAMS) {
+      const isMl = /^ml|milli/i.test(gramsMatch[2]);
+      return { kind: "grams", grams: val, unit: isMl ? "ml" : "grams" };
+    }
+  }
+
+  const priceMatch =
+    /(?:(?:₹|rs\.?\s*)(\d+)|(\d+)\s*(?:rupay|rupaye|rupee|rupees|rs\.?)?)\s*(?:wala|wali|wale|वाला|वाली|वाले)(?:\s+(?:packet|pack))?[.!?]*$/i.exec(clean);
+  if (priceMatch) {
+    const rupees = Number(priceMatch[1] || priceMatch[2]);
+    if (rupees === 5 || rupees === 10 || rupees === 20) {
+      return { kind: "price_pack", rupees };
+    }
+  }
+
+  if (
+    /^(?:it\s+was\s+)?(?:the\s+)?(?:small|mini|chhot[aei]|chot[aei])\s*(?:packet|pack|one|wala|wali|wale)[.!?]*$|^छोटा\s*पैकेट[.!?]*$/i.test(clean)
+  ) {
+    return { kind: "small_packet" };
+  }
+
+  if (
+    /^(?:it\s+was\s+)?(?:half|aadha|aadhi|adha|adhi|आधा|आधी)(?:\s+(?:of\s+)?(?:the\s+|a\s+)?(?:packet|pack|bottle|can|bar|it))?[.!?]*$/i.test(clean)
+  ) {
+    return { kind: "half_packet" };
+  }
+
+  return null;
 }
