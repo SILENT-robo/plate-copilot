@@ -710,6 +710,8 @@ export function App() {
       }),
     [applyProfileAndPrefsUpdate]
   );
+  const menuPlanNeedsRefreshRef = useRef(false);
+  const lastMenuRefreshUndoRef = useRef(null);
   const handleUpdateMenu = useCallback(
     (nextMenu, meta = {}) => {
       const prevMenu = meta?.prevMenu ?? stateRef.current.menu;
@@ -717,6 +719,14 @@ export function App() {
       const cur = stateRef.current;
       const todayPlan = cur.plansByDate?.[tKey] || null;
       const activeTargets = cur.profile ? computeTargets(cur.profile) : null;
+      if (meta?.action === "refresh-link") {
+        lastMenuRefreshUndoRef.current = {
+          prevMenu,
+          todayKey: tKey,
+          prevTodayPlan: todayPlan,
+          prevNeedsRefresh: menuPlanNeedsRefreshRef.current
+        };
+      }
       if (todayPlan && prevMenu && nextMenu) {
         const reconciled = reconcileTodayPlanWithMenuChange({
           todayPlan,
@@ -736,15 +746,50 @@ export function App() {
             menu: nextMenu,
             plansByDate: { ...(prev.plansByDate || {}), [tKey]: reconciled.plan }
           }));
+          menuPlanNeedsRefreshRef.current = false;
           setMenuPlanNeedsRefresh(false);
           return;
         }
         persistState((prev) => ({ ...prev, menu: nextMenu }));
-        if (reconciled.shouldOfferPlanAgain) setMenuPlanNeedsRefresh(true);
+        if (reconciled.shouldOfferPlanAgain) {
+          menuPlanNeedsRefreshRef.current = true;
+          setMenuPlanNeedsRefresh(true);
+        }
         return;
       }
       persistState((prev) => ({ ...prev, menu: nextMenu }));
-      if (todayPlan) setMenuPlanNeedsRefresh(true);
+      if (todayPlan) {
+        menuPlanNeedsRefreshRef.current = true;
+        setMenuPlanNeedsRefresh(true);
+      }
+    },
+    [persistState]
+  );
+  const handleUndoMenuRefresh = useCallback(
+    (prevMenuOverride) => {
+      const snap = lastMenuRefreshUndoRef.current;
+      lastMenuRefreshUndoRef.current = null;
+      const restoredMenu = snap ? snap.prevMenu : prevMenuOverride;
+      if (!restoredMenu) return;
+      persistState((prev) => {
+        const nextPlans = { ...(prev.plansByDate || {}) };
+        if (snap?.todayKey) {
+          if (snap.prevTodayPlan) {
+            nextPlans[snap.todayKey] = snap.prevTodayPlan;
+          } else {
+            delete nextPlans[snap.todayKey];
+          }
+        }
+        return {
+          ...prev,
+          menu: restoredMenu,
+          plansByDate: nextPlans
+        };
+      });
+      if (snap) {
+        menuPlanNeedsRefreshRef.current = Boolean(snap.prevNeedsRefresh);
+        setMenuPlanNeedsRefresh(Boolean(snap.prevNeedsRefresh));
+      }
     },
     [persistState]
   );
@@ -2481,6 +2526,10 @@ export function App() {
         onOpenCamera={() => handleOpenCameraFlow(activeMealType)}
         onOpenAsk={() => handleOpenAsk("")}
         onOpenFoodSearch={() => handleOpenFoodSearch(activeMealType)}
+        onReadMenuLink={(url) => {
+          setAgentFlow(null);
+          pushPage("menu-upload", { initialUrl: url, autoStartLink: true });
+        }}
         onStartListening={handleStartListening} onStopListening={handleStopListening}
         onFixDish={(dish, meal, index) => { setAgentFlow(null); handleOpenFixDish(dish, meal, index); }}
         onRetry={() => { if (agentFlow.initialText) handleSubmitAgentText(agentFlow.initialText); }}
@@ -2535,7 +2584,7 @@ export function App() {
         handleAddWaterGlass={handleAddWaterGlass} handleRemoveWaterGlass={handleRemoveWaterGlass}
         handleSetWaterMl={handleSetWaterMl}
         handleUndoWater={handleUndoWater}
-        handleUpdateMenu={handleUpdateMenu} handleSaveProfileFromYou={handleSaveProfileFromYou}
+        handleUpdateMenu={handleUpdateMenu} handleUndoMenuRefresh={handleUndoMenuRefresh} handleSaveProfileFromYou={handleSaveProfileFromYou}
         handleUpdatePreferences={handleUpdatePreferences} handleLogFavourite={handleLogFavourite}
         handleRenameFavourite={handleRenameFavourite} handleRemoveFavourite={handleRemoveFavourite}
         handleUpdateCanteen={handleUpdateCanteen} handleAuthSuccess={handleAuthSuccess}

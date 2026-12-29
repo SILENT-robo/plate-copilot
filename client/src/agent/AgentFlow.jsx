@@ -306,6 +306,7 @@ export function AgentFlow({
   onOpenCamera,
   onOpenAsk,
   onOpenFoodSearch,
+  onReadMenuLink,
   onStartListening,
   onFixDish,
   onRetry,
@@ -1154,6 +1155,42 @@ export function AgentFlow({
         <CommandBar
           mode="idle"
           placeholder="Change something?"
+          onOpenAsk={handleIdleBarOpen}
+          onMic={onStartListening}
+          onCamera={onOpenCamera}
+          busy={isBusy}
+        />
+      </ScreenFrame>
+    );
+  }
+
+  /* ── 7c. MENU LINK (never send pasted links to Gemini as a command) ─── */
+  if (mode === "menu_link") {
+    const linkInfo = resultData?.menuLink || {};
+    const host = linkInfo.host || "this site";
+    const targetUrl = linkInfo.url || "";
+    return (
+      <ScreenFrame gap={22} screenKey="agent-menu-link">
+        <QuoteHeader quote={quote} onClose={onClose} />
+        <div className="pc-agent-body">
+          <h1 className="pc-agent-title">Read the menu from {host}?</h1>
+          <div className="pc-agent-spacer" />
+          <ButtonRow>
+            <Button
+              variant="primary"
+              disabled={!targetUrl}
+              onClick={() => onReadMenuLink?.(targetUrl)}
+            >
+              Read the menu
+            </Button>
+            <Button variant="secondary" onClick={onClose}>
+              Leave it
+            </Button>
+          </ButtonRow>
+        </div>
+        <CommandBar
+          mode="idle"
+          placeholder="Say or type anything"
           onOpenAsk={handleIdleBarOpen}
           onMic={onStartListening}
           onCamera={onOpenCamera}

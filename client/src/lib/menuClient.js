@@ -1,4 +1,11 @@
 import { preparePhotoForUpload } from "./imageResize.js";
+import { OFFLINE_CHUNK_ERROR_MESSAGE } from "./errorMessages.js";
+import {
+  getDisplayHostFromUrl,
+  MENU_LINK_ERROR_OPEN,
+  MENU_LINK_ERROR_REFUSED,
+  normalizeMenuLinkInput
+} from "./menuLink.js";
 import { generateUuidV4 } from "./uuid.js";
 
 export const MAX_MENU_BYTES = 10 * 1024 * 1024;
@@ -160,6 +167,76 @@ export async function uploadMenuFile({
 }
 
 /**
+ * Fetch and extract a weekly mess menu from a pasted URL via POST /api/menu-link.
+ */
+export async function uploadMenuLink({
+  url,
+  deviceId,
+  signal,
+  fetchImpl = globalThis.fetch,
+  isOffline
+}) {
+  const offline =
+    isOffline === true ||
+    (isOffline === undefined &&
+      typeof navigator !== "undefined" &&
+      navigator.onLine === false);
+  if (offline) {
+    throw new MenuClientError("OFFLINE", OFFLINE_CHUNK_ERROR_MESSAGE);
+  }
+
+  const normalized = normalizeMenuLinkInput(url);
+  if (!normalized) {
+    throw new MenuClientError("REFUSED_URL", MENU_LINK_ERROR_REFUSED);
+  }
+
+  const headers = { "Content-Type": "application/json" };
+  if (deviceId) {
+    headers["X-Device-Id"] = deviceId;
+  }
+
+  let response;
+  try {
+    response = await fetchImpl("/api/menu-link", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ url: normalized }),
+      signal
+    });
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    const stillOffline =
+      typeof navigator !== "undefined" && navigator.onLine === false;
+    throw new MenuClientError(
+      stillOffline ? "OFFLINE" : "NETWORK_ERROR",
+      stillOffline ? OFFLINE_CHUNK_ERROR_MESSAGE : MENU_LINK_ERROR_OPEN
+    );
+  }
+
+  if (!response.ok) {
+    let errorBody = null;
+    try {
+      errorBody = await response.json();
+    } catch {
+      errorBody = null;
+    }
+    const code = errorBody?.error?.code || "LINK_FETCH_FAILED";
+    const message = errorBody?.error?.message || MENU_LINK_ERROR_OPEN;
+    throw new MenuClientError(code, message, response.status);
+  }
+
+  const data = await response.json();
+  if (data?.error) {
+    throw new MenuClientError(data.error.code, data.error.message, response.status);
+  }
+  return {
+    ...data,
+    sourceUrl: normalized,
+    sourceHost: getDisplayHostFromUrl(normalized)
+  };
+}
+
+/**
  * Upload an optional canteen/extras price list photo or PDF to POST /api/canteen.
  */
 export async function uploadCanteenFile({
@@ -188,8 +265,22 @@ export async function uploadCanteenFile({
  */
 export function normalizeMenuForStorage(apiResult, uploadedAt = Date.now()) {
   const days = Array.isArray(apiResult?.days) ? apiResult.days : [];
+  const rawSourceUrl =
+    typeof apiResult?.sourceUrl === "string" ? apiResult.sourceUrl.trim() : "";
+  const validSourceUrl =
+    rawSourceUrl && rawSourceUrl.length <= 2000 && /^https?:\/\//i.test(rawSourceUrl)
+      ? rawSourceUrl
+      : "";
+  const rawSourceHost =
+    typeof apiResult?.sourceHost === "string" ? apiResult.sourceHost.trim().slice(0, 255) : "";
+  const validSourceHost = validSourceUrl
+    ? rawSourceHost || getDisplayHostFromUrl(validSourceUrl)
+    : "";
+
   return {
     uploadedAt,
+    ...(validSourceUrl ? { sourceUrl: validSourceUrl } : {}),
+    ...(validSourceHost ? { sourceHost: validSourceHost } : {}),
     days: days.map((dayEntry) => {
       const meals = dayEntry?.meals || {};
       const normalizeDishList = (list) =>

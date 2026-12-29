@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { normalizeMenuForStorage, uploadMenuFile } from "../lib/menuClient.js";
+import { normalizeMenuForStorage, uploadMenuFile, uploadMenuLink } from "../lib/menuClient.js";
+import { getDisplayHostFromUrl, MENU_LINK_ERROR_NO_MENU, MENU_LINK_ERROR_OPEN } from "../lib/menuLink.js";
 import { formatNumberUnit } from "../lib/dishFormat.js";
 import { Button, ButtonRow, Disclaimer, ScreenFrame } from "../ui/index.js";
 import {
@@ -11,18 +12,23 @@ import {
 import "./onboarding.css";
 
 export function MenuReadScreen({
-  file,
+  file = null,
+  menuUrl = "",
   deviceId,
   uploadFn = uploadMenuFile,
+  uploadLinkFn = uploadMenuLink,
   normalizeFn = normalizeMenuForStorage,
   onSuccess,
   onCancel,
   onRetry,
+  onChooseFile,
   onSkip,
   allowSkip = true,
   autoContinueMs = 0,
   screenKey = "menu-read"
 }) {
+  const isLinkMode = Boolean(menuUrl && !file);
+  const fileInputRef = useRef(null);
   const [status, setStatus] = useState("reading");
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [errorMessage, setErrorMessage] = useState("");
@@ -34,7 +40,7 @@ export function MenuReadScreen({
   onSuccessRef.current = onSuccess;
 
   useEffect(() => {
-    if (!file) {
+    if (!file && !menuUrl) {
       setStatus("error");
       setErrorMessage("No menu file selected. Please choose a photo or PDF.");
       return undefined;
@@ -58,11 +64,17 @@ export function MenuReadScreen({
 
     Promise.resolve()
       .then(() =>
-        uploadFn({
-          file,
-          deviceId,
-          signal: controller.signal
-        })
+        menuUrl && !file
+          ? uploadLinkFn({
+              url: menuUrl,
+              deviceId,
+              signal: controller.signal
+            })
+          : uploadFn({
+              file,
+              deviceId,
+              signal: controller.signal
+            })
       )
       .then((apiResult) => {
         if (cancelled) return;
@@ -71,7 +83,10 @@ export function MenuReadScreen({
         if (days.length === 0) {
           setStatus("error");
           setErrorMessage(
-            "No days or dishes were found in that menu. Try a clearer photo or a PDF."
+            apiResult?.message ||
+              (menuUrl && !file
+                ? MENU_LINK_ERROR_NO_MENU
+                : "No days or dishes were found in that menu. Try a clearer photo or a PDF.")
           );
           return;
         }
@@ -87,7 +102,10 @@ export function MenuReadScreen({
         if (cancelled || err?.name === "AbortError") return;
         setStatus("error");
         setErrorMessage(
-          err?.message || "Could not read that menu. Please try a clearer photo or PDF."
+          err?.message ||
+            (menuUrl && !file
+              ? MENU_LINK_ERROR_OPEN
+              : "Could not read that menu. Please try a clearer photo or PDF.")
         );
       })
       .finally(() => {
@@ -106,7 +124,7 @@ export function MenuReadScreen({
         abortRef.current = null;
       }
     };
-  }, [file, deviceId, uploadFn, normalizeFn, autoContinueMs]);
+  }, [file, menuUrl, deviceId, uploadFn, uploadLinkFn, normalizeFn, autoContinueMs]);
 
   const daySummaries = useMemo(
     () => (normalizedMenu ? summarizeMenuDays(normalizedMenu) : []),
@@ -117,6 +135,13 @@ export function MenuReadScreen({
     () => daySummaries.reduce((sum, entry) => sum + entry.dishCount, 0),
     [daySummaries]
   );
+
+  const sourceHost = useMemo(() => {
+    if (normalizedMenu?.sourceHost) return normalizedMenu.sourceHost;
+    if (normalizedMenu?.sourceUrl) return getDisplayHostFromUrl(normalizedMenu.sourceUrl);
+    if (menuUrl) return getDisplayHostFromUrl(menuUrl);
+    return "";
+  }, [normalizedMenu, menuUrl]);
 
   const handleCancel = () => {
     abortRef.current?.abort();
@@ -133,6 +158,13 @@ export function MenuReadScreen({
     }
   };
 
+  const handleFallbackFileChange = (event) => {
+    const picked = event.target.files?.[0];
+    event.target.value = "";
+    if (!picked) return;
+    onChooseFile?.(picked);
+  };
+
   if (status === "done" && normalizedMenu) {
     const dayWord = daySummaries.length === 1 ? "day" : "days";
     return (
@@ -143,6 +175,9 @@ export function MenuReadScreen({
             Found {formatNumberUnit(daySummaries.length, dayWord)} ·{" "}
             {formatDishCountLabel(totalDishes)}.
           </p>
+          {sourceHost && (
+            <p className="pc-onb-source-host">From {sourceHost}</p>
+          )}
           <div className="pc-onb-day-list" aria-label="Menu days read">
             {daySummaries.map((entry) => (
               <div key={entry.day} className="pc-onb-day-row">
@@ -173,15 +208,39 @@ export function MenuReadScreen({
           </p>
           <div className="pc-spacer" />
         </div>
+        {isLinkMode && (
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*,application/pdf"
+            className="pc-onb-hidden-input"
+            aria-hidden="true"
+            tabIndex={-1}
+            onChange={handleFallbackFileChange}
+          />
+        )}
         <ButtonRow>
           <Button variant="primary" onClick={onRetry || onCancel}>
             Try again
           </Button>
-          {allowSkip && (
+          {isLinkMode ? (
+            <Button
+              variant="secondary"
+              onClick={() => {
+                if (onChooseFile) {
+                  fileInputRef.current?.click();
+                } else {
+                  (onRetry || onCancel)?.();
+                }
+              }}
+            >
+              Choose a file
+            </Button>
+          ) : allowSkip ? (
             <Button variant="secondary" onClick={onSkip}>
               Skip for now
             </Button>
-          )}
+          ) : null}
         </ButtonRow>
         <Disclaimer />
       </ScreenFrame>
@@ -196,14 +255,18 @@ export function MenuReadScreen({
         <div className="pc-onb-status-block" role="status" aria-live="polite">
           <div className="pc-onb-status-row">
             <span className="pc-onb-status-label">
-              {getReadingStageLabel(elapsedSeconds)}
+              {isLinkMode && elapsedSeconds < 3
+                ? "Opening the link"
+                : getReadingStageLabel(elapsedSeconds)}
             </span>
             <span className="pc-onb-status-elapsed">
               {formatElapsedReading(elapsedSeconds)}
             </span>
           </div>
           <p className="pc-onb-note">
-            Your menu goes to Gemini to be read, and isn’t kept on the server.
+            {isLinkMode
+              ? "This link is opened once and isn’t kept on the server."
+              : "Your menu goes to Gemini to be read, and isn’t kept on the server."}
           </p>
         </div>
         <div className="pc-spacer" />

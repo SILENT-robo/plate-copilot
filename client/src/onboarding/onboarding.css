@@ -20,8 +20,8 @@
   :root {
     --pc-onb-welcome-w: 196px;
     --pc-onb-welcome-h: 147px;
-    --pc-onb-ask-w: 212px;
-    --pc-onb-ask-h: 159px;
+    --pc-onb-ask-w: 184px;
+    --pc-onb-ask-h: 138px;
   }
 }
 
@@ -139,27 +139,62 @@
 
 .pc-onb-skip-wrap {
   display: flex;
+  align-items: center;
   justify-content: center;
+  flex-wrap: nowrap;
+  gap: 18px;
+  min-height: 44px;
   margin-top: -2px;
 }
 
 .pc-onb-skip-link {
   min-height: 44px;
-  padding: 0 12px;
+  padding: 0 8px;
   border: 0;
   background: transparent;
   color: var(--muted);
   font-family: var(--font-sans);
   font-size: 15px;
   font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
   cursor: pointer;
   text-decoration: none;
+}
+
+.pc-onb-skip-link--underlined {
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
 
 .pc-onb-skip-link:hover {
   color: var(--ink);
   text-decoration: underline;
   text-underline-offset: 4px;
+}
+
+.pc-onb-link-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  flex: none;
+}
+
+.pc-onb-error-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pc-onb-source-host {
+  margin: -12px 0 0;
+  font-size: 13px;
+  line-height: 1.3;
+  font-weight: 500;
+  color: var(--muted);
 }
 
 .pc-onb-btn-stack {

@@ -71,6 +71,7 @@ Plate Copilot is a single-container web application built for Google Cloud Run. 
 | Email & password | Only to `/api/auth/*` | **Never** | Password hashed (`scrypt`); session cookie |
 | Tray photo (`/api/analyze`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
 | Weekly menu / canteen files (`/api/menu`, `/api/canteen`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
+| Menu link (`/api/menu-link`) | Yes (in memory) | Extracted text/file only | Menu link: opened by the server once, never stored or logged |
 | Day plan targets & filtered dish lists (`/api/plan`) | Yes (in memory) | Yes (in memory) | Filtered client-side first; never stored or logged |
 | Text or 16 kHz mono WAV command (`/api/command`, `/api/describe`, `/api/log-text`) | Yes (in memory) | Yes (in memory) | Max 500 chars or 30 s / 2 MB WAV; never stored or logged |
 | Command context & 4-turn history (`/api/command`) | Yes (in memory) | Yes (in memory) | Allowlist only: `menuDishes`, `favourites`, `todayMeals`, `targets` (calories, protein, carbs, fat), `day`, `time`, `activeMealType`, `currentPage`, `selectedDayKey`, `hasDraft`, `draftMealType` |
@@ -100,6 +101,7 @@ Removed in Round 5: `GEMINI_WORKOUT_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_VIDEO_MO
 
 - **`app.js`, `config.js`, `index.js`:** Security headers, rate limiters, static SPA serving, route wiring (incl. `GET`/`PUT`/`DELETE /api/account/state`, `/api/products/*`, `/api/food-shape`).
 - **`analyze.js`, `gemini.js`, `validate.js`:** Two-stage photo pipeline with single high-amount sanity re-ask, menu/canteen extraction, day plan generation.
+- **`safeFetch.js`, `menuLinkExtract.js`:** Hardened `POST /api/menu-link` fetcher (SSRF/DNS pinning/redirect/size/decompression limits) and HTML/text/JSON/PDF menu extraction.
 - **`productsDb.js`, `offClient.js`, `productEstimate.js`, `productsRoute.js`:** Read-only `node:sqlite` FTS5 search over `data/products.sqlite.gz` (162,883 products, 14,553 Indian, `< 50 ms`), GS1 Mod-10 barcode lookup, rate-limited Open Food Facts fallback (generic User-Agent, 3 s timeout, 8/min global cap, 24 h cache, zero PII), single-call `gemini-3.1-flash-lite` nutrition+shape fallback (no Google Search tool), packet photo/barcode reader with plausibility confirmation.
 - **`foodShapeRoute.js`:** `POST /api/food-shape` serving the 29 handmade recipes in `data/foodShapeRecipes.js` (0 calls), 24 h cache, or single `gemini-3.1-flash-lite` validated JSON recipe call (fallback never brown curry).
 - **`commandTools.js`, `commandValidate.js`, `commandRoute.js`:** Multi-step `@google/genai` function-calling agent synced 1:1 with `data/actionRegistry.js` (incl. `get_saved_products`), resolving non-mess/packaged items via `productResolver` with plain-code calorie math, strict non-PII allowlist, untrusted-data fencing, primary `gemini-3.1-flash-lite` + single `gemini-4-hydrogen` (`ThinkingLevel.LOW`) escalation, and `server/scripts/try-commands.mjs` / `server/scripts/try-foods.mjs`.

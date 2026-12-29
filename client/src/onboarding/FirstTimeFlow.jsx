@@ -40,6 +40,7 @@ export function FirstTimeFlow({
 }) {
   const [step, setStep] = useState(initialStep);
   const [selectedFile, setSelectedFile] = useState(null);
+  const [selectedUrl, setSelectedUrl] = useState("");
   const [savedMenu, setSavedMenu] = useState(initialMenu);
   const historyCtrlRef = useRef(null);
 
@@ -50,6 +51,7 @@ export function FirstTimeFlow({
       onStepChange: (nextStep) => {
         if (nextStep !== "menu-read") {
           setSelectedFile(null);
+          setSelectedUrl("");
         }
         setStep(nextStep);
       }
@@ -100,7 +102,7 @@ export function FirstTimeFlow({
     );
   }
 
-  if (step === "menu-ask" || (step === "menu-read" && !selectedFile)) {
+  if (step === "menu-ask" || (step === "menu-read" && !selectedFile && !selectedUrl)) {
     return (
       <Suspense fallback={<StepLoadingFallback />}>
         <MenuAskScreen
@@ -109,7 +111,13 @@ export function FirstTimeFlow({
           fetchImpl={fetchImpl}
           screenKey="onb-menu-ask"
           onSelectFile={(file) => {
+            setSelectedUrl("");
             setSelectedFile(file);
+            goToStep("menu-read");
+          }}
+          onSubmitUrl={(url) => {
+            setSelectedFile(null);
+            setSelectedUrl(url);
             goToStep("menu-read");
           }}
           onSkip={() => {
@@ -121,11 +129,12 @@ export function FirstTimeFlow({
     );
   }
 
-  if (step === "menu-read" && selectedFile) {
+  if (step === "menu-read" && (selectedFile || selectedUrl)) {
     return (
       <Suspense fallback={<StepLoadingFallback />}>
         <MenuReadScreen
           file={selectedFile}
+          menuUrl={selectedUrl}
           deviceId={deviceId}
           uploadFn={uploadFn}
           normalizeFn={normalizeFn}
@@ -136,19 +145,27 @@ export function FirstTimeFlow({
             setSavedMenu(menu);
             onMenuSaved?.(menu);
             setSelectedFile(null);
+            setSelectedUrl("");
             // Replace transient upload step so Back from You lands directly on menu-ask (no dead press)
             goToStep("you", { replace: true });
           }}
           onCancel={() => {
             setSelectedFile(null);
+            setSelectedUrl("");
             goBackTo("menu-ask");
           }}
           onRetry={() => {
             setSelectedFile(null);
+            setSelectedUrl("");
             goBackTo("menu-ask");
+          }}
+          onChooseFile={(file) => {
+            setSelectedUrl("");
+            setSelectedFile(file);
           }}
           onSkip={() => {
             setSelectedFile(null);
+            setSelectedUrl("");
             onSkipMenu?.({ menu: savedMenu });
             goToStep("you", { replace: true });
           }}

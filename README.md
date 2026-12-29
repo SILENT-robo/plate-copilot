@@ -14,7 +14,7 @@ Plate Copilot is a mess food copilot for Indian college students in hostels, age
 
 ## What it does
 
-- **Reads the mess menu** from a photo or PDF.
+- **Reads the mess menu** from a photo, PDF, or pasted website link.
 - **Suggests what to take** at the next meal, shown on a 3D steel tray.
 - **Finds the food on a plate** from one photo and estimates each amount. You check it, fix anything that's wrong, then log it.
 - **Understands plain requests** in English, Hindi or a mix, such as "do roti, dal aur thoda dahi" or "make that 2 roti".
@@ -106,6 +106,7 @@ Everything except Gemini access is optional.
 
 - Age, sex, weight, height, allergies and dislikes are never sent to Gemini.
 - Photos, menus and voice clips go to Gemini to be read. The server doesn't save them.
+- Menu link: opened by the server once, never stored or logged.
 - If a packaged product isn't in the app, its name or barcode is looked up on Open Food Facts.
 - Your meal history stays in the browser unless you sign in for a backup.
 

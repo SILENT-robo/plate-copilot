@@ -17,6 +17,7 @@ import {
 import { isCondimentDishName, splitMultiDishLine } from '../../data/dishMatch.js';
 import { getCanonicalDishUnit, isPlateUnitDish } from '../../data/portionLimits.js';
 import { AppError } from './errors.js';
+import { isNonDishMenuLine } from './menuLinkExtract.js';
 
 export {
   AGE_MAX,
@@ -851,8 +852,11 @@ export function validateMenuOutput(parsed) {
         const entryType = sanitizeDietType(rawEntry.type);
 
         for (const candidate of candidates) {
+          if (isNonDishMenuLine(candidate)) {
+            continue;
+          }
           const dish = capitalizeDishName(candidate);
-          if (!dish) {
+          if (!dish || isNonDishMenuLine(dish)) {
             continue;
           }
           const cleaned = cleanDishName(dish);

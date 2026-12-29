@@ -167,6 +167,8 @@ export function SecondaryRoutes(props) {
     handleGenerateTodayPlan,
     handleSetWaterMl,
     handleUpdateMenu,
+    handleUndoMenuRefresh,
+    isOffline,
     handleSaveProfileFromYou,
     handleUpdatePreferences,
     handleLogFavourite,
@@ -327,10 +329,13 @@ export function SecondaryRoutes(props) {
             <MessMenuScreen
               menu={appState.menu}
               allergies={safePreferences.allergies}
+              deviceId={appState.deviceId}
+              isOffline={isOffline}
               menuPlanNeedsRefresh={menuPlanNeedsRefresh}
               onPlanAgain={handleGenerateTodayPlan}
               onBack={popOne}
               onUpdateMenu={handleUpdateMenu}
+              onUndoMenuRefresh={handleUndoMenuRefresh}
               onReplaceMenu={() => pushPage("menu-upload")}
               onOpenCanteen={() => pushPage("canteen")}
             />
@@ -344,6 +349,8 @@ export function SecondaryRoutes(props) {
           <MenuUploadFlow
             deviceId={appState.deviceId}
             allowSkip={false}
+            initialUrl={currentRoute.params?.initialUrl || ""}
+            autoStartLink={Boolean(currentRoute.params?.autoStartLink)}
             onMenuSaved={(menu) => {
               handleUpdateMenu(menu);
               popOne();

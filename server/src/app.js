@@ -37,7 +37,24 @@ import {
   detectUploadMimeType,
   validateImageBuffer,
 } from './imageValidation.js';
-import { createAuthRateLimiter, createIpMinuteRateLimiter, createRateLimiter } from './rateLimit.js';
+import {
+  createAuthRateLimiter,
+  createDeviceMinuteRateLimiter,
+  createIpMinuteRateLimiter,
+  createRateLimiter,
+} from './rateLimit.js';
+import {
+  extractHtmlMenuContent,
+  extractPlainTextMenu,
+  getKolkataDateInfo,
+  isSignInUrl,
+} from './menuLinkExtract.js';
+import {
+  SAFE_FETCH_TIMEOUT_MS,
+  SafeFetchError,
+  safeFetch,
+  validateMenuUrl,
+} from './safeFetch.js';
 import {
   parseAnalyzeHints,
   parseModelJson,
@@ -145,6 +162,17 @@ export function createApp(options = {}) {
       maxEntries: options.rateLimitMaxEntries,
       now: options.now,
     });
+
+  const menuLinkRateLimiter =
+    options.menuLinkRateLimiter ??
+    createDeviceMinuteRateLimiter({
+      perMin: options.menuLinkPerMin ?? 6,
+      maxEntries: options.rateLimitMaxEntries,
+      now: options.now,
+    });
+
+  const safeFetchImpl = options.safeFetchImpl ?? safeFetch;
+  const nowFn = options.now ?? (() => Date.now());
 
   const authRateLimiter =
     options.authRateLimiter ??
@@ -667,6 +695,212 @@ export function createApp(options = {}) {
       cleanup();
     }
   });
+
+  function menuLinkRateLimitMiddleware(req, res, next) {
+    try {
+      menuLinkRateLimiter.consume({
+        ip: req.ip,
+        deviceId: req.get('x-device-id'),
+      });
+      next();
+    } catch (err) {
+      const appErr = mapToAppError(err);
+      res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+    }
+  }
+
+  const MENU_LINK_MESSAGES = Object.freeze({
+    OPEN: "Couldn't open that link. Check it and try again.",
+    NO_MENU: "That page doesn't show a menu. Take a screenshot of it and choose that.",
+    SIGN_IN: 'That page needs a sign-in. Take a screenshot of it and choose that.',
+    REFUSED: "That isn't a link I can open.",
+  });
+
+  app.post(
+    '/api/menu-link',
+    express.json({ limit: '16kb' }),
+    rateLimitMiddleware,
+    menuLinkRateLimitMiddleware,
+    async (req, res) => {
+      const body = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json(formatErrorBody('REFUSED_URL', MENU_LINK_MESSAGES.REFUSED));
+        return;
+      }
+      const keys = Object.keys(body);
+      if (keys.length !== 1 || keys[0] !== 'url' || typeof body.url !== 'string' || !body.url.trim()) {
+        res.status(400).json(formatErrorBody('REFUSED_URL', MENU_LINK_MESSAGES.REFUSED));
+        return;
+      }
+
+      try {
+        validateMenuUrl(body.url);
+      } catch {
+        res.status(400).json(formatErrorBody('REFUSED_URL', MENU_LINK_MESSAGES.REFUSED));
+        return;
+      }
+
+      if (!geminiConfigured) {
+        res
+          .status(503)
+          .json(
+            formatErrorBody(
+              'NOT_CONFIGURED',
+              'Menu extraction is not configured on this server yet.'
+            )
+          );
+        return;
+      }
+
+      const { abortController, cleanup } = bindAbortController(res);
+      const deadline = nowFn() + SAFE_FETCH_TIMEOUT_MS;
+
+      const mapFetchError = (err) => {
+        if (err instanceof SafeFetchError) {
+          if (err.code === 'REFUSED_URL') {
+            return new AppError('REFUSED_URL', 400, MENU_LINK_MESSAGES.REFUSED);
+          }
+          if (err.code === 'LINK_SIGN_IN_REQUIRED') {
+            return new AppError('LINK_SIGN_IN_REQUIRED', 422, MENU_LINK_MESSAGES.SIGN_IN);
+          }
+        }
+        return new AppError('LINK_FETCH_FAILED', 502, MENU_LINK_MESSAGES.OPEN);
+      };
+
+      const readBinaryMenu = async (buffer) => {
+        const detectedMime =
+          Buffer.isBuffer(buffer) && buffer.length > 0
+            ? detectUploadMimeType(buffer, { allowPdf: true })
+            : null;
+        if (!detectedMime) {
+          throw new AppError('LINK_FETCH_FAILED', 502, MENU_LINK_MESSAGES.OPEN);
+        }
+        if (detectedMime.startsWith('image/') && validateImageBuffer(buffer).reason === 'damaged') {
+          throw new AppError('LINK_FETCH_FAILED', 502, MENU_LINK_MESSAGES.OPEN);
+        }
+        const rawText = await analyzer.extractMenu({
+          fileBase64: buffer.toString('base64'),
+          mimeType: detectedMime,
+          signal: abortController.signal,
+        });
+        const parsed = parseModelJson(rawText);
+        return validateMenuOutput(parsed);
+      };
+
+      try {
+        let fetched;
+        try {
+          fetched = await safeFetchImpl(body.url, {
+            signal: abortController.signal,
+            timeoutMs: Math.max(100, deadline - nowFn()),
+          });
+        } catch (err) {
+          if (abortController.signal.aborted && isAbortError(err)) {
+            return;
+          }
+          throw mapFetchError(err);
+        }
+
+        if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
+        }
+
+        if (isSignInUrl(fetched.finalUrl)) {
+          res.status(422).json(formatErrorBody('LINK_SIGN_IN_REQUIRED', MENU_LINK_MESSAGES.SIGN_IN));
+          return;
+        }
+
+        let result;
+        if (fetched.kind === 'pdf' || fetched.kind === 'image') {
+          result = await readBinaryMenu(fetched.buffer);
+        } else if (fetched.kind === 'html') {
+          const extracted = extractHtmlMenuContent(fetched.buffer.toString('utf8'), fetched.finalUrl);
+          if (extracted.looksLikeSignIn) {
+            res.status(422).json(formatErrorBody('LINK_SIGN_IN_REQUIRED', MENU_LINK_MESSAGES.SIGN_IN));
+            return;
+          }
+
+          const pageText = extracted.hasMeals ? extracted.text : extracted.jsonFallbackText;
+          if (!pageText && extracted.linkedMenuAssetUrl) {
+            let asset;
+            try {
+              asset = await safeFetchImpl(extracted.linkedMenuAssetUrl, {
+                signal: abortController.signal,
+                timeoutMs: Math.max(100, deadline - nowFn()),
+              });
+            } catch (err) {
+              if (abortController.signal.aborted && isAbortError(err)) {
+                return;
+              }
+              throw mapFetchError(err);
+            }
+            if (isSignInUrl(asset.finalUrl)) {
+              res.status(422).json(formatErrorBody('LINK_SIGN_IN_REQUIRED', MENU_LINK_MESSAGES.SIGN_IN));
+              return;
+            }
+            if (asset.kind === 'pdf' || asset.kind === 'image') {
+              result = await readBinaryMenu(asset.buffer);
+            } else {
+              res.status(200).json({ days: [], message: MENU_LINK_MESSAGES.NO_MENU });
+              return;
+            }
+          } else if (!pageText) {
+            res.status(200).json({ days: [], message: MENU_LINK_MESSAGES.NO_MENU });
+            return;
+          } else {
+            const { isoDate, weekday } = getKolkataDateInfo(new Date(nowFn()));
+            const rawText = await analyzer.extractMenuFromText({
+              pageText,
+              todayIsoDate: isoDate,
+              todayWeekday: weekday,
+              signal: abortController.signal,
+            });
+            const parsed = parseModelJson(rawText);
+            result = validateMenuOutput(parsed);
+          }
+        } else if (fetched.kind === 'text') {
+          const pageText = extractPlainTextMenu(fetched.buffer.toString('utf8'));
+          if (!pageText) {
+            res.status(200).json({ days: [], message: MENU_LINK_MESSAGES.NO_MENU });
+            return;
+          }
+          const { isoDate, weekday } = getKolkataDateInfo(new Date(nowFn()));
+          const rawText = await analyzer.extractMenuFromText({
+            pageText,
+            todayIsoDate: isoDate,
+            todayWeekday: weekday,
+            signal: abortController.signal,
+          });
+          const parsed = parseModelJson(rawText);
+          result = validateMenuOutput(parsed);
+        } else {
+          res.status(502).json(formatErrorBody('LINK_FETCH_FAILED', MENU_LINK_MESSAGES.OPEN));
+          return;
+        }
+
+        if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
+        }
+
+        if (!result || !Array.isArray(result.days) || result.days.length === 0) {
+          res.status(200).json({ days: [], message: MENU_LINK_MESSAGES.NO_MENU });
+          return;
+        }
+
+        res.status(200).json({ days: result.days, message: null });
+      } catch (err) {
+        if (abortController.signal.aborted && isAbortError(err)) {
+          return;
+        }
+        const appErr = err instanceof AppError ? err : mapToAppError(err);
+        if (!res.headersSent) {
+          res.status(appErr.status).json(formatErrorBody(appErr.code, appErr.message));
+        }
+      } finally {
+        cleanup();
+      }
+    }
+  );
 
   app.post('/api/canteen', rateLimitMiddleware, uploadCanteenMiddleware, async (req, res) => {
     const file = req.file;

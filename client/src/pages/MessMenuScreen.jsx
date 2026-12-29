@@ -1,8 +1,16 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ALLERGY_BANNER_TEXT, getDishAllergenInfo, normalizeAllergies } from "../lib/allergens.js";
 import { MEAL_LABELS, MEAL_TYPES } from "../lib/dayBoundary.js";
 import { formatMenuDate, isMenuStale } from "../lib/dietFilter.js";
 import { formatDishName } from "../lib/dishFormat.js";
+import { normalizeMenuForStorage, uploadMenuLink } from "../lib/menuClient.js";
+import {
+  countMenuDishChanges,
+  formatMenuChangesLabel,
+  getDisplayHostFromUrl,
+  MENU_LINK_ERROR_NO_MENU,
+  MENU_LINK_ERROR_OPEN
+} from "../lib/menuLink.js";
 import { Button, ButtonRow, Disclaimer, PlusIcon, ScreenFrame, Sentence, TopBar, blurActiveKeyboard } from "../ui/index.js";
 import {
   DISH_TYPE_OPTIONS,
@@ -25,8 +33,12 @@ import "./pages.css";
 export function MessMenuScreen({
   menu = null,
   allergies = [],
+  deviceId = "",
+  isOffline = false,
+  uploadLinkFn = uploadMenuLink,
   onBack,
   onUpdateMenu,
+  onUndoMenuRefresh,
   onReplaceMenu,
   onOpenCanteen,
   onPlanAgain,
@@ -38,17 +50,79 @@ export function MessMenuScreen({
   const [editingDish, setEditingDish] = useState(null); // { mealType, id, dish, type }
   const [addingToMeal, setAddingToMeal] = useState(null); // { mealType, dish, type }
   const [confirmClear, setConfirmClear] = useState(false);
+  const [isRefreshingLink, setIsRefreshingLink] = useState(false);
+  const [refreshError, setRefreshError] = useState("");
+  const [refreshNotice, setRefreshNotice] = useState(null); // { text, prevMenu, nextMenu }
+  const refreshAbortRef = useRef(null);
 
   const hasMenu = Array.isArray(menu?.days) && menu.days.length > 0;
   const activeDayEntry = useMemo(() => getMenuDayEntry(menu, selectedDay), [menu, selectedDay]);
   const menuDayKeyToEdit = activeDayEntry?.day || selectedDay;
   const menuStale = isMenuStale(menu, now instanceof Date ? now.getTime() : now);
   const menuDateText = menu?.uploadedAt ? formatMenuDate(menu.uploadedAt) : "";
+  const sourceUrl = typeof menu?.sourceUrl === "string" ? menu.sourceUrl.trim() : "";
+  const sourceHost = sourceUrl
+    ? menu?.sourceHost || getDisplayHostFromUrl(sourceUrl)
+    : "";
 
   useEffect(() => {
     setEditingDish(null);
     setAddingToMeal(null);
   }, [selectedDay]);
+
+  useEffect(() => {
+    return () => {
+      refreshAbortRef.current?.abort();
+    };
+  }, []);
+
+  const handleRefreshFromLink = async () => {
+    if (!sourceUrl || isRefreshingLink) return;
+    refreshAbortRef.current?.abort();
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
+    setIsRefreshingLink(true);
+    setRefreshError("");
+    setRefreshNotice(null);
+    const prevMenu = menu;
+    try {
+      const apiResult = await uploadLinkFn({
+        url: sourceUrl,
+        deviceId,
+        isOffline,
+        signal: controller.signal
+      });
+      if (controller.signal.aborted) return;
+      const nextMenu = normalizeMenuForStorage({
+        ...apiResult,
+        sourceUrl,
+        sourceHost
+      });
+      if (!Array.isArray(nextMenu?.days) || nextMenu.days.length === 0) {
+        setRefreshError(apiResult?.message || MENU_LINK_ERROR_NO_MENU);
+        return;
+      }
+      const changedCount = countMenuDishChanges(prevMenu, nextMenu);
+      onUpdateMenu?.(nextMenu, {
+        action: "refresh-link",
+        prevMenu,
+        changedCount
+      });
+      setRefreshNotice({
+        text: formatMenuChangesLabel(changedCount),
+        prevMenu,
+        nextMenu
+      });
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+      setRefreshError(err?.message || MENU_LINK_ERROR_OPEN);
+    } finally {
+      if (refreshAbortRef.current === controller) {
+        refreshAbortRef.current = null;
+      }
+      setIsRefreshingLink(false);
+    }
+  };
 
   const handleSaveDishEdit = (event) => {
     event.preventDefault();
@@ -369,15 +443,75 @@ export function MessMenuScreen({
               </div>
             )}
 
-            {onUpdateMenu && (
-              !confirmClear ? (
+            {refreshNotice && (
+              <div className="pc-menu-refresh-status" role="status" aria-live="polite">
+                <span className="pc-pages-meta" style={{ color: "var(--ink)" }}>
+                  {refreshNotice.text}
+                </span>
                 <button
                   type="button"
                   className="pc-quiet-btn"
-                  onClick={() => setConfirmClear(true)}
+                  style={{ flex: "none", whiteSpace: "nowrap" }}
+                  onClick={() => {
+                    const prev = refreshNotice.prevMenu;
+                    const next = refreshNotice.nextMenu;
+                    setRefreshNotice(null);
+                    if (onUndoMenuRefresh) {
+                      onUndoMenuRefresh(prev, next);
+                    } else if (prev) {
+                      onUpdateMenu?.(prev, { action: "undo-refresh-link", prevMenu: next });
+                    }
+                  }}
                 >
-                  Clear saved menu
+                  Undo
                 </button>
+              </div>
+            )}
+
+            {refreshError && (
+              <div className="pc-menu-refresh-status" role="alert">
+                <span className="pc-pages-error">{refreshError}</span>
+                <button
+                  type="button"
+                  className="pc-quiet-btn"
+                  style={{ flex: "none", whiteSpace: "nowrap" }}
+                  onClick={() => onReplaceMenu?.()}
+                >
+                  Choose a file
+                </button>
+              </div>
+            )}
+
+            {onUpdateMenu && (
+              !confirmClear ? (
+                sourceUrl && sourceHost ? (
+                  <div className="pc-menu-quiet-row">
+                    <button
+                      type="button"
+                      className="pc-quiet-btn"
+                      disabled={isRefreshingLink}
+                      onClick={handleRefreshFromLink}
+                    >
+                      {isRefreshingLink ? `Updating from ${sourceHost}…` : `Update from ${sourceHost}`}
+                    </button>
+                    <button
+                      type="button"
+                      className="pc-quiet-btn"
+                      disabled={isRefreshingLink}
+                      onClick={() => setConfirmClear(true)}
+                    >
+                      Clear saved menu
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="pc-quiet-btn"
+                    onClick={() => setConfirmClear(true)}
+                  >
+                    Clear saved menu
+                  </button>
+                )
               ) : (
                 <div className="pc-inline-editor" role="alertdialog" aria-label="Clear saved menu">
                   <p className="pc-pages-meta" style={{ color: "var(--ink)" }}>

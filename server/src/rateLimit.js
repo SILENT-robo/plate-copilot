@@ -252,6 +252,49 @@ export function createIpMinuteRateLimiter({
   };
 }
 
+/**
+ * Creates a bounded per-device (falling back to IP) per-minute rate limiter
+ * (e.g. 6 links/min per device for POST /api/menu-link).
+ * @param {object} [options]
+ * @param {number} [options.perMin]
+ * @param {number} [options.maxEntries]
+ * @param {() => number} [options.now]
+ */
+export function createDeviceMinuteRateLimiter({
+  perMin = 6,
+  maxEntries = 10000,
+  now = () => Date.now(),
+} = {}) {
+  const store = new BoundedWindowStore(maxEntries);
+
+  /**
+   * @param {{ ip?: string, deviceId?: string | null }} params
+   */
+  function consume({ ip, deviceId }) {
+    const timestamp = now();
+    const validDeviceId = parseValidDeviceId(deviceId);
+    const normalizedIp = typeof ip === 'string' && ip.trim() ? ip.trim() : 'unknown';
+    const key = validDeviceId ? `dev:${validDeviceId}` : `ip:${normalizedIp}`;
+
+    if (store.getCount(key, timestamp) >= perMin) {
+      throw new AppError(
+        'RATE_LIMIT_MINUTE',
+        429,
+        'Too many requests. Please wait a minute and try again.'
+      );
+    }
+
+    store.increment(key, MINUTE_MS, timestamp);
+  }
+
+  return {
+    consume,
+    stores: {
+      store,
+    },
+  };
+}
+
 function hashEmailForLimit(email) {
   if (typeof email !== 'string') {
     return '';

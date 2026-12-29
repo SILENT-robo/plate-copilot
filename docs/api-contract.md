@@ -381,6 +381,7 @@ Used by `App.jsx` navigation stack and Agent `open_page` tool:
 | Email & password | Only to `/api/auth/*` | **Never** | Password hashed (`scrypt`); session cookie |
 | Tray photo (`/api/analyze`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
 | Menu / canteen files (`/api/menu`, `/api/canteen`) | Yes (in memory) | Yes (in memory) | Never written to disk or logged |
+| Menu link (`/api/menu-link`) | Yes (in memory) | Extracted text/file only | Menu link: opened by the server once, never stored or logged |
 | Day plan targets & filtered dish lists (`/api/plan`) | Yes (in memory) | Yes (in memory) | Client-filtered first; never stored or logged |
 | Text / 16 kHz mono WAV (`/api/command`, `/api/describe`, `/api/log-text`) | Yes (in memory) | Yes (in memory) | Max 500 chars or 30 s / 2 MB WAV; never stored or logged |
 | Command `context` & `history` (`/api/command`) | Yes (in memory) | Yes (in memory) | Allowlist only: `menuDishes`, `favourites`, `todayMeals` (mealType/kcal/protein), `targets` (kcal/protein), `day`, `time`, `activeMealType`, `currentPage`, `selectedDayKey`, `hasDraft`, `draftMealType` |
@@ -465,6 +466,10 @@ Plain ES module (zero Node builtins), imported by both server and client:
 - `calculateDayPlan` (`server/src/calculate.js`) and `adjustRemainingPlan` (`client/src/lib/planAdjust.js`) consider all four targets (`kcal`, `protein`, `carbs`, `fat`), keeping fat `<= targets.fat * 1.15` when the menu allows it while respecting meal minimums, `MEAL_MAX_SHARE`, `max_per_meal`, and 40 g spread caps.
 - `computeNextBestBite` (`client/src/lib/nextBestBite.js`) requires `protein >= 5` g, `kcal <= remainingKcal`, and `dayTotals.fat + nutrition.fat <= targets.fat` when `targets.fat > 0`.
 - `inferUnitAndGrams` (`server/src/productsDb.js`) checks chips/Kurkure/crisps/namkeen before chocolate/bars so snacks like `"Kurkure Masala Munch"` always return `unit: "packet"`, never `"bar"`.
+
+## Menu Link Endpoint
+
+- `POST /api/menu-link` `{ url }` -> `{ days, message }`. Fetches public HTTP(S) HTML, plain text, PDF, or image via `server/src/safeFetch.js` (default ports only, DNS-pinned IP validation, max 3 redirects, 8 s deadline, 3 MB page / 10 MB binary after decompression, 6 links/min per device). Menu link: opened by the server once, never stored or logged.
 
 ### Open Food Facts Licence
 Contains information from [Open Food Facts](https://world.openfoodfacts.org), made available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/) and [Database Contents License (DbCL) 1.0](https://opendatacommons.org/licenses/dbcl/1-0/).

@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
+import { normalizeMenuLinkInput } from "../lib/menuLink.js";
 import { TrayView } from "../tray/TrayView.jsx";
-import { Button, ButtonRow, Disclaimer, ScreenFrame, TopBar } from "../ui/index.js";
+import { Button, ButtonRow, Disclaimer, FirstTapButton, ScreenFrame, TopBar } from "../ui/index.js";
+import { attachFormKeyboardFocusHandlers } from "../ui/formKeyboardFocus.js";
 import {
   checkSampleMenuAvailable,
   fetchSampleMenuFile
@@ -9,6 +11,7 @@ import "./onboarding.css";
 
 export function MenuAskScreen({
   onSelectFile,
+  onSubmitUrl,
   onSkip,
   onBack,
   allowSkip = true,
@@ -16,14 +19,21 @@ export function MenuAskScreen({
   errorMessage = "",
   sampleAvailable,
   fetchImpl,
+  initialLinkMode = false,
+  initialUrl = "",
   screenKey = "menu-ask"
 }) {
   const cameraInputRef = useRef(null);
   const fileInputRef = useRef(null);
+  const bodyRef = useRef(null);
+  const urlInputRef = useRef(null);
 
   const [detectedSample, setDetectedSample] = useState(false);
   const [loadingSample, setLoadingSample] = useState(false);
   const [localError, setLocalError] = useState("");
+  const [linkMode, setLinkMode] = useState(Boolean(initialLinkMode));
+  const [urlValue, setUrlValue] = useState(initialUrl || "");
+  const [linkFocused, setLinkFocused] = useState(false);
 
   const isSampleVisible =
     typeof sampleAvailable === "boolean" ? sampleAvailable : detectedSample;
@@ -38,6 +48,22 @@ export function MenuAskScreen({
       cancelled = true;
     };
   }, [sampleAvailable, fetchImpl]);
+
+  useEffect(() => {
+    if (!linkMode || !bodyRef.current) {
+      setLinkFocused(false);
+      return undefined;
+    }
+    return attachFormKeyboardFocusHandlers(bodyRef.current, {
+      onFocusChange: setLinkFocused
+    });
+  }, [linkMode]);
+
+  useEffect(() => {
+    if (linkMode) {
+      urlInputRef.current?.focus?.();
+    }
+  }, [linkMode]);
 
   const handleFileChange = (event) => {
     const file = event.target.files?.[0];
@@ -61,29 +87,60 @@ export function MenuAskScreen({
     }
   };
 
+  const handleSubmitLink = (event) => {
+    event?.preventDefault?.();
+    const normalized = normalizeMenuLinkInput(urlValue);
+    if (!normalized) {
+      setLocalError("That isn't a link I can open.");
+      return;
+    }
+    setLocalError("");
+    onSubmitUrl?.(normalized);
+  };
+
   const displayedError = localError || errorMessage;
+  const hideTrayForKeyboard = linkMode && linkFocused;
 
   return (
     <ScreenFrame screenKey={screenKey}>
       {showBack && <TopBar onBack={onBack} backLabel="Back" />}
-      <div className="pc-onb-body">
-        <div className="pc-spacer" />
-        <TrayView
-          items={[]}
-          width="var(--pc-onb-ask-w, 330px)"
-          height="var(--pc-onb-ask-h, 247px)"
-          animationTrigger={null}
-        />
+      <div
+        ref={bodyRef}
+        className={`pc-onb-body${linkMode ? " pc-onb-body--scroll" : ""}`}
+      >
+        {!hideTrayForKeyboard && <div className="pc-spacer" />}
+        {!hideTrayForKeyboard && (
+          <TrayView
+            items={[]}
+            width="var(--pc-onb-ask-w, 330px)"
+            height="var(--pc-onb-ask-h, 247px)"
+            animationTrigger={null}
+          />
+        )}
         <h1 className="pc-onb-h1-ask">What’s your mess serving?</h1>
         <p className="pc-sentence pc-sentence--lg">
-          Photograph the weekly menu on the notice board. A PDF works too.
+          {linkMode
+            ? "Paste the link to your mess menu page, PDF, or photo."
+            : "Photograph the weekly menu on the notice board. A PDF works too."}
         </p>
         {displayedError && (
-          <p className="pc-onb-error" role="alert">
-            {displayedError}
-          </p>
+          <div className="pc-onb-error-row" role="alert">
+            <p className="pc-onb-error">{displayedError}</p>
+            {linkMode && (
+              <button
+                type="button"
+                className="pc-onb-skip-link pc-onb-skip-link--underlined"
+                onClick={() => {
+                  setLocalError("");
+                  fileInputRef.current?.click();
+                }}
+              >
+                Choose a file
+              </button>
+            )}
+          </div>
         )}
-        <div className="pc-spacer" />
+        {!hideTrayForKeyboard && <div className="pc-spacer" />}
 
         <input
           ref={cameraInputRef}
@@ -105,53 +162,106 @@ export function MenuAskScreen({
           onChange={handleFileChange}
         />
 
-        <div className="pc-onb-btn-stack">
-          <ButtonRow>
-            <Button
-              variant="primary"
-              onClick={() => {
-                setLocalError("");
-                cameraInputRef.current?.click();
+        {linkMode ? (
+          <form className="pc-onb-link-form" onSubmit={handleSubmitLink}>
+            <input
+              ref={urlInputRef}
+              type="url"
+              className="pc-input"
+              placeholder="https://"
+              aria-label="Menu website link"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              inputMode="url"
+              enterKeyHint="go"
+              value={urlValue}
+              onChange={(e) => {
+                setUrlValue(e.target.value);
+                if (localError) setLocalError("");
               }}
-              disabled={loadingSample}
-            >
-              Photograph the menu
-            </Button>
-          </ButtonRow>
-          <ButtonRow>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setLocalError("");
-                fileInputRef.current?.click();
-              }}
-              disabled={loadingSample}
-            >
-              Choose a file
-            </Button>
-            {isSampleVisible && (
+            />
+            <ButtonRow>
+              <FirstTapButton
+                type="submit"
+                className="pc-btn pc-btn--primary"
+                disabled={!urlValue.trim()}
+                onClick={handleSubmitLink}
+              >
+                Read the menu
+              </FirstTapButton>
+              <FirstTapButton
+                type="button"
+                className="pc-btn pc-btn--secondary"
+                onClick={() => {
+                  setLocalError("");
+                  setLinkMode(false);
+                }}
+              >
+                Back
+              </FirstTapButton>
+            </ButtonRow>
+          </form>
+        ) : (
+          <div className="pc-onb-btn-stack">
+            <ButtonRow>
               <Button
-                variant="secondary"
-                onClick={handleTrySample}
+                variant="primary"
+                onClick={() => {
+                  setLocalError("");
+                  cameraInputRef.current?.click();
+                }}
                 disabled={loadingSample}
               >
-                {loadingSample ? "Loading…" : "Try a sample"}
+                Photograph the menu
               </Button>
-            )}
-          </ButtonRow>
-          {allowSkip && (
+            </ButtonRow>
+            <ButtonRow>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setLocalError("");
+                  fileInputRef.current?.click();
+                }}
+                disabled={loadingSample}
+              >
+                Choose a file
+              </Button>
+              {isSampleVisible && (
+                <Button
+                  variant="secondary"
+                  onClick={handleTrySample}
+                  disabled={loadingSample}
+                >
+                  {loadingSample ? "Loading…" : "Try a sample"}
+                </Button>
+              )}
+            </ButtonRow>
             <div className="pc-onb-skip-wrap">
               <button
                 type="button"
-                className="pc-onb-skip-link"
-                onClick={onSkip}
+                className="pc-onb-skip-link pc-onb-skip-link--underlined"
+                onClick={() => {
+                  setLocalError("");
+                  setLinkMode(true);
+                }}
                 disabled={loadingSample}
               >
-                Skip for now
+                Paste a link
               </button>
+              {allowSkip && (
+                <button
+                  type="button"
+                  className="pc-onb-skip-link"
+                  onClick={onSkip}
+                  disabled={loadingSample}
+                >
+                  Skip for now
+                </button>
+              )}
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
       <Disclaimer />
     </ScreenFrame>

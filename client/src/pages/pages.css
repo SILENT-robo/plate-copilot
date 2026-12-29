@@ -490,6 +490,26 @@
   align-self: flex-start;
 }
 
+.pc-quiet-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.pc-menu-quiet-row {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.pc-menu-refresh-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 @media (max-width: 350px) {
   .pc-menu-days {
     gap: 2px;

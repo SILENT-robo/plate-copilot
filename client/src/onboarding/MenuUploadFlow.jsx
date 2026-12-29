@@ -13,24 +13,30 @@ export function MenuUploadFlow({
   onCancel,
   allowSkip = false,
   uploadFn,
+  uploadLinkFn,
   normalizeFn,
   sampleAvailable,
   fetchImpl,
   autoContinueMs = 0,
-  initialError = ""
+  initialError = "",
+  initialUrl = "",
+  autoStartLink = false
 }) {
-  const [step, setStep] = useState("ask");
+  const startInRead = Boolean(autoStartLink && initialUrl);
+  const [step, setStep] = useState(startInRead ? "read" : "ask");
   const [selectedFile, setSelectedFile] = useState(null);
+  const [selectedUrl, setSelectedUrl] = useState(startInRead ? initialUrl : "");
   const [errorMessage, setErrorMessage] = useState(initialError);
   const historyCtrlRef = useRef(null);
 
   useEffect(() => {
     const ctrl = createStepHistoryController({
       flowId: "menu-upload",
-      initialStep: "ask",
+      initialStep: startInRead ? "read" : "ask",
       onStepChange: (nextStep) => {
         if (nextStep !== "read") {
           setSelectedFile(null);
+          setSelectedUrl("");
         }
         setStep(nextStep);
       }
@@ -40,11 +46,23 @@ export function MenuUploadFlow({
       ctrl.dispose();
       historyCtrlRef.current = null;
     };
+  }, [startInRead]);
+
+  const goToReadFile = useCallback((file) => {
+    setErrorMessage("");
+    setSelectedUrl("");
+    setSelectedFile(file);
+    if (historyCtrlRef.current) {
+      historyCtrlRef.current.push("read");
+    } else {
+      setStep("read");
+    }
   }, []);
 
-  const goToRead = useCallback((file) => {
+  const goToReadUrl = useCallback((url) => {
     setErrorMessage("");
-    setSelectedFile(file);
+    setSelectedFile(null);
+    setSelectedUrl(url);
     if (historyCtrlRef.current) {
       historyCtrlRef.current.push("read");
     } else {
@@ -54,19 +72,22 @@ export function MenuUploadFlow({
 
   const goBackToAsk = useCallback(() => {
     setSelectedFile(null);
+    setSelectedUrl("");
     if (historyCtrlRef.current && historyCtrlRef.current.back()) {
       return;
     }
     setStep("ask");
   }, []);
 
-  if (step === "read" && selectedFile) {
+  if (step === "read" && (selectedFile || selectedUrl)) {
     return (
       <Suspense fallback={<div className="pc-screen" aria-busy="true" />}>
         <MenuReadScreen
           file={selectedFile}
+          menuUrl={selectedUrl}
           deviceId={deviceId}
           uploadFn={uploadFn}
+          uploadLinkFn={uploadLinkFn}
           normalizeFn={normalizeFn}
           allowSkip={allowSkip}
           autoContinueMs={autoContinueMs}
@@ -74,13 +95,25 @@ export function MenuUploadFlow({
           onSuccess={(menu) => {
             onMenuSaved?.(menu);
           }}
-          onCancel={goBackToAsk}
+          onCancel={startInRead ? onCancel : goBackToAsk}
           onRetry={() => {
             setErrorMessage("");
-            goBackToAsk();
+            if (startInRead) {
+              setSelectedFile(null);
+              setSelectedUrl(initialUrl);
+              setStep("ask");
+            } else {
+              goBackToAsk();
+            }
+          }}
+          onChooseFile={(file) => {
+            setErrorMessage("");
+            setSelectedUrl("");
+            setSelectedFile(file);
           }}
           onSkip={() => {
             setSelectedFile(null);
+            setSelectedUrl("");
             onCancel?.();
           }}
         />
@@ -95,10 +128,12 @@ export function MenuUploadFlow({
       errorMessage={errorMessage}
       sampleAvailable={sampleAvailable}
       fetchImpl={fetchImpl}
+      initialUrl={initialUrl}
       screenKey="menu-upload-ask"
       onBack={onCancel}
       onSkip={onCancel}
-      onSelectFile={goToRead}
+      onSelectFile={goToReadFile}
+      onSubmitUrl={goToReadUrl}
     />
   );
 }

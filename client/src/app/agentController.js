@@ -16,6 +16,7 @@ import {
 } from "../agent/answerBuilder.js";
 import { detectLocalSafetyRefusal, resolveCantDoTemplate } from "../agent/cantDoTemplates.js";
 import { interceptPrivateCommand } from "../agent/privacyGuard.js";
+import { detectMenuLinkInText } from "../lib/menuLink.js";
 import { computeBmiStatus, MIN_DAILY_KCAL } from "../lib/targets.js";
 import {
   applyHowMadeChoice,
@@ -764,6 +765,22 @@ export async function submitAgentCommand({
 
   if (checkCancelled()) {
     return emitCancelled(0);
+  }
+
+  // Menu link check: NEVER send a pasted link to Gemini as a command.
+  const detectedMenuLink = detectMenuLinkInText(clean);
+  if (detectedMenuLink) {
+    const flow = {
+      mode: "menu_link",
+      initialText: clean,
+      transcript: clean,
+      resultData: {
+        transcript: clean,
+        menuLink: detectedMenuLink
+      }
+    };
+    onSetAgentFlow?.(flow);
+    return { action: "show", flow, sentToServer: false };
   }
 
   // Fault 8: Ask about private part FIRST on the phone; NEVER send it to the server

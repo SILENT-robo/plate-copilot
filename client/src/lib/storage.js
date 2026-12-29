@@ -139,6 +139,18 @@ function sanitizeMenu(menu) {
     typeof menu.uploadedAt === "number" && Number.isFinite(menu.uploadedAt)
       ? menu.uploadedAt
       : Date.now();
+  const rawSourceUrl = typeof menu.sourceUrl === "string" ? menu.sourceUrl.trim() : "";
+  const validSourceUrl =
+    rawSourceUrl &&
+    rawSourceUrl.length <= 2000 &&
+    /^https?:\/\//i.test(rawSourceUrl) &&
+    !containsForbiddenUri(rawSourceUrl)
+      ? rawSourceUrl
+      : "";
+  const rawSourceHost =
+    typeof menu.sourceHost === "string" && !containsForbiddenUri(menu.sourceHost)
+      ? menu.sourceHost.trim().slice(0, 255)
+      : "";
   const days = [];
   for (const dayEntry of menu.days) {
     if (!isPlainObject(dayEntry) || !VALID_DAYS.has(dayEntry.day)) continue;
@@ -157,7 +169,12 @@ function sanitizeMenu(menu) {
     }
     days.push({ day: dayEntry.day, meals });
   }
-  return { uploadedAt, days };
+  return {
+    uploadedAt,
+    ...(validSourceUrl ? { sourceUrl: validSourceUrl } : {}),
+    ...(validSourceUrl && rawSourceHost ? { sourceHost: rawSourceHost } : {}),
+    days
+  };
 }
 
 function sanitizeCanteen(canteen) {

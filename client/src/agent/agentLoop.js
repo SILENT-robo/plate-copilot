@@ -5,6 +5,7 @@ import {
   shiftDayKey
 } from "../lib/dayBoundary.js";
 import { extractDayMentionsFromText } from "../lib/dayTextParser.js";
+import { detectMenuLinkInText } from "../lib/menuLink.js";
 import { resolveReadDayKey } from "./readTools.js";
 import { detectLocalSafetyRefusal, resolveCantDoTemplate } from "./cantDoTemplates.js";
 import { buildCommandContext, interceptPrivateCommand } from "./privacyGuard.js";
@@ -411,6 +412,22 @@ export async function runAgentLoop({
     steps.push(clean);
     if (typeof onStep === "function") onStep(clean, [...steps]);
   };
+
+  // 0. Never send a pasted web link to Gemini as a command
+  if (!audioBlob) {
+    const detectedLink = detectMenuLinkInText(text);
+    if (detectedLink) {
+      return {
+        status: "menu_link",
+        menuLink: detectedLink,
+        transcript: String(text || "").trim(),
+        actions: [],
+        steps,
+        rounds: 0,
+        sentToServer: false
+      };
+    }
+  }
 
   // 1. Privacy gate BEFORE any network call
   const initialPrivacy = !audioBlob ? interceptPrivateCommand(text) : { matched: false, isCompound: false, remainingText: "", actions: [], summary: "" };
