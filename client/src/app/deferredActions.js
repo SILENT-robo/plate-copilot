@@ -33,21 +33,21 @@ export async function hydrateMissingShapeRecipesTask({
     );
   });
   if (candidates.length === 0) return;
-  let findHandmadeShapeRecipe;
+  let shouldRequestFoodShapeRecipe;
   let requestFoodShapeRecipe;
   try {
-    const [recipesMod, shapeClientMod] = await Promise.all([
-      importWithReload(() => import("../../../data/foodShapeRecipes.js")),
+    const [dishMapperMod, shapeClientMod] = await Promise.all([
+      importWithReload(() => import("../tray/dishMapper.js")),
       importWithReload(() => import("../lib/shapeClient.js"))
     ]);
-    findHandmadeShapeRecipe = recipesMod.findHandmadeShapeRecipe;
+    shouldRequestFoodShapeRecipe = dishMapperMod.shouldRequestFoodShapeRecipe;
     requestFoodShapeRecipe = shapeClientMod.requestFoodShapeRecipe;
   } catch {
     return;
   }
   for (const it of candidates) {
+    if (!shouldRequestFoodShapeRecipe(it)) continue;
     const name = String(it.item || it.displayName || it.name || "").trim();
-    if (findHandmadeShapeRecipe(name)) continue;
     const key = `${mealId}:${it.id || name.toLowerCase()}`;
     if (requestedKeys.has(key)) continue;
     requestedKeys.add(key);

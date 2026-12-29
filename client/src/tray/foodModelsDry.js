@@ -1099,6 +1099,79 @@ const FLATBREAD_SPECS = {
   }
 };
 
+const FLATBREAD_TINT_SPECS = Object.freeze({
+  herb_green: {
+    baseHex: 0x8ea95c,
+    base: "#8ea95c",
+    light: "rgba(176,204,116,.52)",
+    mid: "rgba(104,138,62,.38)",
+    flecks: [
+      { color: "rgba(42,102,32,0.88)", count: 80, minR: 1.4, maxR: 3.6, elongated: true },
+      { color: "rgba(68,128,46,0.72)", count: 40, minR: 1.2, maxR: 2.8 }
+    ]
+  },
+  spinach_green: {
+    baseHex: 0x6f9446,
+    base: "#6f9446",
+    light: "rgba(146,184,96,.48)",
+    mid: "rgba(74,110,44,.4)",
+    flecks: [
+      { color: "rgba(32,78,24,0.86)", count: 90, minR: 1.4, maxR: 3.5, elongated: true }
+    ]
+  },
+  methi_green: {
+    baseHex: 0xc29542,
+    base: "#c29542",
+    light: "rgba(222,184,92,.52)",
+    mid: "rgba(156,112,38,.4)",
+    flecks: [
+      { color: "rgba(38,104,28,0.92)", count: 95, minR: 1.6, maxR: 4.0, elongated: true }
+    ]
+  },
+  ragi: {
+    baseHex: 0x8c5236,
+    base: "#8c5236",
+    light: "rgba(166,108,76,.45)",
+    mid: "rgba(104,58,36,.42)",
+    flecks: [
+      { color: "rgba(62,32,20,0.68)", count: 85, minR: 1.0, maxR: 2.4 }
+    ]
+  },
+  beetroot: {
+    baseHex: 0xb64b6a,
+    base: "#b64b6a",
+    light: "rgba(218,122,148,.48)",
+    mid: "rgba(138,44,72,.4)"
+  },
+  millet: {
+    baseHex: 0xb89c74,
+    base: "#b89c74",
+    light: "rgba(212,188,150,.48)",
+    mid: "rgba(142,118,86,.42)",
+    flecks: [
+      { color: "rgba(86,70,48,0.58)", count: 75, minR: 1.0, maxR: 2.4 }
+    ]
+  },
+  butter: {
+    roughness: 0.42,
+    clearcoat: 0.65,
+    ccr: 0.22
+  }
+});
+
+function applyFlatbreadTintSpec(baseSpec, tint) {
+  if (!tint || !FLATBREAD_TINT_SPECS[tint]) return baseSpec;
+  const ov = FLATBREAD_TINT_SPECS[tint];
+  const mergedFlecks = ov.flecks
+    ? [...(baseSpec.flecks || []), ...ov.flecks]
+    : baseSpec.flecks;
+  return {
+    ...baseSpec,
+    ...ov,
+    ...(mergedFlecks ? { flecks: mergedFlecks } : {})
+  };
+}
+
 function getFlatbreadMat(pool, key, spec, variantIndex = 0) {
   const tex = getOptionalTex(pool, `dry:fbTex:${key}`, (ctx, sz) => drawFlatbreadCanvas(ctx, sz, spec));
   const tint = 1 - 0.06 * (2 - (variantIndex % 3));
@@ -1136,7 +1209,7 @@ function buildFlatbreadModel(pool, visual, count, slot, rnd) {
   // Puffed puris & large oval bhaturas spread neatly as 1..5 domes
   if (kind === "puri" || kind === "bhatura") {
     const isBhatura = kind === "bhatura";
-    const spec = isBhatura
+    const baseSpec = isBhatura
       ? {
           baseHex: 0xe3b66c,
           base: "#e3b66c",
@@ -1159,6 +1232,8 @@ function buildFlatbreadModel(pool, visual, count, slot, rnd) {
           clearcoat: 0.28,
           seed: 19
         };
+    const spec = applyFlatbreadTintSpec(baseSpec, visual.tint);
+    const matKey = visual.tint ? `${kind}:${visual.tint}` : kind;
 
     const offsets = getPieceOffsets(n, slot);
     const baseRadius = isBhatura ? 0.84 : 0.72;
@@ -1195,7 +1270,7 @@ function buildFlatbreadModel(pool, visual, count, slot, rnd) {
           waveAmp: 0.014
         })
       );
-      const m = new Mesh(geo, getFlatbreadMat(pool, kind, spec, i));
+      const m = new Mesh(geo, getFlatbreadMat(pool, matKey, spec, i));
       m.scale.setScalar(pieceScale);
       m.position.set(dx, (i % 2) * 0.015, dz);
       m.rotation.y = ry;
@@ -1274,7 +1349,8 @@ function buildFlatbreadModel(pool, visual, count, slot, rnd) {
   }
 
   // Standard & stuffed flatbreads, naans, kulcha, missi roti, bhakri, triangle paratha
-  const spec = FLATBREAD_SPECS[kind] || FLATBREAD_SPECS.chapati;
+  const spec = applyFlatbreadTintSpec(FLATBREAD_SPECS[kind] || FLATBREAD_SPECS.chapati, visual.tint);
+  const matKey = visual.tint ? `${kind}:${visual.tint}` : kind;
   const isTriangle = visual.variant === "triangle";
   const baseScale = slot.area === "well" ? 0.52 : slot.hasCompanion ? 0.76 : 0.92;
   const stepX = slot.area === "well" ? 0.06 : slot.hasCompanion ? (n > 3 ? 0.12 : 0.18) : n > 3 ? 0.24 : 0.34;
@@ -1302,7 +1378,7 @@ function buildFlatbreadModel(pool, visual, count, slot, rnd) {
       });
     });
 
-    const m = new Mesh(geo, getFlatbreadMat(pool, kind, spec, i));
+    const m = new Mesh(geo, getFlatbreadMat(pool, matKey, spec, i));
     m.scale.setScalar(baseScale);
     const px = startX + i * stepX;
     const py = i * layerStepY;
@@ -1704,7 +1780,7 @@ function buildSouthIndianModel(pool, visual, count, slot, rnd) {
     const rBig = slot.area === "well" ? 0.19 : 0.30;
     const rSmall = slot.area === "well" ? 0.12 : 0.18;
 
-    const dosaSpec = {
+    const dosaSpec = applyFlatbreadTintSpec({
       baseHex: 0xcf8b34,
       base: "#cf8b34",
       light: "rgba(238,182,92,.48)",
@@ -1714,8 +1790,9 @@ function buildSouthIndianModel(pool, visual, count, slot, rnd) {
       roughness: 0.58,
       clearcoat: 0.18,
       seed: 31
-    };
-    const dosaMat = getFlatbreadMat(pool, "dosa", dosaSpec, 0);
+    }, visual.tint);
+    const dosaMatKey = visual.tint ? `dosa:${visual.tint}` : "dosa";
+    const dosaMat = getFlatbreadMat(pool, dosaMatKey, dosaSpec, 0);
     const geoKey = `dry:dosa:${rollLen.toFixed(2)}:${rBig.toFixed(2)}`;
     const dosaGeo = pool.getGeo(geoKey, () => new CylinderGeometry(rBig, rSmall, rollLen, 22, 1, false));
 
@@ -1748,7 +1825,7 @@ function buildSouthIndianModel(pool, visual, count, slot, rnd) {
 
   if (kind === "uttapam" || kind === "chilla") {
     const isChilla = kind === "chilla";
-    const spec = isChilla
+    const baseSpec = isChilla
       ? {
           baseHex: 0xddb23a,
           base: "#ddb23a",
@@ -1775,11 +1852,13 @@ function buildSouthIndianModel(pool, visual, count, slot, rnd) {
           edgeThickness: 0.075,
           seed: 101
         };
+    const spec = applyFlatbreadTintSpec(baseSpec, visual.tint);
+    const utMatKey = visual.tint ? `${kind}:${visual.tint}` : kind;
 
     const baseScale = slot.area === "well" ? 0.52 : slot.hasCompanion ? 0.76 : 0.90;
     const stepX = slot.area === "well" ? 0.05 : slot.hasCompanion ? 0.16 : 0.28;
     const startX = -((n - 1) * stepX) * 0.5;
-    const mat = getFlatbreadMat(pool, kind, spec, 0);
+    const mat = getFlatbreadMat(pool, utMatKey, spec, 0);
 
     for (let i = 0; i < n; i += 1) {
       const geo = pool.getGeo(`dry:${kind}Disc:${i % 2}`, () =>

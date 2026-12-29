@@ -1,12 +1,14 @@
 import { buildTrayLayout } from "./dishMapper.js";
 import {
   TRAY_DEFAULT_RY,
+  buildTrayEntryMesh,
   buildTraySceneGroup,
   computeTrayCanvasDimensions,
   countGroupTriangles,
   createResourcePool,
-  createTrayStage,
-  stepTrayTurn
+  getEntryVisualKey,
+  stepTrayTurn,
+  createTrayStage
 } from "./trayModel.js";
 
 const DEFAULT_RX = 0;
@@ -39,6 +41,88 @@ export function resolveTriggerBehavior(trigger) {
 function isReducedMotion() {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function flattenLayoutEntries(layout) {
+  if (!layout) return [];
+  const out = [];
+  for (const w of layout.wells || []) {
+    out.push({
+      bucket: "well",
+      slotId: `well:${w.wellIndex}:${w.subSlot}`,
+      slotMeta: `w:${w.wellIndex}:${w.subSlot}:${w.subTotal}`,
+      entry: w
+    });
+  }
+  for (const b of layout.bigArea || []) {
+    out.push({
+      bucket: "big",
+      slotId: `big:${b.slot}`,
+      slotMeta: `b:${b.slot}:${layout.bigArea.length}`,
+      entry: b
+    });
+  }
+  if (layout.glass) {
+    out.push({
+      bucket: "glass",
+      slotId: "glass",
+      slotMeta: "g",
+      entry: layout.glass
+    });
+  }
+  for (const b of layout.besideTray || []) {
+    out.push({
+      bucket: "beside",
+      slotId: `beside:${b.besideIndex}`,
+      slotMeta: `bs:${b.besideIndex}`,
+      entry: b
+    });
+  }
+  return out;
+}
+
+/**
+ * Pure deterministic visual signature of a resolved buildTrayLayout().
+ * Ignored late shapeRecipes produce the exact same signature.
+ */
+export function computeLayoutSignature(layout) {
+  if (!layout) return "";
+  return flattenLayoutEntries(layout)
+    .map(({ slotMeta, entry }) => {
+      const dish = String(entry?.dish || "").toLowerCase();
+      const sug = entry?.suggested ? "1" : "0";
+      return `${slotMeta}|${dish}|${sug}|${getEntryVisualKey(entry)}`;
+    })
+    .join(";");
+}
+
+function getLayoutIdentityMultiset(layout) {
+  return flattenLayoutEntries(layout)
+    .map(({ entry }) => {
+      const dish = String(entry?.dish || "").toLowerCase();
+      const count = entry?.count ?? 1;
+      const sug = entry?.suggested ? "1" : "0";
+      return `${dish}|${count}|${sug}`;
+    })
+    .sort()
+    .join(";;");
+}
+
+/**
+ * Classifies how the tray should update when items or late recipes change:
+ * - "noop": resolved layout & visuals are identical (never re-drops or rebuilds)
+ * - "patch": same meal dishes, only a shape recipe / color / kind changed on 1+ item(s)
+ * - "full": dishes, counts, or suggestions changed
+ */
+export function classifyMealUpdate(prevLayout, nextLayout, _trigger = "load") {
+  if (!prevLayout || !nextLayout) return "full";
+  if (computeLayoutSignature(prevLayout) === computeLayoutSignature(nextLayout)) {
+    return "noop";
+  }
+  if (getLayoutIdentityMultiset(prevLayout) === getLayoutIdentityMultiset(nextLayout)) {
+    return "patch";
+  }
+  return "full";
 }
 
 function disposeTempGroup(group) {
@@ -108,11 +192,15 @@ export function mountTrayController(
   let currentGroup = null;
   let exitingGroup = null;
   let currentLayout = null;
+  let currentLayoutSig = "";
   let currentTriangles = 0;
   let currentTrigger = null;
   let animStart = 0;
   let animActive = false;
   let firstFrameDone = false;
+  let dropCount = 0;
+  let patchCount = 0;
+  let updateCount = 0;
 
   // Rotation & spring state
   let ry = TRAY_DEFAULT_RY;
@@ -164,7 +252,7 @@ export function mountTrayController(
     const t0 = performance.now();
     let keepRunning = false;
 
-    const elapsedS = (now - animStart) / 1000;
+    const elapsedS = Math.max(0, (now - animStart) / 1000);
 
     if (currentGroup) {
       currentGroup.rotation.set(rx, ry, 0);
@@ -303,9 +391,94 @@ export function mountTrayController(
     }
   };
 
+  const patchSceneGroupInPlace = (prevLayout, nextLayout) => {
+    const prevFlat = flattenLayoutEntries(prevLayout);
+    const nextFlat = flattenLayoutEntries(nextLayout);
+    if (prevFlat.length !== nextFlat.length) return false;
+    if (Boolean(prevLayout.glass) !== Boolean(nextLayout.glass)) return false;
+    if ((prevLayout.besideTray?.length || 0) !== (nextLayout.besideTray?.length || 0)) return false;
+
+    const prevBySlot = new Map(prevFlat.map((item) => [item.slotId, item]));
+    const changed = [];
+    for (const nextItem of nextFlat) {
+      const prevItem = prevBySlot.get(nextItem.slotId);
+      if (!prevItem) return false;
+      const prevVis = getEntryVisualKey(prevItem.entry);
+      const nextVis = getEntryVisualKey(nextItem.entry);
+      const sameDish = String(prevItem.entry.dish || "").toLowerCase() === String(nextItem.entry.dish || "").toLowerCase();
+      if (!sameDish) return false;
+      if (prevItem.slotMeta !== nextItem.slotMeta) return false;
+      if (prevVis !== nextVis) {
+        changed.push(nextItem);
+      }
+    }
+
+    if (changed.length === 0) return true;
+    const foodEntries = currentGroup.userData.foodEntries || [];
+    for (const ch of changed) {
+      const idx = foodEntries.findIndex((obj) => obj?.userData?.slotId === ch.slotId);
+      if (idx === -1) return false;
+      const oldObj = foodEntries[idx];
+      const built = buildTrayEntryMesh(ch.bucket, ch.entry, nextLayout, pool);
+      built.mesh.userData.baseY = built.mesh.position.y;
+      built.mesh.userData.itemKey = built.itemKey;
+      built.mesh.userData.slotId = built.slotId;
+      built.mesh.userData.dish = ch.entry.dish;
+      built.mesh.visible = true;
+      currentGroup.remove(oldObj);
+      disposeTempGroup(oldObj);
+      currentGroup.add(built.mesh);
+      foodEntries[idx] = built.mesh;
+    }
+    applyStaticFoodPose(currentGroup);
+    return true;
+  };
+
   const setMeal = (nextItems = [], nextSuggestedDish = "", trigger = "load") => {
     if (dead) return;
     const prevGroup = currentGroup;
+    const prevLayout = currentLayout;
+    const layout = buildTrayLayout(nextItems, nextSuggestedDish);
+    const nextSig = computeLayoutSignature(layout);
+
+    if (prevGroup && prevLayout) {
+      const mode = classifyMealUpdate(prevLayout, layout, trigger);
+      if (mode === "noop") {
+        return;
+      }
+      if (mode === "patch") {
+        patchCount += 1;
+        updateCount += 1;
+        if (exitingGroup) {
+          stage.scene.remove(exitingGroup);
+          disposeTempGroup(exitingGroup);
+          exitingGroup = null;
+        }
+        const patchedInPlace = patchSceneGroupInPlace(prevLayout, layout);
+        if (!patchedInPlace) {
+          const nextGroup = buildTraySceneGroup(layout, pool);
+          nextGroup.rotation.set(rx, ry, 0);
+          applyStaticFoodPose(nextGroup);
+          stage.scene.remove(prevGroup);
+          disposeTempGroup(prevGroup);
+          currentGroup = nextGroup;
+          stage.scene.add(nextGroup);
+          stage.updateCameraForGlass(Boolean(layout.glass));
+          stage.updateShadows(rx, ry, Boolean(layout.glass));
+        }
+        currentLayout = layout;
+        currentLayoutSig = nextSig;
+        currentTrigger = null;
+        animActive = false;
+        currentTriangles = countGroupTriangles(currentGroup);
+        stage.renderer.shadowMap.needsUpdate = true;
+        shadowRefreshNeeded = false;
+        scheduleFrame();
+        return;
+      }
+    }
+
+    updateCount += 1;
     const prevKeys = new Set();
     if (prevGroup) {
       for (const f of prevGroup.userData.foodEntries || []) {
@@ -320,7 +493,6 @@ export function mountTrayController(
       exitingGroup = null;
     }
 
-    const layout = buildTrayLayout(nextItems, nextSuggestedDish);
     const nextGroup = buildTraySceneGroup(layout, pool);
     nextGroup.rotation.set(rx, ry, 0);
 
@@ -357,6 +529,7 @@ export function mountTrayController(
 
     currentGroup = nextGroup;
     currentLayout = layout;
+    currentLayoutSig = nextSig;
     currentTrigger = trigger;
     stage.scene.add(nextGroup);
     stage.updateCameraForGlass(Boolean(layout.glass));
@@ -375,6 +548,9 @@ export function mountTrayController(
       applyStaticFoodPose(nextGroup);
     } else {
       animActive = true;
+      if (triggerBehavior === "drop") {
+        dropCount += 1;
+      }
     }
 
     scheduleFrame();
@@ -487,10 +663,15 @@ export function mountTrayController(
     update: setMeal,
     resize,
     getLayout: () => currentLayout,
+    getGroup: () => currentGroup,
     getStats: () => ({
       triangles: currentTriangles,
       drawCalls: stage.renderer.info.render.calls,
-      avgFrameMs: Number(avgFrameMs.toFixed(2))
+      avgFrameMs: Number(avgFrameMs.toFixed(2)),
+      dropCount,
+      patchCount,
+      updateCount,
+      layoutSignature: currentLayoutSig
     }),
     dispose() {
       dead = true;

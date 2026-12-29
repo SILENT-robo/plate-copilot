@@ -5,6 +5,7 @@ import {
   normalizeShapeQuery,
   validateShapeRecipe,
 } from '../../../data/foodShapeRecipes.js';
+import { hasOwnTrayModel } from '../tray/dishMapper.js';
 
 const MAX_FOOD_NAME_LENGTH = 120;
 const MAX_FOOD_CATEGORY_LENGTH = 80;
@@ -110,6 +111,11 @@ export async function requestFoodShapeRecipe({
   const handmade = findHandmadeShapeRecipe(cleanName);
   if (handmade) {
     return handmade;
+  }
+
+  // 1b. Never ask /api/food-shape for foods the tray already has its own 3D model for.
+  if (hasOwnTrayModel(cleanName)) {
+    return null;
   }
 
   // 2. Client in-memory cache lookup (0 network calls).

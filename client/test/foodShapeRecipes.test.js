@@ -497,3 +497,51 @@ test('validateShapeRecipe and shapeClient rewrite bad wet-dish shapes to bowl an
 
   clearFoodShapeCache();
 });
+
+test('requestFoodShapeRecipe skips /api/food-shape completely for foods with their own tray model', async () => {
+  clearFoodShapeCache();
+  let fetchCalls = 0;
+  const spyFetch = async () => {
+    fetchCalls += 1;
+    return {
+      ok: true,
+      async json() {
+        return {
+          recipe: {
+            baseShape: 'lump',
+            sizeCm: { width: 6, height: 4, depth: 6 },
+            colors: ['#8A5220'],
+            surface: 'crumbly',
+            toppings: [],
+            source: 'gemini',
+          },
+          cached: false,
+        };
+      },
+    };
+  };
+
+  for (const name of [
+    'Beetroot sabzi',
+    'Sweet corn salad',
+    'Mint chapathi',
+    'Carrot poriyal',
+    'Yellow Dal',
+    'Butter dosa',
+  ]) {
+    const res = await requestFoodShapeRecipe({ name, fetchImpl: spyFetch });
+    assert.equal(res, null, `${name} should return null without calling /api/food-shape`);
+  }
+  assert.equal(fetchCalls, 0, 'Expected 0 network calls for foods with own tray models');
+
+  // Unknown foods still call /api/food-shape
+  const unknownRes = await requestFoodShapeRecipe({
+    name: 'Zesty Quinoa Tartlet',
+    category: 'snack',
+    fetchImpl: spyFetch,
+  });
+  assert.equal(unknownRes?.baseShape, 'lump');
+  assert.equal(fetchCalls, 1);
+
+  clearFoodShapeCache();
+});

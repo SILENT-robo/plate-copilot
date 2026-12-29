@@ -133,7 +133,7 @@ export function TrayView({
     if (!keyChanged && !triggerChanged) return;
     prevKeyRef.current = itemsKey;
     prevTriggerRef.current = animationTrigger;
-    const trigger = animationTrigger ?? (keyChanged ? "load" : null);
+    const trigger = animationTrigger === null ? null : (animationTrigger ?? (keyChanged ? "load" : null));
     ctrl.update(items, suggestedDish, trigger);
   }, [itemsKey, items, suggestedDish, animationTrigger]);
 

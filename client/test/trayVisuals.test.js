@@ -312,7 +312,8 @@ test("buildTrayLayout shares wells cleanly for >6 foods and overflows truly exce
   const usedKeys = new Set(huge.wells.map((w) => `${w.wellIndex}:${w.subSlot}`));
   assert.equal(usedKeys.size, huge.wells.length, "no duplicate (wellIndex, subSlot) pairs");
   assert.ok(huge.glass);
-  assert.ok(huge.overflow.length >= 2, "excessive items beyond shared capacity overflow gracefully");
+  assert.equal(huge.overflow.length, 0, "all items including >12 share wells with zero overflow");
+  assert.equal(huge.totalPlaced, 18, "all 18 items should be placed on the tray");
 });
 
 test("buildTrayLayout handles empty tray and never invents food", () => {
@@ -1478,5 +1479,425 @@ test("wet dishes with bad saved Gemini recipes render as curries in steel wells 
   assert.equal(group.userData.foodEntries.length, 7);
   const tris = countGroupTriangles(group);
   assert.ok(tris > 0 && tris < 60000, `7-dish tray exceeded 60k triangles: ${tris}`);
+  pool.dispose();
+});
+
+test("follow-up: photographed dinner with late Gemini recipes keeps exact same tray, no second drop, 0 shape fetches, and every dish drawn", async () => {
+  const { resolveItemShapeRecipe, hasOwnTrayModel, shouldRequestFoodShapeRecipe } = await import("../src/tray/dishMapper.js");
+  const { buildTraySceneGroup, createResourcePool, countGroupTriangles } = await import("../src/tray/trayModel.js");
+  const { classifyMealUpdate, computeLayoutSignature } = await import("../src/tray/trayController.js");
+  const { clearFoodShapeCache, requestFoodShapeRecipe } = await import("../src/lib/shapeClient.js");
+  const { hydrateMissingShapeRecipesTask } = await import("../src/app/deferredActions.js");
+
+  const dinnerBefore = [
+    { id: "d1", item: "Mint chapathi", unit: "pieces", count: 2, quantity: 2, source: "gemini", nutritionSource: "gemini-estimate" },
+    { id: "d2", item: "Jeera rice", unit: "katori", quantity: 1, source: "gemini", nutritionSource: "gemini-estimate" },
+    { id: "d3", item: "Papad", unit: "pieces", count: 1, quantity: 1, source: "gemini", nutritionSource: "gemini-estimate" },
+    { id: "d4", item: "Yellow dal", unit: "katori", quantity: 1, source: "gemini", nutritionSource: "gemini-estimate" },
+    { id: "d5", item: "Curd", unit: "katori", quantity: 1, source: "gemini", nutritionSource: "gemini-estimate" },
+    { id: "d6", item: "Beetroot sabzi", unit: "katori", quantity: 1, source: "gemini", nutritionSource: "gemini-estimate" },
+    { id: "d7", item: "Sweet corn salad", unit: "katori", quantity: 1, source: "gemini", nutritionSource: "gemini-estimate" }
+  ];
+
+  const lateRecipesByName = {
+    "Mint chapathi": {
+      baseShape: "leaf_pile",
+      sizeCm: { width: 12, height: 3, depth: 12 },
+      colors: ["#3E7A28"],
+      surface: "crumbly",
+      toppings: [],
+      placement: "tray_main",
+      source: "gemini"
+    },
+    "Beetroot sabzi": {
+      baseShape: "lump",
+      sizeCm: { width: 8, height: 4, depth: 8 },
+      colors: ["#7A1238"],
+      surface: "crumbly",
+      toppings: [],
+      placement: "tray_main",
+      source: "gemini"
+    },
+    "Sweet corn salad": {
+      baseShape: "grains",
+      sizeCm: { width: 11, height: 4, depth: 11 },
+      colors: ["#E8C236"],
+      surface: "smooth",
+      toppings: [],
+      placement: "tray_main",
+      source: "gemini"
+    }
+  };
+
+  const dinnerAfter = dinnerBefore.map((it) =>
+    lateRecipesByName[it.item] ? { ...it, shapeRecipe: lateRecipesByName[it.item] } : { ...it }
+  );
+
+  // Every dish in the dinner has its own tray model and never requests /api/food-shape
+  for (const it of dinnerBefore) {
+    assert.equal(hasOwnTrayModel(it.item), true, `${it.item} must have its own tray model`);
+    assert.equal(shouldRequestFoodShapeRecipe(it), false, `${it.item} must NOT request /api/food-shape`);
+  }
+
+  clearFoodShapeCache();
+  let fetchCalls = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error("unexpected /api/food-shape fetch");
+  };
+  try {
+    for (const it of dinnerBefore) {
+      const r = await requestFoodShapeRecipe({ name: it.item, fetchImpl: globalThis.fetch });
+      assert.equal(r, null, `${it.item} must return null with 0 fetches`);
+    }
+    await hydrateMissingShapeRecipesTask({
+      items: dinnerBefore,
+      mealId: "meal-dinner-1",
+      deviceId: "test-device",
+      requestedKeys: new Set(),
+      persistState: () => {
+        throw new Error("must not persist late recipe for modeled dinner items");
+      }
+    });
+    assert.equal(fetchCalls, 0, "0 /api/food-shape fetches for reported dinner");
+  } finally {
+    globalThis.fetch = origFetch;
+    clearFoodShapeCache();
+  }
+
+  // Exact same tray before and after late recipes; no second drop; every dish has a mesh
+  const layoutBefore = buildTrayLayout(dinnerBefore);
+  const layoutAfter = buildTrayLayout(dinnerAfter);
+  assert.equal(layoutBefore.overflow.length, 0);
+  assert.equal(layoutAfter.overflow.length, 0);
+  assert.equal(layoutBefore.totalPlaced, dinnerBefore.length);
+  assert.equal(layoutAfter.totalPlaced, dinnerAfter.length);
+  assert.equal(computeLayoutSignature(layoutBefore), computeLayoutSignature(layoutAfter));
+  assert.equal(classifyMealUpdate(layoutBefore, layoutAfter, "load"), "noop");
+
+  const beetrootEntry = layoutAfter.wells.find((w) => w.dish === "Beetroot sabzi");
+  const saladEntry = layoutAfter.wells.find((w) => w.dish === "Sweet corn salad");
+  const mintEntry = layoutAfter.bigArea.find((b) => b.dish === "Mint chapathi");
+  assert.ok(beetrootEntry && beetrootEntry.kind === "beetroot" && beetrootEntry.recipe === null);
+  assert.ok(saladEntry && saladEntry.kind === "salad" && saladEntry.recipe === null);
+  assert.ok(mintEntry && mintEntry.kind === "chapati" && mintEntry.recipe === null && mintEntry.visual.tint === "herb_green");
+
+  // Also ensure Mint chapathi ignores lump recipe too
+  assert.equal(resolveItemShapeRecipe({ shapeRecipe: lateRecipesByName["Beetroot sabzi"] }, "Mint chapathi", mapDishToVisual("Mint chapathi")), null);
+
+  const pool = createResourcePool();
+  const groupBefore = buildTraySceneGroup(layoutBefore, pool);
+  const groupAfter = buildTraySceneGroup(layoutAfter, pool);
+  assert.equal(groupBefore.userData.foodEntries.length, dinnerBefore.length);
+  assert.equal(groupAfter.userData.foodEntries.length, dinnerAfter.length);
+  for (const entry of groupAfter.userData.foodEntries) {
+    assert.ok(countGroupTriangles(entry) > 0, `expected triangles for ${entry.userData.dish}`);
+  }
+  pool.dispose();
+});
+
+test("follow-up: Mint chapathi, prefixed breads, and sabzi/poriyal/salad/rice always use own tray model", async () => {
+  const { resolveItemShapeRecipe } = await import("../src/tray/dishMapper.js");
+  const { buildTraySceneGroup, createResourcePool, countGroupTriangles } = await import("../src/tray/trayModel.js");
+
+  const leafRecipe = {
+    baseShape: "leaf_pile",
+    sizeCm: { width: 10, height: 4, depth: 10 },
+    colors: ["#3C7E26"],
+    surface: "smooth",
+    toppings: [],
+    placement: "tray_main",
+    source: "gemini"
+  };
+  const lumpRecipe = {
+    baseShape: "lump",
+    sizeCm: { width: 8, height: 4, depth: 8 },
+    colors: ["#3C7E26"],
+    surface: "crumbly",
+    toppings: [],
+    placement: "tray_main",
+    source: "gemini"
+  };
+  const grainsRecipe = {
+    baseShape: "grains",
+    sizeCm: { width: 12, height: 4, depth: 12 },
+    colors: ["#E6C230"],
+    surface: "smooth",
+    toppings: [],
+    placement: "tray_main",
+    source: "gemini"
+  };
+
+  // Mint chapathi with leaf_pile AND with lump draws chapatis (tinted herb_green)
+  const pool = createResourcePool();
+  for (const badRecipe of [leafRecipe, lumpRecipe]) {
+    const lay = buildTrayLayout([{ dish: "Mint chapathi", count: 2, shapeRecipe: badRecipe }]);
+    assert.equal(lay.bigArea.length, 1);
+    assert.equal(lay.bigArea[0].kind, "chapati");
+    assert.equal(lay.bigArea[0].recipe, null);
+    assert.equal(lay.bigArea[0].visual.isBread, true);
+    assert.equal(lay.bigArea[0].visual.tint, "herb_green");
+    const grp = buildTraySceneGroup(lay, pool);
+    assert.equal(grp.userData.foodEntries.length, 1);
+    assert.equal(grp.userData.foodEntries[0].userData.recipeBaseShape, undefined, "must draw chapati mesh, never recipe_shape");
+    assert.ok(countGroupTriangles(grp.userData.foodEntries[0]) > 0);
+  }
+  pool.dispose();
+
+  // Prefixed breads & spellings
+  const breadCases = [
+    ["Pudina roti", "chapati", "herb_green"],
+    ["Methi chapatti", "chapati", "methi_green"],
+    ["Palak paratha", "plain_paratha", "spinach_green"],
+    ["Pudina parotta", "plain_paratha", "herb_green"],
+    ["Ragi dosa", "dosa", "ragi"],
+    ["Butter dosa", "dosa", "butter"],
+    ["Butter kulcha", "kulcha", "butter"],
+    ["Butter phulka", "butter_chapati", undefined],
+    ["Ragi poori", "puri", "ragi"],
+    ["Methi thepla", "methi_paratha", undefined],
+    ["Palak uttapam", "uttapam", "spinach_green"],
+    ["Beetroot chapati", "chapati", "beetroot"],
+    ["Mint naan", "naan", "herb_green"],
+    ["Ragi bhatura", "bhatura", "ragi"]
+  ];
+  for (const [name, expectedKind, expectedTint] of breadCases) {
+    const v = mapDishToVisual(name);
+    assert.equal(v.kind, expectedKind, `${name} kind`);
+    assert.equal(v.isBread, true, `${name} must be bread`);
+    assert.equal(v.tint, expectedTint, `${name} tint`);
+    assert.equal(resolveItemShapeRecipe({ shapeRecipe: lumpRecipe }, name, v), null, `${name} must ignore lump recipe`);
+    assert.equal(resolveItemShapeRecipe({ shapeRecipe: leafRecipe }, name, v), null, `${name} must ignore leaf_pile recipe`);
+  }
+
+  // Sabzi, poriyal, salad, and rice names never turn into heaps
+  const sideCases = [
+    ["Beetroot sabzi", "beetroot"],
+    ["Carrot poriyal", "mix_veg"],
+    ["Beans poriyal", "beans"],
+    ["Cabbage poriyal", "cabbage"],
+    ["Sweet corn salad", "salad"],
+    ["Mint rice", "rice"],
+    ["Butter rice", "rice"],
+    ["Mango rice", "rice"],
+    ["Sambar sadam", "rice"],
+    ["Raw banana poriyal", "mix_veg"]
+  ];
+  for (const [name, expectedKind] of sideCases) {
+    const v = mapDishToVisual(name);
+    assert.equal(v.kind, expectedKind, `${name} kind`);
+    assert.equal(resolveItemShapeRecipe({ shapeRecipe: lumpRecipe }, name, v), null, `${name} must ignore lump`);
+    assert.equal(resolveItemShapeRecipe({ shapeRecipe: leafRecipe }, name, v), null, `${name} must ignore leaf_pile`);
+    assert.equal(resolveItemShapeRecipe({ shapeRecipe: grainsRecipe }, name, v), null, `${name} must ignore grains`);
+  }
+
+  // Packaged variant overrides still work
+  for (const pkgName of ["Packet milk", "Whey shake", "Ice cream cone"]) {
+    const v = mapDishToVisual(pkgName);
+    const r = resolveItemShapeRecipe({ dish: pkgName }, pkgName, v);
+    assert.ok(r && r.source === "table", `${pkgName} should keep packaged variant override`);
+  }
+});
+
+test("follow-up: unknown food with late recipe changes alone without re-dropping other dishes", async () => {
+  const { classifyMealUpdate, computeLayoutSignature } = await import("../src/tray/trayController.js");
+  const { buildTrayEntryMesh, buildTraySceneGroup, createResourcePool } = await import("../src/tray/trayModel.js");
+
+  const baseMeal = [
+    { dish: "Chapati", count: 2 },
+    { dish: "Yellow Dal", quantity: 1, unit: "katori" },
+    { dish: "Custom Protein Cookie", count: 1, nutritionSource: "gemini-estimate" }
+  ];
+  const updatedMealBar = [
+    { dish: "Chapati", count: 2 },
+    { dish: "Yellow Dal", quantity: 1, unit: "katori" },
+    {
+      dish: "Custom Protein Cookie",
+      count: 1,
+      nutritionSource: "gemini-estimate",
+      shapeRecipe: {
+        baseShape: "bar",
+        sizeCm: { width: 10, height: 1.8, depth: 3.8 },
+        colors: ["#5A3A22"],
+        surface: "smooth",
+        toppings: [],
+        placement: "tray_main",
+        source: "gemini"
+      }
+    }
+  ];
+
+  const layBefore = buildTrayLayout(baseMeal);
+  const layAfterBar = buildTrayLayout(updatedMealBar);
+  assert.notEqual(computeLayoutSignature(layBefore), computeLayoutSignature(layAfterBar));
+  assert.equal(classifyMealUpdate(layBefore, layAfterBar, "load"), "patch");
+
+  // Verify patching replaces ONLY the unknown food mesh and preserves other object references
+  const pool = createResourcePool();
+  const group = buildTraySceneGroup(layBefore, pool);
+  const chapatiBefore = group.userData.foodEntries.find((e) => e.userData.dish === "Chapati");
+  const dalBefore = group.userData.foodEntries.find((e) => e.userData.dish === "Yellow Dal");
+  const cookieBefore = group.userData.foodEntries.find((e) => e.userData.dish === "Custom Protein Cookie");
+  assert.ok(chapatiBefore && dalBefore && cookieBefore);
+
+  const cookieEntryAfter = layAfterBar.bigArea.find((b) => b.dish === "Custom Protein Cookie");
+  const builtAfter = buildTrayEntryMesh("big", cookieEntryAfter, layAfterBar, pool);
+  const cookieIdx = group.userData.foodEntries.indexOf(cookieBefore);
+  group.remove(cookieBefore);
+  group.add(builtAfter.mesh);
+  group.userData.foodEntries[cookieIdx] = builtAfter.mesh;
+
+  assert.equal(group.userData.foodEntries.find((e) => e.userData.dish === "Chapati"), chapatiBefore);
+  assert.equal(group.userData.foodEntries.find((e) => e.userData.dish === "Yellow Dal"), dalBefore);
+  assert.notEqual(group.userData.foodEntries[cookieIdx], cookieBefore);
+  assert.equal(group.userData.foodEntries[cookieIdx].userData.recipeBaseShape, "bar");
+
+  // Cross-area late recipe (moves unknown food to beside_tray bottle) still classifies as "patch"
+  const updatedMealBottle = [
+    { dish: "Chapati", count: 2 },
+    { dish: "Yellow Dal", quantity: 1, unit: "katori" },
+    {
+      dish: "Custom Protein Cookie",
+      count: 1,
+      nutritionSource: "gemini-estimate",
+      shapeRecipe: {
+        baseShape: "bottle",
+        sizeCm: { width: 6.4, height: 20, depth: 6.4 },
+        colors: ["#2C6EAA"],
+        surface: "glossy",
+        toppings: [],
+        placement: "beside_tray",
+        source: "gemini"
+      }
+    }
+  ];
+  const layAfterBottle = buildTrayLayout(updatedMealBottle);
+  assert.equal(layAfterBottle.besideTray.length, 1);
+  assert.equal(classifyMealUpdate(layBefore, layAfterBottle, "load"), "patch");
+  pool.dispose();
+});
+
+test("follow-up property test: 120 random mess plates (1 to 12+ dishes, with/without recipes) draw every dish once", async () => {
+  const { Box3 } = await import("three");
+  const { buildTraySceneGroup, createResourcePool, countGroupTriangles } = await import("../src/tray/trayModel.js");
+
+  const dishPool = [
+    "Chapati", "Mint chapathi", "Aloo Paratha", "Butter Naan", "Butter dosa", "Ragi dosa",
+    "Steamed Rice", "Jeera Rice", "Veg Pulao", "Papad", "Fryums", "Idli", "Samosa",
+    "Paneer Butter Masala", "Yellow Dal", "Dal Makhani", "Rajma", "Chole", "Sambar",
+    "Beetroot sabzi", "Bhindi Masala", "Aloo Gobi", "Carrot poriyal", "Cabbage poriyal",
+    "Curd", "Boondi Raita", "Boiled Egg", "Sweet corn salad", "Green Salad",
+    "Mango Pickle", "Green Chutney", "Coconut Chutney", "Gulab Jamun", "Banana",
+    "Tea", "Buttermilk", "Sweet Lassi", "Cold drink", "Parle-G", "Custom Mystery Bite"
+  ];
+  const randomRecipes = [
+    { baseShape: "lump", sizeCm: { width: 7, height: 4, depth: 7 }, colors: ["#7A1238"], surface: "crumbly", toppings: [], source: "gemini" },
+    { baseShape: "grains", sizeCm: { width: 11, height: 4, depth: 11 }, colors: ["#E8C236"], surface: "smooth", toppings: [], source: "gemini" },
+    { baseShape: "leaf_pile", sizeCm: { width: 10, height: 4, depth: 10 }, colors: ["#3E7A28"], surface: "smooth", toppings: [], source: "gemini" },
+    { baseShape: "liquid", sizeCm: { width: 6.5, height: 10, depth: 6.5 }, colors: ["#A0522D"], surface: "glossy", toppings: [], source: "gemini" },
+    { baseShape: "bottle", sizeCm: { width: 6.4, height: 20, depth: 6.4 }, colors: ["#2B6CB0"], surface: "glossy", toppings: [], source: "gemini" }
+  ];
+
+  let seed = 1337;
+  const rnd = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+
+  const plates = [];
+  for (let i = 0; i < 116; i += 1) {
+    const size = 1 + (i % 12);
+    const plate = [];
+    for (let j = 0; j < size; j += 1) {
+      const dish = dishPool[Math.floor(rnd() * dishPool.length)];
+      const withRecipe = rnd() < 0.45;
+      plate.push({
+        dish,
+        count: 1 + Math.floor(rnd() * 3),
+        ...(withRecipe ? { source: "gemini", shapeRecipe: randomRecipes[Math.floor(rnd() * randomRecipes.length)] } : {})
+      });
+    }
+    plates.push({ name: `random-${i}-n${size}`, items: plate });
+  }
+
+  // Stress edge cases: 12 dry/big, 12 wet/wells, 12 drinks+bottles, and 15 items (>12)
+  plates.push({
+    name: "stress-12-big",
+    items: [
+      "Chapati", "Aloo Paratha", "Butter Naan", "Mint chapathi", "Jeera Rice", "Steamed Rice",
+      "Veg Pulao", "Papad", "Fryums", "Idli", "Samosa", "Ragi dosa"
+    ].map((dish) => ({ dish }))
+  });
+  plates.push({
+    name: "stress-12-wet",
+    items: [
+      "Paneer Butter Masala", "Yellow Dal", "Dal Makhani", "Rajma", "Chole", "Sambar",
+      "Beetroot sabzi", "Bhindi Masala", "Aloo Gobi", "Carrot poriyal", "Curd", "Mango Pickle"
+    ].map((dish) => ({ dish }))
+  });
+  plates.push({
+    name: "stress-12-drinks",
+    items: [
+      "Tea", "Buttermilk", "Sweet Lassi", "Milk", "Coffee", "Cold Coffee",
+      "Cold drink", "Cold drink", "Lemonade", "Mango Shake", "Chapati", "Curd"
+    ].map((dish) => ({ dish }))
+  });
+  plates.push({
+    name: "stress-15-mixed",
+    items: [
+      "Chapati", "Jeera Rice", "Papad", "Fryums", "Paneer Butter Masala", "Yellow Dal",
+      "Dal Makhani", "Beetroot sabzi", "Aloo Gobi", "Sweet corn salad", "Curd",
+      "Mango Pickle", "Green Chutney", "Coconut Chutney", "Tea"
+    ].map((dish) => ({ dish }))
+  });
+
+  const pool = createResourcePool();
+  for (const plate of plates) {
+    const layout = buildTrayLayout(plate.items);
+    assert.equal(layout.overflow.length, 0, `${plate.name}: unexpected overflow ${JSON.stringify(layout.overflow)}`);
+    assert.equal(layout.totalPlaced, plate.items.length, `${plate.name}: totalPlaced mismatch`);
+
+    const slotSet = new Set();
+    for (const w of layout.wells) {
+      const k = `well:${w.wellIndex}:${w.subSlot}`;
+      assert.equal(slotSet.has(k), false, `${plate.name}: duplicate slot ${k}`);
+      slotSet.add(k);
+    }
+    for (const b of layout.bigArea) {
+      const k = `big:${b.slot}`;
+      assert.equal(slotSet.has(k), false, `${plate.name}: duplicate slot ${k}`);
+      slotSet.add(k);
+    }
+    if (layout.glass) {
+      slotSet.add("glass");
+    }
+    for (const b of layout.besideTray) {
+      const k = `beside:${b.besideIndex}`;
+      assert.equal(slotSet.has(k), false, `${plate.name}: duplicate slot ${k}`);
+      slotSet.add(k);
+    }
+    assert.equal(slotSet.size, plate.items.length, `${plate.name}: unique slot count mismatch`);
+
+    const group = buildTraySceneGroup(layout, pool);
+    assert.equal(group.userData.foodEntries.length, plate.items.length, `${plate.name}: foodEntries mismatch`);
+
+    const expectedNames = plate.items.map((x) => x.dish.toLowerCase()).sort();
+    const drawnNames = group.userData.foodEntries.map((e) => e.userData.dish.toLowerCase()).sort();
+    assert.deepEqual(drawnNames, expectedNames, `${plate.name}: drawn dishes must match input 1-to-1`);
+
+    for (const entry of group.userData.foodEntries) {
+      const entryTris = countGroupTriangles(entry);
+      assert.ok(entryTris > 0, `${plate.name}: 0 triangles for ${entry.userData.dish}`);
+      const box = new Box3().setFromObject(entry);
+      assert.ok(
+        Number.isFinite(box.min.x) && Number.isFinite(box.max.y) && Number.isFinite(box.max.z),
+        `${plate.name}: non-finite Box3 for ${entry.userData.dish}`
+      );
+    }
+
+    const totalTris = countGroupTriangles(group);
+    assert.ok(totalTris > 0 && totalTris < 60000, `${plate.name}: exceeded 60k tris (${totalTris})`);
+  }
   pool.dispose();
 });

@@ -256,8 +256,8 @@ function addBigSlotRing(pool, slot, totalSlots = 1) {
   const ringMat = getYellowRingMaterial(pool);
   const bounds = getBigSlotBounds(slot, totalSlots);
   const w = Math.min(3.55, bounds.halfWidth * 2 + 0.08);
-  const d = 1.78;
-  const r = Math.min(0.28, w * 0.22);
+  const d = Math.min(1.78, bounds.halfDepth * 2 + 0.06);
+  const r = Math.min(0.28, w * 0.22, d * 0.32);
   const key = `bigRing:${slot}:${totalSlots}`;
   const geo = pool.getGeo(key, () => {
     const outer = roundedRectShape(w, d, r);
@@ -285,6 +285,7 @@ function buildWellFoodEntry(entry, wellRadius, pool, rnd) {
   const subSlot = entry.subSlot ?? 0;
   const isShared = subTotal > 1;
   const sub = getSharedWellSubPosition(wellRadius, subSlot, subTotal);
+  const isDrinkLike = Boolean(entry.visual?.isDrink || entry.recipe?.baseShape === "liquid");
 
   let mesh = null;
   if (entry.recipe) {
@@ -294,7 +295,7 @@ function buildWellFoodEntry(entry, wellRadius, pool, rnd) {
       slotInfo: {
         area: "well",
         radius: isShared ? sub.radius * 0.92 : wellRadius * 0.88,
-        yBase: isShared ? -0.34 : -0.44
+        yBase: isDrinkLike ? (isShared ? -0.14 : -0.08) : (isShared ? -0.34 : -0.44)
       }
     });
     return { mesh, dx: sub.dx, dz: sub.dz };
@@ -311,7 +312,7 @@ function buildWellFoodEntry(entry, wellRadius, pool, rnd) {
     const wetSlot = {
       area: "well",
       radius: sub.radius,
-      yBase: -0.46,
+      yBase: isDrinkLike ? (isShared ? -0.14 : -0.08) : -0.46,
       isSmallCondiment: Boolean(entry.isSmallCondiment),
       isShared
     };
@@ -424,8 +425,14 @@ function buildSteelGlass(entry, pool, rnd) {
   return g;
 }
 
-function buildBesideTrayItem(entry, pool) {
+function buildBesideTrayItem(entry, pool, rnd) {
   const pos = Array.isArray(entry.position) ? entry.position : [GLASS_POS[0], GLASS_POS[1]];
+  if ((entry.visual?.isDrink && !entry.recipe) || entry.recipe?.baseShape === "liquid") {
+    const glassObj = buildSteelGlass(entry, pool, rnd);
+    glassObj.position.set(pos[0], -0.5, pos[1]);
+    glassObj.userData.isBesideTray = true;
+    return glassObj;
+  }
   const obj = buildRecipeFoodMesh(pool, entry.recipe, {
     count: entry.count,
     itemName: entry.dish,
@@ -445,6 +452,53 @@ function addBesideRing(pool, pos) {
   return ring;
 }
 
+export function getEntryVisualKey(entry) {
+  const r = entry?.recipe;
+  const rKey = r
+    ? `${r.baseShape || ""}:${r.sizeCm ? `${r.sizeCm.width}x${r.sizeCm.height}x${r.sizeCm.depth}` : ""}:${(r.colors || []).join(",")}:${r.surface || ""}:${(r.toppings || []).map((t) => `${t.kind}:${t.color}:${t.amount}`).join(",")}`
+    : "";
+  const colorHex = typeof entry?.visual?.color === "number" ? entry.visual.color.toString(16) : "";
+  const tint = entry?.visual?.tint || "";
+  return `${entry?.kind || ""}:${colorHex}:${tint}:${entry?.count ?? 1}:${rKey}`;
+}
+
+export function buildTrayEntryMesh(bucket, entry, layout, pool, rnd = makeRng(7)) {
+  if (bucket === "well") {
+    const [x, z, r] = WELLS[entry.wellIndex];
+    const { mesh: foodObj, dx, dz } = buildWellFoodEntry(entry, r, pool, rnd);
+    foodObj.position.set(x + dx, 0, z + dz);
+    const subTag = entry.subTotal > 1 ? `:${entry.subSlot}` : "";
+    return {
+      mesh: foodObj,
+      slotId: `well:${entry.wellIndex}:${entry.subSlot}`,
+      itemKey: `well:${entry.wellIndex}${subTag}:${getEntryVisualKey(entry)}:${entry.dish.toLowerCase()}`
+    };
+  }
+  if (bucket === "big") {
+    const totalBigSlots = Array.isArray(layout?.bigArea) ? layout.bigArea.length : 1;
+    const bigObj = buildBigAreaFoodEntry(entry, totalBigSlots, pool, rnd);
+    return {
+      mesh: bigObj,
+      slotId: `big:${entry.slot}`,
+      itemKey: `big:${entry.slot}:${getEntryVisualKey(entry)}:${entry.dish.toLowerCase()}`
+    };
+  }
+  if (bucket === "glass") {
+    const glassObj = buildSteelGlass(entry, pool, rnd);
+    return {
+      mesh: glassObj,
+      slotId: "glass",
+      itemKey: `glass:${getEntryVisualKey(entry)}:${entry.dish.toLowerCase()}`
+    };
+  }
+  const besideObj = buildBesideTrayItem(entry, pool, rnd);
+  return {
+    mesh: besideObj,
+    slotId: `beside:${entry.besideIndex}`,
+    itemKey: `beside:${entry.besideIndex}:${getEntryVisualKey(entry)}:${entry.dish.toLowerCase()}`
+  };
+}
+
 /**
  * Builds the full 3D tray group from a deterministic `buildTrayLayout()` result.
  * Stores animatable food entries in `group.userData.foodEntries`.
@@ -455,9 +509,10 @@ export function buildTraySceneGroup(layout, pool) {
   g.add(buildTrayMesh(pool));
 
   const foodEntries = [];
-  const registerFood = (obj, key, dish) => {
+  const registerFood = (obj, key, dish, slotId) => {
     obj.userData.baseY = obj.position.y;
     obj.userData.itemKey = key;
+    obj.userData.slotId = slotId;
     obj.userData.dish = dish;
     g.add(obj);
     foodEntries.push(obj);
@@ -466,22 +521,19 @@ export function buildTraySceneGroup(layout, pool) {
   // Wells (including sensibly shared wells when > 6 foods are present)
   const ringedWells = new Set();
   for (const w of layout.wells) {
-    const [x, z, r] = WELLS[w.wellIndex];
-    const { mesh: foodObj, dx, dz } = buildWellFoodEntry(w, r, pool, rnd);
-    foodObj.position.set(x + dx, 0, z + dz);
-    const subTag = w.subTotal > 1 ? `:${w.subSlot}` : "";
-    registerFood(foodObj, `well:${w.wellIndex}${subTag}:${w.kind}:${w.dish.toLowerCase()}`, w.dish);
+    const built = buildTrayEntryMesh("well", w, layout, pool, rnd);
+    registerFood(built.mesh, built.itemKey, w.dish, built.slotId);
     if (w.suggested && !ringedWells.has(w.wellIndex)) {
       ringedWells.add(w.wellIndex);
       g.add(addWellRing(pool, w.wellIndex));
     }
   }
 
-  // Big compartment (1 full, 2 left/right, or 3 left/center/right dry slots)
+  // Big compartment (1 full, 2 left/right, 3 left/center/right, 4 2x2, or 5-6 3x2 dry slots)
   const totalBigSlots = layout.bigArea.length;
   for (const b of layout.bigArea) {
-    const bigObj = buildBigAreaFoodEntry(b, totalBigSlots, pool, rnd);
-    registerFood(bigObj, `big:${b.slot}:${b.kind}:${b.count}:${b.dish.toLowerCase()}`, b.dish);
+    const built = buildTrayEntryMesh("big", b, layout, pool, rnd);
+    registerFood(built.mesh, built.itemKey, b.dish, built.slotId);
     if (b.suggested) {
       g.add(addBigSlotRing(pool, b.slot, totalBigSlots));
     }
@@ -489,8 +541,8 @@ export function buildTraySceneGroup(layout, pool) {
 
   // Side steel glass for drinks
   if (layout.glass) {
-    const glassObj = buildSteelGlass(layout.glass, pool, rnd);
-    registerFood(glassObj, `glass:${layout.glass.kind}:${layout.glass.dish.toLowerCase()}`, layout.glass.dish);
+    const built = buildTrayEntryMesh("glass", layout.glass, layout, pool, rnd);
+    registerFood(built.mesh, built.itemKey, layout.glass.dish, built.slotId);
     if (layout.glass.suggested) {
       g.add(addGlassRing(pool));
     }
@@ -499,12 +551,8 @@ export function buildTraySceneGroup(layout, pool) {
   // Bottles / cans standing neatly beside the tray on floor plane y = -0.5
   const besideList = Array.isArray(layout.besideTray) ? layout.besideTray : [];
   for (const b of besideList) {
-    const besideObj = buildBesideTrayItem(b, pool);
-    registerFood(
-      besideObj,
-      `beside:${b.besideIndex}:${b.recipe?.baseShape || b.kind}:${b.dish.toLowerCase()}`,
-      b.dish
-    );
+    const built = buildTrayEntryMesh("beside", b, layout, pool, rnd);
+    registerFood(built.mesh, built.itemKey, b.dish, built.slotId);
     if (b.suggested) {
       g.add(addBesideRing(pool, b.position));
     }
