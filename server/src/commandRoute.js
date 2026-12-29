@@ -94,9 +94,18 @@ import {
   FALLBACK_COMMAND_MAX_OUTPUT_TOKENS,
   getThinkingLevel,
   getTimeoutMs,
-  isFallbackEligibleError,
+  HYDROGEN_AFTER_FALLBACK_GRACE_MS,
+  HYDROGEN_FALLBACK_START_MS,
+  HYDROGEN_PHOTO_MAX_TRIES,
+  HYDROGEN_PHOTO_RETRY_WINDOW_MS,
   isHydrogenModel,
+  raceHydrogenWithFallback,
 } from './gemini.js';
+import {
+  isLastResortEligibleError,
+  isSafetyBlockedResponse,
+  LAST_RESORT_OTHER_TIMEOUT_MS,
+} from './lastResort.js';
 import {
   abortableSleep,
   createFallbackBudget,
@@ -354,106 +363,147 @@ async function callWithTimeoutAndRetry({
   maxAttempts = 2,
   modelName = '',
   limitTracker = null,
+  lastResort = null,
+  lastResortJob = null,
+  lastResortTimeoutMs = LAST_RESORT_OTHER_TIMEOUT_MS,
+  validateLastResortResponse = null,
+  buildLastResortRequest = null,
   now = () => Date.now(),
   sleep = abortableSleep,
   setTimer = globalThis.setTimeout,
   clearTimer = globalThis.clearTimeout,
 }) {
   const hydrogenCall = isHydrogenModel(modelName);
+  let finalRawErr = null;
+  let finalMappedErr = null;
+
   if (!hydrogenCall && limitTracker?.isSkipped?.(modelName)) {
-    throw new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
-  }
-
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    if (signal?.aborted) {
-      throw signal.reason || new DOMException('Request cancelled', 'AbortError');
-    }
-
-    const attemptController = new AbortController();
-    let timedOut = false;
-    let rejectRace;
-    const raceCancelPromise = new Promise((_, reject) => {
-      rejectRace = reject;
-    });
-
-    const onCallerAbort = () => {
-      const abortErr = signal.reason || new DOMException('Request cancelled', 'AbortError');
-      attemptController.abort(abortErr);
-      rejectRace(abortErr);
-    };
-
-    if (signal) {
-      signal.addEventListener('abort', onCallerAbort, { once: true });
-    }
-
-    const timer = setTimer(() => {
-      timedOut = true;
-      const timeoutErr = new AppError(
-        'TIMEOUT',
-        504,
-        'This command took too long. Please try again.'
-      );
-      attemptController.abort(new DOMException('Request timed out', 'TimeoutError'));
-      rejectRace(timeoutErr);
-    }, timeoutMs);
-
-    try {
-      return await Promise.race([invoke(attemptController.signal), raceCancelPromise]);
-    } catch (err) {
+    finalRawErr = new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
+    finalMappedErr = finalRawErr;
+  } else {
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       if (signal?.aborted) {
-        throw err;
+        throw signal.reason || new DOMException('Request cancelled', 'AbortError');
       }
-      const normalizedErr = timedOut
-        ? new AppError('TIMEOUT', 504, 'This command took too long. Please try again.')
-        : isAbortError(err) && isTimeoutError(attemptController.signal.reason)
-          ? new AppError('TIMEOUT', 504, 'This command took too long. Please try again.')
-          : err;
 
-      if (getUpstreamStatus(normalizedErr) === 429) {
-        const parsed429 = parseGemini429(normalizedErr, now());
-        if (hydrogenCall) {
-          throw mapToAppError(normalizedErr);
+      const attemptController = new AbortController();
+      let timedOut = false;
+      let rejectRace;
+      const raceCancelPromise = new Promise((_, reject) => {
+        rejectRace = reject;
+      });
+
+      const onCallerAbort = () => {
+        const abortErr = signal.reason || new DOMException('Request cancelled', 'AbortError');
+        attemptController.abort(abortErr);
+        rejectRace(abortErr);
+      };
+
+      if (signal) {
+        signal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+
+      const timer = setTimer(() => {
+        timedOut = true;
+        const timeoutErr = new AppError(
+          'TIMEOUT',
+          504,
+          'This command took too long. Please try again.'
+        );
+        attemptController.abort(new DOMException('Request timed out', 'TimeoutError'));
+        rejectRace(timeoutErr);
+      }, timeoutMs);
+
+      try {
+        return await Promise.race([invoke(attemptController.signal), raceCancelPromise]);
+      } catch (err) {
+        if (signal?.aborted) {
+          throw err;
         }
-        if (parsed429.kind === 'day') {
+        const normalizedErr = timedOut
+          ? new AppError('TIMEOUT', 504, 'This command took too long. Please try again.')
+          : isAbortError(err) && isTimeoutError(attemptController.signal.reason)
+            ? new AppError('TIMEOUT', 504, 'This command took too long. Please try again.')
+            : err;
+
+        if (getUpstreamStatus(normalizedErr) === 429) {
+          const parsed429 = parseGemini429(normalizedErr, now());
+          if (hydrogenCall) {
+            finalRawErr = normalizedErr;
+            finalMappedErr = mapToAppError(normalizedErr);
+            break;
+          }
+          if (parsed429.kind === 'day') {
+            limitTracker?.record429?.(modelName, normalizedErr);
+            finalRawErr = normalizedErr;
+            finalMappedErr = new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
+            break;
+          }
+          const canWaitAndRetry =
+            attempt === 0 &&
+            maxAttempts > 1 &&
+            normalizedErr?._backupAttempted !== true &&
+            parsed429.retryAfterMs !== null &&
+            parsed429.retryAfterMs > 0 &&
+            parsed429.retryAfterMs < FLASH_LITE_MAX_RETRY_WAIT_MS;
+          if (canWaitAndRetry) {
+            await sleep(parsed429.retryAfterMs, signal);
+            continue;
+          }
           limitTracker?.record429?.(modelName, normalizedErr);
-          throw new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
+          finalRawErr = normalizedErr;
+          finalMappedErr = new AppError('RATE_LIMIT_MINUTE', 429, FLASH_LITE_MINUTE_MESSAGE);
+          break;
         }
-        const canWaitAndRetry =
-          attempt === 0 &&
-          maxAttempts > 1 &&
-          normalizedErr?._backupAttempted !== true &&
-          parsed429.retryAfterMs !== null &&
-          parsed429.retryAfterMs > 0 &&
-          parsed429.retryAfterMs < FLASH_LITE_MAX_RETRY_WAIT_MS;
-        if (canWaitAndRetry) {
-          await sleep(parsed429.retryAfterMs, signal);
+
+        if (attempt + 1 < maxAttempts && isRetryableCommandError(normalizedErr)) {
           continue;
         }
-        limitTracker?.record429?.(modelName, normalizedErr);
-        throw new AppError('RATE_LIMIT_MINUTE', 429, FLASH_LITE_MINUTE_MESSAGE);
-      }
 
-      if (attempt + 1 < maxAttempts && isRetryableCommandError(normalizedErr)) {
-        continue;
-      }
-
-      if (normalizedErr instanceof AppError) {
-        throw normalizedErr;
-      }
-      const mapped = mapToAppError(normalizedErr);
-      if (mapped.code === 'TIMEOUT') {
-        throw new AppError('TIMEOUT', 504, 'This command took too long. Please try again.');
-      }
-      throw mapped;
-    } finally {
-      clearTimer(timer);
-      if (signal) {
-        signal.removeEventListener('abort', onCallerAbort);
+        finalRawErr = normalizedErr;
+        if (normalizedErr instanceof AppError) {
+          finalMappedErr = normalizedErr;
+        } else {
+          const mapped = mapToAppError(normalizedErr);
+          finalMappedErr =
+            mapped.code === 'TIMEOUT'
+              ? new AppError('TIMEOUT', 504, 'This command took too long. Please try again.')
+              : mapped;
+        }
+        break;
+      } finally {
+        clearTimer(timer);
+        if (signal) {
+          signal.removeEventListener('abort', onCallerAbort);
+        }
       }
     }
   }
 
-  throw new AppError('UPSTREAM_ERROR', 502, 'Could not process the command right now. Please try again.');
+  if (!finalMappedErr) {
+    finalMappedErr = new AppError('UPSTREAM_ERROR', 502, 'Could not process the command right now. Please try again.');
+  }
+
+  if (
+    lastResort &&
+    lastResortJob &&
+    !hydrogenCall &&
+    typeof buildLastResortRequest === 'function' &&
+    isLastResortEligibleError(finalRawErr, { signal })
+  ) {
+    const lr = await lastResort.tryOnce({
+      job: lastResortJob,
+      timeoutMs: lastResortTimeoutMs,
+      request: buildLastResortRequest(),
+      signal,
+      validateResponse: validateLastResortResponse,
+    });
+    if (lr.ok) {
+      return lr.response;
+    }
+  }
+
+  throw finalMappedErr;
 }
 
 function extractFunctionCallsTextAndModelParts(response) {
@@ -1449,7 +1499,13 @@ export function createCommandHandler({
   bindAbortController,
   now = () => Date.now(),
   limitTracker = createGeminiLimitTracker({ now }),
+  lastResort = null,
   sleep = abortableSleep,
+  random = Math.random,
+  hydrogenPhotoMaxTries = HYDROGEN_PHOTO_MAX_TRIES,
+  hydrogenPhotoRetryWindowMs = HYDROGEN_PHOTO_RETRY_WINDOW_MS,
+  hydrogenFallbackStartMs = HYDROGEN_FALLBACK_START_MS,
+  hydrogenAfterFallbackGraceMs = HYDROGEN_AFTER_FALLBACK_GRACE_MS,
   setTimer = globalThis.setTimeout,
   clearTimer = globalThis.clearTimeout,
 }) {
@@ -1600,18 +1656,50 @@ export function createCommandHandler({
           maxAttempts = 2,
           thinkingLevelOverride,
           maxOutputTokens,
+          allowLastResort = false,
+          signalOverride = null,
+          timeoutMsOverride = null,
         } = {}
       ) => {
-        const timeoutMs = getRemainingTimeout(modelName);
+        const timeoutMs =
+          typeof timeoutMsOverride === 'number' && Number.isFinite(timeoutMsOverride) && timeoutMsOverride > 0
+            ? Math.min(getRemainingTimeout(modelName), timeoutMsOverride)
+            : getRemainingTimeout(modelName);
         const thinkingLevel = thinkingLevelOverride ?? getThinkingLevel(modelName);
         const contents = buildContents({ input, round: input.round, correctiveNote, forceFinal });
+        const baseConfig = {
+          systemInstruction,
+          tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
+          ...(maxOutputTokens ? { maxOutputTokens } : {}),
+        };
+        const useLastResort = allowLastResort && modelName === primaryModel && Boolean(lastResort);
 
         return callWithTimeoutAndRetry({
           timeoutMs,
-          signal: abortController.signal,
+          signal: signalOverride || abortController.signal,
           maxAttempts,
           modelName,
           limitTracker,
+          lastResort: useLastResort ? lastResort : null,
+          lastResortJob: useLastResort ? 'command' : null,
+          lastResortTimeoutMs: LAST_RESORT_OTHER_TIMEOUT_MS,
+          validateLastResortResponse: useLastResort
+            ? (resp) => {
+                if (!resp || typeof resp !== 'object' || isSafetyBlockedResponse(resp)) {
+                  throw new Error('Invalid command response');
+                }
+                const extracted = extractFunctionCallsTextAndModelParts(resp);
+                if (extracted.functionCalls.length === 0 && !extracted.text) {
+                  throw new Error('Empty command response');
+                }
+              }
+            : null,
+          buildLastResortRequest: useLastResort
+            ? () => ({
+                contents,
+                config: baseConfig,
+              })
+            : null,
           now,
           sleep,
           setTimer,
@@ -1621,9 +1709,7 @@ export function createCommandHandler({
               model: modelName,
               contents,
               config: {
-                systemInstruction,
-                tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
-                ...(maxOutputTokens ? { maxOutputTokens } : {}),
+                ...baseConfig,
                 thinkingConfig: { thinkingLevel },
                 httpOptions: {
                   timeout: timeoutMs,
@@ -1645,80 +1731,93 @@ export function createCommandHandler({
       const hasPersonalDataReads = allToolResults.some((tr) => tr.name !== 'get_dish_nutrition');
 
       const invokeStrongWithFallback = async ({ correctiveNote = '', forceFinal = false } = {}) => {
-        let shouldTryFallback = false;
+        const canUseFallback = Boolean(
+          effectiveFallbackModel &&
+            effectiveFallbackModel !== strongModel &&
+            effectiveFallbackModel !== primaryModel
+        );
+        const remainingBudgetMs = Math.max(100, deadlineMs - now());
         try {
-          const strongResponse = await invokeModel(strongModel, {
-            correctiveNote,
-            forceFinal,
-            maxAttempts: 1,
+          const raced = await raceHydrogenWithFallback({
+            hydrogenModel: strongModel,
+            fallbackModel: canUseFallback ? effectiveFallbackModel : null,
+            maxHydrogenTries: hydrogenPhotoMaxTries,
+            hydrogenRetryWindowMs: hydrogenPhotoRetryWindowMs,
+            fallbackStartDelayMs: hydrogenFallbackStartMs,
+            afterFallbackGraceMs: hydrogenAfterFallbackGraceMs,
+            overallTimeoutMs: remainingBudgetMs,
+            consumeFallback: () => effectiveFallbackBudget.consume('request'),
+            signal: abortController.signal,
+            now,
+            sleep,
+            random,
+            setTimer,
+            clearTimer,
+            runHydrogen: async (attemptSignal, remainingMs) => {
+              const strongResponse = await invokeModel(strongModel, {
+                correctiveNote,
+                forceFinal,
+                maxAttempts: 1,
+                allowLastResort: false,
+                signalOverride: attemptSignal,
+                timeoutMsOverride: remainingMs,
+              });
+              const strongEval = evaluateModelOutput(strongResponse, {
+                input,
+                dishCatalog,
+                hasAnyReads,
+                hasPersonalDataReads,
+              });
+              if (
+                strongEval.readCalls.length === 0 &&
+                strongEval.actionCalls.length === 0 &&
+                !strongEval.fallbackAnswer
+              ) {
+                throw new AppError('EMPTY_REPLY', 502, 'Empty strong command reply.');
+              }
+              return { evalResult: strongEval, response: strongResponse };
+            },
+            runFallback: async (attemptSignal, remainingMs) => {
+              const fbResponse = await invokeModel(effectiveFallbackModel, {
+                correctiveNote,
+                forceFinal,
+                maxAttempts: 1,
+                allowLastResort: false,
+                thinkingLevelOverride: ThinkingLevel.LOW,
+                maxOutputTokens: FALLBACK_COMMAND_MAX_OUTPUT_TOKENS,
+                signalOverride: attemptSignal,
+                timeoutMsOverride: remainingMs,
+              });
+              const fbEval = evaluateModelOutput(fbResponse, {
+                input,
+                dishCatalog,
+                hasAnyReads,
+                hasPersonalDataReads,
+              });
+              if (
+                fbEval.readCalls.length === 0 &&
+                fbEval.actionCalls.length === 0 &&
+                !fbEval.fallbackAnswer
+              ) {
+                throw new AppError('EMPTY_REPLY', 502, 'Empty fallback command reply.');
+              }
+              return { evalResult: fbEval, response: fbResponse };
+            },
           });
           if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
             return null;
           }
-          const strongEval = evaluateModelOutput(strongResponse, {
-            input,
-            dishCatalog,
-            hasAnyReads,
-            hasPersonalDataReads,
-          });
-          if (
-            strongEval.readCalls.length > 0 ||
-            strongEval.actionCalls.length > 0 ||
-            strongEval.fallbackAnswer
-          ) {
-            return { evalResult: strongEval, response: strongResponse, modelUsed: strongModel };
-          }
-          shouldTryFallback = false;
+          return {
+            evalResult: raced.value.evalResult,
+            response: raced.value.response,
+            modelUsed: raced.modelUsed,
+          };
         } catch (err) {
           if (abortController.signal.aborted && isAbortError(err)) {
             return null;
           }
-          shouldTryFallback = isFallbackEligibleError(err);
-          if (!isStrongModelFallbackError(err)) {
-            throw err;
-          }
+          return null;
         }
-
-        if (
-          shouldTryFallback &&
-          effectiveFallbackModel &&
-          effectiveFallbackModel !== strongModel &&
-          effectiveFallbackModel !== primaryModel &&
-          effectiveFallbackBudget.consume('request')
-        ) {
-          try {
-            const fbResponse = await invokeModel(effectiveFallbackModel, {
-              correctiveNote,
-              forceFinal,
-              maxAttempts: 1,
-              thinkingLevelOverride: ThinkingLevel.LOW,
-              maxOutputTokens: FALLBACK_COMMAND_MAX_OUTPUT_TOKENS,
-            });
-            if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
-              return null;
-            }
-            const fbEval = evaluateModelOutput(fbResponse, {
-              input,
-              dishCatalog,
-              hasAnyReads,
-              hasPersonalDataReads,
-            });
-            if (
-              fbEval.readCalls.length > 0 ||
-              fbEval.actionCalls.length > 0 ||
-              fbEval.fallbackAnswer
-            ) {
-              return { evalResult: fbEval, response: fbResponse, modelUsed: effectiveFallbackModel };
-            }
-          } catch (fbErr) {
-            if (abortController.signal.aborted && isAbortError(fbErr)) {
-              return null;
-            }
-            // Gracefully carry on without failing the request.
-          }
-        }
-
-        return null;
       };
 
       let activeModel = input.conversationState.escalated ? strongModel : primaryModel;
@@ -1737,10 +1836,10 @@ export function createCommandHandler({
           activeModel = strongOut.modelUsed;
         } else {
           activeModel = primaryModel;
-          primaryResponse = await invokeModel(primaryModel, { forceFinal });
+          primaryResponse = await invokeModel(primaryModel, { forceFinal, allowLastResort: true });
         }
       } else {
-        primaryResponse = await invokeModel(activeModel, { forceFinal });
+        primaryResponse = await invokeModel(activeModel, { forceFinal, allowLastResort: true });
       }
       if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
         return;

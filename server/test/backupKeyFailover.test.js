@@ -873,12 +873,13 @@ test('Rule 5: prepaid credit depletion or billing off fails over to free spare k
   }
 });
 
-test('Rule 6: /api/health reports freeGeminiConfigured accurately across all 4 key combinations', async (t) => {
+test('Rule 6: /api/health reports freeGeminiConfigured and lastResort accurately across key combinations', async (t) => {
   const cases = [
-    { env: {}, expectedBackup: false, expectedFree: false },
-    { env: { GEMINI_BACKUP_API_KEY: 'paid-key' }, expectedBackup: true, expectedFree: false },
-    { env: { GEMINI_BACKUP_API_KEY: 'paid-key', GEMINI_SPARE_API_KEY: 'free-spare' }, expectedBackup: true, expectedFree: true },
-    { env: { GEMINI_BACKUP_API_KEY: 'free-first', GEMINI_BACKUP_KEY_IS_FREE: 'true' }, expectedBackup: true, expectedFree: true },
+    { env: {}, expectedBackup: false, expectedFree: false, expectedLastResort: false },
+    { env: { GEMINI_BACKUP_API_KEY: 'paid-key' }, expectedBackup: true, expectedFree: false, expectedLastResort: false },
+    { env: { GEMINI_BACKUP_API_KEY: 'paid-key', GEMINI_SPARE_API_KEY: 'free-spare' }, expectedBackup: true, expectedFree: true, expectedLastResort: false },
+    { env: { GEMINI_BACKUP_API_KEY: 'free-first', GEMINI_BACKUP_KEY_IS_FREE: 'true' }, expectedBackup: true, expectedFree: true, expectedLastResort: false },
+    { env: { GEMINI_LAST_RESORT_API_KEY: 'free-last-resort' }, expectedBackup: false, expectedFree: true, expectedLastResort: true },
   ];
 
   for (const tc of cases) {
@@ -888,5 +889,6 @@ test('Rule 6: /api/health reports freeGeminiConfigured accurately across all 4 k
     const body = await res.json();
     assert.equal(body.backupConfigured, tc.expectedBackup);
     assert.equal(body.freeGeminiConfigured, tc.expectedFree);
+    assert.equal(body.lastResort, tc.expectedLastResort);
   }
 });

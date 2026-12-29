@@ -26,6 +26,7 @@ import {
   isBackupConfigured,
   isFreeGeminiServiceConfigured,
   isGeminiConfigured,
+  isLastResortConfigured,
   loadConfig,
 } from './config.js';
 import { getDefaultDishCatalog } from './dishes.js';
@@ -37,6 +38,7 @@ import { createProductResolver, createProductsRouter } from './productsRoute.js'
 import { createSpaFallbackHandler, createStaticAssetMiddleware } from './staticAssets.js';
 import { createGeminiAnalyzer, createGenAIClient, MENU_LINK_GEMINI_TIMEOUT_MS } from './gemini.js';
 import { abortableSleep, createFallbackBudget, createGeminiLimitTracker } from './geminiLimits.js';
+import { createLastResortClient, createLastResortController } from './lastResort.js';
 import {
   DAMAGED_IMAGE_CODE,
   DAMAGED_IMAGE_MESSAGE,
@@ -131,6 +133,34 @@ export function createApp(options = {}) {
     createGeminiLimitTracker({
       now: options.now,
     });
+  const isVertexMode =
+    Boolean(config.useVertexAi && config.project) ||
+    aiClient?.getActiveMode?.() === 'vertex';
+  const lastResortClient =
+    options.lastResortClient !== undefined
+      ? options.lastResortClient
+      : isVertexMode && isLastResortConfigured(config)
+        ? createLastResortClient(config)
+        : null;
+  const lastResort =
+    options.lastResort !== undefined
+      ? options.lastResort
+      : lastResortClient
+        ? createLastResortController({
+            client: lastResortClient,
+            model: config.lastResortModel,
+            secrets: [
+              config.apiKey,
+              config.backupApiKey,
+              config.spareApiKey,
+              config.lastResortApiKey,
+            ].filter(Boolean),
+            now: options.now,
+            setTimer: options.setTimer,
+            clearTimer: options.clearTimer,
+            log: options.logLastResort,
+          })
+        : null;
   const fallbackBudget =
     options.fallbackBudget ??
     createFallbackBudget({
@@ -161,8 +191,10 @@ export function createApp(options = {}) {
       carefulPhotoTimeoutMs: options.carefulPhotoTimeoutMs ?? options.hydrogenPortionTimeoutMs,
       hydrogenPhotoMaxTries: options.hydrogenPhotoMaxTries,
       hydrogenPhotoRetryWindowMs: options.hydrogenPhotoRetryWindowMs,
+      hydrogenFallbackStartMs: options.hydrogenFallbackStartMs,
       hydrogenAfterFallbackGraceMs: options.hydrogenAfterFallbackGraceMs,
       limitTracker,
+      lastResort,
       sleep,
       random: options.random,
       setTimer: options.setTimer,
@@ -230,8 +262,11 @@ export function createApp(options = {}) {
       config,
       dishCatalog,
       limitTracker,
+      lastResort,
       now: options.now,
       sleep,
+      setTimer: options.setTimer,
+      clearTimer: options.clearTimer,
     });
   const clientDistDir = options.clientDistDir ?? DEFAULT_CLIENT_DIST_DIR;
 
@@ -358,6 +393,7 @@ export function createApp(options = {}) {
       geminiMode,
       backupConfigured: isBackupConfigured(config),
       freeGeminiConfigured: isFreeGeminiServiceConfigured(config),
+      lastResort: isLastResortConfigured(config),
       careful,
       limitActive,
       activeLimits,
@@ -1028,6 +1064,7 @@ export function createApp(options = {}) {
         const rawText = await analyzer.extractMenu({
           fileBase64: buffer.toString('base64'),
           mimeType: detectedMime,
+          lastResortJob: 'menu_link',
           signal: abortController.signal,
         });
         const parsed = parseModelJson(rawText);
@@ -1661,7 +1698,13 @@ export function createApp(options = {}) {
     bindAbortController,
     now: options.now,
     limitTracker,
+    lastResort,
     sleep,
+    random: options.random,
+    hydrogenPhotoMaxTries: options.hydrogenPhotoMaxTries,
+    hydrogenPhotoRetryWindowMs: options.hydrogenPhotoRetryWindowMs,
+    hydrogenFallbackStartMs: options.hydrogenFallbackStartMs,
+    hydrogenAfterFallbackGraceMs: options.hydrogenAfterFallbackGraceMs,
     setTimer: options.setTimer,
     clearTimer: options.clearTimer,
   });
@@ -1678,8 +1721,11 @@ export function createApp(options = {}) {
     foodsResolveRateLimiter,
     uploadPhotoMiddleware,
     limitTracker,
+    lastResort,
     now: options.now,
     sleep,
+    setTimer: options.setTimer,
+    clearTimer: options.clearTimer,
   });
   app.use('/api/products', productsRouter);
 

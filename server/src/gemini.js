@@ -26,6 +26,29 @@ import {
   isRateLimitError,
   parseGemini429,
 } from './geminiLimits.js';
+import {
+  BACKUP_KEY_BILLING_RE,
+  collectErrorText,
+  DEAD_KEY_RATE_LIMIT_RE,
+  DEAD_KEY_RE,
+  isLastResortEligibleError,
+  LAST_RESORT_OTHER_TIMEOUT_MS,
+  LAST_RESORT_PHOTO_MENU_TIMEOUT_MS,
+  sanitizeErrorSecrets,
+  VERTEX_BILLING_RE,
+  VERTEX_DISABLED_RE,
+  VERTEX_NO_CREDS_RE,
+} from './lastResort.js';
+import {
+  parseModelJson,
+  validateCanteenOutput,
+  validateFindOutput,
+  validateMenuOutput,
+  validatePlanOutput,
+  validatePortionOutput,
+} from './validate.js';
+
+export { sanitizeErrorSecrets };
 
 export const DEFAULT_CALL_TIMEOUT_MS = 12_000;
 export const MENU_LINK_GEMINI_TIMEOUT_MS = 20_000;
@@ -33,9 +56,10 @@ export const MENU_MAX_OUTPUT_TOKENS = 16_384;
 export const HYDROGEN_TIMEOUT_MULTIPLIER = 3;
 export const HYDROGEN_PORTION_TIMEOUT_MS = 14_000;
 export const CAREFUL_PHOTO_TIMEOUT_MS = 25_000;
-export const HYDROGEN_PHOTO_MAX_TRIES = 3;
-export const HYDROGEN_PHOTO_RETRY_WINDOW_MS = 4_000;
-export const HYDROGEN_AFTER_FALLBACK_GRACE_MS = 12_000;
+export const HYDROGEN_PHOTO_MAX_TRIES = 2;
+export const HYDROGEN_PHOTO_RETRY_WINDOW_MS = 1_500;
+export const HYDROGEN_FALLBACK_START_MS = 1_500;
+export const HYDROGEN_AFTER_FALLBACK_GRACE_MS = 1_000;
 export const FALLBACK_PHOTO_MAX_OUTPUT_TOKENS = 4096;
 export const FALLBACK_COMMAND_MAX_OUTPUT_TOKENS = 2048;
 export const PORTION_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
@@ -703,43 +727,6 @@ export function mapModelForDeveloperApi(modelName, modelMap = DEFAULT_DEVELOPER_
   return cleaned;
 }
 
-function collectErrorText(value, depth = 0) {
-  if (depth > 4 || value === null || value === undefined) {
-    return '';
-  }
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => collectErrorText(item, depth + 1)).filter(Boolean).join(' ');
-  }
-  if (typeof value === 'object') {
-    const parts = [];
-    for (const key of ['message', 'status', 'code', 'reason', 'details', 'error']) {
-      if (value[key] !== undefined) {
-        const text = collectErrorText(value[key], depth + 1);
-        if (text) parts.push(text);
-      }
-    }
-    return parts.join(' ');
-  }
-  return '';
-}
-
-const VERTEX_BILLING_RE =
-  /billing|payment\s+required|account\s+not\s+active|delinquent|BILLING_DISABLED|ACCOUNT_STATE_INVALID/i;
-const VERTEX_DISABLED_RE =
-  /SERVICE_DISABLED|project\b[^.\n]{0,40}\bdisabled|disabled\s+project|API\s+has\s+not\s+been\s+used|has\s+been\s+disabled|consumer\b[^.\n]{0,40}\bsuspended|CONSUMER_INVALID/i;
-const VERTEX_NO_CREDS_RE =
-  /could not load the default credentials|unable to detect a project id|no credentials|missing credentials|default credentials|metadata\s+server|METADATA_SERVER|invalid_grant|ENOTFOUND\s+metadata\.google\.internal|failed to retrieve[^.\n]{0,40}token|unauthorized_client/i;
-
-const BACKUP_KEY_BILLING_RE =
-  /\bbilling\b|BILLING_DISABLED|BILLING_NOT_ACTIVE|\bprepaid\b|\bprepayment\b|\bpayment[\s_-]+required\b|\bcredits?\b[^.\n]{0,30}\b(?:depleted|exhausted|run\s+out)\b|\b(?:depleted|exhausted)\b[^.\n]{0,30}\bcredits?\b|CREDITS?_(?:DEPLETED|EXHAUSTED)/i;
-const DEAD_KEY_RATE_LIMIT_RE =
-  /RESOURCE_EXHAUSTED|RATE_LIMIT_EXCEEDED|QUOTA_EXCEEDED|QuotaFailure|GenerateRequestsPer(?:Day|Minute)|quota\s+exceeded|too\s+many\s+requests/i;
-const DEAD_KEY_RE =
-  /API_KEY_INVALID|API_KEY_EXPIRED|API_KEY_REVOKED|API\s+key\s+(?:not\s+valid|invalid|expired|revoked)|invalid\s+api\s+key|SERVICE_DISABLED|CONSUMER_SUSPENDED|CONSUMER_INVALID|API\s+has\s+not\s+been\s+used|has\s+been\s+disabled|project\b[^.\n]{0,40}\bdisabled|disabled\s+project/i;
-
 const FALLBACK_ELIGIBLE_CODES = new Set([
   'TIMEOUT',
   'RATE_LIMIT_MINUTE',
@@ -904,63 +891,6 @@ export function isVertexFailoverError(err) {
     VERTEX_DISABLED_RE.test(text) ||
     VERTEX_NO_CREDS_RE.test(text)
   );
-}
-
-function scrubString(text, secrets) {
-  if (typeof text !== 'string' || !text || secrets.length === 0) {
-    return text;
-  }
-  let out = text;
-  for (const secret of secrets) {
-    if (secret && out.includes(secret)) {
-      out = out.split(secret).join('[REDACTED]');
-    }
-  }
-  return out;
-}
-
-/**
- * Scrubs any configured API key values from an error before it propagates.
- * @param {unknown} err
- * @param {string[]} [secrets]
- */
-export function sanitizeErrorSecrets(err, secrets = []) {
-  const activeSecrets = Array.isArray(secrets)
-    ? secrets.filter((s) => typeof s === 'string' && s.length > 0)
-    : [];
-  if (!err || typeof err !== 'object' || activeSecrets.length === 0) {
-    return err;
-  }
-  const rawMessage = typeof err.message === 'string' ? err.message : '';
-  const scrubbedMessage = scrubString(rawMessage, activeSecrets);
-  const rawInnerMsg = typeof err.error?.message === 'string' ? err.error.message : undefined;
-  const scrubbedInnerMsg =
-    rawInnerMsg !== undefined ? scrubString(rawInnerMsg, activeSecrets) : undefined;
-
-  if (scrubbedMessage === rawMessage && scrubbedInnerMsg === rawInnerMsg) {
-    return err;
-  }
-
-  const sanitized = new Error(scrubbedMessage);
-  sanitized.name = typeof err.name === 'string' ? err.name : 'Error';
-  if (err.status !== undefined) sanitized.status = err.status;
-  if (err.statusCode !== undefined) sanitized.statusCode = err.statusCode;
-  if (err.code !== undefined) sanitized.code = err.code;
-  if (err.details !== undefined) sanitized.details = err.details;
-  if (err.error && typeof err.error === 'object') {
-    sanitized.error = {
-      ...err.error,
-      ...(scrubbedInnerMsg !== undefined ? { message: scrubbedInnerMsg } : {}),
-    };
-  }
-  if (err._backupAttempted) {
-    Object.defineProperty(sanitized, '_backupAttempted', {
-      value: true,
-      enumerable: false,
-      configurable: true,
-    });
-  }
-  return sanitized;
 }
 
 function markBackupAttempted(err) {
@@ -1240,7 +1170,12 @@ export function createGenAIClient(config, ClientClass = GoogleGenAI, options = {
   const hasApiKeyPrimary = !config.useVertexAi && Boolean(config.apiKey);
   const hasBackup = Boolean(config.backupApiKey);
   const hasSpare = Boolean(config.spareApiKey);
-  const secrets = [config.apiKey, config.backupApiKey, config.spareApiKey].filter(Boolean);
+  const secrets = [
+    config.apiKey,
+    config.backupApiKey,
+    config.spareApiKey,
+    config.lastResortApiKey,
+  ].filter(Boolean);
 
   if (!hasVertexPrimary && !hasApiKeyPrimary && !hasBackup) {
     return null;
@@ -1345,6 +1280,8 @@ function isRetryableError(err) {
 /**
  * Runs a single Gemini call with a hard timeout and single-retry policy
  * (retry once ONLY on timeout, 500, or 503; never retry 400/401/402/403/429).
+ * When Vertex has failed for good and `lastResort` + `lastResortJob` are provided,
+ * tries the last-resort free key ONCE for eligible errors.
  */
 async function callWithTimeoutAndRetry({
   invoke,
@@ -1353,104 +1290,436 @@ async function callWithTimeoutAndRetry({
   maxAttempts = 2,
   model = '',
   limitTracker = null,
+  lastResort = null,
+  lastResortJob = null,
+  lastResortTimeoutMs = LAST_RESORT_OTHER_TIMEOUT_MS,
+  validateLastResortResponse = null,
+  buildLastResortRequest = null,
   now = () => Date.now(),
   sleep = abortableSleep,
   setTimer = globalThis.setTimeout,
   clearTimer = globalThis.clearTimeout,
 }) {
   const hydrogenCall = isHydrogenModel(model);
+  let finalRawErr = null;
+  let finalMappedErr = null;
 
   if (!hydrogenCall && limitTracker?.isSkipped?.(model)) {
-    throw new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
-  }
-
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    if (signal?.aborted) {
-      throw signal.reason || new DOMException('Request cancelled', 'AbortError');
-    }
-
-    const attemptController = new AbortController();
-    let timedOut = false;
-
-    let timer;
-    let rejectRace;
-    const raceCancelPromise = new Promise((_, reject) => {
-      rejectRace = reject;
-    });
-
-    const onCallerAbort = () => {
-      const abortErr = signal.reason || new DOMException('Request cancelled', 'AbortError');
-      attemptController.abort(abortErr);
-      rejectRace(abortErr);
-    };
-
-    if (signal) {
-      signal.addEventListener('abort', onCallerAbort, { once: true });
-    }
-
-    timer = setTimer(() => {
-      timedOut = true;
-      const timeoutErr = new AppError(
-        'TIMEOUT',
-        504,
-        'This request took too long. Please try again.'
-      );
-      attemptController.abort(new DOMException('Request timed out', 'TimeoutError'));
-      rejectRace(timeoutErr);
-    }, timeoutMs);
-
-    try {
-      return await Promise.race([invoke(attemptController.signal), raceCancelPromise]);
-    } catch (err) {
+    finalRawErr = new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
+    finalMappedErr = finalRawErr;
+  } else {
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       if (signal?.aborted) {
-        throw err;
+        throw signal.reason || new DOMException('Request cancelled', 'AbortError');
       }
 
-      const normalizedErr = timedOut
-        ? new AppError('TIMEOUT', 504, 'This request took too long. Please try again.')
-        : isAbortError(err) && isTimeoutError(attemptController.signal.reason)
-          ? new AppError('TIMEOUT', 504, 'This request took too long. Please try again.')
-          : err;
+      const attemptController = new AbortController();
+      let timedOut = false;
 
-      if (getUpstreamStatus(normalizedErr) === 429) {
-        const parsed429 = parseGemini429(normalizedErr, now());
-        if (hydrogenCall) {
-          throw mapToAppError(normalizedErr);
+      let timer;
+      let rejectRace;
+      const raceCancelPromise = new Promise((_, reject) => {
+        rejectRace = reject;
+      });
+
+      const onCallerAbort = () => {
+        const abortErr = signal.reason || new DOMException('Request cancelled', 'AbortError');
+        attemptController.abort(abortErr);
+        rejectRace(abortErr);
+      };
+
+      if (signal) {
+        signal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+
+      timer = setTimer(() => {
+        timedOut = true;
+        const timeoutErr = new AppError(
+          'TIMEOUT',
+          504,
+          'This request took too long. Please try again.'
+        );
+        attemptController.abort(new DOMException('Request timed out', 'TimeoutError'));
+        rejectRace(timeoutErr);
+      }, timeoutMs);
+
+      try {
+        return await Promise.race([invoke(attemptController.signal), raceCancelPromise]);
+      } catch (err) {
+        if (signal?.aborted) {
+          throw err;
         }
-        if (parsed429.kind === 'day') {
+
+        const normalizedErr = timedOut
+          ? new AppError('TIMEOUT', 504, 'This request took too long. Please try again.')
+          : isAbortError(err) && isTimeoutError(attemptController.signal.reason)
+            ? new AppError('TIMEOUT', 504, 'This request took too long. Please try again.')
+            : err;
+
+        if (getUpstreamStatus(normalizedErr) === 429) {
+          const parsed429 = parseGemini429(normalizedErr, now());
+          if (hydrogenCall) {
+            finalRawErr = normalizedErr;
+            finalMappedErr = mapToAppError(normalizedErr);
+            break;
+          }
+          if (parsed429.kind === 'day') {
+            limitTracker?.record429?.(model, normalizedErr);
+            finalRawErr = normalizedErr;
+            finalMappedErr = new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
+            break;
+          }
+          const canWaitAndRetry =
+            attempt === 0 &&
+            maxAttempts > 1 &&
+            normalizedErr?._backupAttempted !== true &&
+            parsed429.retryAfterMs !== null &&
+            parsed429.retryAfterMs > 0 &&
+            parsed429.retryAfterMs < FLASH_LITE_MAX_RETRY_WAIT_MS;
+          if (canWaitAndRetry) {
+            await sleep(parsed429.retryAfterMs, signal);
+            continue;
+          }
           limitTracker?.record429?.(model, normalizedErr);
-          throw new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
+          finalRawErr = normalizedErr;
+          finalMappedErr = new AppError('RATE_LIMIT_MINUTE', 429, FLASH_LITE_MINUTE_MESSAGE);
+          break;
         }
-        const canWaitAndRetry =
-          attempt === 0 &&
-          maxAttempts > 1 &&
-          normalizedErr?._backupAttempted !== true &&
-          parsed429.retryAfterMs !== null &&
-          parsed429.retryAfterMs > 0 &&
-          parsed429.retryAfterMs < FLASH_LITE_MAX_RETRY_WAIT_MS;
-        if (canWaitAndRetry) {
-          await sleep(parsed429.retryAfterMs, signal);
+
+        const canRetry = attempt < maxAttempts - 1 && isRetryableError(normalizedErr);
+        if (canRetry) {
           continue;
         }
-        limitTracker?.record429?.(model, normalizedErr);
-        throw new AppError('RATE_LIMIT_MINUTE', 429, FLASH_LITE_MINUTE_MESSAGE);
-      }
 
-      const canRetry = attempt < maxAttempts - 1 && isRetryableError(normalizedErr);
-      if (canRetry) {
-        continue;
+        finalRawErr = normalizedErr;
+        finalMappedErr = mapToAppError(normalizedErr);
+        break;
+      } finally {
+        clearTimer(timer);
+        if (signal) {
+          signal.removeEventListener('abort', onCallerAbort);
+        }
       }
+    }
+  }
 
-      throw mapToAppError(normalizedErr);
-    } finally {
-      clearTimer(timer);
+  if (!finalMappedErr) {
+    finalMappedErr = new AppError('UPSTREAM_ERROR', 502, 'Could not complete the request right now. Please try again.');
+  }
+
+  if (
+    lastResort &&
+    lastResortJob &&
+    !hydrogenCall &&
+    typeof buildLastResortRequest === 'function' &&
+    isLastResortEligibleError(finalRawErr, { signal })
+  ) {
+    const lr = await lastResort.tryOnce({
+      job: lastResortJob,
+      timeoutMs: lastResortTimeoutMs,
+      request: buildLastResortRequest(),
+      signal,
+      validateResponse: validateLastResortResponse,
+    });
+    if (lr.ok) {
+      return lr.response;
+    }
+  }
+
+  throw finalMappedErr;
+}
+
+/**
+ * Runs Hydrogen alongside the fallback model so Hydrogen never blocks a request:
+ * - Starts fallback at Hydrogen's first refusal/error/rubbish OR after `fallbackStartDelayMs` (1.5 s).
+ * - At most `maxHydrogenTries` (2) Hydrogen tries, both within the first `hydrogenRetryWindowMs` (1.5 s).
+ * - When fallback's valid reading arrives, waits at most `afterFallbackGraceMs` (1 s) more for Hydrogen,
+ *   then uses fallback and aborts Hydrogen.
+ * - If Hydrogen's valid reading arrives first (before fallback or within the grace window), uses Hydrogen
+ *   and aborts fallback.
+ */
+export function raceHydrogenWithFallback({
+  hydrogenModel,
+  fallbackModel = null,
+  runHydrogen,
+  runFallback,
+  consumeFallback = () => true,
+  maxHydrogenTries = HYDROGEN_PHOTO_MAX_TRIES,
+  hydrogenRetryWindowMs = HYDROGEN_PHOTO_RETRY_WINDOW_MS,
+  fallbackStartDelayMs = HYDROGEN_FALLBACK_START_MS,
+  afterFallbackGraceMs = HYDROGEN_AFTER_FALLBACK_GRACE_MS,
+  overallTimeoutMs = CAREFUL_PHOTO_TIMEOUT_MS,
+  signal,
+  now = () => Date.now(),
+  sleep = abortableSleep,
+  random = Math.random,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
+}) {
+  const startMs = now();
+  const overallDeadlineMs = startMs + overallTimeoutMs;
+  const retryWindowDeadlineMs = startMs + hydrogenRetryWindowMs;
+  const hydrogenController = new AbortController();
+  const fallbackController = new AbortController();
+  const canUseFallback = Boolean(fallbackModel && fallbackModel !== hydrogenModel && typeof runFallback === 'function');
+
+  let settled = false;
+  let hydrogenTries = 0;
+  let hydrogenDone = false;
+  let hydrogenHasWinner = false;
+  let hydrogenWinner = null;
+  let hydrogenLastError = null;
+
+  let fallbackStarted = false;
+  let fallbackDone = false;
+  let fallbackCapBlocked = false;
+  let fallbackHasWinner = false;
+  let fallbackWinner = null;
+  let fallbackFinishedAtMs = 0;
+  let fallbackLastError = null;
+
+  let fallbackStartTimer = null;
+  let graceTimer = null;
+  let overallTimer = null;
+
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      if (fallbackStartTimer !== null) {
+        clearTimer(fallbackStartTimer);
+        fallbackStartTimer = null;
+      }
+      if (graceTimer !== null) {
+        clearTimer(graceTimer);
+        graceTimer = null;
+      }
+      if (overallTimer !== null) {
+        clearTimer(overallTimer);
+        overallTimer = null;
+      }
       if (signal) {
         signal.removeEventListener('abort', onCallerAbort);
       }
-    }
-  }
+    };
 
-  throw new AppError('UPSTREAM_ERROR', 502, 'Could not complete the request right now. Please try again.');
+    const finishResolve = (modelUsed, isHydrogen, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (isHydrogen && !fallbackController.signal.aborted) {
+        fallbackController.abort(new DOMException('Hydrogen result selected', 'AbortError'));
+      } else if (!isHydrogen && !hydrogenController.signal.aborted) {
+        hydrogenController.abort(new DOMException('Fallback result selected', 'AbortError'));
+      }
+      resolve({
+        value,
+        modelUsed,
+        isHydrogen,
+        tries: hydrogenTries,
+        ms: Math.max(0, Math.round(now() - startMs)),
+      });
+    };
+
+    const finishReject = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!hydrogenController.signal.aborted) {
+        hydrogenController.abort(err);
+      }
+      if (!fallbackController.signal.aborted) {
+        fallbackController.abort(err);
+      }
+      reject({
+        error: err,
+        tries: hydrogenTries,
+        ms: Math.max(0, Math.round(now() - startMs)),
+        capBlocked: fallbackCapBlocked,
+      });
+    };
+
+    const maybeSettle = (forceFallback = false) => {
+      if (settled) return;
+      if (signal?.aborted) {
+        finishReject(signal.reason || new DOMException('Request cancelled', 'AbortError'));
+        return;
+      }
+      if (hydrogenHasWinner) {
+        finishResolve(hydrogenModel, true, hydrogenWinner);
+        return;
+      }
+      if (fallbackHasWinner) {
+        const graceDeadlineMs = Math.min(
+          fallbackFinishedAtMs + afterFallbackGraceMs,
+          overallDeadlineMs
+        );
+        const remainingGraceMs = graceDeadlineMs - now();
+        if (hydrogenDone || forceFallback || remainingGraceMs <= 0) {
+          finishResolve(fallbackModel, false, fallbackWinner);
+          return;
+        }
+        if (graceTimer === null) {
+          graceTimer = setTimer(() => {
+            graceTimer = null;
+            maybeSettle(true);
+          }, remainingGraceMs);
+        }
+        return;
+      }
+      if (hydrogenDone && (!canUseFallback || fallbackCapBlocked || (fallbackStarted && fallbackDone))) {
+        if (fallbackCapBlocked) {
+          finishReject(new AppError('CAREFUL_CAP_REACHED', 503, 'Fallback photo cap reached.'));
+          return;
+        }
+        finishReject(
+          fallbackLastError ||
+            hydrogenLastError ||
+            new AppError('UPSTREAM_ERROR', 502, 'Could not complete careful reading.')
+        );
+      }
+    };
+
+    const startFallback = () => {
+      if (settled || fallbackStarted || fallbackCapBlocked || !canUseFallback || signal?.aborted) {
+        return;
+      }
+      if (fallbackStartTimer !== null) {
+        clearTimer(fallbackStartTimer);
+        fallbackStartTimer = null;
+      }
+      if (!consumeFallback()) {
+        fallbackCapBlocked = true;
+        maybeSettle(false);
+        return;
+      }
+      const remainingMs = overallDeadlineMs - now();
+      if (remainingMs <= 0) {
+        fallbackDone = true;
+        fallbackLastError = new AppError('TIMEOUT', 504, 'This request took too long. Please try again.');
+        maybeSettle(false);
+        return;
+      }
+      fallbackStarted = true;
+      (async () => {
+        try {
+          const val = await runFallback(fallbackController.signal, remainingMs);
+          if (settled || fallbackController.signal.aborted) return;
+          fallbackHasWinner = true;
+          fallbackWinner = val;
+          fallbackFinishedAtMs = now();
+          fallbackDone = true;
+          maybeSettle(false);
+        } catch (err) {
+          if (settled || fallbackController.signal.aborted) return;
+          fallbackLastError = err;
+          fallbackDone = true;
+          maybeSettle(false);
+        }
+      })();
+    };
+
+    const onCallerAbort = () => {
+      const reason = signal.reason || new DOMException('Request cancelled', 'AbortError');
+      if (isTimeoutError(reason) || reason?.code === 'TIMEOUT') {
+        if (hydrogenHasWinner) {
+          finishResolve(hydrogenModel, true, hydrogenWinner);
+          return;
+        }
+        if (fallbackHasWinner) {
+          finishResolve(fallbackModel, false, fallbackWinner);
+          return;
+        }
+      }
+      hydrogenController.abort(reason);
+      fallbackController.abort(reason);
+      finishReject(reason);
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        onCallerAbort();
+        return;
+      }
+      signal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+
+    overallTimer = setTimer(() => {
+      overallTimer = null;
+      if (settled) return;
+      if (hydrogenHasWinner) {
+        finishResolve(hydrogenModel, true, hydrogenWinner);
+        return;
+      }
+      if (fallbackHasWinner) {
+        finishResolve(fallbackModel, false, fallbackWinner);
+        return;
+      }
+      finishReject(new AppError('TIMEOUT', 504, 'This request took too long. Please try again.'));
+    }, overallTimeoutMs);
+
+    if (canUseFallback) {
+      fallbackStartTimer = setTimer(() => {
+        fallbackStartTimer = null;
+        startFallback();
+      }, Math.max(0, fallbackStartDelayMs));
+    }
+
+    (async () => {
+      try {
+        for (let attempt = 1; attempt <= maxHydrogenTries; attempt += 1) {
+          if (settled || signal?.aborted || hydrogenController.signal.aborted) {
+            return;
+          }
+          const remainingMs = attempt === 1 ? overallTimeoutMs : overallDeadlineMs - now();
+          if (remainingMs <= 0) {
+            break;
+          }
+          hydrogenTries = attempt;
+          try {
+            const val = await runHydrogen(hydrogenController.signal, remainingMs);
+            if (settled || hydrogenController.signal.aborted) return;
+            hydrogenHasWinner = true;
+            hydrogenWinner = val;
+            hydrogenDone = true;
+            maybeSettle(false);
+            return;
+          } catch (err) {
+            if (settled || signal?.aborted || hydrogenController.signal.aborted) {
+              return;
+            }
+            hydrogenLastError = err;
+            if (!isAbortError(err) || isTimeoutError(err) || err?.code === 'TIMEOUT') {
+              startFallback();
+            }
+            if (attempt >= maxHydrogenTries) {
+              break;
+            }
+            const r = Math.max(0, Math.min(1, Number(random()) || 0));
+            const delayMs = Math.round(300 + r * 300);
+            const nextTryAt = now() + delayMs;
+            if (nextTryAt >= retryWindowDeadlineMs || nextTryAt >= overallDeadlineMs) {
+              break;
+            }
+            try {
+              await sleep(delayMs, hydrogenController.signal);
+            } catch {
+              return;
+            }
+            if (settled || signal?.aborted || hydrogenController.signal.aborted) {
+              return;
+            }
+            if (now() >= retryWindowDeadlineMs || now() >= overallDeadlineMs) {
+              break;
+            }
+          }
+        }
+      } finally {
+        hydrogenDone = true;
+        maybeSettle(false);
+      }
+    })();
+  }).catch((wrapped) => {
+    throw wrapped?.error ?? wrapped;
+  });
 }
 
 function serializeUntrustedJson(value) {
@@ -1491,10 +1760,12 @@ export function createGeminiAnalyzer({
   carefulPhotoTimeoutMs = CAREFUL_PHOTO_TIMEOUT_MS,
   hydrogenPhotoMaxTries = HYDROGEN_PHOTO_MAX_TRIES,
   hydrogenPhotoRetryWindowMs = HYDROGEN_PHOTO_RETRY_WINDOW_MS,
+  hydrogenFallbackStartMs = HYDROGEN_FALLBACK_START_MS,
   hydrogenAfterFallbackGraceMs = HYDROGEN_AFTER_FALLBACK_GRACE_MS,
   portionFallbackModel = PORTION_FALLBACK_MODEL,
   fastPortionModel = isHydrogenModel(portionModel) ? portionFallbackModel : portionModel,
   limitTracker = createGeminiLimitTracker({ now }),
+  lastResort = null,
   sleep = abortableSleep,
   random = Math.random,
   setTimer = globalThis.setTimeout,
@@ -1521,6 +1792,9 @@ export function createGeminiAnalyzer({
     timeoutMsOverride,
     maxAttempts = 2,
     purpose,
+    lastResortJob = null,
+    lastResortTimeoutMs = LAST_RESORT_OTHER_TIMEOUT_MS,
+    validateLastResortResponse = null,
     signal,
   }) {
     if (!aiClient) {
@@ -1548,12 +1822,36 @@ export function createGeminiAnalyzer({
     }
     parts.push({ text: promptText });
 
+    const baseConfig = {
+      systemInstruction,
+      responseMimeType: 'application/json',
+      responseSchema,
+      ...(mediaResolution ? { mediaResolution } : {}),
+      ...(maxOutputTokens ? { maxOutputTokens } : {}),
+    };
+    const contents = [
+      {
+        role: 'user',
+        parts,
+      },
+    ];
+
     const response = await callWithTimeoutAndRetry({
       timeoutMs,
       signal,
       maxAttempts,
       model,
       limitTracker,
+      lastResort: lastResortJob ? lastResort : null,
+      lastResortJob,
+      lastResortTimeoutMs,
+      validateLastResortResponse,
+      buildLastResortRequest: lastResortJob
+        ? () => ({
+            contents,
+            config: baseConfig,
+          })
+        : null,
       now,
       sleep,
       setTimer,
@@ -1562,18 +1860,9 @@ export function createGeminiAnalyzer({
         aiClient.models.generateContent({
           model,
           ...(purpose ? { purpose } : {}),
-          contents: [
-            {
-              role: 'user',
-              parts,
-            },
-          ],
+          contents,
           config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema,
-            ...(mediaResolution ? { mediaResolution } : {}),
-            ...(maxOutputTokens ? { maxOutputTokens } : {}),
+            ...baseConfig,
             thinkingConfig: {
               thinkingLevel,
             },
@@ -1623,285 +1912,81 @@ export function createGeminiAnalyzer({
     }
 
     const startMs = now();
-    const overallDeadlineMs = startMs + carefulPhotoTimeoutMs;
-    const retryWindowDeadlineMs = startMs + hydrogenPhotoRetryWindowMs;
-    const hydrogenController = new AbortController();
-    const fallbackController = new AbortController();
     const canUseFallbackModel = Boolean(
       effectiveFallbackModel && effectiveFallbackModel !== portionModel
     );
+    let lastTries = 0;
 
-    let settled = false;
-    let hydrogenTries = 0;
-    let hydrogenDone = false;
-    let hydrogenWinner = null;
-    let hydrogenLastError = null;
-
-    let fallbackStarted = false;
-    let fallbackDone = false;
-    let fallbackCapBlocked = false;
-    let fallbackWinner = null;
-    let fallbackFinishedAtMs = 0;
-    let fallbackLastError = null;
-
-    let graceTimer = null;
-    let overallTimer = null;
-
-    return new Promise((resolve, reject) => {
-      const cleanup = () => {
-        if (graceTimer !== null) {
-          clearTimer(graceTimer);
-          graceTimer = null;
-        }
-        if (overallTimer !== null) {
-          clearTimer(overallTimer);
-          overallTimer = null;
-        }
-        if (signal) {
-          signal.removeEventListener('abort', onCallerAbort);
-        }
+    try {
+      const raced = await raceHydrogenWithFallback({
+        hydrogenModel: portionModel,
+        fallbackModel: canUseFallbackModel ? effectiveFallbackModel : null,
+        maxHydrogenTries: hydrogenPhotoMaxTries,
+        hydrogenRetryWindowMs: hydrogenPhotoRetryWindowMs,
+        fallbackStartDelayMs: hydrogenFallbackStartMs,
+        afterFallbackGraceMs: hydrogenAfterFallbackGraceMs,
+        overallTimeoutMs: carefulPhotoTimeoutMs,
+        consumeFallback: () => effectiveFallbackBudget.consume('photo'),
+        signal,
+        now,
+        sleep,
+        random,
+        setTimer,
+        clearTimer,
+        runHydrogen: async (attemptSignal, remainingMs) => {
+          lastTries += 1;
+          const rawText = await generateJson({
+            model: portionModel,
+            systemInstruction: CAREFUL_SYSTEM_INSTRUCTION,
+            promptText,
+            fileBase64: imageBase64,
+            mimeType,
+            responseSchema: CAREFUL_PHOTO_SCHEMA,
+            mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+            timeoutMsOverride: remainingMs,
+            maxAttempts: 1,
+            purpose: CAREFUL_PHOTO_PURPOSE,
+            lastResortJob: null,
+            signal: attemptSignal,
+          });
+          return checkText(rawText);
+        },
+        runFallback: async (attemptSignal, remainingMs) => {
+          const rawText = await generateJson({
+            model: effectiveFallbackModel,
+            systemInstruction: CAREFUL_SYSTEM_INSTRUCTION,
+            promptText,
+            fileBase64: imageBase64,
+            mimeType,
+            responseSchema: CAREFUL_PHOTO_SCHEMA,
+            mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+            maxOutputTokens: FALLBACK_PHOTO_MAX_OUTPUT_TOKENS,
+            thinkingLevelOverride: ThinkingLevel.LOW,
+            timeoutMsOverride: remainingMs,
+            maxAttempts: 1,
+            lastResortJob: null,
+            signal: attemptSignal,
+          });
+          return checkText(rawText);
+        },
+      });
+      lastCarefulOutcome = raced.isHydrogen ? 'hydrogen' : 'fallback';
+      safeLogCareful(raced.modelUsed, raced.tries, raced.ms);
+      return {
+        text: raced.value,
+        modelUsed: raced.modelUsed,
+        isHydrogen: raced.isHydrogen,
+        tries: raced.tries,
+        ms: raced.ms,
       };
-
-      const finishResolve = (modelUsed, isHydrogen, text) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        if (isHydrogen && !fallbackController.signal.aborted) {
-          fallbackController.abort(new DOMException('Hydrogen result selected', 'AbortError'));
-        } else if (!isHydrogen && !hydrogenController.signal.aborted) {
-          hydrogenController.abort(new DOMException('Fallback result selected', 'AbortError'));
-        }
-        const elapsed = now() - startMs;
-        lastCarefulOutcome = isHydrogen ? 'hydrogen' : 'fallback';
-        safeLogCareful(modelUsed, hydrogenTries, elapsed);
-        resolve({
-          text,
-          modelUsed,
-          isHydrogen,
-          tries: hydrogenTries,
-          ms: Math.max(0, Math.round(elapsed)),
-        });
-      };
-
-      const finishReject = (err) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        if (!hydrogenController.signal.aborted) {
-          hydrogenController.abort(err);
-        }
-        if (!fallbackController.signal.aborted) {
-          fallbackController.abort(err);
-        }
-        if (!signal?.aborted) {
-          const elapsed = now() - startMs;
-          lastCarefulOutcome = fallbackCapBlocked || !canUseFallbackModel ? 'paused' : 'none';
-          safeLogCareful('none', hydrogenTries, elapsed);
-        }
-        reject(err);
-      };
-
-      const maybeSettle = (forceFallback = false) => {
-        if (settled) return;
-        if (signal?.aborted) {
-          finishReject(signal.reason || new DOMException('Request cancelled', 'AbortError'));
-          return;
-        }
-        if (hydrogenWinner !== null) {
-          finishResolve(portionModel, true, hydrogenWinner);
-          return;
-        }
-        if (fallbackWinner !== null) {
-          const graceDeadlineMs = Math.min(
-            fallbackFinishedAtMs + hydrogenAfterFallbackGraceMs,
-            overallDeadlineMs
-          );
-          const remainingGraceMs = graceDeadlineMs - now();
-          if (hydrogenDone || forceFallback || remainingGraceMs <= 0) {
-            finishResolve(effectiveFallbackModel, false, fallbackWinner);
-            return;
-          }
-          if (graceTimer === null) {
-            graceTimer = setTimer(() => {
-              graceTimer = null;
-              maybeSettle(true);
-            }, remainingGraceMs);
-          }
-          return;
-        }
-        if (hydrogenDone && (!fallbackStarted || fallbackDone)) {
-          if (fallbackCapBlocked) {
-            finishReject(
-              new AppError('CAREFUL_CAP_REACHED', 503, 'Fallback photo cap reached.')
-            );
-            return;
-          }
-          finishReject(
-            fallbackLastError ||
-              hydrogenLastError ||
-              new AppError('UPSTREAM_ERROR', 502, 'Could not complete careful photo reading.')
-          );
-        }
-      };
-
-      const onCallerAbort = () => {
-        const reason = signal.reason || new DOMException('Request cancelled', 'AbortError');
-        if (isTimeoutError(reason) || reason?.code === 'TIMEOUT') {
-          if (hydrogenWinner !== null) {
-            finishResolve(portionModel, true, hydrogenWinner);
-            return;
-          }
-          if (fallbackWinner !== null) {
-            finishResolve(effectiveFallbackModel, false, fallbackWinner);
-            return;
-          }
-        }
-        hydrogenController.abort(reason);
-        fallbackController.abort(reason);
-        finishReject(reason);
-      };
-
-      if (signal) {
-        if (signal.aborted) {
-          onCallerAbort();
-          return;
-        }
-        signal.addEventListener('abort', onCallerAbort, { once: true });
+    } catch (err) {
+      if (!signal?.aborted) {
+        const capBlocked = err?.code === 'CAREFUL_CAP_REACHED';
+        lastCarefulOutcome = capBlocked || !canUseFallbackModel ? 'paused' : 'none';
+        safeLogCareful('none', lastTries, now() - startMs);
       }
-
-      overallTimer = setTimer(() => {
-        overallTimer = null;
-        if (settled) return;
-        if (hydrogenWinner !== null) {
-          finishResolve(portionModel, true, hydrogenWinner);
-          return;
-        }
-        if (fallbackWinner !== null) {
-          finishResolve(effectiveFallbackModel, false, fallbackWinner);
-          return;
-        }
-        finishReject(new AppError('TIMEOUT', 504, 'This request took too long. Please try again.'));
-      }, carefulPhotoTimeoutMs);
-
-      const startFallback = () => {
-        if (settled || fallbackStarted || fallbackCapBlocked || !canUseFallbackModel) {
-          return;
-        }
-        if (!effectiveFallbackBudget.consume('photo')) {
-          fallbackCapBlocked = true;
-          return;
-        }
-        const remainingMs = overallDeadlineMs - now();
-        if (remainingMs <= 0) {
-          fallbackDone = true;
-          fallbackLastError = new AppError('TIMEOUT', 504, 'This request took too long. Please try again.');
-          return;
-        }
-        fallbackStarted = true;
-        (async () => {
-          try {
-            const rawText = await generateJson({
-              model: effectiveFallbackModel,
-              systemInstruction: CAREFUL_SYSTEM_INSTRUCTION,
-              promptText,
-              fileBase64: imageBase64,
-              mimeType,
-              responseSchema: CAREFUL_PHOTO_SCHEMA,
-              mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
-              maxOutputTokens: FALLBACK_PHOTO_MAX_OUTPUT_TOKENS,
-              thinkingLevelOverride: ThinkingLevel.LOW,
-              timeoutMsOverride: remainingMs,
-              maxAttempts: 1,
-              signal: fallbackController.signal,
-            });
-            const validatedText = checkText(rawText);
-            if (settled || fallbackController.signal.aborted) return;
-            fallbackWinner = validatedText;
-            fallbackFinishedAtMs = now();
-            fallbackDone = true;
-            maybeSettle(false);
-          } catch (err) {
-            if (settled || fallbackController.signal.aborted) return;
-            fallbackLastError = err;
-            fallbackDone = true;
-            maybeSettle(false);
-          }
-        })();
-      };
-
-      (async () => {
-        try {
-          for (let attempt = 1; attempt <= hydrogenPhotoMaxTries; attempt += 1) {
-            if (settled || signal?.aborted || hydrogenController.signal.aborted) {
-              return;
-            }
-            const remainingMs = overallDeadlineMs - now();
-            if (remainingMs <= 0) {
-              break;
-            }
-            hydrogenTries = attempt;
-            try {
-              const rawText = await generateJson({
-                model: portionModel,
-                systemInstruction: CAREFUL_SYSTEM_INSTRUCTION,
-                promptText,
-                fileBase64: imageBase64,
-                mimeType,
-                responseSchema: CAREFUL_PHOTO_SCHEMA,
-                mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
-                timeoutMsOverride: remainingMs,
-                maxAttempts: 1,
-                purpose: CAREFUL_PHOTO_PURPOSE,
-                signal: hydrogenController.signal,
-              });
-              const validatedText = checkText(rawText);
-              if (settled || hydrogenController.signal.aborted) return;
-              hydrogenWinner = validatedText;
-              hydrogenDone = true;
-              maybeSettle(false);
-              return;
-            } catch (err) {
-              if (settled || signal?.aborted || hydrogenController.signal.aborted) {
-                return;
-              }
-              hydrogenLastError = err;
-              if (!isFallbackEligibleError(err)) {
-                break;
-              }
-              if (!fallbackStarted && !fallbackCapBlocked && canUseFallbackModel) {
-                startFallback();
-              }
-              if (attempt >= hydrogenPhotoMaxTries) {
-                break;
-              }
-              const r = Math.max(0, Math.min(1, Number(random()) || 0));
-              const delayMs =
-                attempt === 1
-                  ? Math.round(400 + r * 400)
-                  : Math.round(600 + r * 500);
-              const nextTryAt = now() + delayMs;
-              if (nextTryAt >= retryWindowDeadlineMs || nextTryAt >= overallDeadlineMs) {
-                break;
-              }
-              try {
-                await sleep(delayMs, hydrogenController.signal);
-              } catch {
-                return;
-              }
-              if (settled || signal?.aborted || hydrogenController.signal.aborted) {
-                return;
-              }
-              if (now() >= retryWindowDeadlineMs || now() >= overallDeadlineMs) {
-                break;
-              }
-            }
-          }
-        } finally {
-          hydrogenDone = true;
-          maybeSettle(false);
-        }
-      })();
-    });
+      throw err;
+    }
   }
 
   return {
@@ -1935,6 +2020,9 @@ export function createGeminiAnalyzer({
         mimeType,
         responseSchema: FIND_SCHEMA,
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+        lastResortJob: 'photo_find',
+        lastResortTimeoutMs: LAST_RESORT_PHOTO_MENU_TIMEOUT_MS,
+        validateLastResortResponse: (res) => validateFindOutput(parseModelJson(res?.text)),
         signal,
       });
     },
@@ -1979,6 +2067,9 @@ export function createGeminiAnalyzer({
       return generateJson({
         ...callArgs,
         model: fastPortionModel,
+        lastResortJob: 'photo_portion',
+        lastResortTimeoutMs: LAST_RESORT_PHOTO_MENU_TIMEOUT_MS,
+        validateLastResortResponse: (res) => validatePortionOutput(parseModelJson(res?.text)),
       });
     },
 
@@ -1989,7 +2080,7 @@ export function createGeminiAnalyzer({
       return res.text;
     },
 
-    async extractMenu({ fileBase64, mimeType, signal }) {
+    async extractMenu({ fileBase64, mimeType, lastResortJob = 'menu', signal }) {
       return generateJson({
         model: menuModel,
         systemInstruction: MENU_SYSTEM_INSTRUCTION,
@@ -1999,6 +2090,9 @@ export function createGeminiAnalyzer({
         mimeType,
         responseSchema: MENU_SCHEMA,
         maxOutputTokens: MENU_MAX_OUTPUT_TOKENS,
+        lastResortJob,
+        lastResortTimeoutMs: LAST_RESORT_PHOTO_MENU_TIMEOUT_MS,
+        validateLastResortResponse: (res) => validateMenuOutput(parseModelJson(res?.text)),
         signal,
       });
     },
@@ -2031,6 +2125,9 @@ export function createGeminiAnalyzer({
         maxOutputTokens: MENU_MAX_OUTPUT_TOKENS,
         timeoutMsOverride: timeoutMsOverride ?? MENU_LINK_GEMINI_TIMEOUT_MS,
         maxAttempts,
+        lastResortJob: 'menu_link',
+        lastResortTimeoutMs: LAST_RESORT_PHOTO_MENU_TIMEOUT_MS,
+        validateLastResortResponse: (res) => validateMenuOutput(parseModelJson(res?.text)),
         signal,
       });
     },
@@ -2044,6 +2141,9 @@ export function createGeminiAnalyzer({
         fileBase64,
         mimeType,
         responseSchema: CANTEEN_SCHEMA,
+        lastResortJob: 'canteen',
+        lastResortTimeoutMs: LAST_RESORT_PHOTO_MENU_TIMEOUT_MS,
+        validateLastResortResponse: (res) => validateCanteenOutput(parseModelJson(res?.text)),
         signal,
       });
     },
@@ -2062,6 +2162,9 @@ export function createGeminiAnalyzer({
         systemInstruction: buildPlanSystemInstruction(allowPlate),
         promptText,
         responseSchema: buildPlanSchema(allowPlate),
+        lastResortJob: 'plan',
+        lastResortTimeoutMs: LAST_RESORT_OTHER_TIMEOUT_MS,
+        validateLastResortResponse: (res) => validatePlanOutput(parseModelJson(res?.text), planInput),
         signal,
       });
     },
@@ -2086,6 +2189,14 @@ export function createGeminiAnalyzer({
         systemInstruction: TEXT_LOG_SYSTEM_INSTRUCTION,
         promptText: promptLines.join('\n'),
         responseSchema: TEXT_LOG_SCHEMA,
+        lastResortJob: 'command',
+        lastResortTimeoutMs: LAST_RESORT_OTHER_TIMEOUT_MS,
+        validateLastResortResponse: (res) => {
+          const parsed = parseModelJson(res?.text);
+          if (parsed?.edible !== 'no' && parsed?.edible !== 'cant_tell') {
+            validatePortionOutput(parsed);
+          }
+        },
         signal,
       });
     },
@@ -2118,6 +2229,14 @@ export function createGeminiAnalyzer({
         fileBase64: audioBase64,
         mimeType,
         responseSchema: PORTION_SCHEMA,
+        lastResortJob: 'command',
+        lastResortTimeoutMs: LAST_RESORT_OTHER_TIMEOUT_MS,
+        validateLastResortResponse: (res) => {
+          const parsed = parseModelJson(res?.text);
+          if (parsed?.edible !== 'no' && parsed?.edible !== 'cant_tell') {
+            validatePortionOutput(parsed);
+          }
+        },
         signal,
       });
     },

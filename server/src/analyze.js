@@ -939,7 +939,7 @@ export async function analyzeTrayPhoto({
     ) {
       throw fastError;
     }
-    throw carefulError || fastError;
+    throw fastError || carefulError;
   } finally {
     if (totalTimer !== null) {
       clearTimer(totalTimer);

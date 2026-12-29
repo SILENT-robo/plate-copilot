@@ -254,7 +254,7 @@ test('Hydrogen day 429 is NOT skipped across photo and command bar; fallback han
     sleep: async () => {},
   });
 
-  // 1. First photo: Hydrogen tries up to 3 times on 429, Flash-Lite first reading stands with HTTP 200 and checked: false
+  // 1. First photo: Hydrogen tries up to 2 times on 429, Flash-Lite first reading stands with HTTP 200 and checked: false
   const res1 = await fetch(`${baseUrl}/api/analyze`, {
     method: 'POST',
     headers: { 'X-Device-Id': '11111111-1111-4111-8111-111111111111', 'X-Request-Id': 'req-1' },
@@ -266,7 +266,7 @@ test('Hydrogen day 429 is NOT skipped across photo and command bar; fallback han
   assert.equal(body1.checkedByHydrogen, false);
   assert.equal(body1.checkedBy, null);
   assert.equal(body1.items.length, 1);
-  assert.equal(hydrogenCalls, 3);
+  assert.equal(hydrogenCalls, 2);
 
   // 2. Second photo before midnight PT: Hydrogen is tried again (NOT skipped)
   const res2 = await fetch(`${baseUrl}/api/analyze`, {
@@ -276,16 +276,16 @@ test('Hydrogen day 429 is NOT skipped across photo and command bar; fallback han
   });
   assert.equal(res2.status, 200);
   assert.equal((await res2.json()).checked, false);
-  assert.equal(hydrogenCalls, 6);
+  assert.equal(hydrogenCalls, 4);
 
-  // 3. Command bar escalation also tries Hydrogen once (NOT skipped)
+  // 3. Command bar escalation also tries Hydrogen (NOT skipped)
   const cmdRes = await fetch(`${baseUrl}/api/command`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Device-Id': '11111111-1111-4111-8111-111111111111' },
     body: JSON.stringify({ text: 'hello' }),
   });
   assert.equal(cmdRes.status, 200);
-  assert.equal(hydrogenCalls, 7);
+  assert.equal(hydrogenCalls, 6);
 
   // 4. Hydrogen 429 is not stored as a global Flash-Lite daily block
   const health = await (await fetch(`${baseUrl}/api/health`)).json();
@@ -303,7 +303,7 @@ test('Hydrogen day 429 is NOT skipped across photo and command bar; fallback han
   assert.equal(body3.checked, true);
   assert.equal(body3.checkedByHydrogen, true);
   assert.equal(body3.checkedBy, 'gemini-4-hydrogen');
-  assert.equal(hydrogenCalls, 8);
+  assert.equal(hydrogenCalls, 7);
   assert.ok(flashCalls >= 2);
 });
 
@@ -346,7 +346,7 @@ test('Hydrogen minute 429 is retried on every photo (not skipped for minutes)', 
     headers: { 'X-Device-Id': '22222222-2222-4222-8222-222222222222' },
     body: makePhotoForm(Buffer.concat([TINY_JPEG, Buffer.from([10])])),
   });
-  assert.equal(hydrogenCalls, 3);
+  assert.equal(hydrogenCalls, 2);
 
   // Even 10s later (inside the 15s retryDelay), Hydrogen IS tried again and succeeds
   fakeNow += 10_000;
@@ -358,7 +358,7 @@ test('Hydrogen minute 429 is retried on every photo (not skipped for minutes)', 
   });
   assert.equal(res2.status, 200);
   assert.equal((await res2.json()).checked, true);
-  assert.equal(hydrogenCalls, 4);
+  assert.equal(hydrogenCalls, 3);
 });
 
 test('Flash-Lite minute 429 waits and retries once when wait < 8s; fails cleanly when wait >= 8s or no wait', async (t) => {

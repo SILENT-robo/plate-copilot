@@ -21,7 +21,7 @@ import {
 } from '../../data/portionLimits.js';
 import { DEFAULT_TEXT_MODEL } from './config.js';
 import { CANONICAL_ALLERGENS } from './dishes.js';
-import { AppError, getUpstreamStatus } from './errors.js';
+import { AppError, getUpstreamStatus, isAbortError, isTimeoutError } from './errors.js';
 import { checkEstimateWeightPlausibility } from './foodCatalogRules.js';
 import { DEFAULT_CALL_TIMEOUT_MS, getThinkingLevel, getTimeoutMs } from './gemini.js';
 import {
@@ -31,6 +31,11 @@ import {
   FLASH_LITE_MINUTE_MESSAGE,
   parseGemini429,
 } from './geminiLimits.js';
+import {
+  isLastResortEligibleError,
+  LAST_RESORT_OTHER_TIMEOUT_MS,
+  LAST_RESORT_PHOTO_MENU_TIMEOUT_MS,
+} from './lastResort.js';
 import {
   buildShortDisplayName,
   cleanBrandName,
@@ -270,42 +275,71 @@ const PACKET_PHOTO_SYSTEM_INSTRUCTION = [
   '6. Copy the exact printed net weight or net volume text verbatim into netQuantityText (e.g. "Net volume: 1 L", "1 l", "500 g", "1.5 kg", "250 ml"). Also set packGrams in g or ml if printed (convert kg or L/l to g or ml).',
 ].join('\n');
 
-async function callGeminiWithTimeout({ aiClient, model, timeoutMs, signal, request }) {
+async function callGeminiWithTimeout({
+  aiClient,
+  model,
+  timeoutMs,
+  signal,
+  request,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
+}) {
   const controller = new AbortController();
-  const timer = setTimeout(() => {
-    controller.abort(new DOMException('Request timed out', 'TimeoutError'));
-  }, timeoutMs);
+  let timedOut = false;
+  let rejectRace;
+  const raceCancelPromise = new Promise((_, reject) => {
+    rejectRace = reject;
+  });
 
   const onCallerAbort = () => {
-    controller.abort(signal.reason || new DOMException('Request cancelled', 'AbortError'));
+    const abortErr = signal.reason || new DOMException('Request cancelled', 'AbortError');
+    controller.abort(abortErr);
+    rejectRace(abortErr);
   };
   if (signal) {
     if (signal.aborted) {
-      clearTimeout(timer);
       throw signal.reason || new DOMException('Request cancelled', 'AbortError');
     }
     signal.addEventListener('abort', onCallerAbort, { once: true });
   }
 
+  const timer = setTimer(() => {
+    timedOut = true;
+    const timeoutErr = new AppError('TIMEOUT', 504, 'This request took too long. Please try again.');
+    controller.abort(new DOMException('Request timed out', 'TimeoutError'));
+    rejectRace(timeoutErr);
+  }, timeoutMs);
+
   try {
-    return await aiClient.models.generateContent({
-      ...request,
-      model,
-      config: {
-        ...request.config,
-        // NEVER enable Google Search or any tools for nutrition values (brief item 6b).
-        thinkingConfig: {
-          thinkingLevel: getThinkingLevel(model),
+    return await Promise.race([
+      aiClient.models.generateContent({
+        ...request,
+        model,
+        config: {
+          ...request.config,
+          // NEVER enable Google Search or any tools for nutrition values (brief item 6b).
+          thinkingConfig: {
+            thinkingLevel: getThinkingLevel(model),
+          },
+          httpOptions: {
+            timeout: timeoutMs,
+            retryOptions: { attempts: 1 },
+          },
+          abortSignal: controller.signal,
         },
-        httpOptions: {
-          timeout: timeoutMs,
-          retryOptions: { attempts: 1 },
-        },
-        abortSignal: controller.signal,
-      },
-    });
+      }),
+      raceCancelPromise,
+    ]);
+  } catch (err) {
+    if (signal?.aborted) {
+      throw err;
+    }
+    if (timedOut || (isAbortError(err) && isTimeoutError(controller.signal.reason))) {
+      throw new AppError('TIMEOUT', 504, 'This request took too long. Please try again.');
+    }
+    throw err;
   } finally {
-    clearTimeout(timer);
+    clearTimer(timer);
     if (signal) {
       signal.removeEventListener('abort', onCallerAbort);
     }
@@ -336,42 +370,85 @@ async function callGeminiRespectingLimits({
   signal,
   request,
   limitTracker = null,
+  lastResort = null,
+  lastResortJob = null,
+  lastResortTimeoutMs = LAST_RESORT_OTHER_TIMEOUT_MS,
+  validateLastResortResponse = null,
   now = () => Date.now(),
   sleep = abortableSleep,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
 }) {
+  let finalRawErr = null;
+  let finalThrowErr = null;
+
   if (limitTracker?.isSkipped?.(model)) {
-    throw new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
-  }
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      return await callGeminiWithTimeout({ aiClient, model, timeoutMs, signal, request });
-    } catch (err) {
-      if (signal?.aborted) {
-        throw err;
-      }
-      if (getUpstreamStatus(err) === 429) {
-        const parsed429 = parseGemini429(err, now());
-        if (parsed429.kind === 'day') {
+    finalRawErr = new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
+    finalThrowErr = finalRawErr;
+  } else {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        return await callGeminiWithTimeout({
+          aiClient,
+          model,
+          timeoutMs,
+          signal,
+          request,
+          setTimer,
+          clearTimer,
+        });
+      } catch (err) {
+        if (signal?.aborted) {
+          throw err;
+        }
+        if (getUpstreamStatus(err) === 429) {
+          const parsed429 = parseGemini429(err, now());
+          if (parsed429.kind === 'day') {
+            limitTracker?.record429?.(model, err);
+            finalRawErr = err;
+            finalThrowErr = new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
+            break;
+          }
+          const canWaitAndRetry =
+            attempt === 0 &&
+            err?._backupAttempted !== true &&
+            parsed429.retryAfterMs !== null &&
+            parsed429.retryAfterMs > 0 &&
+            parsed429.retryAfterMs < FLASH_LITE_MAX_RETRY_WAIT_MS;
+          if (canWaitAndRetry) {
+            await sleep(parsed429.retryAfterMs, signal);
+            continue;
+          }
           limitTracker?.record429?.(model, err);
-          throw new AppError('RATE_LIMIT_DAILY', 429, FLASH_LITE_DAILY_MESSAGE);
+          finalRawErr = err;
+          finalThrowErr = new AppError('RATE_LIMIT_MINUTE', 429, FLASH_LITE_MINUTE_MESSAGE);
+          break;
         }
-        const canWaitAndRetry =
-          attempt === 0 &&
-          err?._backupAttempted !== true &&
-          parsed429.retryAfterMs !== null &&
-          parsed429.retryAfterMs > 0 &&
-          parsed429.retryAfterMs < FLASH_LITE_MAX_RETRY_WAIT_MS;
-        if (canWaitAndRetry) {
-          await sleep(parsed429.retryAfterMs, signal);
-          continue;
-        }
-        limitTracker?.record429?.(model, err);
-        throw new AppError('RATE_LIMIT_MINUTE', 429, FLASH_LITE_MINUTE_MESSAGE);
+        finalRawErr = err;
+        finalThrowErr = err;
+        break;
       }
-      throw err;
     }
   }
-  throw new AppError('RATE_LIMIT_MINUTE', 429, FLASH_LITE_MINUTE_MESSAGE);
+
+  if (!finalThrowErr) {
+    finalThrowErr = new AppError('RATE_LIMIT_MINUTE', 429, FLASH_LITE_MINUTE_MESSAGE);
+  }
+
+  if (lastResort && lastResortJob && isLastResortEligibleError(finalRawErr, { signal })) {
+    const lr = await lastResort.tryOnce({
+      job: lastResortJob,
+      timeoutMs: lastResortTimeoutMs,
+      request,
+      signal,
+      validateResponse: validateLastResortResponse,
+    });
+    if (lr.ok) {
+      return lr.response;
+    }
+  }
+
+  throw finalThrowErr;
 }
 
 export async function estimateProductAndShape({
@@ -385,8 +462,11 @@ export async function estimateProductAndShape({
   signal,
   baseTimeoutMs = DEFAULT_CALL_TIMEOUT_MS,
   limitTracker = null,
+  lastResort = null,
   now = () => Date.now(),
   sleep = abortableSleep,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
 }) {
   if (!aiClient || typeof query !== 'string' || !query.trim()) {
     return null;
@@ -421,8 +501,28 @@ export async function estimateProductAndShape({
         timeoutMs,
         signal,
         limitTracker,
+        lastResort,
+        lastResortJob: 'food_estimate',
+        lastResortTimeoutMs: LAST_RESORT_OTHER_TIMEOUT_MS,
+        validateLastResortResponse: (res) => {
+          const obj = parseModelJson(res?.text);
+          if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+            throw new Error('Invalid estimate response');
+          }
+          const e = typeof obj.edible === 'string' ? obj.edible.trim().toLowerCase() : 'yes';
+          if (e === 'no' || e === 'cant_tell') return;
+          const ok = isPlausiblePer100g({
+            kcal: Math.round(Number(obj.kcalPer100g)),
+            protein: round1(Number(obj.proteinPer100g)),
+            carbs: round1(Number(obj.carbsPer100g)),
+            fat: round1(Number(obj.fatPer100g)),
+          });
+          if (!ok) throw new Error('Implausible estimate');
+        },
         now,
         sleep,
+        setTimer,
+        clearTimer,
         request: {
           contents: [
             {
@@ -655,8 +755,11 @@ export async function readPacketPhoto({
   signal,
   baseTimeoutMs = DEFAULT_CALL_TIMEOUT_MS,
   limitTracker = null,
+  lastResort = null,
   now = () => Date.now(),
   sleep = abortableSleep,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
 }) {
   if (!aiClient || !Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
     return null;
@@ -671,8 +774,19 @@ export async function readPacketPhoto({
       timeoutMs,
       signal,
       limitTracker,
+      lastResort,
+      lastResortJob: 'packet',
+      lastResortTimeoutMs: LAST_RESORT_PHOTO_MENU_TIMEOUT_MS,
+      validateLastResortResponse: (res) => {
+        const obj = parseModelJson(res?.text);
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+          throw new Error('Invalid packet response');
+        }
+      },
       now,
       sleep,
+      setTimer,
+      clearTimer,
       request: {
         contents: [
           {

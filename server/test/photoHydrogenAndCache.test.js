@@ -275,24 +275,24 @@ test('Job 1: Hydrogen CAREFUL retries on every photo without a 5-minute cooldown
     },
   });
 
-  // 1) 503 x3 tries -> throws
+  // 1) 503 x2 tries -> throws
   hydrogenMode = '503';
   await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
-  assert.equal(hydrogenCalls, 3);
+  assert.equal(hydrogenCalls, 2);
 
   // 2) Next photo tries Hydrogen again immediately (not skipped!) and succeeds
   hydrogenMode = 'ok';
   assert.equal(await analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }), '{"items":[{"from":"hydrogen"}]}');
-  assert.equal(hydrogenCalls, 4);
+  assert.equal(hydrogenCalls, 3);
 
   // 3) Empty fails -> still retried on next photo without 5-minute skip
   hydrogenMode = 'empty';
   await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
-  assert.equal(hydrogenCalls, 7);
+  assert.equal(hydrogenCalls, 5);
 
   hydrogenMode = 'ok';
   assert.equal(await analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }), '{"items":[{"from":"hydrogen"}]}');
-  assert.equal(hydrogenCalls, 8);
+  assert.equal(hydrogenCalls, 6);
 
   // Caller abort does NOT call Hydrogen
   const ac = new AbortController();
@@ -301,7 +301,7 @@ test('Job 1: Hydrogen CAREFUL retries on every photo without a 5-minute cooldown
     () => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg', signal: ac.signal }),
     (err) => err.name === 'AbortError'
   );
-  assert.equal(hydrogenCalls, 8);
+  assert.equal(hydrogenCalls, 6);
 });
 
 // ---------------------------------------------------------------------------

@@ -437,8 +437,11 @@ export function createProductResolver({
   config = null,
   dishCatalog = null,
   limitTracker = null,
+  lastResort = null,
   now = () => Date.now(),
   sleep = abortableSleep,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
 } = {}) {
   const model = config?.textLogModel || DEFAULT_TEXT_MODEL;
   const estimateCache = new Map();
@@ -472,8 +475,11 @@ export function createProductResolver({
       includeShape: params.includeShape,
       signal: params.signal,
       limitTracker,
+      lastResort,
       now,
       sleep,
+      setTimer,
+      clearTimer,
     })
       .then((res) => {
         if (res) {
@@ -1308,8 +1314,11 @@ export function createProductResolver({
         mimeType,
         signal,
         limitTracker,
+        lastResort,
         now,
         sleep,
+        setTimer,
+        clearTimer,
       });
     }
 
@@ -1539,8 +1548,11 @@ export function createProductsRouter({
   foodsResolveRateLimiter = null,
   uploadPhotoMiddleware = null,
   limitTracker = null,
+  lastResort = null,
   now = () => Date.now(),
   sleep = abortableSleep,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
 } = {}) {
   const router = express.Router();
   const resolver =
@@ -1552,8 +1564,11 @@ export function createProductsRouter({
       config,
       dishCatalog,
       limitTracker,
+      lastResort,
       now,
       sleep,
+      setTimer,
+      clearTimer,
     });
 
   function checkLookupLimit(req, res, next) {

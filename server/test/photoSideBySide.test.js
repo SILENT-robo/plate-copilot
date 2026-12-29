@@ -343,16 +343,16 @@ test('2b: CAREFUL retries Hydrogen on every photo without a 5-minute cooldown sk
 
   mode = 'err';
   await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
-  assert.equal(hydrogenCalls, 3);
+  assert.equal(hydrogenCalls, 2);
   mode = 'empty';
   await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
-  assert.equal(hydrogenCalls, 6);
+  assert.equal(hydrogenCalls, 4);
 
   // Hydrogen is NOT skipped on the next photo
   mode = 'ok';
   const out = await analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' });
   assert.match(out, /"items":\[\]/);
-  assert.equal(hydrogenCalls, 7);
+  assert.equal(hydrogenCalls, 5);
 });
 
 test('2b: result before draft aborts FAST and emits result immediately without draft', async (t) => {

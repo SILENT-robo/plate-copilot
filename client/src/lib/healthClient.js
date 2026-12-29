@@ -3,10 +3,10 @@
  */
 
 export const FREE_GEMINI_CAMERA_PRIVACY_TEXT =
-  "Photos go to Gemini. Google may use them to improve its products.";
+  "If Google's paid service is down, photos go to its free one, which may use them to improve its products.";
 
 export const FREE_GEMINI_ACCOUNT_PRIVACY_TEXT =
-  "Plate photos can go to Google's free Gemini service, which may use them to improve its products, and people may review them. Don't photograph faces or personal papers.";
+  "If Google's paid service is down, photos, menus and requests can go to Google's free Gemini service, which may use them to improve its products, and people may review them. Don't photograph faces or personal papers.";
 
 /**
  * Fetches server health flags (e.g. backupConfigured, careful).

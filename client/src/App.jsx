@@ -545,8 +545,8 @@ export function App() {
         }
         if (typeof health.freeGeminiConfigured === "boolean") {
           setFreeGeminiConfigured(health.freeGeminiConfigured);
-        } else if (typeof health.backupConfigured === "boolean") {
-          setFreeGeminiConfigured(health.backupConfigured);
+        } else if (typeof health.lastResort === "boolean" || typeof health.backupConfigured === "boolean") {
+          setFreeGeminiConfigured(Boolean(health.lastResort) || Boolean(health.backupConfigured));
         }
       })
       .catch(() => {});

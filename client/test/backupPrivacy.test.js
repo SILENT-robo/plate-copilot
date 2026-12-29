@@ -39,15 +39,16 @@ after(async () => {
   if (vite) await vite.close();
 });
 
-test("fetchServerHealth reads backupConfigured and freeGeminiConfigured and returns null cleanly on failure", async () => {
+test("fetchServerHealth reads backupConfigured, freeGeminiConfigured, and lastResort and returns null cleanly on failure", async () => {
   const ok = await fetchServerHealth({
     fetchImpl: async () => ({
       ok: true,
-      json: async () => ({ ok: true, backupConfigured: true, freeGeminiConfigured: false, careful: "key" })
+      json: async () => ({ ok: true, backupConfigured: true, freeGeminiConfigured: true, lastResort: true, careful: "key" })
     })
   });
   assert.equal(ok.backupConfigured, true);
-  assert.equal(ok.freeGeminiConfigured, false);
+  assert.equal(ok.freeGeminiConfigured, true);
+  assert.equal(ok.lastResort, true);
   assert.equal(ok.careful, "key");
 
   const failed = await fetchServerHealth({
@@ -221,13 +222,26 @@ test("Free-key privacy text appears on Camera, Account (signed out & in), and So
     html.includes(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT) ||
     html.includes(esc(FREE_GEMINI_ACCOUNT_PRIVACY_TEXT));
 
+  assert.equal(
+    FREE_GEMINI_CAMERA_PRIVACY_TEXT,
+    "If Google's paid service is down, photos go to its free one, which may use them to improve its products."
+  );
+  assert.equal(
+    FREE_GEMINI_ACCOUNT_PRIVACY_TEXT,
+    "If Google's paid service is down, photos, menus and requests can go to Google's free Gemini service, which may use them to improve its products, and people may review them. Don't photograph faces or personal papers."
+  );
+
+  const hasFreeCameraText = (html) =>
+    html.includes(FREE_GEMINI_CAMERA_PRIVACY_TEXT) ||
+    html.includes(esc(FREE_GEMINI_CAMERA_PRIVACY_TEXT));
+
   // CameraScreen
   const camOff = renderToStaticMarkup(React.createElement(CameraScreen, { backupConfigured: false, freeGeminiConfigured: false }));
-  assert.equal(camOff.includes(FREE_GEMINI_CAMERA_PRIVACY_TEXT), false);
+  assert.equal(hasFreeCameraText(camOff), false);
   const camPaidOnly = renderToStaticMarkup(React.createElement(CameraScreen, { backupConfigured: true, freeGeminiConfigured: false }));
-  assert.equal(camPaidOnly.includes(FREE_GEMINI_CAMERA_PRIVACY_TEXT), false);
+  assert.equal(hasFreeCameraText(camPaidOnly), false);
   const camFreeOn = renderToStaticMarkup(React.createElement(CameraScreen, { backupConfigured: true, freeGeminiConfigured: true }));
-  assert.equal(camFreeOn.includes(FREE_GEMINI_CAMERA_PRIVACY_TEXT), true);
+  assert.equal(hasFreeCameraText(camFreeOn), true);
 
   // AccountScreen (signed out)
   const accOutOff = renderToStaticMarkup(React.createElement(AccountScreen, { backupConfigured: false, freeGeminiConfigured: false }));
