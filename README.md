@@ -6,7 +6,7 @@ Built by a hostel student, for hostel students.
 
 Plate Copilot is a mess food copilot for Indian college students in hostels, aged 18 and over. It runs in your phone browser, reads the weekly mess menu, suggests what to take at each meal, and logs what you ate from one photo or one sentence.
 
-**[Try the live app](https://plate-copilot-flzwgfrc2q-el.a.run.app)**. No login is needed.
+**[Try the live app](https://plate-copilot-hqqkegvtoa-el.a.run.app)**. No login is needed.
 
 ![Plate Copilot screens](docs/images/screens.png)
 
@@ -137,4 +137,4 @@ Made by [SILENT-robo](https://github.com/SILENT-robo) for Gemini 4 Sprints, Hyde
 
 ## Licence
 
-The code is under the [Apache License 2.0](LICENSE). The packaged food database, `data/products.sqlite.gz`, contains information from Open Food Facts and is available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
+The code is under the [Apache License 2.0](LICENSE). The packaged food database, `data/products.sqlite.gz`, contains information from Open Food Facts and is available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/). The two fonts, Schibsted Grotesk and Mukta, are under the SIL Open Font License 1.1.

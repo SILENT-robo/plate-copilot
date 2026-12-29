@@ -4,3 +4,5 @@ Copyright 2026 SILENT-robo
 The code is licensed under the Apache License 2.0 (see LICENSE).
 
 data/products.sqlite.gz is not under that licence. It contains information from Open Food Facts (https://world.openfoodfacts.org), which is made available here under the Open Database License 1.0. See data/PRODUCTS.md.
+
+The app bundles two fonts, Schibsted Grotesk and Mukta, installed from npm (@fontsource). Both are licensed under the SIL Open Font License 1.1.
