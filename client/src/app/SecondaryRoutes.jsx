@@ -223,8 +223,13 @@ export function SecondaryRoutes(props) {
             weekMacro={weekMacro}
             onChangeWeekMacro={onChangeWeekMacro}
             onBack={popOne}
-            onSelectDay={(dayKey) => pushPage("day", { dayKey })}
+            onSelectDay={(dayKey) => pushPage("day", { dayKey, fromProgress: true })}
             onEditMeal={(meal) => handleEditLoggedMeal?.(meal)}
+            onAddMeal={(targetKey) => {
+              const resolvedDay = targetKey || todayKey;
+              setSelectedDayKey(resolvedDay);
+              handleOpenCameraFlow(activeMealType, resolvedDay, { returnToDayKey: resolvedDay });
+            }}
             onSetWaterMl={(nextMl) => handleSetWaterMl?.(todayKey, nextMl)}
             onUndoSkipMeal={(mealType, dk) => onUndoSkipMeal?.(mealType, dk || todayKey)}
             onLogFirstMeal={() => handleOpenCameraFlow(activeMealType)}
@@ -237,6 +242,7 @@ export function SecondaryRoutes(props) {
 
     case "day": {
       const dayKey = currentRoute.params?.dayKey || selectedDayKey || todayKey;
+      const fromProgress = Boolean(currentRoute.params?.fromProgress);
       return (
         <Suspense fallback={<RouteLoadingFallback />}>
           <DayScreen
@@ -245,8 +251,8 @@ export function SecondaryRoutes(props) {
             skippedMeals={appState.skippedMealsByDate?.[dayKey] || {}}
             onBack={popOne}
             onBackToToday={onBackToToday}
-            onOpenWeek={() => pushPage("week", { section: "week" })}
-            onOpenProgress={() => pushPage("week", { section: "today" })}
+            onOpenWeek={fromProgress ? popOne : () => pushPage("week", { section: "week" })}
+            onOpenProgress={fromProgress ? popOne : () => pushPage("week", { section: "today" })}
             onOpenMore={() => pushPage("more")}
             onUndoSkip={(mealType) => onUndoSkipMeal?.(mealType, dayKey)}
             onOpenMeal={(meal) => {

@@ -3,12 +3,14 @@ import { formatCompactDayKey, formatDayKey } from "../lib/dayBoundary.js";
 import { calculateMealTotals, formatAllFourMacrosLine } from "../lib/nutrition.js";
 import { TrayView } from "../tray/TrayView.jsx";
 import {
+  BackIcon,
   Button,
   ButtonRow,
   Disclaimer,
   MenuIcon,
   ScreenFrame
 } from "../ui/index.js";
+import { clearMonthViewReturnState } from "./monthLogic.js";
 import { buildDaySlots } from "./weekLogic.js";
 import "../home/home.css";
 import "./week.css";
@@ -57,13 +59,26 @@ export function DayScreen({
     () => calculateMealTotals(allDayItems),
     [allDayItems]
   );
-  const handleBackToToday = onBackToToday || onBack;
+  const handleBackToToday = () => {
+    clearMonthViewReturnState();
+    (onBackToToday || onBack)?.();
+  };
 
   return (
     <ScreenFrame screenKey={`day-${dayKey || "empty"}`}>
       <header className="pc-home-header">
-        <div className="pc-home-topbar">
+        <div className="pc-home-topbar pc-day-topbar">
           <div className="pc-home-topbar-left">
+            {onBack && (
+              <button
+                type="button"
+                className="pc-topbar-back pc-day-back-btn"
+                aria-label="Back"
+                onClick={onBack}
+              >
+                <BackIcon />
+              </button>
+            )}
             <button
               type="button"
               className="pc-home-date-btn"

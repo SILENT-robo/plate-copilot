@@ -13,6 +13,12 @@ import {
   buildProgressModel,
   normalizeWeekMacro
 } from "./progressLogic.js";
+import {
+  consumeMonthViewReturnState,
+  getMonthKeyFromDayKey,
+  saveMonthViewReturnState
+} from "./monthLogic.js";
+import { MonthSection } from "./MonthSection.jsx";
 import "./week.css";
 
 function readStoredWeekMacro() {
@@ -83,11 +89,15 @@ export function WeekScreen({
   skippedMealsByDate = {},
   todayKey = getLogicalDayKey(new Date()),
   initialSection = "today",
+  initialPeriod,
+  initialMonthKey,
+  initialSelectedDayKey,
   weekMacro,
   onChangeWeekMacro,
   onBack,
   onSelectDay,
   onEditMeal,
+  onAddMeal,
   onSetWaterMl,
   onUndoSkipMeal,
   onLogFirstMeal,
@@ -102,6 +112,52 @@ export function WeekScreen({
   const activeWeekMacro = isControlledMacro
     ? normalizeWeekMacro(weekMacro)
     : internalMacro;
+
+  const returnStateRef = useRef(undefined);
+  if (returnStateRef.current === undefined) {
+    returnStateRef.current =
+      initialPeriod === undefined ? consumeMonthViewReturnState() : null;
+  }
+  const returnState = returnStateRef.current;
+
+  const [activePeriod, setActivePeriod] = useState(() => {
+    if (initialPeriod === "month" || initialPeriod === "week") return initialPeriod;
+    return returnState?.period === "month" ? "month" : "week";
+  });
+
+  const [monthKey, setMonthKey] = useState(() => {
+    if (typeof initialMonthKey === "string" && /^\d{4}-\d{2}$/.test(initialMonthKey)) {
+      return initialMonthKey;
+    }
+    if (returnState?.monthKey && /^\d{4}-\d{2}$/.test(returnState.monthKey)) {
+      return returnState.monthKey;
+    }
+    return getMonthKeyFromDayKey(todayKey);
+  });
+
+  const [selectedMonthDayKey, setSelectedMonthDayKey] = useState(() => {
+    if (typeof initialSelectedDayKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(initialSelectedDayKey)) {
+      return initialSelectedDayKey;
+    }
+    if (returnState?.selectedDayKey && /^\d{4}-\d{2}-\d{2}$/.test(returnState.selectedDayKey)) {
+      return returnState.selectedDayKey;
+    }
+    return null;
+  });
+
+  const handleChangeMonthKey = (nextMonthKey) => {
+    setMonthKey(nextMonthKey);
+    setSelectedMonthDayKey(null);
+  };
+
+  const handleOpenDayFromMonth = (dayKey) => {
+    saveMonthViewReturnState({
+      period: "month",
+      monthKey,
+      selectedDayKey: dayKey
+    });
+    onSelectDay?.(dayKey);
+  };
 
   const handleSelectWeekMacro = (nextKey) => {
     const normalized = normalizeWeekMacro(nextKey);
@@ -166,6 +222,19 @@ export function WeekScreen({
       }
     };
   }, [initialSection, model.isEmpty]);
+
+  const handleSelectPeriod = (nextPeriod) => {
+    if (nextPeriod === "month" || nextPeriod === "week") {
+      setActivePeriod(nextPeriod);
+    }
+  };
+
+  const monthTargets = useMemo(() => {
+    const t = model.today.macroSummary?.target;
+    if (!t) return null;
+    if (t.kcal || t.protein || t.carbs || t.fat) return t;
+    return null;
+  }, [model.today.macroSummary]);
 
   const { today, week } = model;
 
@@ -314,14 +383,56 @@ export function WeekScreen({
           )}
         </section>
 
-        {/* ── This week ─────────────────────────────────────── */}
+        {/* ── This week / Month ─────────────────────────────── */}
         <section
           id="progress-week"
           ref={weekSectionRef}
           className="pc-progress-section pc-progress-section--divided"
           aria-labelledby="progress-week-heading"
         >
-          {model.isEmpty ? (
+          <div
+            className="pc-progress-period-tabs"
+            role="tablist"
+            aria-label="Choose week or month"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activePeriod === "week"}
+              className={`pc-week-macro-tab${activePeriod === "week" ? " pc-week-macro-tab--active" : ""}`}
+              onClick={() => handleSelectPeriod("week")}
+            >
+              Week
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activePeriod === "month"}
+              className={`pc-week-macro-tab${activePeriod === "month" ? " pc-week-macro-tab--active" : ""}`}
+              onClick={() => handleSelectPeriod("month")}
+            >
+              Month
+            </button>
+          </div>
+
+          {activePeriod === "month" ? (
+            <MonthSection
+              meals={meals}
+              targets={monthTargets}
+              waterByDate={waterByDate}
+              skippedMealsByDate={skippedMealsByDate}
+              todayKey={todayKey}
+              activeMacro={activeWeekMacro}
+              onChangeMacro={handleSelectWeekMacro}
+              monthKey={monthKey}
+              onChangeMonthKey={handleChangeMonthKey}
+              selectedDayKey={selectedMonthDayKey}
+              onSelectDayKey={setSelectedMonthDayKey}
+              onOpenDay={handleOpenDayFromMonth}
+              onEditMeal={onEditMeal}
+              onAddMeal={onAddMeal}
+            />
+          ) : model.isEmpty ? (
             <>
               <h2
                 id="progress-week-heading"

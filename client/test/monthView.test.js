@@ -1,0 +1,753 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
+import { after, before, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+import { shiftDayKey } from "../src/lib/dayBoundary.js";
+import { computeMessReportCard } from "../src/lib/messReportCard.js";
+import {
+  calculateMealTotals,
+  recalculateItemFromGrams,
+  stepItemPortion
+} from "../src/lib/nutrition.js";
+import {
+  ARCHIVE_COMPACT_DAYS,
+  compactMealItemForArchive,
+  compactOldMeal,
+  sanitizeStateForStorage
+} from "../src/lib/storage.js";
+import { formatCheckLogPortion } from "../src/photo/checkLogLogic.js";
+import {
+  buildMonthChartModel,
+  buildMonthDaysModel,
+  buildSelectedDayDetail,
+  clearMonthViewReturnState,
+  computeMonthCalendarFillPct,
+  consumeMonthViewReturnState,
+  formatFullDayHeading,
+  formatMonthTitle,
+  getDaysInMonth,
+  getMonthFirstWeekdayMonFirst,
+  saveMonthViewReturnState,
+  shiftMonthKey
+} from "../src/week/monthLogic.js";
+import { buildProgressModel } from "../src/week/progressLogic.js";
+import { buildDaySlots } from "../src/week/weekLogic.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const clientRoot = path.resolve(__dirname, "..");
+const weekDir = path.resolve(__dirname, "../src/week");
+
+function stripTags(html) {
+  return String(html || "")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&#x27;|&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/\u00A0/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function collectElements(node, predicate, out = []) {
+  if (!node || typeof node !== "object") return out;
+  if (Array.isArray(node)) {
+    for (const child of node) collectElements(child, predicate, out);
+    return out;
+  }
+  if (predicate(node)) out.push(node);
+  const children = node.props?.children;
+  if (children !== undefined) collectElements(children, predicate, out);
+  return out;
+}
+
+function makeUuid(idx) {
+  const hex = idx.toString(16).padStart(12, "0");
+  return `550e8400-e29b-41d4-a716-${hex}`;
+}
+
+describe("Month arithmetic, leap years, year changes, and 5 AM day boundary", () => {
+  it("handles months of 28, 29 (leap year), 30, and 31 days and year changes by calendar date", () => {
+    assert.equal(getDaysInMonth(2026, 2), 28);
+    assert.equal(getDaysInMonth(2024, 2), 29);
+    assert.equal(getDaysInMonth(2026, 11), 30);
+    assert.equal(getDaysInMonth(2026, 12), 31);
+
+    assert.equal(shiftMonthKey("2026-01", -1), "2025-12");
+    assert.equal(shiftMonthKey("2025-12", 1), "2026-01");
+    assert.equal(shiftMonthKey("2026-12", -12), "2025-12");
+    assert.equal(shiftMonthKey("2026-12", 1), "2027-01");
+
+    assert.equal(formatMonthTitle("2026-12"), "December 2026");
+    assert.equal(formatMonthTitle("2025-12"), "December 2025");
+    assert.equal(formatFullDayHeading("2026-12-28"), "Monday 28 December");
+
+    // 2026-12-01 is Tuesday -> Mon=0, Tue=1
+    assert.equal(getMonthFirstWeekdayMonFirst(2026, 12), 1);
+    // 2026-06-01 is Monday -> 0
+    assert.equal(getMonthFirstWeekdayMonFirst(2026, 6), 0);
+    // 2026-11-01 is Sunday -> 6
+    assert.equal(getMonthFirstWeekdayMonFirst(2026, 11), 6);
+  });
+
+  it("places 2 AM meals on the previous logical day and agrees with week sums", () => {
+    const todayKey = "2026-12-28";
+    const meals = [
+      {
+        id: "m-2am-nov",
+        mealType: "dinner",
+        timestamp: new Date(2026, 11, 1, 2, 15, 0, 0).getTime(),
+        items: [{ item: "Maggi", kcal: 310, protein: 7, carbs: 46, fat: 11 }]
+      },
+      {
+        id: "m-2am-dec27",
+        mealType: "snacks",
+        timestamp: new Date(2026, 11, 28, 2, 0, 0, 0).getTime(),
+        items: [{ item: "Boiled egg", count: 2, kcal: 150, protein: 13, carbs: 1, fat: 10 }]
+      },
+      {
+        id: "m-dec28",
+        dayKey: "2026-12-28",
+        mealType: "lunch",
+        timestamp: new Date(2026, 11, 28, 13, 0, 0, 0).getTime(),
+        items: [{ item: "Dal", kcal: 400, protein: 20, carbs: 55, fat: 10 }]
+      }
+    ];
+
+    const novModel = buildMonthDaysModel({ meals, monthKey: "2026-11", todayKey });
+    const nov30 = novModel.daysByKey.get("2026-11-30");
+    assert.equal(nov30.hasLogs, true);
+    assert.equal(nov30.kcal, 310);
+
+    const decModel = buildMonthDaysModel({ meals, monthKey: "2026-12", todayKey });
+    assert.equal(decModel.daysByKey.get("2026-12-01").hasLogs, false);
+    assert.equal(decModel.daysByKey.get("2026-12-27").kcal, 150);
+    assert.equal(decModel.daysByKey.get("2026-12-28").kcal, 400);
+
+    // Must match computeMessReportCard & buildProgressModel sums exactly
+    const reportCard = computeMessReportCard({ meals, todayKey });
+    const progressModel = buildProgressModel({ meals, todayKey });
+    assert.equal(
+      decModel.daysByKey.get("2026-12-27").kcal,
+      reportCard.days.find((d) => d.dayKey === "2026-12-27").kcal
+    );
+    assert.equal(
+      decModel.daysByKey.get("2026-12-28").kcal,
+      progressModel.today.totals.kcal
+    );
+    assert.equal(
+      decModel.daysByKey.get("2026-12-28").protein,
+      progressModel.today.totals.protein
+    );
+  });
+
+  it("bounds previous month to earliest logged meal and at least one month back", () => {
+    const todayKey = "2026-12-28";
+
+    const noMeals = buildMonthDaysModel({ meals: [], monthKey: "2026-12", todayKey });
+    assert.equal(noMeals.minMonthKey, "2026-11");
+    assert.equal(noMeals.canGoPrev, true);
+    assert.equal(noMeals.canGoNext, false);
+
+    const atNovEmpty = buildMonthDaysModel({ meals: [], monthKey: "2026-11", todayKey });
+    assert.equal(atNovEmpty.canGoPrev, false);
+    assert.equal(atNovEmpty.canGoNext, true);
+
+    const withOldMeal = buildMonthDaysModel({
+      meals: [
+        {
+          id: "old",
+          dayKey: "2025-12-10",
+          mealType: "lunch",
+          timestamp: Date.parse("2025-12-10T12:00:00Z"),
+          items: [{ item: "Dal", kcal: 200, protein: 10, carbs: 28, fat: 4 }]
+        }
+      ],
+      monthKey: "2026-01",
+      todayKey
+    });
+    assert.equal(withOldMeal.minMonthKey, "2025-12");
+    assert.equal(withOldMeal.prevMonthKey, "2025-12");
+    assert.equal(withOldMeal.prevMonthLabel, "December 2025");
+    assert.equal(withOldMeal.canGoPrev, true);
+    assert.equal(withOldMeal.nextMonthLabel, "February 2026");
+
+    const atDec2025 = buildMonthDaysModel({
+      meals: [
+        {
+          id: "old",
+          dayKey: "2025-12-10",
+          mealType: "lunch",
+          timestamp: Date.parse("2025-12-10T12:00:00Z"),
+          items: [{ item: "Dal", kcal: 200, protein: 10, carbs: 28, fat: 4 }]
+        }
+      ],
+      monthKey: "2025-12",
+      todayKey
+    });
+    assert.equal(atDec2025.canGoPrev, false);
+    assert.equal(atDec2025.nextMonthKey, "2026-01");
+    assert.equal(atDec2025.nextMonthLabel, "January 2026");
+  });
+
+  it("scores on-target days (within 10%, protein also above) and caps calendar fill at 100%", () => {
+    const todayKey = "2026-12-28";
+    const meals = [
+      // Below 90% of protein (82 * 0.9 = 73.8) -> NOT hit
+      { id: "1", dayKey: "2026-12-01", mealType: "lunch", items: [{ item: "Meal", kcal: 1200, protein: 60, carbs: 180, fat: 40 }] },
+      // Exactly 90% of protein (74 >= 73.8) -> hit
+      { id: "2", dayKey: "2026-12-02", mealType: "lunch", items: [{ item: "Meal", kcal: 2270, protein: 74, carbs: 320, fat: 68 }] },
+      // Over target protein (110 >= 73.8) -> hit! Over target kcal (2800 > 2497) -> NOT hit for kcal!
+      { id: "3", dayKey: "2026-12-03", mealType: "lunch", items: [{ item: "Meal", kcal: 2800, protein: 110, carbs: 400, fat: 90 }] }
+    ];
+    const targets = { kcal: 2270, protein: 82, carbs: 320, fat: 68 };
+    const model = buildMonthDaysModel({ meals, monthKey: "2026-12", todayKey });
+
+    assert.equal(computeMonthCalendarFillPct(model.daysByKey.get("2026-12-01"), 2270), 53);
+    assert.equal(computeMonthCalendarFillPct(model.daysByKey.get("2026-12-02"), 2270), 100);
+    assert.equal(computeMonthCalendarFillPct(model.daysByKey.get("2026-12-03"), 2270), 100);
+
+    const proteinChart = buildMonthChartModel(model, { macro: "protein", targets });
+    assert.equal(proteinChart.onTargetDaysCount, 2);
+    assert.equal(
+      proteinChart.summaryLine.replace(/\u00A0/g, " "),
+      "Average 81 g a day over 3 days logged. On target on 2 days."
+    );
+
+    const kcalChart = buildMonthChartModel(model, { macro: "kcal", targets });
+    assert.equal(kcalChart.onTargetDaysCount, 1);
+  });
+});
+
+describe("30-day meal compaction (< 1 MB for 1 year, identical display & editing)", () => {
+  it("drops photo/temporary fields on meals > 30 days old, keeps recent untouched, keeps all 1,460 meals < 1 MB", () => {
+    const todayKey = "2026-12-28";
+    const meals = [];
+
+    for (let dayOffset = 0; dayOffset < 365; dayOffset += 1) {
+      const dk = shiftDayKey(todayKey, -dayOffset);
+      const baseTs = Date.parse(`${dk}T12:00:00Z`);
+      const slots = ["breakfast", "lunch", "snacks", "dinner"];
+      for (let s = 0; s < slots.length; s += 1) {
+        const mealIdx = dayOffset * 4 + s;
+        meals.push({
+          id: makeUuid(mealIdx),
+          mealType: slots[s],
+          timestamp: baseTs + s * 3600_000,
+          dayKey: dk,
+          loggedNotice: `${slots[s]} logged`,
+          items: [
+            {
+              id: makeUuid(10000 + mealIdx * 3),
+              item: "Chapati",
+              count: 3,
+              quantity: 3,
+              unit: "pieces",
+              grams: 120,
+              low: 100,
+              high: 140,
+              baseGrams: 120,
+              baseLow: 100,
+              baseHigh: 140,
+              kcal: 360,
+              protein: 12,
+              carbs: 64,
+              fat: 5,
+              per100g: { kcal: 300, protein: 10, carbs: 53.3, fat: 4.4 },
+              confidence: "high",
+              nutritionSource: "gemini-estimate",
+              portionType: "countable",
+              gramsPerPiece: 40,
+              box_2d: [100, 120, 420, 480],
+              boxes_2d: [[100, 120, 420, 480]],
+              labelPos: { x: 30, y: 26 },
+              alternatives: ["Paratha", "Phulka", "Tandoori roti"],
+              brandCandidates: [],
+              allergens: [],
+              packSizesG: [],
+              missingMacros: [],
+              fromPhoto: true
+            },
+            {
+              id: makeUuid(10000 + mealIdx * 3 + 1),
+              item: "Yellow dal",
+              count: 1,
+              quantity: 1,
+              unit: "katori",
+              grams: 150,
+              low: 120,
+              high: 180,
+              baseGrams: 150,
+              kcal: 165,
+              protein: 9,
+              carbs: 22.5,
+              fat: 4.5,
+              per100g: { kcal: 110, protein: 6, carbs: 15, fat: 3 },
+              confidence: "high",
+              nutritionSource: "gemini-estimate",
+              portionType: "katori",
+              gramsPerPiece: null,
+              box_2d: [300, 500, 620, 820],
+              labelPos: { x: 66, y: 46 },
+              alternatives: ["Dal tadka", "Dal fry"]
+            },
+            {
+              id: makeUuid(10000 + mealIdx * 3 + 2),
+              item: "Aloo gobi",
+              count: 1,
+              quantity: 1,
+              unit: "katori",
+              grams: 120,
+              kcal: 120,
+              protein: 3,
+              carbs: 15,
+              fat: 5.5,
+              per100g: { kcal: 100, protein: 2.5, carbs: 12.5, fat: 4.6 },
+              confidence: "high",
+              nutritionSource: "gemini-estimate",
+              portionType: "katori",
+              gramsPerPiece: null,
+              box_2d: [500, 200, 820, 480],
+              labelPos: { x: 34, y: 66 },
+              alternatives: ["Mixed veg", "Aloo matar"]
+            }
+          ]
+        });
+      }
+    }
+
+    const sanitized = sanitizeStateForStorage({ meals }, { todayKey });
+    assert.equal(sanitized.meals.length, 1460, "Zero meals dropped (kept without time limit)");
+
+    // Recent meal (<= 30 days) stays untouched with box_2d, labelPos, alternatives
+    const recentMeal = sanitized.meals.find((m) => m.dayKey === shiftDayKey(todayKey, -5));
+    assert.ok(Array.isArray(recentMeal.items[0].box_2d));
+    assert.ok(recentMeal.items[0].labelPos);
+    assert.ok(Array.isArray(recentMeal.items[0].alternatives));
+
+    // Meal strictly older than 30 days drops photo-only fields
+    const oldMeal = sanitized.meals.find((m) => m.dayKey === shiftDayKey(todayKey, -ARCHIVE_COMPACT_DAYS - 1));
+    assert.equal("box_2d" in oldMeal.items[0], false);
+    assert.equal("boxes_2d" in oldMeal.items[0], false);
+    assert.equal("labelPos" in oldMeal.items[0], false);
+    assert.equal("alternatives" in oldMeal.items[0], false);
+    assert.equal("per100g" in oldMeal.items[0], false);
+
+    // Total account backup JSON stays below 1 MB (1,048,576 bytes)
+    const serialized = JSON.stringify({ state: sanitized, updatedAt: Date.now() });
+    const bytes = Buffer.byteLength(serialized, "utf8");
+    assert.ok(
+      bytes < 1_048_576,
+      `Expected 1 year of meals backup < 1,048,576 bytes, got ${bytes}`
+    );
+
+    // Display and totals are identical before and after compaction
+    const rawOldMeal = meals.find((m) => m.dayKey === oldMeal.dayKey && m.mealType === oldMeal.mealType);
+    assert.deepEqual(calculateMealTotals(oldMeal.items), calculateMealTotals(rawOldMeal.items));
+    assert.equal(
+      formatCheckLogPortion(oldMeal.items[0]),
+      formatCheckLogPortion(rawOldMeal.items[0])
+    );
+    const slotsBefore = buildDaySlots([rawOldMeal], rawOldMeal.dayKey);
+    const slotsAfter = buildDaySlots([oldMeal], oldMeal.dayKey);
+    assert.equal(slotsAfter[0].summaryText, slotsBefore[0].summaryText);
+    assert.equal(slotsAfter[0].kcalLabel, slotsBefore[0].kcalLabel);
+    assert.equal(slotsAfter[0].macroLine, slotsBefore[0].macroLine);
+
+    // Editing a compacted old item (step up, down to 0, back up) produces identical nutrition
+    const rawUp = stepItemPortion(rawOldMeal.items[0], 1);
+    const compUp = stepItemPortion(oldMeal.items[0], 1);
+    assert.equal(compUp.grams, rawUp.grams);
+    assert.equal(compUp.kcal, rawUp.kcal);
+    assert.equal(compUp.protein, rawUp.protein);
+
+    const compZero = recalculateItemFromGrams(oldMeal.items[0], 0);
+    assert.equal(compZero.grams, 0);
+    assert.equal(compZero.kcal, 0);
+    const compBack = recalculateItemFromGrams(compZero, 120);
+    assert.equal(compBack.kcal, rawOldMeal.items[0].kcal);
+    assert.equal(compBack.protein, rawOldMeal.items[0].protein);
+
+    // Explicit null macros on from-packet items survive compaction
+    const packetItem = {
+      id: "pk-1",
+      item: "Chips",
+      count: 1,
+      unit: "packet",
+      grams: 50,
+      kcal: 260,
+      protein: 3,
+      carbs: null,
+      fat: null,
+      nutritionSource: "from-packet",
+      box_2d: [0, 0, 100, 100]
+    };
+    const compactedPacket = compactMealItemForArchive(packetItem);
+    assert.equal(compactedPacket.carbs, null);
+    assert.equal(compactedPacket.fat, null);
+    assert.equal(compactedPacket.nutritionSource, "from-packet");
+    assert.equal("box_2d" in compactedPacket, false);
+
+    // Month opening with a full year of 1,460 meals completes in under 100 ms
+    const t0 = performance.now();
+    const monthModel = buildMonthDaysModel({ meals: sanitized.meals, monthKey: "2026-12", todayKey });
+    buildMonthChartModel(monthModel, { macro: "protein", targets: { kcal: 2270, protein: 82, carbs: 320, fat: 68 } });
+    buildSelectedDayDetail(monthModel, { selectedDayKey: todayKey, targets: { kcal: 2270, protein: 82, carbs: 320, fat: 68 } });
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 100, `Expected Month computation < 100 ms, took ${elapsedMs.toFixed(1)} ms`);
+
+    // Direct compactOldMeal smoke check
+    assert.equal(compactOldMeal(recentMeal, todayKey), recentMeal);
+  });
+});
+
+describe("Month view rendered screens (SSR + handlers) & layout/style guards", () => {
+  let vite;
+  let WeekScreen;
+  let MonthSection;
+  let DayScreen;
+  let monthLogicSsr;
+  const todayKey = "2026-12-28";
+  const targets = {
+    valid: true,
+    effectiveGoal: "lose",
+    kcal: 2270,
+    protein: 82,
+    carbs: 320,
+    fat: 68
+  };
+
+  before(async () => {
+    vite = await createServer({
+      root: clientRoot,
+      server: { middlewareMode: true },
+      appType: "custom",
+      logLevel: "silent"
+    });
+    ({ WeekScreen } = await vite.ssrLoadModule("/src/week/WeekScreen.jsx"));
+    ({ MonthSection } = await vite.ssrLoadModule("/src/week/MonthSection.jsx"));
+    ({ DayScreen } = await vite.ssrLoadModule("/src/week/DayScreen.jsx"));
+    monthLogicSsr = await vite.ssrLoadModule("/src/week/monthLogic.js");
+  });
+
+  after(async () => {
+    if (vite) await vite.close();
+  });
+
+  it("WeekScreen defaults to Week with two-way Week / Month switch", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(WeekScreen, {
+        meals: [],
+        targets,
+        todayKey
+      })
+    );
+    assert.match(html, /role="tablist"[^>]*aria-label="Choose week or month"/);
+    assert.match(html, /aria-selected="true"[^>]*>Week</);
+    assert.match(html, /aria-selected="false"[^>]*>Month</);
+    assert.ok(stripTags(html).includes("Goal: lose weight, about 2,270 kcal a day"));
+  });
+
+  it("full month renders header, Monday-first calendar, inline selected day, and graph with summary and ticks", () => {
+    // 11 logged days in December 2026; average protein = 71 g; on target (>= 73.8 g) on 4 days
+    const proteinSeq = [60, 62, 65, 68, 70, 64, 66, 74, 78, 82, 92];
+    const meals = proteinSeq.map((protein, idx) => {
+      const dayNum = idx + 18;
+      const dayKey = `2026-12-${String(dayNum).padStart(2, "0")}`;
+      return {
+        id: `fm-${idx}`,
+        dayKey,
+        mealType: "lunch",
+        timestamp: Date.parse(`${dayKey}T13:00:00Z`),
+        items: [{ item: "Thali", kcal: dayNum === 28 ? 1200 : 1800, protein, carbs: 200, fat: 50 }]
+      };
+    });
+
+    const html = renderToStaticMarkup(
+      React.createElement(WeekScreen, {
+        meals,
+        targets,
+        waterByDate: { "2026-12-28": { ml: 1500, goalMl: 2500 } },
+        todayKey,
+        initialPeriod: "month",
+        weekMacro: "protein",
+        onSelectDay: () => {},
+        onAddMeal: () => {}
+      })
+    );
+    const text = stripTags(html);
+
+    // Order: Month header -> Calendar -> Selected day -> Graph
+    const headerIdx = html.indexOf("pc-month-header");
+    const calIdx = html.indexOf("pc-month-calendar");
+    const detailIdx = html.indexOf("pc-month-day-detail");
+    const chartIdx = html.indexOf("pc-month-chart-section");
+    assert.ok(headerIdx > -1 && headerIdx < calIdx && calIdx < detailIdx && detailIdx < chartIdx);
+
+    // 2a. Header and aria-labels
+    assert.ok(text.includes("December 2026"));
+    assert.match(html, /aria-label="November 2026"/);
+    assert.match(html, /aria-label="January 2027"[^>]*disabled=""/);
+
+    // 2b. Calendar aria-labels, today outline, future days disabled
+    assert.match(html, /aria-label="28 December, 1,200 kcal, 1 meal"/);
+    assert.match(html, /aria-label="17 December, nothing logged"/);
+    assert.match(html, /aria-current="date"/);
+    assert.match(html, /disabled=""[^>]*aria-label="29 December, nothing logged"/);
+
+    // 2c. Inline selected day detail
+    assert.ok(text.includes("Monday 28 December"));
+    assert.ok(text.includes("1,200 of 2,270 kcal"));
+    assert.ok(text.includes("92 of 82 g protein"));
+    assert.ok(text.includes("Water: 1.5 L"));
+    assert.ok(text.includes("Open day"));
+
+    // 2d. Graph tabs, summary line, target line, ticks, sr description
+    assert.ok(text.includes("Average 71 g a day over 11 days logged. On target on 4 days."));
+    assert.ok(text.includes("Target 82 g"));
+    assert.match(html, /pc-month-axis-tick[^>]*>1</);
+    assert.match(html, /pc-month-axis-tick[^>]*>8</);
+    assert.match(html, /pc-month-axis-tick[^>]*>15</);
+    assert.match(html, /pc-month-axis-tick[^>]*>22</);
+    assert.match(html, /pc-month-axis-tick[^>]*>29</);
+    assert.match(html, /aria-describedby="pc-month-chart-sr-2026-12-protein"/);
+    assert.match(html, /pc-week-sr-only/);
+
+    // Check Calories/Protein/Carbs/Fat tabs inside month chart
+    const chartSlice = html.slice(chartIdx);
+    for (const label of ["Calories", "Protein", "Carbs", "Fat"]) {
+      assert.ok(chartSlice.includes(`>${label}</button>`));
+    }
+  });
+
+  it("one meal / 2 days logged shows graph with 'Your month fills up as you log.'", () => {
+    const oneMeal = [
+      {
+        id: "one-1",
+        dayKey: "2026-12-28",
+        mealType: "lunch",
+        items: [{ item: "Dal", kcal: 400, protein: 20, carbs: 50, fat: 8 }]
+      }
+    ];
+    const html = renderToStaticMarkup(
+      React.createElement(WeekScreen, {
+        meals: oneMeal,
+        targets,
+        todayKey,
+        initialPeriod: "month"
+      })
+    );
+    const text = stripTags(html);
+    assert.ok(text.includes("Average 20 g a day over 1 day logged."));
+    assert.ok(text.includes("Your month fills up as you log."));
+    assert.match(html, /pc-month-bar-fill/);
+  });
+
+  it("empty month keeps calendar, shows 'Nothing logged in November.' instead of graph, and offers Add a meal", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(MonthSection, {
+        meals: [],
+        targets,
+        todayKey,
+        monthKey: "2026-11",
+        selectedDayKey: "2026-11-15",
+        onAddMeal: () => {}
+      })
+    );
+    const text = stripTags(html);
+    assert.ok(text.includes("November 2026"));
+    assert.match(html, /pc-month-calendar/);
+    assert.ok(text.includes("Nothing logged in November."));
+    assert.doesNotMatch(html, /pc-month-bars/);
+    assert.ok(text.includes("Nothing logged on this day."));
+    assert.ok(text.includes("Add a meal"));
+  });
+
+  it("no target set omits Target line, On target clause, and 'of ...' totals", () => {
+    const meals = [
+      {
+        id: "nt-1",
+        dayKey: "2026-12-28",
+        mealType: "lunch",
+        items: [{ item: "Dal", kcal: 400, protein: 20, carbs: 50, fat: 8 }]
+      }
+    ];
+    const html = renderToStaticMarkup(
+      React.createElement(MonthSection, {
+        meals,
+        targets: null,
+        todayKey,
+        monthKey: "2026-12",
+        activeMacro: "protein"
+      })
+    );
+    const text = stripTags(html);
+    assert.ok(text.includes("400 kcal"));
+    assert.doesNotMatch(text, /of 2,270/);
+    assert.doesNotMatch(text, /Target /);
+    assert.doesNotMatch(text, /On target on/);
+    assert.doesNotMatch(html, /pc-month-chart-target-line/);
+  });
+
+  it("handles interactive day tap, bar tap, prev/next across year change, Open day, and DayScreen Back return", () => {
+    const meals = [
+      {
+        id: "dec25-m",
+        dayKey: "2025-12-10",
+        mealType: "dinner",
+        timestamp: Date.parse("2025-12-10T20:00:00Z"),
+        items: [{ item: "Rajma", kcal: 450, protein: 18, carbs: 64, fat: 9 }]
+      },
+      {
+        id: "dec26-m",
+        dayKey: "2026-12-28",
+        mealType: "lunch",
+        timestamp: Date.parse("2026-12-28T13:00:00Z"),
+        items: [{ item: "Paneer", kcal: 500, protein: 30, carbs: 20, fat: 32 }]
+      }
+    ];
+
+    let selectedKey = null;
+    let changedMonth = null;
+    let openedDay = null;
+    let addedDay = null;
+    let scrollCalled = 0;
+
+    function renderTreeWithFakeHooks(Component, props) {
+      const internals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+      const prevDispatcher = internals.H;
+      const fakeRef = { current: { scrollIntoView: () => { scrollCalled += 1; } } };
+      internals.H = {
+        useMemo: (fn) => fn(),
+        useRef: () => fakeRef,
+        useState: (init) => [typeof init === "function" ? init() : init, () => {}],
+        useEffect: () => {},
+        useCallback: (fn) => fn
+      };
+      try {
+        return Component(props);
+      } finally {
+        internals.H = prevDispatcher;
+      }
+    }
+
+    const tree = renderTreeWithFakeHooks(MonthSection, {
+      meals,
+      targets,
+      todayKey,
+      monthKey: "2026-01",
+      selectedDayKey: "2026-01-15",
+      onChangeMonthKey: (mk) => { changedMonth = mk; },
+      onSelectDayKey: (dk) => { selectedKey = dk; },
+      onOpenDay: (dk) => { openedDay = dk; },
+      onAddMeal: (dk) => { addedDay = dk; }
+    });
+
+    // Previous button crosses year change: January 2026 -> December 2025
+    const prevBtn = collectElements(tree, (el) => el.props?.className === "pc-month-nav-btn" && el.props?.["aria-label"] === "December 2025")[0];
+    assert.ok(prevBtn);
+    prevBtn.props.onClick();
+    assert.equal(changedMonth, "2025-12");
+
+    // Day tap selects day without scrolling
+    const dayBtn = collectElements(tree, (el) => typeof el.props?.className === "string" && el.props.className.includes("pc-month-cell") && el.props?.["aria-label"]?.startsWith("12 January"))[0];
+    assert.ok(dayBtn);
+    dayBtn.props.onClick();
+    assert.equal(selectedKey, "2026-01-12");
+    assert.equal(scrollCalled, 0, "Tapping a calendar day must NOT scroll the page");
+
+    // Open day and Add a meal fire with exact dayKey
+    const openDayBtn = collectElements(tree, (el) => el.props?.className === "pc-month-open-day")[0];
+    openDayBtn.props.onClick();
+    assert.equal(openedDay, "2026-01-15");
+
+    const addMealBtn = collectElements(tree, (el) => el.props?.className === "pc-month-add-meal")[0];
+    addMealBtn.props.onClick();
+    assert.equal(addedDay, "2026-01-15");
+
+    // Bar tap selects day AND scrolls selected day panel into view
+    const loggedTree = renderTreeWithFakeHooks(MonthSection, {
+      meals,
+      targets,
+      todayKey,
+      monthKey: "2026-12",
+      selectedDayKey: "2026-12-28",
+      onSelectDayKey: (dk) => { selectedKey = dk; }
+    });
+    const barBtn = collectElements(loggedTree, (el) => typeof el.props?.className === "string" && el.props.className.includes("pc-month-bar-btn") && el.props?.["aria-label"]?.startsWith("20 December"))[0];
+    assert.ok(barBtn);
+    barBtn.props.onClick();
+    assert.equal(selectedKey, "2026-12-20");
+    assert.equal(scrollCalled, 1, "Tapping a graph bar scrolls the selected day into view");
+
+    // Return-from-Day round trip preserves exact month & day
+    monthLogicSsr.clearMonthViewReturnState();
+    monthLogicSsr.saveMonthViewReturnState({
+      period: "month",
+      monthKey: "2025-12",
+      selectedDayKey: "2025-12-10"
+    });
+
+    const dayHtml = renderToStaticMarkup(
+      React.createElement(DayScreen, {
+        dayKey: "2025-12-10",
+        meals,
+        onBack: () => {}
+      })
+    );
+    assert.match(dayHtml, /aria-label="Back"/);
+    assert.ok(stripTags(dayHtml).includes("Rajma"));
+
+    const restoredHtml = renderToStaticMarkup(
+      React.createElement(WeekScreen, {
+        meals,
+        targets,
+        todayKey
+      })
+    );
+    const restoredText = stripTags(restoredHtml);
+    assert.match(restoredHtml, /aria-selected="true"[^>]*>Month</);
+    assert.ok(restoredText.includes("December 2025"));
+    assert.ok(restoredText.includes("Wednesday 10 December"));
+    assert.ok(restoredText.includes("Rajma"));
+
+    // One-shot consume: next fresh visit defaults back to Week
+    assert.equal(monthLogicSsr.consumeMonthViewReturnState(), null);
+    const freshHtml = renderToStaticMarkup(
+      React.createElement(WeekScreen, {
+        meals,
+        targets,
+        todayKey
+      })
+    );
+    assert.match(freshHtml, /aria-selected="true"[^>]*>Week</);
+  });
+
+  it("enforces layout & visual guards for 390/360/320 px, 200% text, no emojis/red/green/cards/praise", () => {
+    const css = readFileSync(path.join(weekDir, "week.css"), "utf8");
+    const monthJsx = readFileSync(path.join(weekDir, "MonthSection.jsx"), "utf8");
+    const monthJs = readFileSync(path.join(weekDir, "monthLogic.js"), "utf8");
+
+    assert.match(css, /\.pc-month-grid\s*\{[^}]*grid-template-columns:\s*repeat\(7,\s*minmax\(0,\s*1fr\)\)/s);
+    assert.match(css, /\.pc-month-nav-btn\s*\{[^}]*min-width:\s*44px/s);
+    assert.match(css, /\.pc-month-nav-btn\s*\{[^}]*min-height:\s*44px/s);
+    assert.match(css, /\.pc-month-cell\s*\{[^}]*min-height:\s*max\(44px,\s*2\.5em\)/s);
+    assert.match(css, /\.pc-month-day-head\s*\{[^}]*flex-wrap:\s*wrap/s);
+    assert.match(css, /\.pc-day-topbar\s*\{[^}]*flex-wrap:\s*wrap/s);
+    assert.match(css, /@media\s*\(max-width:\s*365px\)/);
+
+    const monthCssSlice = css.slice(css.indexOf("/* ── Month view"));
+    assert.doesNotMatch(monthCssSlice, /--danger|red|green|box-shadow|linear-gradient|radial-gradient/i);
+    assert.doesNotMatch(monthJsx, /[\u{1F300}-\u{1FAFF}]/u);
+    assert.doesNotMatch(monthJs, /[\u{1F300}-\u{1FAFF}]/u);
+    assert.doesNotMatch(`${monthJsx}\n${monthJs}`, /\b(great job|awesome|well done|proud|oops|uh oh|bad day|failed|cheat|guilt|streak)\b/i);
+  });
+});

@@ -1,6 +1,24 @@
 export { ProgressScreen, WeekScreen } from "./WeekScreen.jsx";
+export { MonthSection } from "./MonthSection.jsx";
 export { DayScreen } from "./DayScreen.jsx";
 export { ReportScreen } from "./ReportScreen.jsx";
+export {
+  buildMonthChartModel,
+  buildMonthDaysModel,
+  buildSelectedDayDetail,
+  clearMonthViewReturnState,
+  computeMonthCalendarFillPct,
+  consumeMonthViewReturnState,
+  formatFullDayHeading,
+  formatMonthNameOnly,
+  formatMonthTitle,
+  getDaysInMonth,
+  getMonthFirstWeekdayMonFirst,
+  getMonthKeyFromDayKey,
+  parseMonthKey,
+  saveMonthViewReturnState,
+  shiftMonthKey
+} from "./monthLogic.js";
 export {
   DEFAULT_PROGRESS_WATER_GOAL_ML,
   buildProgressModel,

@@ -6,7 +6,7 @@ import {
   WEIGHT_MAX_KG,
   WEIGHT_MIN_KG
 } from "../../../data/limits.js";
-import { getLogicalDayKey, MEAL_TYPES } from "./dayBoundary.js";
+import { getLogicalDayKey, MEAL_TYPES, shiftDayKey } from "./dayBoundary.js";
 import {
   isPlateUnitDish,
   normalizeItemUnitAndAmount,
@@ -66,6 +66,158 @@ const FORBIDDEN_PHOTO_KEYS = new Set([
   "blob",
   "file"
 ]);
+
+export const ARCHIVE_COMPACT_DAYS = 30;
+
+const ARCHIVE_DROP_ITEM_KEYS = new Set([
+  "box_2d",
+  "boxes_2d",
+  "labelPos",
+  "label_pos",
+  "labelBox",
+  "label_box",
+  "alternatives",
+  "brandCandidates",
+  "needsBrandChoice",
+  "brandResolved",
+  "appearance",
+  "otherCallName",
+  "menuCandidate",
+  "twoCallsDisagree",
+  "menuDisagrees",
+  "notSure",
+  "dishQuestionResolved",
+  "prepResolved",
+  "prepUnspecified",
+  "prepUnresolved",
+  "fromPhoto",
+  "sourceTranscript",
+  "lookupStatus",
+  "lookupError",
+  "lookupQuery",
+  "lookupQuantity",
+  "lookupUnit",
+  "baseGrams",
+  "baseLow",
+  "baseHigh",
+  "low",
+  "high"
+]);
+
+const ARCHIVE_COUNTABLE_UNITS = new Set([
+  "pieces",
+  "slice",
+  "packet",
+  "small_packet",
+  "bottle",
+  "can",
+  "bar",
+  "scoop"
+]);
+
+const ARCHIVE_WHOLE_STEP_UNITS = new Set([
+  "pieces",
+  "slice",
+  "packet",
+  "small_packet",
+  "bottle",
+  "can",
+  "bar",
+  "scoop"
+]);
+
+const ARCHIVE_OPTIONAL_NULLABLE_KEYS = new Set([
+  "gramsPerPiece",
+  "packGrams",
+  "barcode",
+  "shapeRecipe"
+]);
+
+const ARCHIVE_OPTIONAL_EMPTY_STRING_KEYS = new Set([
+  "brand",
+  "category"
+]);
+
+const ARCHIVE_OPTIONAL_EMPTY_ARRAY_KEYS = new Set([
+  "allergens",
+  "packSizesG",
+  "missingMacros"
+]);
+
+const ARCHIVE_MACRO_KEYS = ["kcal", "protein", "carbs", "fat"];
+
+function hasFiniteArchiveMacro(item) {
+  return ARCHIVE_MACRO_KEYS.some(
+    (k) => typeof item[k] === "number" && Number.isFinite(item[k])
+  );
+}
+
+/**
+ * Drop photo-only / temporary / redundant default fields from a meal item older than 30 days.
+ * Keeps every field needed to display the meal on any screen or edit it accurately.
+ * @param {object} item
+ * @returns {object}
+ */
+export function compactMealItemForArchive(item) {
+  if (!isPlainObject(item)) return item;
+  const out = {};
+  const hasPositiveGrams =
+    typeof item.grams === "number" && Number.isFinite(item.grams) && item.grams > 0;
+  const hasUnit = typeof item.unit === "string" && item.unit.trim().length > 0;
+  const unitLower = hasUnit ? item.unit.trim().toLowerCase() : "";
+  const isPreserveNullMacroSource =
+    item.nutritionSource === "from-packet" || item.nutritionSource === "user-entry";
+  const canDropPer100g = hasPositiveGrams && hasFiniteArchiveMacro(item);
+
+  for (const [k, v] of Object.entries(item)) {
+    if (v === undefined) continue;
+    if (ARCHIVE_DROP_ITEM_KEYS.has(k)) continue;
+    if (k === "per100g" && canDropPer100g) continue;
+    if (k === "confidence" && v !== "low") continue;
+    if (k === "nutritionSource" && v === "gemini-estimate") continue;
+    if (k === "portionType" && hasUnit) continue;
+    if (k === "count" && v === 1 && !ARCHIVE_COUNTABLE_UNITS.has(unitLower)) continue;
+    if (k === "quantity") {
+      if (ARCHIVE_WHOLE_STEP_UNITS.has(unitLower) && v === item.count) continue;
+      if ((unitLower === "grams" || unitLower === "ml") && v === item.grams) continue;
+    }
+    if (v === null && ARCHIVE_OPTIONAL_NULLABLE_KEYS.has(k)) continue;
+    if (v === null && ARCHIVE_MACRO_KEYS.includes(k) && !isPreserveNullMacroSource) continue;
+    if (v === "" && ARCHIVE_OPTIONAL_EMPTY_STRING_KEYS.has(k)) continue;
+    if (Array.isArray(v) && v.length === 0 && ARCHIVE_OPTIONAL_EMPTY_ARRAY_KEYS.has(k)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * Compact a meal record ONLY if its logical day is strictly more than 30 days before `todayKey`.
+ * Meals are NEVER deleted.
+ * @param {object} meal
+ * @param {string} [todayKey]
+ * @returns {object}
+ */
+export function compactOldMeal(meal, todayKey = getLogicalDayKey(new Date())) {
+  if (!isPlainObject(meal)) return meal;
+  const mealDayKey =
+    typeof meal.dayKey === "string" && meal.dayKey.trim()
+      ? meal.dayKey.trim()
+      : getLogicalDayKey(meal.timestamp);
+  const cutoffKey = shiftDayKey(todayKey, -ARCHIVE_COMPACT_DAYS);
+  if (!mealDayKey || mealDayKey >= cutoffKey) {
+    return meal;
+  }
+  const items = Array.isArray(meal.items)
+    ? meal.items.map(compactMealItemForArchive)
+    : [];
+  return {
+    id: meal.id,
+    mealType: meal.mealType,
+    timestamp: meal.timestamp,
+    dayKey: mealDayKey,
+    items
+  };
+}
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -475,9 +627,18 @@ export function createDefaultState(deviceId) {
   };
 }
 
-export function sanitizeStateForStorage(state) {
+export function sanitizeStateForStorage(state, options = {}) {
   const safe = isPlainObject(state) ? state : {};
-  const meals = Array.isArray(safe.meals) ? safe.meals.map(sanitizeMeal).filter(Boolean) : [];
+  const todayKey =
+    typeof options.todayKey === "string" && options.todayKey.trim()
+      ? options.todayKey.trim()
+      : getLogicalDayKey(new Date());
+  const meals = Array.isArray(safe.meals)
+    ? safe.meals
+        .map(sanitizeMeal)
+        .filter(Boolean)
+        .map((meal) => compactOldMeal(meal, todayKey))
+    : [];
   return {
     version: STORAGE_VERSION,
     ageConfirmed: Boolean(safe.ageConfirmed),

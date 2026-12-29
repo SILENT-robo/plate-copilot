@@ -411,13 +411,31 @@ export function recalculateItemFromGrams(item, nextGrams) {
                       : item.quantity
     : undefined;
 
-  const per100g = item.per100g;
+  let per100g = item.per100g;
+  let derivedPer100g = null;
+  if (!per100g && typeof item.grams === "number" && Number.isFinite(item.grams) && item.grams > 0) {
+    const candidate = {};
+    let hasAnyMacro = false;
+    for (const k of ["kcal", "protein", "carbs", "fat"]) {
+      if (typeof item[k] === "number" && Number.isFinite(item[k])) {
+        candidate[k] = (item[k] * 100) / item.grams;
+        hasAnyMacro = true;
+      } else {
+        candidate[k] = null;
+      }
+    }
+    if (hasAnyMacro) {
+      per100g = candidate;
+      derivedPer100g = candidate;
+    }
+  }
   if (!per100g) {
     return { ...item, grams, count, ...(quantity !== undefined ? { quantity } : {}), low, high };
   }
 
   return {
     ...item,
+    ...(derivedPer100g ? { per100g: derivedPer100g } : {}),
     grams,
     count,
     ...(quantity !== undefined ? { quantity } : {}),
