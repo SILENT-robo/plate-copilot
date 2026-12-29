@@ -26,6 +26,7 @@
  * Preserves legacy analyzer.parseCommand compatibility and never logs transcripts/audio/meals.
  */
 
+import { ThinkingLevel } from '@google/genai';
 import { validateWavBuffer } from './audioValidation.js';
 import {
   applyParsedAmountToItem,
@@ -78,7 +79,7 @@ import {
   shouldResolveWithProducts,
   verifyAnswerNumbersAgainstToolResults,
 } from './commandValidate.js';
-import { DEFAULT_TEXT_MODEL } from './config.js';
+import { DEFAULT_FALLBACK_MODEL, DEFAULT_TEXT_MODEL } from './config.js';
 import { getDefaultDishCatalog } from './dishes.js';
 import {
   AppError,
@@ -88,9 +89,17 @@ import {
   isTimeoutError,
   mapToAppError,
 } from './errors.js';
-import { DEFAULT_CALL_TIMEOUT_MS, getThinkingLevel, getTimeoutMs, isHydrogenModel } from './gemini.js';
+import {
+  DEFAULT_CALL_TIMEOUT_MS,
+  FALLBACK_COMMAND_MAX_OUTPUT_TOKENS,
+  getThinkingLevel,
+  getTimeoutMs,
+  isFallbackEligibleError,
+  isHydrogenModel,
+} from './gemini.js';
 import {
   abortableSleep,
+  createFallbackBudget,
   createGeminiLimitTracker,
   FLASH_LITE_DAILY_MESSAGE,
   FLASH_LITE_MAX_RETRY_WAIT_MS,
@@ -347,6 +356,8 @@ async function callWithTimeoutAndRetry({
   limitTracker = null,
   now = () => Date.now(),
   sleep = abortableSleep,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
 }) {
   const hydrogenCall = isHydrogenModel(modelName);
   if (!hydrogenCall && limitTracker?.isSkipped?.(modelName)) {
@@ -375,7 +386,7 @@ async function callWithTimeoutAndRetry({
       signal.addEventListener('abort', onCallerAbort, { once: true });
     }
 
-    const timer = setTimeout(() => {
+    const timer = setTimer(() => {
       timedOut = true;
       const timeoutErr = new AppError(
         'TIMEOUT',
@@ -401,7 +412,6 @@ async function callWithTimeoutAndRetry({
       if (getUpstreamStatus(normalizedErr) === 429) {
         const parsed429 = parseGemini429(normalizedErr, now());
         if (hydrogenCall) {
-          limitTracker?.record429?.(modelName, normalizedErr);
           throw mapToAppError(normalizedErr);
         }
         if (parsed429.kind === 'day') {
@@ -436,7 +446,7 @@ async function callWithTimeoutAndRetry({
       }
       throw mapped;
     } finally {
-      clearTimeout(timer);
+      clearTimer(timer);
       if (signal) {
         signal.removeEventListener('abort', onCallerAbort);
       }
@@ -686,9 +696,10 @@ function isOnlyUnsupportedCantDo(evalResult) {
   return (
     evalResult.readCalls.length === 0 &&
     evalResult.actionCalls.length === 1 &&
-    evalResult.actionCalls[0].tier === 'meta' &&
-    Boolean(evalResult.actionCalls[0].cantDo) &&
-    evalResult.actionCalls[0].cantDo.category === 'unsupported'
+    ((evalResult.actionCalls[0].tier === 'meta' &&
+      Boolean(evalResult.actionCalls[0].cantDo) &&
+      evalResult.actionCalls[0].cantDo.category === 'unsupported') ||
+      evalResult.actionCalls[0].type === 'other_topic')
   );
 }
 
@@ -1430,6 +1441,8 @@ export function createCommandHandler({
   geminiConfigured,
   textLogModel = DEFAULT_TEXT_MODEL,
   commandStrongModel = DEFAULT_COMMAND_STRONG_MODEL,
+  fallbackModel = DEFAULT_FALLBACK_MODEL,
+  fallbackBudget = null,
   dishCatalog = getDefaultDishCatalog(),
   productResolver = null,
   baseTimeoutMs = DEFAULT_CALL_TIMEOUT_MS,
@@ -1437,9 +1450,16 @@ export function createCommandHandler({
   now = () => Date.now(),
   limitTracker = createGeminiLimitTracker({ now }),
   sleep = abortableSleep,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
 }) {
   const primaryModel = textLogModel || DEFAULT_TEXT_MODEL;
   const strongModel = commandStrongModel || DEFAULT_COMMAND_STRONG_MODEL;
+  const effectiveFallbackModel =
+    typeof fallbackModel === 'string' && fallbackModel.trim() && fallbackModel.trim().toLowerCase() !== 'none'
+      ? fallbackModel.trim()
+      : null;
+  const effectiveFallbackBudget = fallbackBudget ?? createFallbackBudget({ now });
   const systemInstruction = buildCommandSystemInstruction();
 
   return async function handleCommand(req, res) {
@@ -1500,11 +1520,11 @@ export function createCommandHandler({
     }
 
     const { abortController, cleanup } = bindAbortController(res);
-    const deadlineMs = Date.now() + TOTAL_AGENT_BUDGET_MS;
+    const deadlineMs = now() + TOTAL_AGENT_BUDGET_MS;
 
     const getRemainingTimeout = (modelName) => {
       const modelCap = getTimeoutMs(modelName, baseTimeoutMs);
-      const remaining = Math.max(100, deadlineMs - Date.now());
+      const remaining = Math.max(100, deadlineMs - now());
       return Math.min(modelCap, remaining);
     };
 
@@ -1572,9 +1592,18 @@ export function createCommandHandler({
         return;
       }
 
-      const invokeModel = async (modelName, { correctiveNote = '', forceFinal = false, maxAttempts = 2 } = {}) => {
+      const invokeModel = async (
+        modelName,
+        {
+          correctiveNote = '',
+          forceFinal = false,
+          maxAttempts = 2,
+          thinkingLevelOverride,
+          maxOutputTokens,
+        } = {}
+      ) => {
         const timeoutMs = getRemainingTimeout(modelName);
-        const thinkingLevel = getThinkingLevel(modelName);
+        const thinkingLevel = thinkingLevelOverride ?? getThinkingLevel(modelName);
         const contents = buildContents({ input, round: input.round, correctiveNote, forceFinal });
 
         return callWithTimeoutAndRetry({
@@ -1585,6 +1614,8 @@ export function createCommandHandler({
           limitTracker,
           now,
           sleep,
+          setTimer,
+          clearTimer,
           invoke: (attemptSignal) =>
             aiClient.models.generateContent({
               model: modelName,
@@ -1592,6 +1623,7 @@ export function createCommandHandler({
               config: {
                 systemInstruction,
                 tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
+                ...(maxOutputTokens ? { maxOutputTokens } : {}),
                 thinkingConfig: { thinkingLevel },
                 httpOptions: {
                   timeout: timeoutMs,
@@ -1603,24 +1635,113 @@ export function createCommandHandler({
         });
       };
 
-      const strongSkipped = Boolean(strongModel && limitTracker?.isSkipped?.(strongModel));
       const canEscalate =
         Boolean(strongModel) &&
         strongModel !== primaryModel &&
-        !input.conversationState.escalated &&
-        !strongSkipped;
+        !input.conversationState.escalated;
 
       const allToolResults = collectAllToolResults(input);
       const hasAnyReads = allToolResults.length > 0;
       const hasPersonalDataReads = allToolResults.some((tr) => tr.name !== 'get_dish_nutrition');
 
-      let activeModel =
-        input.conversationState.escalated && !strongSkipped ? strongModel : primaryModel;
+      const invokeStrongWithFallback = async ({ correctiveNote = '', forceFinal = false } = {}) => {
+        let shouldTryFallback = false;
+        try {
+          const strongResponse = await invokeModel(strongModel, {
+            correctiveNote,
+            forceFinal,
+            maxAttempts: 1,
+          });
+          if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
+            return null;
+          }
+          const strongEval = evaluateModelOutput(strongResponse, {
+            input,
+            dishCatalog,
+            hasAnyReads,
+            hasPersonalDataReads,
+          });
+          if (
+            strongEval.readCalls.length > 0 ||
+            strongEval.actionCalls.length > 0 ||
+            strongEval.fallbackAnswer
+          ) {
+            return { evalResult: strongEval, response: strongResponse, modelUsed: strongModel };
+          }
+          shouldTryFallback = false;
+        } catch (err) {
+          if (abortController.signal.aborted && isAbortError(err)) {
+            return null;
+          }
+          shouldTryFallback = isFallbackEligibleError(err);
+          if (!isStrongModelFallbackError(err)) {
+            throw err;
+          }
+        }
+
+        if (
+          shouldTryFallback &&
+          effectiveFallbackModel &&
+          effectiveFallbackModel !== strongModel &&
+          effectiveFallbackModel !== primaryModel &&
+          effectiveFallbackBudget.consume('request')
+        ) {
+          try {
+            const fbResponse = await invokeModel(effectiveFallbackModel, {
+              correctiveNote,
+              forceFinal,
+              maxAttempts: 1,
+              thinkingLevelOverride: ThinkingLevel.LOW,
+              maxOutputTokens: FALLBACK_COMMAND_MAX_OUTPUT_TOKENS,
+            });
+            if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
+              return null;
+            }
+            const fbEval = evaluateModelOutput(fbResponse, {
+              input,
+              dishCatalog,
+              hasAnyReads,
+              hasPersonalDataReads,
+            });
+            if (
+              fbEval.readCalls.length > 0 ||
+              fbEval.actionCalls.length > 0 ||
+              fbEval.fallbackAnswer
+            ) {
+              return { evalResult: fbEval, response: fbResponse, modelUsed: effectiveFallbackModel };
+            }
+          } catch (fbErr) {
+            if (abortController.signal.aborted && isAbortError(fbErr)) {
+              return null;
+            }
+            // Gracefully carry on without failing the request.
+          }
+        }
+
+        return null;
+      };
+
+      let activeModel = input.conversationState.escalated ? strongModel : primaryModel;
       let escalated = input.conversationState.escalated;
       let totalInvalidCount = input.conversationState.invalidCount;
       const forceFinal = input.round >= MAX_AGENT_ROUNDS;
 
-      const primaryResponse = await invokeModel(activeModel, { forceFinal });
+      let primaryResponse;
+      if (input.conversationState.escalated && activeModel === strongModel) {
+        const strongOut = await invokeStrongWithFallback({ forceFinal });
+        if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
+        }
+        if (strongOut) {
+          primaryResponse = strongOut.response;
+          activeModel = strongOut.modelUsed;
+        } else {
+          activeModel = primaryModel;
+          primaryResponse = await invokeModel(primaryModel, { forceFinal });
+        }
+      } else {
+        primaryResponse = await invokeModel(activeModel, { forceFinal });
+      }
       if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
         return;
       }
@@ -1710,47 +1831,24 @@ export function createCommandHandler({
         }
       }
 
-      if (shouldEscalate && canEscalate && !escalated && !limitTracker?.isSkipped?.(strongModel)) {
+      if (shouldEscalate && canEscalate && !escalated) {
         escalated = true;
-        try {
-          const strongResponse = await invokeModel(strongModel, {
-            correctiveNote:
-              escalationReason === 'invalid_args_twice'
-                ? 'Previous attempts returned invalid tool arguments. Carefully match every schema parameter name, type, and enum.'
-                : escalationReason === 'cant_do_mismatch'
-                  ? 'Re-check the full tool list carefully; this request likely fits a supported Plate Copilot tool.'
-                  : '',
-            forceFinal,
-            maxAttempts: 1,
-          });
-          if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
-            return;
-          }
-          const strongEval = evaluateModelOutput(strongResponse, {
-            input,
-            dishCatalog,
-            hasAnyReads,
-            hasPersonalDataReads,
-          });
-          if (
-            strongEval.readCalls.length > 0 ||
-            strongEval.actionCalls.length > 0 ||
-            strongEval.fallbackAnswer
-          ) {
-            result = strongEval;
-            activeModel = strongModel;
-          }
-        } catch (err) {
-          if (abortController.signal.aborted && isAbortError(err)) {
-            return;
-          }
-          if (!(err instanceof AppError) && getUpstreamStatus(err) === 429) {
-            limitTracker?.record429?.(strongModel, err);
-          }
-          // Gracefully carry on with the primary model's result on 429/403/404/503/timeout/any error.
-          if (!isStrongModelFallbackError(err)) {
-            throw err;
-          }
+        const correctiveNote =
+          escalationReason === 'invalid_args_twice'
+            ? 'Previous attempts returned invalid tool arguments. Carefully match every schema parameter name, type, and enum.'
+            : escalationReason === 'cant_do_mismatch'
+              ? 'Re-check the full tool list carefully; this request likely fits a supported Plate Copilot tool.'
+              : '';
+        const strongOut = await invokeStrongWithFallback({
+          correctiveNote,
+          forceFinal,
+        });
+        if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
+        }
+        if (strongOut) {
+          result = strongOut.evalResult;
+          activeModel = strongOut.modelUsed;
         }
       }
 
@@ -2037,46 +2135,62 @@ export function createCommandHandler({
         let numCheck = verifyAnswerNumbersAgainstToolResults(payload.answer.text, allToolResults);
         if (!numCheck.ok) {
           const retryModel =
-            canEscalate && !escalated && !limitTracker?.isSkipped?.(strongModel)
+            canEscalate && !escalated
               ? strongModel
-              : isHydrogenModel(activeModel) && limitTracker?.isSkipped?.(activeModel)
-                ? primaryModel
-                : activeModel;
+              : activeModel;
           const correctiveNote = `Your previous answer had number(s) (${numCheck.badNumbers.join(', ')}) not found in the tool results. Retry with data_answer using ONLY numbers from the tool results, in concise style like "30 g of protein yesterday."`;
           try {
-            const groundedRes = await invokeModel(retryModel, {
-              correctiveNote,
-              forceFinal: true,
-              maxAttempts: 1,
-            });
-            if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
-              return;
-            }
-            const groundedEval = evaluateModelOutput(groundedRes, {
-              input,
-              dishCatalog,
-              hasAnyReads,
-              hasPersonalDataReads,
-            });
-            const groundedPayload = buildCommandResponse({
-              functionCalls: groundedEval.functionCalls,
-              transcript: groundedEval.transcript,
-              dishCatalog,
-              activeMealType: input.context?.activeMealType || null,
-              mealPickedByUser: Boolean(input.context?.mealPickedByUser),
-              localTime: input.context?.time || null,
-              modelUsed: retryModel,
-              fallbackAnswer: groundedEval.fallbackAnswer,
-            });
-            if (groundedPayload.answer && groundedPayload.answer.kind !== 'medical' && groundedPayload.answer.kind !== 'other') {
-              groundedPayload.answer = normalizeReadBackedAnswer(groundedPayload.answer, {
+            let groundedEval = null;
+            let usedRetryModel = retryModel;
+            if (retryModel === strongModel) {
+              const strongOut = await invokeStrongWithFallback({
+                correctiveNote,
+                forceFinal: true,
+              });
+              if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
+                return;
+              }
+              if (strongOut) {
+                groundedEval = strongOut.evalResult;
+                usedRetryModel = strongOut.modelUsed;
+              }
+            } else {
+              const groundedRes = await invokeModel(retryModel, {
+                correctiveNote,
+                forceFinal: true,
+                maxAttempts: 1,
+              });
+              if (abortController.signal.aborted || res.writableEnded || res.destroyed) {
+                return;
+              }
+              groundedEval = evaluateModelOutput(groundedRes, {
+                input,
+                dishCatalog,
                 hasAnyReads,
                 hasPersonalDataReads,
               });
-              numCheck = verifyAnswerNumbersAgainstToolResults(groundedPayload.answer.text, allToolResults);
-              if (numCheck.ok) {
-                payload = groundedPayload;
-                activeModel = retryModel;
+            }
+            if (groundedEval) {
+              const groundedPayload = buildCommandResponse({
+                functionCalls: groundedEval.functionCalls,
+                transcript: groundedEval.transcript,
+                dishCatalog,
+                activeMealType: input.context?.activeMealType || null,
+                mealPickedByUser: Boolean(input.context?.mealPickedByUser),
+                localTime: input.context?.time || null,
+                modelUsed: usedRetryModel,
+                fallbackAnswer: groundedEval.fallbackAnswer,
+              });
+              if (groundedPayload.answer && groundedPayload.answer.kind !== 'medical' && groundedPayload.answer.kind !== 'other') {
+                groundedPayload.answer = normalizeReadBackedAnswer(groundedPayload.answer, {
+                  hasAnyReads,
+                  hasPersonalDataReads,
+                });
+                numCheck = verifyAnswerNumbersAgainstToolResults(groundedPayload.answer.text, allToolResults);
+                if (numCheck.ok) {
+                  payload = groundedPayload;
+                  activeModel = usedRetryModel;
+                }
               }
             }
           } catch (err) {

@@ -8,6 +8,9 @@ import { cleanDishName, findDishSpec } from '../../data/dishesTable.js';
 import { isCondimentDishName, matchDish, normalizeDishPhoneticKey } from '../../data/dishMatch.js';
 import { getCanonicalDishUnit, isWholeStepUnit, normalizePortionUnit } from '../../data/portionLimits.js';
 import { calculateMealNutrition, dedupeFindItems, round1 } from './calculate.js';
+import { DEFAULT_PORTION_MODEL } from './config.js';
+import { AppError } from './errors.js';
+import { CAREFUL_PHOTO_TIMEOUT_MS } from './gemini.js';
 import { resolvePhotoItemNames } from './photoNameMatch.js';
 import {
   isFlatbreadForEdgesSeen,
@@ -344,6 +347,7 @@ function packetResultToAnalyzeResponse(packetRes) {
     totals: { kcal, protein, carbs, fat },
     checked: true,
     checkedByHydrogen: false,
+    checkedBy: null,
     showsPacketOrLabel: true,
     fromPacketHandoff: true,
   };
@@ -551,6 +555,9 @@ export async function analyzeTrayPhoto({
   signal,
   onStage,
   onDraft,
+  totalTimeoutMs = CAREFUL_PHOTO_TIMEOUT_MS,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
 }) {
   const imageBase64 = imageBuffer.toString('base64');
   let showsPacketOrLabel = false;
@@ -683,16 +690,19 @@ export async function analyzeTrayPhoto({
   }
 
   // Backward-compatible path for unit tests providing only { findFood, estimatePortions }
-  if (typeof analyzer.readPhotoCareful !== 'function') {
+  if (typeof analyzer.readPhotoCareful !== 'function' && typeof analyzer.readPhotoCarefulWithMeta !== 'function') {
     const fastOnly = await runFastPipeline(signal, () => true);
     return maybeHandoffToPacketReader({
       ...fastOnly,
       checkedByHydrogen: false,
+      checkedBy: null,
     });
   }
 
   const fastController = new AbortController();
   const carefulController = new AbortController();
+  let totalTimedOut = false;
+  let totalTimer = null;
   const onCallerAbort = () => {
     const reason = signal?.reason || new DOMException('Request cancelled', 'AbortError');
     fastController.abort(reason);
@@ -704,6 +714,14 @@ export async function analyzeTrayPhoto({
     } else {
       signal.addEventListener('abort', onCallerAbort, { once: true });
     }
+  }
+  if (typeof totalTimeoutMs === 'number' && Number.isFinite(totalTimeoutMs) && totalTimeoutMs > 0) {
+    totalTimer = setTimer(() => {
+      totalTimedOut = true;
+      const reason = new AppError('TIMEOUT', 504, 'This request took too long. Please try again.');
+      fastController.abort(reason);
+      carefulController.abort(reason);
+    }, totalTimeoutMs);
   }
 
   let carefulWon = false;
@@ -805,12 +823,32 @@ export async function analyzeTrayPhoto({
 
   const carefulPromise = (async () => {
     try {
-      const carefulRawText = await analyzer.readPhotoCareful({
-        imageBase64,
-        mimeType,
-        hints,
-        signal: carefulController.signal,
-      });
+      const validateCarefulText = (rawText) => {
+        const parsed = parseModelJson(rawText);
+        validatePortionOutput(parsed);
+      };
+      let carefulRawText;
+      let checkedBy = DEFAULT_PORTION_MODEL;
+      let checkedByHydrogen = true;
+      if (typeof analyzer.readPhotoCarefulWithMeta === 'function') {
+        const meta = await analyzer.readPhotoCarefulWithMeta({
+          imageBase64,
+          mimeType,
+          hints,
+          signal: carefulController.signal,
+          validateText: validateCarefulText,
+        });
+        carefulRawText = meta?.text;
+        checkedBy = meta?.modelUsed || null;
+        checkedByHydrogen = Boolean(meta?.isHydrogen);
+      } else {
+        carefulRawText = await analyzer.readPhotoCareful({
+          imageBase64,
+          mimeType,
+          hints,
+          signal: carefulController.signal,
+        });
+      }
       const carefulParsed = parseModelJson(carefulRawText);
       if (carefulParsed?.showsPacketOrLabel === true) {
         showsPacketOrLabel = true;
@@ -822,7 +860,8 @@ export async function analyzeTrayPhoto({
           items: [],
           totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
           checked: true,
-          checkedByHydrogen: true,
+          checkedByHydrogen,
+          checkedBy,
         };
       } else {
         const resolved = resolvePhotoItemNames({
@@ -836,7 +875,8 @@ export async function analyzeTrayPhoto({
           ...calculated,
           items: normalizePhotoOutputItems(calculated.items, dishCatalog),
           checked: true,
-          checkedByHydrogen: true,
+          checkedByHydrogen,
+          checkedBy,
         };
       }
 
@@ -851,6 +891,7 @@ export async function analyzeTrayPhoto({
       if (
         err?.code === 'CAREFUL_COOLDOWN' ||
         err?.code === 'CAREFUL_PAUSED' ||
+        err?.code === 'CAREFUL_CAP_REACHED' ||
         err?.code === 'RATE_LIMIT_DAILY' ||
         err?.code === 'RATE_LIMIT_MINUTE' ||
         err?.status === 429
@@ -884,13 +925,26 @@ export async function analyzeTrayPhoto({
         ...resFast,
         checked: false,
         checkedByHydrogen: false,
+        checkedBy: null,
       });
     }
-    if ((carefulError?.code === 'CAREFUL_COOLDOWN' || carefulError?.code === 'CAREFUL_PAUSED') && fastError) {
+    if (totalTimedOut) {
+      throw new AppError('TIMEOUT', 504, 'This request took too long. Please try again.');
+    }
+    if (
+      (carefulError?.code === 'CAREFUL_COOLDOWN' ||
+        carefulError?.code === 'CAREFUL_PAUSED' ||
+        carefulError?.code === 'CAREFUL_CAP_REACHED') &&
+      fastError
+    ) {
       throw fastError;
     }
     throw carefulError || fastError;
   } finally {
+    if (totalTimer !== null) {
+      clearTimer(totalTimer);
+      totalTimer = null;
+    }
     if (signal) {
       signal.removeEventListener('abort', onCallerAbort);
     }

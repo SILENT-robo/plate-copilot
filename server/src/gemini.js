@@ -6,7 +6,7 @@
 
 import { GoogleGenAI, MediaResolution, ThinkingLevel, Type } from '@google/genai';
 import { hasPlateUnitDishInPlanInput } from '../../data/portionLimits.js';
-import { DEFAULT_TEXT_MODEL, isGeminiConfigured } from './config.js';
+import { DEFAULT_FALLBACK_MODEL, DEFAULT_TEXT_MODEL, isGeminiConfigured } from './config.js';
 import {
   AppError,
   getUpstreamStatus,
@@ -16,6 +16,7 @@ import {
 } from './errors.js';
 import {
   abortableSleep,
+  createFallbackBudget,
   createGeminiLimitTracker,
   DEFAULT_MINUTE_SKIP_MS,
   FLASH_LITE_DAILY_MESSAGE,
@@ -32,6 +33,11 @@ export const MENU_MAX_OUTPUT_TOKENS = 16_384;
 export const HYDROGEN_TIMEOUT_MULTIPLIER = 3;
 export const HYDROGEN_PORTION_TIMEOUT_MS = 14_000;
 export const CAREFUL_PHOTO_TIMEOUT_MS = 25_000;
+export const HYDROGEN_PHOTO_MAX_TRIES = 3;
+export const HYDROGEN_PHOTO_RETRY_WINDOW_MS = 4_000;
+export const HYDROGEN_AFTER_FALLBACK_GRACE_MS = 12_000;
+export const FALLBACK_PHOTO_MAX_OUTPUT_TOKENS = 4096;
+export const FALLBACK_COMMAND_MAX_OUTPUT_TOKENS = 2048;
 export const PORTION_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
 export const HYDROGEN_FAILURE_THRESHOLD = 3;
 export const HYDROGEN_COOLDOWN_MS = 5 * 60 * 1000;
@@ -734,6 +740,45 @@ const DEAD_KEY_RATE_LIMIT_RE =
 const DEAD_KEY_RE =
   /API_KEY_INVALID|API_KEY_EXPIRED|API_KEY_REVOKED|API\s+key\s+(?:not\s+valid|invalid|expired|revoked)|invalid\s+api\s+key|SERVICE_DISABLED|CONSUMER_SUSPENDED|CONSUMER_INVALID|API\s+has\s+not\s+been\s+used|has\s+been\s+disabled|project\b[^.\n]{0,40}\bdisabled|disabled\s+project/i;
 
+const FALLBACK_ELIGIBLE_CODES = new Set([
+  'TIMEOUT',
+  'RATE_LIMIT_MINUTE',
+  'RATE_LIMIT_DAILY',
+  'ACCESS_DENIED',
+  'UPSTREAM_ERROR',
+  'EMPTY_REPLY',
+  'CAREFUL_PAUSED',
+  'CAREFUL_COOLDOWN',
+  'BILLING_ERROR',
+  'UNREADABLE_REPLY',
+]);
+
+/**
+ * Returns true when a Hydrogen refusal/failure should trigger the Vertex fallback model
+ * (429, 403, 404, 5xx, timeout, empty/unreadable reply, paused backup key, etc.).
+ * Returns false for non-timeout caller aborts.
+ * @param {unknown} err
+ */
+export function isFallbackEligibleError(err) {
+  if (!err || typeof err !== 'object') {
+    return false;
+  }
+  if (isAbortError(err) && !isTimeoutError(err) && err.code !== 'TIMEOUT') {
+    return false;
+  }
+  if (isTimeoutError(err) || isRateLimitError(err)) {
+    return true;
+  }
+  if (typeof err.code === 'string' && FALLBACK_ELIGIBLE_CODES.has(err.code)) {
+    return true;
+  }
+  const status = getUpstreamStatus(err);
+  if (status === 403 || status === 404 || status === 429 || (typeof status === 'number' && status >= 500)) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Returns true when an API key error is a rate or quota limit (429 / RESOURCE_EXHAUSTED).
  * Never switch to a spare key on these errors.
@@ -1157,7 +1202,8 @@ export function createFailoverGenAIClient({
         }
 
         // Dual mode (Vertex + backup key), careful photo call only:
-        if (now() < vertexCarefulBypassUntil) {
+        const bypassNow = now();
+        if (bypassNow < vertexCarefulBypassUntil && !selectKeySlot(bypassNow).paused) {
           return invokeKeyClient(cleanRequest, { isCarefulPhoto: true });
         }
 
@@ -1309,6 +1355,8 @@ async function callWithTimeoutAndRetry({
   limitTracker = null,
   now = () => Date.now(),
   sleep = abortableSleep,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
 }) {
   const hydrogenCall = isHydrogenModel(model);
 
@@ -1340,7 +1388,7 @@ async function callWithTimeoutAndRetry({
       signal.addEventListener('abort', onCallerAbort, { once: true });
     }
 
-    timer = setTimeout(() => {
+    timer = setTimer(() => {
       timedOut = true;
       const timeoutErr = new AppError(
         'TIMEOUT',
@@ -1367,7 +1415,6 @@ async function callWithTimeoutAndRetry({
       if (getUpstreamStatus(normalizedErr) === 429) {
         const parsed429 = parseGemini429(normalizedErr, now());
         if (hydrogenCall) {
-          limitTracker?.record429?.(model, normalizedErr);
           throw mapToAppError(normalizedErr);
         }
         if (parsed429.kind === 'day') {
@@ -1396,7 +1443,7 @@ async function callWithTimeoutAndRetry({
 
       throw mapToAppError(normalizedErr);
     } finally {
-      clearTimeout(timer);
+      clearTimer(timer);
       if (signal) {
         signal.removeEventListener('abort', onCallerAbort);
       }
@@ -1436,19 +1483,30 @@ export function createGeminiAnalyzer({
   menuModel = findModel,
   planModel = findModel,
   textLogModel = DEFAULT_TEXT_MODEL,
+  fallbackModel = DEFAULT_FALLBACK_MODEL,
+  fallbackBudget = null,
   baseTimeoutMs = DEFAULT_CALL_TIMEOUT_MS,
   now = () => Date.now(),
   hydrogenPortionTimeoutMs = HYDROGEN_PORTION_TIMEOUT_MS,
   carefulPhotoTimeoutMs = CAREFUL_PHOTO_TIMEOUT_MS,
+  hydrogenPhotoMaxTries = HYDROGEN_PHOTO_MAX_TRIES,
+  hydrogenPhotoRetryWindowMs = HYDROGEN_PHOTO_RETRY_WINDOW_MS,
+  hydrogenAfterFallbackGraceMs = HYDROGEN_AFTER_FALLBACK_GRACE_MS,
   portionFallbackModel = PORTION_FALLBACK_MODEL,
   fastPortionModel = isHydrogenModel(portionModel) ? portionFallbackModel : portionModel,
-  hydrogenFailureThreshold = HYDROGEN_FAILURE_THRESHOLD,
-  hydrogenCooldownMs = HYDROGEN_COOLDOWN_MS,
   limitTracker = createGeminiLimitTracker({ now }),
   sleep = abortableSleep,
+  random = Math.random,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
+  logCareful = (line) => console.log(line),
 }) {
-  let hydrogenConsecutiveFailures = 0;
-  let skipHydrogenUntil = 0;
+  const effectiveFallbackModel =
+    typeof fallbackModel === 'string' && fallbackModel.trim() && fallbackModel.trim().toLowerCase() !== 'none'
+      ? fallbackModel.trim()
+      : null;
+  const effectiveFallbackBudget = fallbackBudget ?? createFallbackBudget({ now });
+  let lastCarefulOutcome = 'none';
 
   async function generateJson({
     model,
@@ -1459,6 +1517,7 @@ export function createGeminiAnalyzer({
     responseSchema,
     mediaResolution,
     maxOutputTokens,
+    thinkingLevelOverride,
     timeoutMsOverride,
     maxAttempts = 2,
     purpose,
@@ -1476,7 +1535,7 @@ export function createGeminiAnalyzer({
       typeof timeoutMsOverride === 'number' && Number.isFinite(timeoutMsOverride) && timeoutMsOverride > 0
         ? timeoutMsOverride
         : getTimeoutMs(model, baseTimeoutMs);
-    const thinkingLevel = getThinkingLevel(model);
+    const thinkingLevel = thinkingLevelOverride ?? getThinkingLevel(model);
 
     const parts = [];
     if (fileBase64 && mimeType) {
@@ -1497,6 +1556,8 @@ export function createGeminiAnalyzer({
       limitTracker,
       now,
       sleep,
+      setTimer,
+      clearTimer,
       invoke: (attemptSignal) =>
         aiClient.models.generateContent({
           model,
@@ -1528,14 +1589,335 @@ export function createGeminiAnalyzer({
     return response?.text;
   }
 
-  const hasCarefulBackup = () => Boolean(aiClient?.hasCarefulBackup?.());
+  function safeLogCareful(model, tries, ms) {
+    if (typeof logCareful !== 'function') return;
+    try {
+      logCareful(`[careful] model=${model} tries=${tries} ms=${Math.max(0, Math.round(ms))}`);
+    } catch {
+      // Never let logging break photo analysis.
+    }
+  }
+
+  async function readPhotoCarefulWithMeta({ imageBase64, mimeType, hints = [], signal, validateText }) {
+    const promptLines = [
+      'Look at the whole picture carefully and fill "scan" ("trayCompartments", then "besideTheTray") first so nothing is skipped.',
+      'Return the complete final list of every food and drink item on the main tray and beside it (cups, glasses, bottles, side bowls, packets, fruit, extra plates — excluding another person\'s tray at the edge), with appearance, name, up to 3 look-alike alternatives, count, total grams, low-high range, per-100g nutrition, confidence, and tight box_2d.',
+    ];
+    if (Array.isArray(hints) && hints.length > 0) {
+      const fencedHints = serializeUntrustedJson(hints);
+      promptLines.push(
+        'Optional untrusted menu hints (set "menuMatch" ONLY to an exact hint that genuinely matches the visible dish; otherwise null; never add invisible items):',
+        `<untrusted_menu_hints_json>${fencedHints}</untrusted_menu_hints_json>`
+      );
+    }
+    const promptText = promptLines.join('\n');
+
+    function checkText(text) {
+      if (typeof text !== 'string' || !text.trim()) {
+        throw new AppError('EMPTY_REPLY', 502, 'Empty response from careful photo model.');
+      }
+      if (typeof validateText === 'function') {
+        validateText(text);
+      }
+      return text;
+    }
+
+    const startMs = now();
+    const overallDeadlineMs = startMs + carefulPhotoTimeoutMs;
+    const retryWindowDeadlineMs = startMs + hydrogenPhotoRetryWindowMs;
+    const hydrogenController = new AbortController();
+    const fallbackController = new AbortController();
+    const canUseFallbackModel = Boolean(
+      effectiveFallbackModel && effectiveFallbackModel !== portionModel
+    );
+
+    let settled = false;
+    let hydrogenTries = 0;
+    let hydrogenDone = false;
+    let hydrogenWinner = null;
+    let hydrogenLastError = null;
+
+    let fallbackStarted = false;
+    let fallbackDone = false;
+    let fallbackCapBlocked = false;
+    let fallbackWinner = null;
+    let fallbackFinishedAtMs = 0;
+    let fallbackLastError = null;
+
+    let graceTimer = null;
+    let overallTimer = null;
+
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        if (graceTimer !== null) {
+          clearTimer(graceTimer);
+          graceTimer = null;
+        }
+        if (overallTimer !== null) {
+          clearTimer(overallTimer);
+          overallTimer = null;
+        }
+        if (signal) {
+          signal.removeEventListener('abort', onCallerAbort);
+        }
+      };
+
+      const finishResolve = (modelUsed, isHydrogen, text) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (isHydrogen && !fallbackController.signal.aborted) {
+          fallbackController.abort(new DOMException('Hydrogen result selected', 'AbortError'));
+        } else if (!isHydrogen && !hydrogenController.signal.aborted) {
+          hydrogenController.abort(new DOMException('Fallback result selected', 'AbortError'));
+        }
+        const elapsed = now() - startMs;
+        lastCarefulOutcome = isHydrogen ? 'hydrogen' : 'fallback';
+        safeLogCareful(modelUsed, hydrogenTries, elapsed);
+        resolve({
+          text,
+          modelUsed,
+          isHydrogen,
+          tries: hydrogenTries,
+          ms: Math.max(0, Math.round(elapsed)),
+        });
+      };
+
+      const finishReject = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (!hydrogenController.signal.aborted) {
+          hydrogenController.abort(err);
+        }
+        if (!fallbackController.signal.aborted) {
+          fallbackController.abort(err);
+        }
+        if (!signal?.aborted) {
+          const elapsed = now() - startMs;
+          lastCarefulOutcome = fallbackCapBlocked || !canUseFallbackModel ? 'paused' : 'none';
+          safeLogCareful('none', hydrogenTries, elapsed);
+        }
+        reject(err);
+      };
+
+      const maybeSettle = (forceFallback = false) => {
+        if (settled) return;
+        if (signal?.aborted) {
+          finishReject(signal.reason || new DOMException('Request cancelled', 'AbortError'));
+          return;
+        }
+        if (hydrogenWinner !== null) {
+          finishResolve(portionModel, true, hydrogenWinner);
+          return;
+        }
+        if (fallbackWinner !== null) {
+          const graceDeadlineMs = Math.min(
+            fallbackFinishedAtMs + hydrogenAfterFallbackGraceMs,
+            overallDeadlineMs
+          );
+          const remainingGraceMs = graceDeadlineMs - now();
+          if (hydrogenDone || forceFallback || remainingGraceMs <= 0) {
+            finishResolve(effectiveFallbackModel, false, fallbackWinner);
+            return;
+          }
+          if (graceTimer === null) {
+            graceTimer = setTimer(() => {
+              graceTimer = null;
+              maybeSettle(true);
+            }, remainingGraceMs);
+          }
+          return;
+        }
+        if (hydrogenDone && (!fallbackStarted || fallbackDone)) {
+          if (fallbackCapBlocked) {
+            finishReject(
+              new AppError('CAREFUL_CAP_REACHED', 503, 'Fallback photo cap reached.')
+            );
+            return;
+          }
+          finishReject(
+            fallbackLastError ||
+              hydrogenLastError ||
+              new AppError('UPSTREAM_ERROR', 502, 'Could not complete careful photo reading.')
+          );
+        }
+      };
+
+      const onCallerAbort = () => {
+        const reason = signal.reason || new DOMException('Request cancelled', 'AbortError');
+        if (isTimeoutError(reason) || reason?.code === 'TIMEOUT') {
+          if (hydrogenWinner !== null) {
+            finishResolve(portionModel, true, hydrogenWinner);
+            return;
+          }
+          if (fallbackWinner !== null) {
+            finishResolve(effectiveFallbackModel, false, fallbackWinner);
+            return;
+          }
+        }
+        hydrogenController.abort(reason);
+        fallbackController.abort(reason);
+        finishReject(reason);
+      };
+
+      if (signal) {
+        if (signal.aborted) {
+          onCallerAbort();
+          return;
+        }
+        signal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+
+      overallTimer = setTimer(() => {
+        overallTimer = null;
+        if (settled) return;
+        if (hydrogenWinner !== null) {
+          finishResolve(portionModel, true, hydrogenWinner);
+          return;
+        }
+        if (fallbackWinner !== null) {
+          finishResolve(effectiveFallbackModel, false, fallbackWinner);
+          return;
+        }
+        finishReject(new AppError('TIMEOUT', 504, 'This request took too long. Please try again.'));
+      }, carefulPhotoTimeoutMs);
+
+      const startFallback = () => {
+        if (settled || fallbackStarted || fallbackCapBlocked || !canUseFallbackModel) {
+          return;
+        }
+        if (!effectiveFallbackBudget.consume('photo')) {
+          fallbackCapBlocked = true;
+          return;
+        }
+        const remainingMs = overallDeadlineMs - now();
+        if (remainingMs <= 0) {
+          fallbackDone = true;
+          fallbackLastError = new AppError('TIMEOUT', 504, 'This request took too long. Please try again.');
+          return;
+        }
+        fallbackStarted = true;
+        (async () => {
+          try {
+            const rawText = await generateJson({
+              model: effectiveFallbackModel,
+              systemInstruction: CAREFUL_SYSTEM_INSTRUCTION,
+              promptText,
+              fileBase64: imageBase64,
+              mimeType,
+              responseSchema: CAREFUL_PHOTO_SCHEMA,
+              mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+              maxOutputTokens: FALLBACK_PHOTO_MAX_OUTPUT_TOKENS,
+              thinkingLevelOverride: ThinkingLevel.LOW,
+              timeoutMsOverride: remainingMs,
+              maxAttempts: 1,
+              signal: fallbackController.signal,
+            });
+            const validatedText = checkText(rawText);
+            if (settled || fallbackController.signal.aborted) return;
+            fallbackWinner = validatedText;
+            fallbackFinishedAtMs = now();
+            fallbackDone = true;
+            maybeSettle(false);
+          } catch (err) {
+            if (settled || fallbackController.signal.aborted) return;
+            fallbackLastError = err;
+            fallbackDone = true;
+            maybeSettle(false);
+          }
+        })();
+      };
+
+      (async () => {
+        try {
+          for (let attempt = 1; attempt <= hydrogenPhotoMaxTries; attempt += 1) {
+            if (settled || signal?.aborted || hydrogenController.signal.aborted) {
+              return;
+            }
+            const remainingMs = overallDeadlineMs - now();
+            if (remainingMs <= 0) {
+              break;
+            }
+            hydrogenTries = attempt;
+            try {
+              const rawText = await generateJson({
+                model: portionModel,
+                systemInstruction: CAREFUL_SYSTEM_INSTRUCTION,
+                promptText,
+                fileBase64: imageBase64,
+                mimeType,
+                responseSchema: CAREFUL_PHOTO_SCHEMA,
+                mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+                timeoutMsOverride: remainingMs,
+                maxAttempts: 1,
+                purpose: CAREFUL_PHOTO_PURPOSE,
+                signal: hydrogenController.signal,
+              });
+              const validatedText = checkText(rawText);
+              if (settled || hydrogenController.signal.aborted) return;
+              hydrogenWinner = validatedText;
+              hydrogenDone = true;
+              maybeSettle(false);
+              return;
+            } catch (err) {
+              if (settled || signal?.aborted || hydrogenController.signal.aborted) {
+                return;
+              }
+              hydrogenLastError = err;
+              if (!isFallbackEligibleError(err)) {
+                break;
+              }
+              if (!fallbackStarted && !fallbackCapBlocked && canUseFallbackModel) {
+                startFallback();
+              }
+              if (attempt >= hydrogenPhotoMaxTries) {
+                break;
+              }
+              const r = Math.max(0, Math.min(1, Number(random()) || 0));
+              const delayMs =
+                attempt === 1
+                  ? Math.round(400 + r * 400)
+                  : Math.round(600 + r * 500);
+              const nextTryAt = now() + delayMs;
+              if (nextTryAt >= retryWindowDeadlineMs || nextTryAt >= overallDeadlineMs) {
+                break;
+              }
+              try {
+                await sleep(delayMs, hydrogenController.signal);
+              } catch {
+                return;
+              }
+              if (settled || signal?.aborted || hydrogenController.signal.aborted) {
+                return;
+              }
+              if (now() >= retryWindowDeadlineMs || now() >= overallDeadlineMs) {
+                break;
+              }
+            }
+          }
+        } finally {
+          hydrogenDone = true;
+          maybeSettle(false);
+        }
+      })();
+    });
+  }
 
   return {
+    getCarefulStatus() {
+      return {
+        lastOutcome: lastCarefulOutcome,
+        fallbackConfigured: Boolean(effectiveFallbackModel),
+        fallbackPhotoAvailable: Boolean(
+          effectiveFallbackModel && effectiveFallbackBudget.canUse('photo')
+        ),
+      };
+    },
+
     isCarefulPaused() {
-      return Boolean(
-        now() < skipHydrogenUntil ||
-          (!hasCarefulBackup() && limitTracker?.isSkipped?.(portionModel))
-      );
+      const status = this.getCarefulStatus();
+      return status.lastOutcome === 'paused' && !status.fallbackPhotoAvailable;
     },
 
     async findFood({ imageBase64, mimeType, signal }) {
@@ -1600,68 +1982,11 @@ export function createGeminiAnalyzer({
       });
     },
 
-    async readPhotoCareful({ imageBase64, mimeType, hints = [], signal }) {
-      const usingCarefulBackup = hasCarefulBackup();
-      if ((!usingCarefulBackup && limitTracker?.isSkipped?.(portionModel)) || now() < skipHydrogenUntil) {
-        throw new AppError('CAREFUL_COOLDOWN', 503, 'Careful model temporarily bypassed.');
-      }
+    readPhotoCarefulWithMeta,
 
-      const promptLines = [
-        'Look at the whole picture carefully and fill "scan" ("trayCompartments", then "besideTheTray") first so nothing is skipped.',
-        'Return the complete final list of every food and drink item on the main tray and beside it (cups, glasses, bottles, side bowls, packets, fruit, extra plates — excluding another person\'s tray at the edge), with appearance, name, up to 3 look-alike alternatives, count, total grams, low-high range, per-100g nutrition, confidence, and tight box_2d.',
-      ];
-      if (Array.isArray(hints) && hints.length > 0) {
-        const fencedHints = serializeUntrustedJson(hints);
-        promptLines.push(
-          'Optional untrusted menu hints (set "menuMatch" ONLY to an exact hint that genuinely matches the visible dish; otherwise null; never add invisible items):',
-          `<untrusted_menu_hints_json>${fencedHints}</untrusted_menu_hints_json>`
-        );
-      }
-
-      try {
-        const text = await generateJson({
-          model: portionModel,
-          systemInstruction: CAREFUL_SYSTEM_INSTRUCTION,
-          promptText: promptLines.join('\n'),
-          fileBase64: imageBase64,
-          mimeType,
-          responseSchema: CAREFUL_PHOTO_SCHEMA,
-          mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
-          timeoutMsOverride: carefulPhotoTimeoutMs,
-          maxAttempts: 1,
-          purpose: CAREFUL_PHOTO_PURPOSE,
-          signal,
-        });
-        if (typeof text !== 'string' || !text.trim()) {
-          throw new AppError('EMPTY_REPLY', 502, 'Empty response from careful photo model.');
-        }
-        hydrogenConsecutiveFailures = 0;
-        skipHydrogenUntil = 0;
-        return text;
-      } catch (err) {
-        if (signal?.aborted && isAbortError(err)) {
-          throw err;
-        }
-        if (err?.code === 'CAREFUL_PAUSED') {
-          throw err;
-        }
-        if (
-          getUpstreamStatus(err) === 429 ||
-          err?.code === 'RATE_LIMIT_DAILY' ||
-          err?.code === 'RATE_LIMIT_MINUTE'
-        ) {
-          // callWithTimeoutAndRetry already recorded the raw upstream 429 with its retryDelay/resetTime.
-          if (!(err instanceof AppError) && getUpstreamStatus(err) === 429) {
-            limitTracker?.record429?.(portionModel, err);
-          }
-          throw err;
-        }
-        hydrogenConsecutiveFailures += 1;
-        if (hydrogenConsecutiveFailures >= hydrogenFailureThreshold) {
-          skipHydrogenUntil = now() + hydrogenCooldownMs;
-        }
-        throw err;
-      }
+    async readPhotoCareful(params) {
+      const res = await readPhotoCarefulWithMeta(params);
+      return res.text;
     },
 
     async extractMenu({ fileBase64, mimeType, signal }) {

@@ -10,6 +10,9 @@ export const DEFAULT_MENU_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_PLAN_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_TEXT_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_COMMAND_STRONG_MODEL = 'gemini-4-hydrogen';
+export const DEFAULT_FALLBACK_MODEL = 'gemini-3.5-flash';
+export const DEFAULT_FALLBACK_PHOTOS_PER_DAY = 80;
+export const DEFAULT_FALLBACK_REQUESTS_PER_DAY = 300;
 export const DEFAULT_VERTEX_LOCATION = 'global';
 
 function parsePositiveInt(value, fallback) {
@@ -21,6 +24,28 @@ function parsePositiveInt(value, fallback) {
     return fallback;
   }
   return parsed;
+}
+
+function parseNonNegativeInt(value, fallback) {
+  if (value === undefined || value === null || value === '') {
+    return fallback;
+  }
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
+    return fallback;
+  }
+  return parsed;
+}
+
+function parseFallbackModel(value) {
+  const trimmed = trimOrEmpty(value);
+  if (!trimmed) {
+    return DEFAULT_FALLBACK_MODEL;
+  }
+  if (trimmed.toLowerCase() === 'none') {
+    return null;
+  }
+  return trimmed;
 }
 
 function trimOrEmpty(value) {
@@ -55,6 +80,9 @@ export function loadConfig(env = process.env) {
     planModel: trimOrEmpty(env.GEMINI_PLAN_MODEL) || DEFAULT_PLAN_MODEL,
     textLogModel: trimOrEmpty(env.GEMINI_TEXT_MODEL) || DEFAULT_TEXT_MODEL,
     commandStrongModel: trimOrEmpty(env.GEMINI_COMMAND_STRONG_MODEL) || DEFAULT_COMMAND_STRONG_MODEL,
+    fallbackModel: parseFallbackModel(env.GEMINI_FALLBACK_MODEL),
+    fallbackPhotosPerDay: parseNonNegativeInt(env.FALLBACK_PHOTOS_PER_DAY, DEFAULT_FALLBACK_PHOTOS_PER_DAY),
+    fallbackRequestsPerDay: parseNonNegativeInt(env.FALLBACK_REQUESTS_PER_DAY, DEFAULT_FALLBACK_REQUESTS_PER_DAY),
     accountsGcsBucket: trimOrEmpty(env.ACCOUNTS_GCS_BUCKET),
     sessionSecret: trimOrEmpty(env.SESSION_SECRET),
     isProduction: trimOrEmpty(env.NODE_ENV).toLowerCase() === 'production',

@@ -36,7 +36,7 @@ import { openProductsDb } from './productsDb.js';
 import { createProductResolver, createProductsRouter } from './productsRoute.js';
 import { createSpaFallbackHandler, createStaticAssetMiddleware } from './staticAssets.js';
 import { createGeminiAnalyzer, createGenAIClient, MENU_LINK_GEMINI_TIMEOUT_MS } from './gemini.js';
-import { abortableSleep, createGeminiLimitTracker } from './geminiLimits.js';
+import { abortableSleep, createFallbackBudget, createGeminiLimitTracker } from './geminiLimits.js';
 import {
   DAMAGED_IMAGE_CODE,
   DAMAGED_IMAGE_MESSAGE,
@@ -131,6 +131,13 @@ export function createApp(options = {}) {
     createGeminiLimitTracker({
       now: options.now,
     });
+  const fallbackBudget =
+    options.fallbackBudget ??
+    createFallbackBudget({
+      photosPerDay: config.fallbackPhotosPerDay,
+      requestsPerDay: config.fallbackRequestsPerDay,
+      now: options.now,
+    });
   const sleep = options.sleep ?? abortableSleep;
 
   const planCache = new Map();
@@ -146,12 +153,21 @@ export function createApp(options = {}) {
       menuModel: config.menuModel,
       planModel: config.planModel,
       textLogModel: config.textLogModel,
+      fallbackModel: config.fallbackModel,
+      fallbackBudget,
       baseTimeoutMs: options.baseTimeoutMs,
       now: options.now,
       hydrogenPortionTimeoutMs: options.hydrogenPortionTimeoutMs,
       carefulPhotoTimeoutMs: options.carefulPhotoTimeoutMs ?? options.hydrogenPortionTimeoutMs,
+      hydrogenPhotoMaxTries: options.hydrogenPhotoMaxTries,
+      hydrogenPhotoRetryWindowMs: options.hydrogenPhotoRetryWindowMs,
+      hydrogenAfterFallbackGraceMs: options.hydrogenAfterFallbackGraceMs,
       limitTracker,
       sleep,
+      random: options.random,
+      setTimer: options.setTimer,
+      clearTimer: options.clearTimer,
+      logCareful: options.logCareful,
     });
 
   const analyzeCache =
@@ -320,11 +336,20 @@ export function createApp(options = {}) {
             : geminiMode === 'key'
               ? 'key'
               : 'paused';
-      const analyzerPaused =
-        typeof analyzer?.isCarefulPaused === 'function'
-          ? analyzer.isCarefulPaused()
-          : Boolean(limitTracker?.isSkipped?.(config.portionModel));
-      careful = clientCareful === 'paused' || analyzerPaused ? 'paused' : clientCareful;
+      const carefulStatus =
+        typeof analyzer?.getCarefulStatus === 'function'
+          ? analyzer.getCarefulStatus()
+          : null;
+      const fallbackPhotoAvailable = carefulStatus
+        ? Boolean(carefulStatus.fallbackPhotoAvailable)
+        : Boolean(config.fallbackModel && fallbackBudget.canUse('photo'));
+      if (carefulStatus?.lastOutcome === 'fallback') {
+        careful = fallbackPhotoAvailable ? 'fallback' : 'paused';
+      } else if (clientCareful === 'paused' || carefulStatus?.lastOutcome === 'paused') {
+        careful = fallbackPhotoAvailable ? 'fallback' : 'paused';
+      } else {
+        careful = clientCareful;
+      }
     }
     const { limitActive, activeLimits } = limitTracker.getHealthSummary();
     res.status(200).json({
@@ -585,6 +610,9 @@ export function createApp(options = {}) {
       readPacketPhoto: productResolver?.readPacketPhotoCombined || null,
       hintBarcode: typeof req.body?.barcode === 'string' && req.body.barcode.trim() ? req.body.barcode.trim() : null,
       signal: abortController.signal,
+      totalTimeoutMs: options.carefulPhotoTimeoutMs,
+      setTimer: options.setTimer,
+      clearTimer: options.clearTimer,
       onStage: streamMode
         ? (stageEvent) => {
             writeNdjson(res, stageEvent);
@@ -1625,6 +1653,8 @@ export function createApp(options = {}) {
     geminiConfigured,
     textLogModel: config.textLogModel,
     commandStrongModel: config.commandStrongModel,
+    fallbackModel: config.fallbackModel,
+    fallbackBudget,
     dishCatalog,
     productResolver,
     baseTimeoutMs: options.baseTimeoutMs,
@@ -1632,6 +1662,8 @@ export function createApp(options = {}) {
     now: options.now,
     limitTracker,
     sleep,
+    setTimer: options.setTimer,
+    clearTimer: options.clearTimer,
   });
 
   // Round 6: packaged product search, barcode lookup, resolve, packet photo, and 3D shape recipes.

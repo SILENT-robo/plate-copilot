@@ -368,24 +368,104 @@ export function createGeminiLimitTracker({ now = () => Date.now() } = {}) {
 }
 
 /**
+ * Creates an in-memory per-process daily cap tracker for the fallback model,
+ * resetting at midnight in America/Los_Angeles (DST-aware).
+ * @param {{ photosPerDay?: number, requestsPerDay?: number, now?: () => number }} [options]
+ */
+export function createFallbackBudget({
+  photosPerDay = 80,
+  requestsPerDay = 300,
+  now = () => Date.now(),
+} = {}) {
+  const safePhotosCap = Number.isInteger(photosPerDay) && photosPerDay >= 0 ? photosPerDay : 80;
+  const safeRequestsCap = Number.isInteger(requestsPerDay) && requestsPerDay >= 0 ? requestsPerDay : 300;
+  let photosUsed = 0;
+  let requestsUsed = 0;
+  let resetAtMs = getNextMidnightPacificMs(now());
+
+  function rolloverIfNeeded(ts) {
+    if (ts >= resetAtMs) {
+      photosUsed = 0;
+      requestsUsed = 0;
+      resetAtMs = getNextMidnightPacificMs(ts);
+    }
+  }
+
+  return {
+    canUse(kind = 'request') {
+      rolloverIfNeeded(now());
+      if (kind === 'photo') {
+        return photosUsed < safePhotosCap && requestsUsed < safeRequestsCap;
+      }
+      return requestsUsed < safeRequestsCap;
+    },
+
+    consume(kind = 'request') {
+      const ts = now();
+      rolloverIfNeeded(ts);
+      if (kind === 'photo') {
+        if (photosUsed >= safePhotosCap || requestsUsed >= safeRequestsCap) {
+          return false;
+        }
+        photosUsed += 1;
+        requestsUsed += 1;
+        return true;
+      }
+      if (requestsUsed >= safeRequestsCap) {
+        return false;
+      }
+      requestsUsed += 1;
+      return true;
+    },
+
+    getStatus() {
+      rolloverIfNeeded(now());
+      const photoCapReached = photosUsed >= safePhotosCap || requestsUsed >= safeRequestsCap;
+      const requestCapReached = requestsUsed >= safeRequestsCap;
+      return {
+        photosUsed,
+        requestsUsed,
+        photosPerDay: safePhotosCap,
+        requestsPerDay: safeRequestsCap,
+        resetAtMs,
+        photoCapReached,
+        requestCapReached,
+      };
+    },
+  };
+}
+
+/**
+ * Creates a cancellable sleep function using injectable timer primitives.
+ * @param {typeof setTimeout} [setTimer]
+ * @param {typeof clearTimeout} [clearTimer]
+ */
+export function createAbortableSleep(
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout
+) {
+  return function sleepWithAbort(ms, signal) {
+    if (!(ms > 0)) return Promise.resolve();
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason || new DOMException('Request cancelled', 'AbortError'));
+    }
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        clearTimer(timer);
+        reject(signal.reason || new DOMException('Request cancelled', 'AbortError'));
+      };
+      const timer = setTimer(() => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    });
+  };
+}
+
+/**
  * Sleeps for `ms` milliseconds, rejecting immediately with AbortError if `signal` aborts.
  * @param {number} ms
  * @param {AbortSignal} [signal]
  */
-export function abortableSleep(ms, signal) {
-  if (!(ms > 0)) return Promise.resolve();
-  if (signal?.aborted) {
-    return Promise.reject(signal.reason || new DOMException('Request cancelled', 'AbortError'));
-  }
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason || new DOMException('Request cancelled', 'AbortError'));
-    };
-    const timer = setTimeout(() => {
-      if (signal) signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
-  });
-}
+export const abortableSleep = createAbortableSleep();

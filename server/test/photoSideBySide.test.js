@@ -312,7 +312,7 @@ test('2b: CAREFUL fails -> result equals fast with checked: false; FAST fails ->
   );
 });
 
-test('2b: CAREFUL 3-failure / 5-minute cooldown skips Hydrogen then recovers after 5 minutes', async () => {
+test('2b: CAREFUL retries Hydrogen on every photo without a 5-minute cooldown skip', async () => {
   let fakeNow = 5_000_000;
   let hydrogenCalls = 0;
   let mode = 'err';
@@ -320,8 +320,11 @@ test('2b: CAREFUL 3-failure / 5-minute cooldown skips Hydrogen then recovers aft
   const analyzer = createGeminiAnalyzer({
     findModel: DEFAULT_FIND_MODEL,
     portionModel: DEFAULT_PORTION_MODEL,
+    fallbackModel: null,
     now: () => fakeNow,
-    carefulPhotoTimeoutMs: 40,
+    sleep: async () => {},
+    carefulPhotoTimeoutMs: 4_000,
+    logCareful: () => {},
     aiClient: {
       models: {
         async generateContent(req) {
@@ -338,29 +341,18 @@ test('2b: CAREFUL 3-failure / 5-minute cooldown skips Hydrogen then recovers aft
     },
   });
 
-  // 3 consecutive failures (err, empty, timeout) trip cooldown
   mode = 'err';
   await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
+  assert.equal(hydrogenCalls, 3);
   mode = 'empty';
   await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
-  mode = 'timeout';
-  await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
-  assert.equal(hydrogenCalls, 3);
+  assert.equal(hydrogenCalls, 6);
 
-  // Within 5 minutes: Hydrogen skipped immediately with CAREFUL_COOLDOWN
+  // Hydrogen is NOT skipped on the next photo
   mode = 'ok';
-  fakeNow += 5 * 60 * 1000 - 1_000;
-  await assert.rejects(
-    () => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }),
-    (err) => err.code === 'CAREFUL_COOLDOWN'
-  );
-  assert.equal(hydrogenCalls, 3);
-
-  // After 5 minutes: Hydrogen called again and recovers
-  fakeNow += 1_001;
   const out = await analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' });
   assert.match(out, /"items":\[\]/);
-  assert.equal(hydrogenCalls, 4);
+  assert.equal(hydrogenCalls, 7);
 });
 
 test('2b: result before draft aborts FAST and emits result immediately without draft', async (t) => {

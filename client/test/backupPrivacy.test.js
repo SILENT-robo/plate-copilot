@@ -119,6 +119,7 @@ test("resolveParallelPhotoResult trusts checkedByHydrogen over checked and clear
     result: {
       checked: true,
       checkedByHydrogen: true,
+      checkedBy: "gemini-4-hydrogen",
       items: [{ item: "Beetroot sabzi", count: 1, grams: 140, box_2d: [100, 100, 300, 300] }]
     },
     openedFromDraft: true,
@@ -130,6 +131,43 @@ test("resolveParallelPhotoResult trusts checkedByHydrogen over checked and clear
   });
   assert.equal(withHydrogen.kind, "draft_merged");
   assert.equal(withHydrogen.items[0].item, "Beetroot sabzi");
+
+  // checkedBy set to fallback model (checkedByHydrogen: false) -> still merges and shows Checked.
+  const withFallback = resolveParallelPhotoResult({
+    requestId: "req-1",
+    result: {
+      checked: true,
+      checkedByHydrogen: false,
+      checkedBy: "gemini-3.5-flash",
+      items: [{ item: "Beetroot sabzi", count: 1, grams: 140, box_2d: [100, 100, 300, 300] }]
+    },
+    openedFromDraft: true,
+    pfNow: baseDraft,
+    pendingLog: null,
+    edits: null,
+    shownNameDiffRequestIds: new Set(),
+    normalizeItem: (raw, id) => normalizeAnalyzedItem(raw, id)
+  });
+  assert.equal(withFallback.kind, "draft_merged");
+  assert.equal(withFallback.items[0].item, "Beetroot sabzi");
+
+  // checkedBy: null -> clears Checking silently without showing Checked.
+  const withNullCheckedBy = resolveParallelPhotoResult({
+    requestId: "req-1",
+    result: {
+      checked: false,
+      checkedByHydrogen: false,
+      checkedBy: null,
+      items: [{ item: "Beetroot sabzi", count: 1, grams: 140, box_2d: [100, 100, 300, 300] }]
+    },
+    openedFromDraft: true,
+    pfNow: baseDraft,
+    pendingLog: null,
+    edits: null,
+    shownNameDiffRequestIds: new Set(),
+    normalizeItem: (raw, id) => normalizeAnalyzedItem(raw, id)
+  });
+  assert.equal(withNullCheckedBy.kind, "draft_unchecked");
 });
 
 test("runParallelPhotoFlow clears 'Checking the names…' silently when checkedByHydrogen is false", async () => {

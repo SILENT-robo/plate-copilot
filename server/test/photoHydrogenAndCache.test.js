@@ -236,7 +236,7 @@ test('Job 1: analyzeTrayPhoto lets Hydrogen keep, rename, remove, add missed ite
   assert.equal(matchedResult.items[0].item, 'Beetroot poriyal');
 });
 
-test('Job 1: Hydrogen CAREFUL cooldown skips Hydrogen for 5 minutes after 3 consecutive failures (error, quota, empty, timeout)', async () => {
+test('Job 1: Hydrogen CAREFUL retries on every photo without a 5-minute cooldown skip', async () => {
   let fakeNow = 1_000_000;
   let hydrogenCalls = 0;
   let hydrogenMode = '503';
@@ -244,8 +244,11 @@ test('Job 1: Hydrogen CAREFUL cooldown skips Hydrogen for 5 minutes after 3 cons
   const analyzer = createGeminiAnalyzer({
     findModel: DEFAULT_FIND_MODEL,
     portionModel: DEFAULT_PORTION_MODEL,
+    fallbackModel: null,
     now: () => fakeNow,
-    carefulPhotoTimeoutMs: 40,
+    sleep: async () => {},
+    carefulPhotoTimeoutMs: 4_000,
+    logCareful: () => {},
     aiClient: {
       models: {
         async generateContent(req) {
@@ -254,11 +257,6 @@ test('Job 1: Hydrogen CAREFUL cooldown skips Hydrogen for 5 minutes after 3 cons
             if (hydrogenMode === '503') {
               const err = new Error('overloaded');
               err.status = 503;
-              throw err;
-            }
-            if (hydrogenMode === '429') {
-              const err = new Error('quota exceeded');
-              err.status = 429;
               throw err;
             }
             if (hydrogenMode === 'empty') {
@@ -277,52 +275,33 @@ test('Job 1: Hydrogen CAREFUL cooldown skips Hydrogen for 5 minutes after 3 cons
     },
   });
 
-  // 1) 503 -> throws (1 fail)
+  // 1) 503 x3 tries -> throws
   hydrogenMode = '503';
   await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
-  assert.equal(hydrogenCalls, 1);
-
-  // 2) 500 -> throws (2 fails)
-  hydrogenMode = '503';
-  await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
-  assert.equal(hydrogenCalls, 2);
-
-  // 3) Success resets streak!
-  hydrogenMode = 'ok';
-  assert.equal(await analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }), '{"items":[{"from":"hydrogen"}]}');
   assert.equal(hydrogenCalls, 3);
 
-  // 4) 3 consecutive non-429 failures (empty, timeout, 503) trip breaker for 5 minutes
+  // 2) Next photo tries Hydrogen again immediately (not skipped!) and succeeds
+  hydrogenMode = 'ok';
+  assert.equal(await analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }), '{"items":[{"from":"hydrogen"}]}');
+  assert.equal(hydrogenCalls, 4);
+
+  // 3) Empty fails -> still retried on next photo without 5-minute skip
   hydrogenMode = 'empty';
   await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
-  hydrogenMode = 'timeout';
-  await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
-  hydrogenMode = '503';
-  await assert.rejects(() => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }));
-  assert.equal(hydrogenCalls, 6);
-
-  // Within 5 minutes, Hydrogen is skipped completely
-  hydrogenMode = 'ok';
-  fakeNow += 5 * 60 * 1000 - 1_000;
-  await assert.rejects(
-    () => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }),
-    (err) => err.code === 'CAREFUL_COOLDOWN'
-  );
-  assert.equal(hydrogenCalls, 6);
-
-  // After 5 minutes, Hydrogen is tried again and recovers
-  fakeNow += 1_001;
-  assert.equal(await analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }), '{"items":[{"from":"hydrogen"}]}');
   assert.equal(hydrogenCalls, 7);
 
-  // Caller abort does NOT increment failure count or call Hydrogen
+  hydrogenMode = 'ok';
+  assert.equal(await analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg' }), '{"items":[{"from":"hydrogen"}]}');
+  assert.equal(hydrogenCalls, 8);
+
+  // Caller abort does NOT call Hydrogen
   const ac = new AbortController();
   ac.abort();
   await assert.rejects(
     () => analyzer.readPhotoCareful({ imageBase64: 'AA==', mimeType: 'image/jpeg', signal: ac.signal }),
     (err) => err.name === 'AbortError'
   );
-  assert.equal(hydrogenCalls, 7);
+  assert.equal(hydrogenCalls, 8);
 });
 
 // ---------------------------------------------------------------------------

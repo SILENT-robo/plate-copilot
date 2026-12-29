@@ -208,7 +208,7 @@ test('parseGemini429 and getNextMidnightPacificMs handle PST, PDT, RetryInfo, Re
   assert.equal(minHeader.resetAtMs, winterNow + 12000);
 });
 
-test('Hydrogen day 429 skips Hydrogen until midnight Pacific across photo and command bar, letting first reading stand', async (t) => {
+test('Hydrogen day 429 is NOT skipped across photo and command bar; fallback handles it cleanly when enabled', async (t) => {
   let fakeNow = Date.parse('2026-01-15T18:00:00Z');
   let hydrogenCalls = 0;
   let flashCalls = 0;
@@ -232,7 +232,7 @@ test('Hydrogen day 429 skips Hydrogen until midnight Pacific across photo and co
             candidates: [
               {
                 content: {
-                  parts: [], // empty -> triggers strong-model escalation if not skipped
+                  parts: [], // empty -> triggers strong-model escalation
                 },
               },
             ],
@@ -247,14 +247,14 @@ test('Hydrogen day 429 skips Hydrogen until midnight Pacific across photo and co
   };
 
   const baseUrl = await startServer(t, {
-    config: loadConfig({ GEMINI_API_KEY: 'fake-key-for-test-only' }),
+    config: loadConfig({ GEMINI_API_KEY: 'fake-key-for-test-only', GEMINI_FALLBACK_MODEL: 'none' }),
     aiClient,
     limitTracker,
     now: () => fakeNow,
     sleep: async () => {},
   });
 
-  // 1. First photo: Hydrogen hits day 429, Flash-Lite first reading stands with HTTP 200 and checked: false
+  // 1. First photo: Hydrogen tries up to 3 times on 429, Flash-Lite first reading stands with HTTP 200 and checked: false
   const res1 = await fetch(`${baseUrl}/api/analyze`, {
     method: 'POST',
     headers: { 'X-Device-Id': '11111111-1111-4111-8111-111111111111', 'X-Request-Id': 'req-1' },
@@ -263,10 +263,12 @@ test('Hydrogen day 429 skips Hydrogen until midnight Pacific across photo and co
   assert.equal(res1.status, 200);
   const body1 = await res1.json();
   assert.equal(body1.checked, false);
+  assert.equal(body1.checkedByHydrogen, false);
+  assert.equal(body1.checkedBy, null);
   assert.equal(body1.items.length, 1);
-  assert.equal(hydrogenCalls, 1);
+  assert.equal(hydrogenCalls, 3);
 
-  // 2. Second photo before midnight PT: Hydrogen is skipped completely
+  // 2. Second photo before midnight PT: Hydrogen is tried again (NOT skipped)
   const res2 = await fetch(`${baseUrl}/api/analyze`, {
     method: 'POST',
     headers: { 'X-Device-Id': '11111111-1111-4111-8111-111111111111', 'X-Request-Id': 'req-2' },
@@ -274,23 +276,22 @@ test('Hydrogen day 429 skips Hydrogen until midnight Pacific across photo and co
   });
   assert.equal(res2.status, 200);
   assert.equal((await res2.json()).checked, false);
-  assert.equal(hydrogenCalls, 1);
+  assert.equal(hydrogenCalls, 6);
 
-  // 3. Command bar escalation shares tracker: Hydrogen is skipped
+  // 3. Command bar escalation also tries Hydrogen once (NOT skipped)
   const cmdRes = await fetch(`${baseUrl}/api/command`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Device-Id': '11111111-1111-4111-8111-111111111111' },
     body: JSON.stringify({ text: 'hello' }),
   });
   assert.equal(cmdRes.status, 200);
-  assert.equal(hydrogenCalls, 1);
+  assert.equal(hydrogenCalls, 7);
 
-  // 4. Health shows limit active
+  // 4. Hydrogen 429 is not stored as a global Flash-Lite daily block
   const health = await (await fetch(`${baseUrl}/api/health`)).json();
-  assert.equal(health.limitActive, true);
-  assert.equal(health.activeLimits['gemini-4-hydrogen'].kind, 'day');
+  assert.equal(health.limitActive, false);
 
-  // 5. After midnight Pacific: Hydrogen resumes!
+  // 5. After midnight Pacific: Hydrogen succeeds!
   fakeNow = Date.parse('2026-01-16T08:00:01Z');
   const res3 = await fetch(`${baseUrl}/api/analyze`, {
     method: 'POST',
@@ -298,12 +299,15 @@ test('Hydrogen day 429 skips Hydrogen until midnight Pacific across photo and co
     body: makePhotoForm(Buffer.concat([TINY_JPEG, Buffer.from([3])])),
   });
   assert.equal(res3.status, 200);
-  assert.equal((await res3.json()).checked, true);
-  assert.equal(hydrogenCalls, 2);
+  const body3 = await res3.json();
+  assert.equal(body3.checked, true);
+  assert.equal(body3.checkedByHydrogen, true);
+  assert.equal(body3.checkedBy, 'gemini-4-hydrogen');
+  assert.equal(hydrogenCalls, 8);
   assert.ok(flashCalls >= 2);
 });
 
-test('Hydrogen minute 429 skips Hydrogen for the time given and resumes afterward', async (t) => {
+test('Hydrogen minute 429 is retried on every photo (not skipped for minutes)', async (t) => {
   let fakeNow = Date.parse('2026-01-15T18:00:00Z');
   let hydrogenCalls = 0;
   let should429 = true;
@@ -330,7 +334,7 @@ test('Hydrogen minute 429 skips Hydrogen for the time given and resumes afterwar
   };
 
   const baseUrl = await startServer(t, {
-    config: loadConfig({ GEMINI_API_KEY: 'fake-key-for-test-only' }),
+    config: loadConfig({ GEMINI_API_KEY: 'fake-key-for-test-only', GEMINI_FALLBACK_MODEL: 'none' }),
     aiClient,
     limitTracker,
     now: () => fakeNow,
@@ -342,28 +346,19 @@ test('Hydrogen minute 429 skips Hydrogen for the time given and resumes afterwar
     headers: { 'X-Device-Id': '22222222-2222-4222-8222-222222222222' },
     body: makePhotoForm(Buffer.concat([TINY_JPEG, Buffer.from([10])])),
   });
-  assert.equal(hydrogenCalls, 1);
+  assert.equal(hydrogenCalls, 3);
 
-  // 10s later (still inside 15s skip): skipped
+  // Even 10s later (inside the 15s retryDelay), Hydrogen IS tried again and succeeds
   fakeNow += 10_000;
   should429 = false;
-  await fetch(`${baseUrl}/api/analyze`, {
+  const res2 = await fetch(`${baseUrl}/api/analyze`, {
     method: 'POST',
     headers: { 'X-Device-Id': '22222222-2222-4222-8222-222222222222' },
     body: makePhotoForm(Buffer.concat([TINY_JPEG, Buffer.from([11])])),
   });
-  assert.equal(hydrogenCalls, 1);
-
-  // 6s later (16s total, past 15s skip): resumes
-  fakeNow += 6_000;
-  const res3 = await fetch(`${baseUrl}/api/analyze`, {
-    method: 'POST',
-    headers: { 'X-Device-Id': '22222222-2222-4222-8222-222222222222' },
-    body: makePhotoForm(Buffer.concat([TINY_JPEG, Buffer.from([12])])),
-  });
-  assert.equal(res3.status, 200);
-  assert.equal((await res3.json()).checked, true);
-  assert.equal(hydrogenCalls, 2);
+  assert.equal(res2.status, 200);
+  assert.equal((await res2.json()).checked, true);
+  assert.equal(hydrogenCalls, 4);
 });
 
 test('Flash-Lite minute 429 waits and retries once when wait < 8s; fails cleanly when wait >= 8s or no wait', async (t) => {
@@ -752,7 +747,7 @@ test('/api/health reports vertex, key, careful mode, and active limit without ev
   assert.equal(JSON.parse(afterFailover).careful, 'key');
   assert.equal(afterFailover.includes(backupSecret), false);
 
-  // Trigger backup key 429 -> careful becomes 'paused' with no secret/limit detail
+  // Trigger backup key 429 -> careful becomes 'fallback' when fallback is configured
   backupShould429 = true;
   await assert.rejects(() =>
     failoverClient.models.generateContent({
@@ -764,7 +759,21 @@ test('/api/health reports vertex, key, careful mode, and active limit without ev
   const afterPause = await (await fetch(`${vertexUrl}/api/health`)).text();
   const parsedPause = JSON.parse(afterPause);
   assert.equal(parsedPause.geminiMode, 'vertex');
-  assert.equal(parsedPause.careful, 'paused');
+  assert.equal(parsedPause.careful, 'fallback');
   assert.equal(parsedPause.backupConfigured, true);
   assert.equal(afterPause.includes(backupSecret), false);
+
+  // Without fallback model, paused backup key reports careful: 'paused'
+  const noFallbackUrl = await startServer(t, {
+    config: loadConfig({
+      GOOGLE_GENAI_USE_VERTEXAI: 'true',
+      GOOGLE_CLOUD_PROJECT: 'demo-proj',
+      GEMINI_BACKUP_API_KEY: backupSecret,
+      GEMINI_FALLBACK_MODEL: 'none',
+    }),
+    aiClient: failoverClient,
+    now: () => fakeNow,
+  });
+  const afterNoFallback = await (await fetch(`${noFallbackUrl}/api/health`)).json();
+  assert.equal(afterNoFallback.careful, 'paused');
 });

@@ -628,6 +628,9 @@ test('failover triggers once on 401/403/429/503, billing, disabled-project, and 
       aiClient: failoverClient,
       findModel: 'gemini-3.1-flash-lite',
       portionModel: 'gemini-4-hydrogen',
+      fallbackModel: null,
+      hydrogenPhotoMaxTries: 1,
+      logCareful: () => {},
     });
 
     await assert.rejects(

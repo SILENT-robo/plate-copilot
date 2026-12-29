@@ -30,8 +30,8 @@ Gemini recognises and chooses. Plain code calculates, so a model never adds up c
 | Job | Model |
 |---|---|
 | First reading of a plate photo, menus, day plans, requests | `gemini-3.1-flash-lite` |
-| Second, separate reading of a plate photo (when available), which corrects names and amounts | `gemini-4-hydrogen` |
-| One retry for harder requests, or when the first attempt fails its checks | `gemini-4-hydrogen` |
+| Second, separate reading of a plate photo (when available), which corrects names and amounts | `gemini-4-hydrogen`, with `gemini-3.5-flash` when Google refuses the call |
+| One retry for harder requests, or when the first attempt fails its checks | `gemini-4-hydrogen`, with `gemini-3.5-flash` when Google refuses the call |
 
 A React app talks to a Node.js and Express server. Both run in one container on Google Cloud Run. More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/api-contract.md](docs/api-contract.md).
 
@@ -99,6 +99,9 @@ Everything except Gemini access is optional.
 | `GEMINI_PORTION_MODEL` | `gemini-4-hydrogen` | Model for the second reading of a photo |
 | `GEMINI_FIND_MODEL`, `GEMINI_MENU_MODEL`, `GEMINI_PLAN_MODEL`, `GEMINI_TEXT_MODEL` | `gemini-3.1-flash-lite` | Model for each job |
 | `GEMINI_COMMAND_STRONG_MODEL` | `gemini-4-hydrogen` | Model for harder requests |
+| `GEMINI_FALLBACK_MODEL` | `gemini-3.5-flash` | Fallback model on Vertex AI when `gemini-4-hydrogen` is refused or fails (`"none"` turns it off) |
+| `FALLBACK_PHOTOS_PER_DAY` | `80` | Daily cap per server process for fallback photo readings (reset at midnight in Los Angeles) |
+| `FALLBACK_REQUESTS_PER_DAY` | `300` | Daily cap per server process for fallback requests in total (reset at midnight in Los Angeles) |
 | `ACCOUNTS_GCS_BUCKET`, `SESSION_SECRET` | none | Storage bucket and cookie secret for optional account backup |
 | `MAX_UPLOAD_BYTES` | `10485760` | Largest upload, in bytes |
 | `RATE_LIMIT_IP_PER_MIN`, `RATE_LIMIT_IP_PER_DAY` | `30`, `600` | Request limits per network |

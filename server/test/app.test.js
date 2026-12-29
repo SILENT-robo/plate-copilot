@@ -305,7 +305,13 @@ test('empty FIND result skips PORTION and omits estimating stage in NDJSON', asy
     { type: 'stage', stage: 'finding', message: 'Finding the food' },
     {
       type: 'result',
-      data: { items: [], totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 }, checked: true, checkedByHydrogen: true },
+      data: {
+        items: [],
+        totals: { kcal: 0, protein: 0, carbs: 0, fat: 0 },
+        checked: true,
+        checkedByHydrogen: true,
+        checkedBy: 'gemini-4-hydrogen',
+      },
     },
   ]);
 });
