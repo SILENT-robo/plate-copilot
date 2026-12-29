@@ -17,10 +17,10 @@ svg{width:100%;height:auto;break-inside:avoid;margin:2mm 0 4mm}svg text{font:12p
 <p style="font-size:13pt;max-width:140mm">Built by a hostel student, for hostel students. A phone web app that plans the day from the mess menu, logs any food from one photo or one sentence, and does the rest from a single bar.</p>
 <table class="meta">
 <tr><td>Live app</td><td>https://plate-copilot-flzwgfrc2q-el.a.run.app</td></tr>
-<tr><td>Version described</td><td><!--V-->Revision <code>plate-copilot-00042-huv</code>, 29 December 2026<!--/V--></td></tr>
+<tr><td>Version described</td><td><!--V-->Revision <code>plate-copilot-00044-mih</code>, 29 December 2026<!--/V--></td></tr>
 <tr><td>Runs on</td><td>Google Cloud Run, <code>asia-south1</code>. Gemini through Vertex AI, using the service's own identity, with no API key in the container.</td></tr>
 <tr><td>Built with</td><td>React 19 and Vite, three.js, Node 22 and Express 5, <code>@google/genai</code>, Cloud Storage</td></tr>
-<tr><td>Automated tests</td><td><!--T-->907 pass, 0 fail (333 server, 574 client)<!--/T--></td></tr>
+<tr><td>Automated tests</td><td><!--T-->914 pass, 0 fail (333 server, 581 client)<!--/T--></td></tr>
 </table>
 <p>All amounts, calories and targets are estimates for general meal planning, not medical advice. Amounts read from photos have never been checked on a scale.</p>
 
@@ -206,7 +206,8 @@ Target = upkeep × 0.85 (lose), 1.00 (stay the same) or 1.10 (gain), rounded to 
 </ul>
 <h2>Changes</h2>
 <table><tr><th style="width:38mm">Version</th><th>What changed</th></tr>
-<!--LOG--><tr><td>29 Dec 2026, 00038 to 00042</td><td>The size of a packet or portion can be changed. The mess menu can come from a link.</td></tr>
+<!--LOG--><tr><td>29 Dec 2026, 00044</td><td>Every item shows its weight, and a custom weight can be typed for any item.</td></tr>
+<tr><td>29 Dec 2026, 00038 to 00042</td><td>The size of a packet or portion can be changed. The mess menu can come from a link.</td></tr>
 <tr><td>29 Dec 2026, 00029 to 00035</td><td>All macros instead of only protein. Right weights for every dish. Vague names such as "curry" never count as allergy safe. Amounts always taken from the person's own words. Better counts of stacked rotis.</td></tr>
 <tr><td>29 Dec 2026, 00027</td><td>Questions about unclear dishes, a Tomorrow link, typing instead of a photo, packets in the main camera, the app's own day after midnight.</td></tr>
 <tr><td>28 Dec 2026, 00019 to 00021</td><td>Any food: brands, packets, barcodes, 3D for anything. Two Gemini models read each photo. Send works with the phone keyboard open.</td></tr>
