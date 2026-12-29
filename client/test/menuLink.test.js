@@ -18,6 +18,7 @@ import {
   normalizeMenuLinkInput
 } from "../src/lib/menuLink.js";
 import { sanitizeStateForStorage } from "../src/lib/storage.js";
+import { formatSingleDayLinkNote } from "../src/onboarding/onboardingHelpers.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SRC = path.resolve(__dirname, "../src");
@@ -186,6 +187,8 @@ test("MenuAskScreen, MenuReadScreen, MessMenuScreen, and AgentFlow match require
 
   const readSrc = readFileSync(path.join(CLIENT_SRC, "onboarding/MenuReadScreen.jsx"), "utf8");
   assert.match(readSrc, /From \{sourceHost\}/);
+  assert.match(readSrc, /Found \{formatNumberUnit\(daySummaries\.length, dayWord\)\}/);
+  assert.match(readSrc, /formatSingleDayLinkNote/);
   assert.match(readSrc, /Choose a file/);
   assert.match(readSrc, /isn’t kept on the server/);
 
@@ -199,4 +202,27 @@ test("MenuAskScreen, MenuReadScreen, MessMenuScreen, and AgentFlow match require
   assert.match(agentSrc, /Read the menu from \{host\}\?/);
   assert.match(agentSrc, /Read the menu/);
   assert.match(agentSrc, /Leave it/);
+});
+
+test("formatSingleDayLinkNote explains when only one day was found on a pasted page", () => {
+  assert.equal(
+    formatSingleDayLinkNote([{ day: "monday", label: "Monday", dishCount: 10 }]),
+    "Only Monday was on that page."
+  );
+  assert.equal(
+    formatSingleDayLinkNote([{ day: "wednesday", label: "Wednesday", dishCount: 8 }]),
+    "Only Wednesday was on that page."
+  );
+  assert.equal(
+    formatSingleDayLinkNote([{ day: "any", label: "Any day", dishCount: 4 }]),
+    "Only one day was on that page."
+  );
+  assert.equal(
+    formatSingleDayLinkNote([
+      { day: "monday", label: "Monday", dishCount: 10 },
+      { day: "tuesday", label: "Tuesday", dishCount: 10 }
+    ]),
+    ""
+  );
+  assert.equal(formatSingleDayLinkNote([]), "");
 });

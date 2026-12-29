@@ -44,10 +44,13 @@ import {
   createRateLimiter,
 } from './rateLimit.js';
 import {
+  buildSectionsText,
+  extractDaySectionsFromText,
   extractHtmlMenuContent,
   extractPlainTextMenu,
   getKolkataDateInfo,
   isSignInUrl,
+  MAX_EXTRACTED_PAGE_CHARS,
 } from './menuLinkExtract.js';
 import {
   SAFE_FETCH_TIMEOUT_MS,
@@ -716,6 +719,150 @@ export function createApp(options = {}) {
     REFUSED: "That isn't a link I can open.",
   });
 
+  const MENU_LINK_TOTAL_TIMEOUT_MS = 19_000;
+
+  async function extractMenuFromPageText({
+    pageText,
+    daySections: providedSections,
+    todayIsoDate,
+    todayWeekday,
+    signal,
+    requestDeadline,
+  }) {
+    const rawSections =
+      Array.isArray(providedSections) && providedSections.length > 0
+        ? providedSections
+        : extractDaySectionsFromText(pageText).daySections;
+    const activeSections = rawSections.filter((s) => s && s.dishLineCount > 0);
+    const totalDishLines = activeSections.reduce((sum, s) => sum + s.dishLineCount, 0);
+
+    const remainingMs = () => Math.max(0, requestDeadline - nowFn());
+
+    const callOne = async (text, { maxAttempts = 2, maxTimeoutMs = 12_000 } = {}) => {
+      const timeoutMsOverride = Math.min(maxTimeoutMs, Math.max(1_000, remainingMs()));
+      const rawText = await analyzer.extractMenuFromText({
+        pageText: text,
+        todayIsoDate,
+        todayWeekday,
+        timeoutMsOverride,
+        maxAttempts,
+        signal,
+      });
+      const parsed = parseModelJson(rawText);
+      return validateMenuOutput(parsed);
+    };
+
+    const mergeMenuDays = (lists) => {
+      const combined = [];
+      for (const list of lists) {
+        if (Array.isArray(list)) combined.push(...list);
+      }
+      if (combined.length === 0) return { days: [], message: null };
+      return validateMenuOutput({ isMenu: true, days: combined });
+    };
+
+    const runTwoHalves = async () => {
+      const mid = Math.ceil(activeSections.length / 2);
+      const firstHalfText = buildSectionsText(
+        activeSections.slice(0, mid),
+        null,
+        MAX_EXTRACTED_PAGE_CHARS
+      );
+      const secondHalfText = buildSectionsText(
+        activeSections.slice(mid),
+        null,
+        MAX_EXTRACTED_PAGE_CHARS
+      );
+      const settled = await Promise.allSettled([
+        callOne(firstHalfText, { maxAttempts: 1, maxTimeoutMs: 12_000 }),
+        callOne(secondHalfText, { maxAttempts: 1, maxTimeoutMs: 12_000 }),
+      ]);
+      if (signal?.aborted) {
+        throw signal.reason || new DOMException('Request cancelled', 'AbortError');
+      }
+      const okDays = [];
+      let firstErr = null;
+      for (const item of settled) {
+        if (item.status === 'fulfilled') {
+          if (Array.isArray(item.value?.days) && item.value.days.length > 0) {
+            okDays.push(item.value.days);
+          }
+        } else if (!firstErr) {
+          firstErr = item.reason;
+        }
+      }
+      if (okDays.length === 0) {
+        if (firstErr) throw firstErr;
+        return { days: [], message: null };
+      }
+      return mergeMenuDays(okDays);
+    };
+
+    let result;
+    if (activeSections.length >= 5 && (totalDishLines >= 140 || pageText.length >= 10_000)) {
+      result = await runTwoHalves();
+    } else {
+      try {
+        result = await callOne(pageText, { maxAttempts: 2, maxTimeoutMs: 12_000 });
+      } catch (err) {
+        if (
+          !signal?.aborted &&
+          err instanceof AppError &&
+          err.code === 'UNREADABLE_REPLY' &&
+          activeSections.length >= 4 &&
+          remainingMs() > 3_000
+        ) {
+          result = await runTwoHalves();
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    if (signal?.aborted) {
+      return result;
+    }
+
+    // If the page names several days but the reply missed some, ask once more
+    // with ONLY the missing days' text.
+    const expectedDays = activeSections.map((s) => s.day);
+    const foundDays = new Set(
+      (Array.isArray(result?.days) ? result.days : []).map((d) => d.day)
+    );
+    const missingDays = expectedDays.filter((d) => !foundDays.has(d));
+
+    if (
+      expectedDays.length > 1 &&
+      missingDays.length > 0 &&
+      remainingMs() > 1_500 &&
+      !signal?.aborted
+    ) {
+      const missingText = buildSectionsText(
+        activeSections,
+        new Set(missingDays),
+        MAX_EXTRACTED_PAGE_CHARS
+      );
+      if (missingText) {
+        try {
+          const retryResult = await callOne(missingText, {
+            maxAttempts: 1,
+            maxTimeoutMs: 10_000,
+          });
+          if (Array.isArray(retryResult?.days) && retryResult.days.length > 0) {
+            result = mergeMenuDays([result?.days || [], retryResult.days]);
+          }
+        } catch (err) {
+          if (signal?.aborted && isAbortError(err)) {
+            throw err;
+          }
+          // Keep already-found days from the first pass.
+        }
+      }
+    }
+
+    return result;
+  }
+
   app.post(
     '/api/menu-link',
     express.json({ limit: '16kb' }),
@@ -753,7 +900,9 @@ export function createApp(options = {}) {
       }
 
       const { abortController, cleanup } = bindAbortController(res);
-      const deadline = nowFn() + SAFE_FETCH_TIMEOUT_MS;
+      const requestDeadline = nowFn() + MENU_LINK_TOTAL_TIMEOUT_MS;
+      const fetchTimeoutMs = () =>
+        Math.min(SAFE_FETCH_TIMEOUT_MS, Math.max(100, requestDeadline - nowFn()));
 
       const mapFetchError = (err) => {
         if (err instanceof SafeFetchError) {
@@ -792,7 +941,7 @@ export function createApp(options = {}) {
         try {
           fetched = await safeFetchImpl(body.url, {
             signal: abortController.signal,
-            timeoutMs: Math.max(100, deadline - nowFn()),
+            timeoutMs: fetchTimeoutMs(),
           });
         } catch (err) {
           if (abortController.signal.aborted && isAbortError(err)) {
@@ -826,7 +975,7 @@ export function createApp(options = {}) {
             try {
               asset = await safeFetchImpl(extracted.linkedMenuAssetUrl, {
                 signal: abortController.signal,
-                timeoutMs: Math.max(100, deadline - nowFn()),
+                timeoutMs: fetchTimeoutMs(),
               });
             } catch (err) {
               if (abortController.signal.aborted && isAbortError(err)) {
@@ -849,14 +998,14 @@ export function createApp(options = {}) {
             return;
           } else {
             const { isoDate, weekday } = getKolkataDateInfo(new Date(nowFn()));
-            const rawText = await analyzer.extractMenuFromText({
+            result = await extractMenuFromPageText({
               pageText,
+              daySections: extracted.hasMeals ? extracted.daySections : null,
               todayIsoDate: isoDate,
               todayWeekday: weekday,
               signal: abortController.signal,
+              requestDeadline,
             });
-            const parsed = parseModelJson(rawText);
-            result = validateMenuOutput(parsed);
           }
         } else if (fetched.kind === 'text') {
           const pageText = extractPlainTextMenu(fetched.buffer.toString('utf8'));
@@ -865,14 +1014,14 @@ export function createApp(options = {}) {
             return;
           }
           const { isoDate, weekday } = getKolkataDateInfo(new Date(nowFn()));
-          const rawText = await analyzer.extractMenuFromText({
+          result = await extractMenuFromPageText({
             pageText,
+            daySections: null,
             todayIsoDate: isoDate,
             todayWeekday: weekday,
             signal: abortController.signal,
+            requestDeadline,
           });
-          const parsed = parseModelJson(rawText);
-          result = validateMenuOutput(parsed);
         } else {
           res.status(502).json(formatErrorBody('LINK_FETCH_FAILED', MENU_LINK_MESSAGES.OPEN));
           return;

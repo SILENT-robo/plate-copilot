@@ -6,6 +6,7 @@ import { Button, ButtonRow, Disclaimer, ScreenFrame } from "../ui/index.js";
 import {
   formatDishCountLabel,
   formatElapsedReading,
+  formatSingleDayLinkNote,
   getReadingStageLabel,
   summarizeMenuDays
 } from "./onboardingHelpers.js";
@@ -167,6 +168,7 @@ export function MenuReadScreen({
 
   if (status === "done" && normalizedMenu) {
     const dayWord = daySummaries.length === 1 ? "day" : "days";
+    const singleDayNote = isLinkMode ? formatSingleDayLinkNote(daySummaries) : "";
     return (
       <ScreenFrame screenKey={`${screenKey}-done`}>
         <div className="pc-onb-body pc-onb-body--scroll">
@@ -175,6 +177,9 @@ export function MenuReadScreen({
             Found {formatNumberUnit(daySummaries.length, dayWord)} ·{" "}
             {formatDishCountLabel(totalDishes)}.
           </p>
+          {singleDayNote && (
+            <p className="pc-onb-note">{singleDayNote}</p>
+          )}
           {sourceHost && (
             <p className="pc-onb-source-host">From {sourceHost}</p>
           )}

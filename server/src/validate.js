@@ -821,7 +821,7 @@ export function validateMenuOutput(parsed) {
     };
   }
 
-  const validDays = [];
+  const dayMap = new Map();
   let totalDishCount = 0;
 
   for (const rawDay of parsed.days) {
@@ -833,17 +833,34 @@ export function validateMenuOutput(parsed) {
       continue;
     }
 
-    const meals = {};
+    let dayEntry = dayMap.get(day);
+    if (!dayEntry) {
+      dayEntry = {
+        day,
+        meals: Object.fromEntries(MEAL_TYPES.map((mt) => [mt, []])),
+        seenByMeal: Object.fromEntries(MEAL_TYPES.map((mt) => [mt, new Set()])),
+      };
+      dayMap.set(day, dayEntry);
+    }
+
     for (const mealType of MEAL_TYPES) {
       const rawList = Array.isArray(rawDay.meals[mealType]) ? rawDay.meals[mealType] : [];
-      const seen = new Set();
-      const dishes = [];
+      const seen = dayEntry.seenByMeal[mealType];
+      const dishes = dayEntry.meals[mealType];
 
       for (const rawEntry of rawList) {
+        if (dishes.length >= MAX_MENU_DISHES_PER_MEAL) {
+          break;
+        }
         if (!isPlainObject(rawEntry)) {
           continue;
         }
-        const rawDish = sanitizeName(rawEntry.dish);
+        // Check raw trimmed string BEFORE truncation so long instruction sentences are dropped.
+        const rawOriginal = typeof rawEntry.dish === 'string' ? rawEntry.dish.trim() : '';
+        if (!rawOriginal || isNonDishMenuLine(rawOriginal)) {
+          continue;
+        }
+        const rawDish = sanitizeName(rawOriginal);
         if (!rawDish) {
           continue;
         }
@@ -868,30 +885,30 @@ export function validateMenuOutput(parsed) {
             dish,
             type: entryType,
           });
+          totalDishCount += 1;
           if (dishes.length >= MAX_MENU_DISHES_PER_MEAL) {
             break;
           }
         }
-        if (dishes.length >= MAX_MENU_DISHES_PER_MEAL) {
-          break;
-        }
       }
-
-      totalDishCount += dishes.length;
-      meals[mealType] = dishes;
-    }
-
-    validDays.push({ day, meals });
-    if (validDays.length >= 8) {
-      break;
     }
   }
 
-  if (validDays.length === 0) {
+  const dayOrder = new Map(VALID_MENU_DAYS.map((d, idx) => [d, idx]));
+  const validDays = [];
+  for (const entry of dayMap.values()) {
+    const dayDishCount = MEAL_TYPES.reduce((sum, mt) => sum + entry.meals[mt].length, 0);
+    if (dayDishCount > 0) {
+      validDays.push({ day: entry.day, meals: entry.meals });
+    }
+  }
+  validDays.sort((a, b) => (dayOrder.get(a.day) ?? 99) - (dayOrder.get(b.day) ?? 99));
+
+  if (dayMap.size === 0) {
     throw unreadableError('Could not read the menu clearly. Please try again.');
   }
 
-  if (totalDishCount === 0) {
+  if (totalDishCount === 0 || validDays.length === 0) {
     return {
       days: [],
       message: "That didn't look like a mess menu. Try a clearer photo or PDF of the weekly menu.",

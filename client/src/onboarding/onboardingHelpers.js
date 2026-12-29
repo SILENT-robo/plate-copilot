@@ -427,6 +427,16 @@ export function formatDishCountLabel(count) {
   return formatNumberUnit(safeCount, safeCount === 1 ? "dish" : "dishes");
 }
 
+export function formatSingleDayLinkNote(daySummaries) {
+  if (!Array.isArray(daySummaries) || daySummaries.length !== 1) return "";
+  const entry = daySummaries[0];
+  if (!entry || !entry.day || entry.day === "any") {
+    return "Only one day was on that page.";
+  }
+  const label = entry.label || formatDayName(entry.day);
+  return label ? `Only ${label} was on that page.` : "Only one day was on that page.";
+}
+
 export function summarizeMenuDays(menu) {
   const rawDays = Array.isArray(menu?.days) ? menu.days : [];
   const orderMap = new Map(WEEK_DAY_ORDER.map((day, idx) => [day, idx]));
