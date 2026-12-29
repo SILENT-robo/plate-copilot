@@ -55,7 +55,7 @@ describe("computeWeekBars", () => {
     assert.ok(res.rows[0].barPct > 0);
     assert.equal(res.rows[0].valueLabel, "40\u00A0g");
     assert.equal(res.rows[1].barPct, 0);
-    assert.equal(res.rows[1].valueLabel, "—");
+    assert.equal(res.rows[1].valueLabel, "Not logged");
     assert.equal(res.rows[1].hasLogs, false);
   });
 
@@ -333,10 +333,12 @@ describe("WeekScreen and ReportScreen UI regressions (F15)", () => {
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const weekDir = path.resolve(__dirname, "../src/week");
 
-  it("WeekScreen uses dash valueLabel for zero-protein days instead of raw 0 g", () => {
+  it("WeekScreen uses day.valueLabel ('Not logged' for empty days) instead of raw 0 g or dash", () => {
     const src = readFileSync(path.join(weekDir, "WeekScreen.jsx"), "utf8");
+    const logicSrc = readFileSync(path.join(weekDir, "weekLogic.js"), "utf8");
     assert.match(src, /day\.valueLabel/);
-    assert.match(src, /"—"/);
+    assert.match(logicSrc, /"Not logged"/);
+    assert.doesNotMatch(src, /"—"/);
     assert.doesNotMatch(src, /\{formatNumberUnit\(day\.protein,\s*"g"\)\}/);
   });
 

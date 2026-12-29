@@ -180,13 +180,20 @@ export function computeWeekBars(days = [], targetVal = null, macro = "protein") 
     const barPct =
       value > 0 ? Math.min(100, Math.max(3, (value / scaleMax) * 100)) : 0;
     const shortDay = day?.shortDay || day?.label || `D${idx + 1}`;
-    const hasLogs = Boolean(day?.hasLogs || value > 0 || kcal > 0 || protein > 0 || (day?.mealCount || 0) > 0);
-    const valueLabel =
-      value <= 0
-        ? "—"
-        : selectedMacro === "kcal"
-          ? formatNumber(value)
-          : formatNumberUnit(formatNumber(value), "g");
+    const hasLogs = Boolean(
+      day?.hasLogs ||
+        value > 0 ||
+        kcal > 0 ||
+        protein > 0 ||
+        carbs > 0 ||
+        fat > 0 ||
+        (day?.mealCount || 0) > 0
+    );
+    const valueLabel = !hasLogs
+      ? "Not logged"
+      : selectedMacro === "kcal"
+        ? formatNumber(value)
+        : formatNumberUnit(formatNumber(value), "g");
 
     let hitTarget = false;
     if (hasTarget && hasLogs) {
@@ -199,10 +206,11 @@ export function computeWeekBars(days = [], targetVal = null, macro = "protein") 
       }
     }
 
-    const ariaLabel =
-      value > 0
-        ? `${shortDay}: ${formatNumber(value)} ${word}. Tap to open.`
-        : `${shortDay}: no ${selectedMacro === "kcal" ? "calories" : selectedMacro} logged. Tap to open.`;
+    const ariaLabel = !hasLogs
+      ? `${shortDay}: Not logged. Tap to open.`
+      : hasTarget
+        ? `${shortDay}: ${formatNumber(value)} ${word}, target ${formatNumber(targetValue)}. Tap to open.`
+        : `${shortDay}: ${formatNumber(value)} ${word}. Tap to open.`;
 
     return {
       dayKey: day?.dayKey || `${shortDay}-${idx}`,
@@ -220,12 +228,19 @@ export function computeWeekBars(days = [], targetVal = null, macro = "protein") 
     };
   });
 
+  const targetLabel = hasTarget
+    ? selectedMacro === "kcal"
+      ? `Target ${formatNumberUnit(formatNumber(targetValue), "kcal")}`
+      : `Target ${formatNumberUnit(formatNumber(targetValue), "g")}`
+    : null;
+
   return {
     macro: selectedMacro,
     rows,
     hasTarget,
     targetG: hasTarget ? targetValue : null,
     targetValue: hasTarget ? targetValue : null,
+    targetLabel,
     targetPct,
     scaleMax
   };

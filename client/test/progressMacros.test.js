@@ -60,32 +60,34 @@ const SAMPLE_MEALS = [
 
 const TARGETS = { kcal: 2680, protein: 82, carbs: 408, fat: 80 };
 
-describe("Item 3: Progress Today 4 bars + meal macro/kcal lines", () => {
-  it("formats Today bar labels for all 4 macros with and without targets", () => {
+describe("Item 3: Progress Today 5 bars + meal macro/kcal lines", () => {
+  it("formats Today bar labels for all 5 tracked rows with and without targets", () => {
     assert.equal(formatTodayBarLabel("kcal", 1240, 2680), "1,240 of 2,680\u00A0kcal");
-    assert.equal(formatTodayBarLabel("protein", 56, 82), "56 of 82\u00A0g protein");
-    assert.equal(formatTodayBarLabel("carbs", 160, 408), "160 of 408\u00A0g carbs");
-    assert.equal(formatTodayBarLabel("fat", 30, 80), "30 of 80\u00A0g fat");
-    assert.equal(formatTodayBarLabel("carbs", 160, null), "160\u00A0g carbs");
-    assert.equal(formatTodayBarLabel("fat", 30, null), "30\u00A0g fat");
+    assert.equal(formatTodayBarLabel("protein", 56, 82), "56 of 82\u00A0g");
+    assert.equal(formatTodayBarLabel("carbs", 160, 408), "160 of 408\u00A0g");
+    assert.equal(formatTodayBarLabel("fat", 30, 80), "30 of 80\u00A0g");
+    assert.equal(formatTodayBarLabel("water", 750, 2500), "0.75 of 2.5\u00A0L");
+    assert.equal(formatTodayBarLabel("carbs", 160, null), "160\u00A0g");
+    assert.equal(formatTodayBarLabel("fat", 30, null), "30\u00A0g");
   });
 
-  it("buildProgressModel returns all 4 Today bars and meal macro/kcal lines using shared summary", () => {
+  it("buildProgressModel returns all 5 Today bars and meal macro/kcal lines using shared summary", () => {
     const model = buildProgressModel({
       meals: SAMPLE_MEALS,
       targets: TARGETS,
       todayKey: "2026-12-28"
     });
 
-    assert.equal(model.today.bars.length, 4);
+    assert.equal(model.today.bars.length, 5);
     assert.deepEqual(
       model.today.bars.map((b) => b.key),
-      ["kcal", "protein", "carbs", "fat"]
+      ["kcal", "protein", "carbs", "fat", "water"]
     );
     assert.equal(model.today.kcalBar.label, "1,066 of 2,680\u00A0kcal");
-    assert.equal(model.today.proteinBar.label, "39 of 82\u00A0g protein");
-    assert.equal(model.today.carbsBar.label, "160 of 408\u00A0g carbs");
-    assert.equal(model.today.fatBar.label, "30 of 80\u00A0g fat");
+    assert.equal(model.today.proteinBar.label, "39 of 82\u00A0g");
+    assert.equal(model.today.carbsBar.label, "160 of 408\u00A0g");
+    assert.equal(model.today.fatBar.label, "30 of 80\u00A0g");
+    assert.equal(model.today.waterBar.label, "0 of 2.5\u00A0L");
     assert.equal(model.today.carbsBar.hasTarget, true);
     assert.equal(model.today.fatBar.hasTarget, true);
 
@@ -103,7 +105,7 @@ describe("Item 3: Progress Today 4 bars + meal macro/kcal lines", () => {
     );
   });
 
-  it("WeekScreen renders 4 Today bars, meal macros under foods, kcal on right, and slimmer bar CSS", () => {
+  it("WeekScreen renders 5 Today bars, meal macros under foods, kcal on right, and slimmer bar CSS", () => {
     const src = readFileSync(path.join(weekDir, "WeekScreen.jsx"), "utf8");
     const css = readFileSync(path.join(weekDir, "week.css"), "utf8");
 
@@ -112,13 +114,10 @@ describe("Item 3: Progress Today 4 bars + meal macro/kcal lines", () => {
     assert.match(src, /slot\.kcalLabel/);
     assert.match(src, /missingMacrosNotice/);
 
-    // Slimmer Today bar height in week.css so first meal stays visible at 390x844
-    const todayBarMatch = css.match(/\.pc-progress-bar-block\s+\.pc-week-bar-track[\s\S]*?height:\s*(\d+)px/);
-    const todayFillMatch = css.match(/\.pc-progress-bar-block\s+\.pc-week-bar-fill[\s\S]*?height:\s*(\d+)px/);
+    // Slimmer Today bar height in week.css so all 5 rows fit above meals at 390x844
+    const todayBarMatch = css.match(/\.pc-progress-track\s*\{[\s\S]*?height:\s*(\d+)px/);
     assert.ok(todayBarMatch, "Expected slimmer height rule for Today bar track");
-    assert.ok(todayFillMatch, "Expected slimmer height rule for Today bar fill");
-    assert.ok(Number(todayBarMatch[1]) <= 22, `Expected Today bar track <= 22px, got ${todayBarMatch[1]}px`);
-    assert.ok(Number(todayFillMatch[1]) <= 22, `Expected Today bar fill <= 22px, got ${todayFillMatch[1]}px`);
+    assert.ok(Number(todayBarMatch[1]) <= 14, `Expected Today bar track <= 14px, got ${todayBarMatch[1]}px`);
   });
 });
 
@@ -165,8 +164,9 @@ describe("Item 4: Progress Week macro tabs + Day screen all 4 macros", () => {
     const kcalBars = computeWeekBars(card.days, TARGETS.kcal, "kcal");
     assert.equal(kcalBars.macro, "kcal");
     assert.equal(kcalBars.targetValue, 2680);
+    assert.equal(kcalBars.targetLabel, "Target 2,680\u00A0kcal");
     assert.equal(kcalBars.rows.find((r) => r.dayKey === "2026-12-28").valueLabel, "1,066");
-    assert.equal(kcalBars.rows.find((r) => r.dayKey === "2026-12-22").valueLabel, "—");
+    assert.equal(kcalBars.rows.find((r) => r.dayKey === "2026-12-22").valueLabel, "Not logged");
 
     const carbsModel = buildProgressModel({
       meals: SAMPLE_MEALS,
@@ -180,7 +180,8 @@ describe("Item 4: Progress Week macro tabs + Day screen all 4 macros", () => {
       carbsModel.week.bars.rows.find((r) => r.dayKey === "2026-12-28").valueLabel,
       "160\u00A0g"
     );
-    assert.match(carbsModel.week.targetSentence, /408\u00A0g carbs/);
+    assert.equal(carbsModel.week.chartSubtitle, "Carbs each day, against your 408\u00A0g target");
+    assert.equal(carbsModel.week.targetSentence, "Tap a day to open it.");
     assert.match(carbsModel.week.barsAriaLabel, /carbs/i);
 
     const fatModel = buildProgressModel({
@@ -195,7 +196,7 @@ describe("Item 4: Progress Week macro tabs + Day screen all 4 macros", () => {
       fatModel.week.bars.rows.find((r) => r.dayKey === "2026-12-28").valueLabel,
       "30\u00A0g"
     );
-    assert.match(fatModel.week.targetSentence, /80\u00A0g fat/);
+    assert.equal(fatModel.week.chartSubtitle, "Fat each day, against your 80\u00A0g target");
   });
 
   it("WeekScreen supports controlled weekMacro/onChangeWeekMacro and localStorage fallback", () => {

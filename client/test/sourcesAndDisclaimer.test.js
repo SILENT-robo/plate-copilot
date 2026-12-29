@@ -14,8 +14,8 @@ test("Item 5b: WeekScreen and DayScreen render Disclaimer ONLY when !commandBar"
   // No unconditional <Disclaimer /> anywhere in WeekScreen or DayScreen
   const weekDisclaimers = weekSrc.match(/<Disclaimer\s*\/>/g) || [];
   const weekGuarded = weekSrc.match(/\{!commandBar\s*&&\s*<Disclaimer\s*\/>\}/g) || [];
-  assert.equal(weekDisclaimers.length, 2, "Expected empty and non-empty Disclaimer slots in WeekScreen");
-  assert.equal(weekGuarded.length, 2, "Both WeekScreen Disclaimer slots must be guarded by !commandBar");
+  assert.equal(weekDisclaimers.length, 1, "Expected unified single Disclaimer slot in WeekScreen");
+  assert.equal(weekGuarded.length, 1, "WeekScreen Disclaimer slot must be guarded by !commandBar");
 
   const dayDisclaimers = daySrc.match(/<Disclaimer\s*\/>/g) || [];
   const dayGuarded = daySrc.match(/\{!commandBar\s*&&\s*<Disclaimer\s*\/>\}/g) || [];

@@ -36,24 +36,38 @@ function writeStoredWeekMacro(nextMacro) {
   }
 }
 
-function ProgressBarBlock({ bar }) {
+function ProgressRow({ bar }) {
   return (
-    <div className="pc-progress-bar-block">
-      <span className="pc-progress-bar-label">{bar.label}</span>
-      <span className="pc-week-bar-track" aria-hidden="true">
+    <div className="pc-progress-row">
+      <div className="pc-progress-row-head">
+        <span className="pc-progress-row-name">{bar.name}</span>
+        <span className="pc-progress-row-value">{bar.label}</span>
+      </div>
+      <div
+        className="pc-progress-track"
+        role="progressbar"
+        aria-label={bar.ariaLabel}
+        aria-valuemin={0}
+        aria-valuemax={bar.hasTarget ? bar.target : bar.scaleMax}
+        aria-valuenow={bar.value}
+        aria-valuetext={bar.ariaValueText}
+      >
         {bar.barPct > 0 && (
           <span
-            className="pc-week-bar-fill"
+            className="pc-progress-fill"
             style={{ width: `${bar.barPct}%` }}
+            aria-hidden="true"
           />
         )}
-        {bar.hasTarget && bar.targetPct !== null && (
+        {bar.showTargetMark && bar.targetPct !== null && (
           <span
-            className="pc-week-target-line"
+            className="pc-progress-target-mark"
             style={{ left: `${bar.targetPct}%` }}
+            aria-hidden="true"
           />
         )}
-      </span>
+      </div>
+      <span className="pc-progress-row-status">{bar.status}</span>
     </div>
   );
 }
@@ -78,8 +92,11 @@ export function WeekScreen({
   onUndoSkipMeal,
   onLogFirstMeal,
   onOpenReport,
+  onOpenYou,
+  onOpenTargets,
   commandBar = null
 }) {
+  const handleOpenYou = onOpenYou || onOpenTargets;
   const isControlledMacro = typeof weekMacro === "string" && weekMacro.length > 0;
   const [internalMacro, setInternalMacro] = useState(readStoredWeekMacro);
   const activeWeekMacro = isControlledMacro
@@ -150,38 +167,12 @@ export function WeekScreen({
     };
   }, [initialSection, model.isEmpty]);
 
-  if (model.isEmpty) {
-    return (
-      <ScreenFrame screenKey="progress-empty">
-        <TopBar onBack={onBack} backLabel="Back to home" title="Your progress" />
-
-        <div className="pc-body pc-progress-body">
-          <h1 className="pc-heading pc-progress-empty-heading">
-            Nothing logged yet.
-          </h1>
-          <p className="pc-sentence pc-sentence--lg pc-sentence--muted">
-            Today&apos;s meals, water, and your weekly macro bars and patterns will show up here once you start logging.
-          </p>
-          <div className="pc-spacer" />
-        </div>
-
-        <footer className="pc-footer">
-          <ButtonRow>
-            <Button variant="primary" onClick={() => onLogFirstMeal?.()}>
-              Log your first meal
-            </Button>
-          </ButtonRow>
-          {commandBar}
-          {!commandBar && <Disclaimer />}
-        </footer>
-      </ScreenFrame>
-    );
-  }
-
   const { today, week } = model;
 
   return (
-    <ScreenFrame screenKey={`progress-${initialSection}`}>
+    <ScreenFrame
+      screenKey={model.isEmpty ? "progress-empty" : `progress-${initialSection}`}
+    >
       <TopBar onBack={onBack} backLabel="Back to home" title="Your progress" />
 
       <div className="pc-body pc-progress-body">
@@ -191,108 +182,136 @@ export function WeekScreen({
           className="pc-progress-section"
           aria-labelledby="progress-today-heading"
         >
-          <h1 id="progress-today-heading" className="pc-progress-section-title">
-            Today
-          </h1>
+          <div className="pc-progress-today-head">
+            <h1 id="progress-today-heading" className="pc-progress-section-title">
+              Today
+            </h1>
+
+            {today.goal.hasTarget ? (
+              <div className="pc-progress-goal-row">
+                <p className="pc-progress-goal-text">{today.goal.text}</p>
+                <button
+                  type="button"
+                  className="pc-progress-goal-change"
+                  onClick={() => handleOpenYou?.()}
+                >
+                  Change
+                </button>
+              </div>
+            ) : (
+              <div className="pc-progress-no-target">
+                <p className="pc-progress-goal-text">{today.goal.text}</p>
+                <ButtonRow>
+                  <Button variant="primary" onClick={() => handleOpenYou?.()}>
+                    Set your daily target
+                  </Button>
+                </ButtonRow>
+              </div>
+            )}
+          </div>
 
           <div
             className="pc-progress-today-bars"
-            aria-label="Today's calories, protein, carbs and fat"
+            aria-label="Today's calories, protein, carbs, fat and water"
           >
             {today.bars.map((bar) => (
-              <ProgressBarBlock key={bar.key} bar={bar} />
+              <ProgressRow key={bar.key} bar={bar} />
             ))}
           </div>
 
-          {today.missingMacrosNotice && (
-            <p className="pc-progress-meal-notice">
-              {today.missingMacrosNotice}
-            </p>
-          )}
+          {!model.isEmpty && (
+            <>
+              {today.missingMacrosNotice && (
+                <p className="pc-progress-meal-notice">
+                  {today.missingMacrosNotice}
+                </p>
+              )}
 
-          <div
-            className="pc-progress-meals"
-            aria-label="Today's meals"
-          >
-            {today.slots.map((slot) => {
-              if (slot.hasMeals) {
-                const noticeSuffix = slot.missingMacrosNotice
-                  ? `, ${slot.missingMacrosNotice}`
-                  : "";
-                return (
-                  <button
-                    key={slot.mealType}
-                    type="button"
-                    className="pc-day-slot pc-progress-meal-row"
-                    onClick={() => onEditMeal?.(slot.primaryMeal)}
-                    aria-label={`${slot.label}: ${slot.summaryText}, ${slot.kcalLabel}, ${slot.macroLine}${noticeSuffix}. Tap to edit.`}
-                  >
-                    <span className="pc-day-slot-main">
-                      <span className="pc-day-slot-label">{slot.label}</span>
-                      <span className="pc-day-slot-dishes pc-progress-meal-dishes">
-                        {slot.summaryText}
-                      </span>
-                      <span className="pc-progress-meal-macros">
-                        {slot.macroLine}
-                      </span>
-                      {slot.missingMacrosNotice && (
-                        <span className="pc-progress-meal-notice">
-                          {slot.missingMacrosNotice}
+              <div
+                className="pc-progress-meals"
+                aria-label="Today's meals"
+              >
+                {today.slots.map((slot) => {
+                  if (slot.hasMeals) {
+                    const noticeSuffix = slot.missingMacrosNotice
+                      ? `, ${slot.missingMacrosNotice}`
+                      : "";
+                    return (
+                      <button
+                        key={slot.mealType}
+                        type="button"
+                        className="pc-day-slot pc-progress-meal-row"
+                        onClick={() => onEditMeal?.(slot.primaryMeal)}
+                        aria-label={`${slot.label}: ${slot.summaryText}, ${slot.kcalLabel}, ${slot.macroLine}${noticeSuffix}. Tap to edit.`}
+                      >
+                        <span className="pc-day-slot-main">
+                          <span className="pc-day-slot-label">{slot.label}</span>
+                          <span className="pc-day-slot-dishes pc-progress-meal-dishes">
+                            {slot.summaryText}
+                          </span>
+                          <span className="pc-progress-meal-macros">
+                            {slot.macroLine}
+                          </span>
+                          {slot.missingMacrosNotice && (
+                            <span className="pc-progress-meal-notice">
+                              {slot.missingMacrosNotice}
+                            </span>
+                          )}
                         </span>
-                      )}
-                    </span>
-                    <span className="pc-day-slot-protein pc-progress-meal-kcal">
-                      {slot.kcalLabel}
-                    </span>
-                  </button>
-                );
-              }
+                        <span className="pc-day-slot-protein pc-progress-meal-kcal">
+                          {slot.kcalLabel}
+                        </span>
+                      </button>
+                    );
+                  }
 
-              if (slot.isSkipped) {
-                return (
-                  <div key={slot.mealType} className="pc-progress-meal-empty">
-                    <span className="pc-progress-meal-empty-label">
-                      {slot.label}
-                    </span>
-                    <span className="pc-progress-meal-skip-right">
-                      <span className="pc-progress-meal-empty-val">
-                        {slot.skippedLabel}
+                  if (slot.isSkipped) {
+                    return (
+                      <div key={slot.mealType} className="pc-progress-meal-empty">
+                        <span className="pc-progress-meal-empty-label">
+                          {slot.label}
+                        </span>
+                        <span className="pc-progress-meal-skip-right">
+                          <span className="pc-progress-meal-empty-val">
+                            {slot.skippedLabel}
+                          </span>
+                          {onUndoSkipMeal && (
+                            <button
+                              type="button"
+                              className="pc-day-skip-undo pc-day-skip-undo--inline"
+                              onClick={() => onUndoSkipMeal(slot.mealType, todayKey)}
+                            >
+                              Undo
+                            </button>
+                          )}
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div key={slot.mealType} className="pc-progress-meal-empty">
+                      <span className="pc-progress-meal-empty-label">
+                        {slot.label}
                       </span>
-                      {onUndoSkipMeal && (
-                        <button
-                          type="button"
-                          className="pc-day-skip-undo pc-day-skip-undo--inline"
-                          onClick={() => onUndoSkipMeal(slot.mealType, todayKey)}
-                        >
-                          Undo
-                        </button>
-                      )}
-                    </span>
-                  </div>
-                );
-              }
+                      <span className="pc-progress-meal-empty-val">
+                        Nothing logged
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
 
-              return (
-                <div key={slot.mealType} className="pc-progress-meal-empty">
-                  <span className="pc-progress-meal-empty-label">
-                    {slot.label}
-                  </span>
-                  <span className="pc-progress-meal-empty-val">
-                    Nothing logged
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="pc-progress-subblock pc-progress-subblock--divided">
-            <h2 className="pc-progress-subhead">Water</h2>
-            <WaterGlass3D
-              ml={today.waterMl}
-              goalMl={today.waterGoalMl}
-              onChangeMl={onSetWaterMl}
-            />
-          </div>
+              <div className="pc-progress-subblock pc-progress-subblock--divided">
+                <h2 className="pc-progress-subhead">Water</h2>
+                <WaterGlass3D
+                  ml={today.waterMl}
+                  goalMl={today.waterGoalMl}
+                  onChangeMl={onSetWaterMl}
+                />
+              </div>
+            </>
+          )}
         </section>
 
         {/* ── This week ─────────────────────────────────────── */}
@@ -302,129 +321,193 @@ export function WeekScreen({
           className="pc-progress-section pc-progress-section--divided"
           aria-labelledby="progress-week-heading"
         >
-          <span className="pc-progress-kicker">This week</span>
-
-          <h2
-            id="progress-week-heading"
-            className="pc-heading pc-progress-week-heading"
-          >
-            {week.heading}
-          </h2>
-
-          <div
-            className="pc-week-macro-tabs"
-            role="tablist"
-            aria-label="Choose macro for weekly bars"
-          >
-            {week.macroOptions.map((option) => {
-              const isActive = option.key === week.macro;
-              return (
-                <button
-                  key={option.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  className={`pc-week-macro-tab${isActive ? " pc-week-macro-tab--active" : ""}`}
-                  onClick={() => handleSelectWeekMacro(option.key)}
-                >
-                  {option.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div
-            className="pc-week-bars"
-            role="list"
-            aria-label={week.barsAriaLabel}
-          >
-            {week.bars.rows.map((day) => (
-              <button
-                key={day.dayKey}
-                type="button"
-                role="listitem"
-                className="pc-week-bar-row"
-                onClick={() => onSelectDay?.(day.dayKey)}
-                aria-label={day.ariaLabel}
+          {model.isEmpty ? (
+            <>
+              <h2
+                id="progress-week-heading"
+                className="pc-progress-section-title pc-progress-week-heading"
               >
-                <span className="pc-week-bar-day">{day.shortDay}</span>
-                <span className="pc-week-bar-track" aria-hidden="true">
-                  {day.barPct > 0 && (
-                    <span
-                      className="pc-week-bar-fill"
-                      style={{ width: `${day.barPct}%` }}
-                    />
+                This week
+              </h2>
+              <p className="pc-sentence pc-sentence--muted">
+                {week.emptyMessage}
+              </p>
+              <ButtonRow>
+                <Button variant="primary" onClick={() => onLogFirstMeal?.()}>
+                  Log your first meal
+                </Button>
+              </ButtonRow>
+            </>
+          ) : (
+            <>
+              <span className="pc-progress-kicker">This week</span>
+
+              <h2
+                id="progress-week-heading"
+                className="pc-heading pc-progress-week-heading"
+              >
+                {week.heading}
+              </h2>
+
+              <p className="pc-progress-week-sub">{week.chartSubtitle}</p>
+
+              <div
+                className="pc-week-macro-tabs"
+                role="tablist"
+                aria-label="Choose macro for weekly bars"
+              >
+                {week.macroOptions.map((option) => {
+                  const isActive = option.key === week.macro;
+                  return (
+                    <button
+                      key={option.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      className={`pc-week-macro-tab${isActive ? " pc-week-macro-tab--active" : ""}`}
+                      onClick={() => handleSelectWeekMacro(option.key)}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div>
+                {week.bars.hasTarget &&
+                  week.bars.targetPct !== null &&
+                  week.bars.targetLabel && (
+                    <div className="pc-week-target-header" aria-hidden="true">
+                      <span className="pc-week-bar-day" />
+                      <span
+                        className="pc-week-target-header-track"
+                        style={
+                          week.bars.targetPct >= 50
+                            ? {
+                                paddingRight: `${100 - week.bars.targetPct}%`,
+                                textAlign: "right"
+                              }
+                            : {
+                                paddingLeft: `${week.bars.targetPct}%`,
+                                textAlign: "left"
+                              }
+                        }
+                      >
+                        <span className="pc-week-target-label">
+                          {week.bars.targetLabel}
+                        </span>
+                      </span>
+                      <span className="pc-week-bar-val" />
+                    </div>
                   )}
-                  {week.bars.hasTarget && week.bars.targetPct !== null && (
-                    <span
-                      className="pc-week-target-line"
-                      style={{ left: `${week.bars.targetPct}%` }}
-                    />
-                  )}
-                </span>
-                <span className="pc-week-bar-val">
-                  {day.valueLabel || "—"}
-                </span>
-              </button>
-            ))}
-          </div>
 
-          <p
-            className="pc-sentence pc-sentence--muted"
-            style={{ fontSize: "15px" }}
-          >
-            {week.targetSentence}
-          </p>
-
-          {week.insight && (
-            <p className="pc-sentence pc-sentence--lg">{week.insight}</p>
-          )}
-
-          <div className="pc-progress-week-summary">
-            <p
-              className="pc-sentence pc-sentence--muted"
-              style={{ fontSize: "15px" }}
-            >
-              {week.averagesSubtitle}
-            </p>
-
-            <div
-              className="pc-list"
-              aria-label="7-day averages, food groups, and water summary"
-            >
-              {week.averages.rows.map((row) => (
-                <div key={row.key} className="pc-list-row pc-progress-stat-row">
-                  <span className="pc-list-row-title">{row.label}</span>
-                  <span className="pc-list-row-value">{row.valueText}</span>
+                <div
+                  className="pc-week-bars"
+                  role="list"
+                  aria-label={week.barsAriaLabel}
+                >
+                  {week.bars.rows.map((day) => (
+                    <button
+                      key={day.dayKey}
+                      type="button"
+                      role="listitem"
+                      className="pc-week-bar-row"
+                      onClick={() => onSelectDay?.(day.dayKey)}
+                      aria-label={day.ariaLabel}
+                    >
+                      <span className="pc-week-bar-day">{day.shortDay}</span>
+                      <span className="pc-week-bar-track" aria-hidden="true">
+                        {day.barPct > 0 && (
+                          <span
+                            className="pc-week-bar-fill"
+                            style={{ width: `${day.barPct}%` }}
+                          />
+                        )}
+                        {week.bars.hasTarget && week.bars.targetPct !== null && (
+                          <span
+                            className="pc-week-target-line"
+                            style={{ left: `${week.bars.targetPct}%` }}
+                          />
+                        )}
+                      </span>
+                      <span
+                        className={`pc-week-bar-val${day.hasLogs ? "" : " pc-week-bar-val--muted"}`}
+                      >
+                        {day.valueLabel}
+                      </span>
+                    </button>
+                  ))}
                 </div>
-              ))}
-
-              <div className="pc-list-row pc-progress-stat-row">
-                <span className="pc-list-row-title">Vegetables</span>
-                <span className="pc-list-row-value">{week.vegDaysText}</span>
               </div>
 
-              <div className="pc-list-row pc-progress-stat-row">
-                <span className="pc-list-row-title">Fruit</span>
-                <span className="pc-list-row-value">{week.fruitDaysText}</span>
-              </div>
+              <p
+                className="pc-sentence pc-sentence--muted"
+                style={{ fontSize: "15px" }}
+              >
+                {week.targetSentence}
+              </p>
 
-              <div className="pc-list-row pc-progress-stat-row">
-                <span className="pc-list-row-title">Water</span>
-                <span className="pc-list-row-value">
-                  {week.water.valueText}
-                </span>
+              {week.insight && (
+                <p className="pc-sentence pc-sentence--lg">{week.insight}</p>
+              )}
+
+              <div className="pc-progress-week-summary">
+                <p
+                  className="pc-sentence pc-sentence--muted"
+                  style={{ fontSize: "15px" }}
+                >
+                  {week.averagesSubtitle}
+                </p>
+
+                <div
+                  className="pc-list"
+                  aria-label="7-day averages, food groups, and water summary"
+                >
+                  {week.averages.rows.map((row) => (
+                    <div
+                      key={row.key}
+                      className="pc-list-row pc-progress-stat-row pc-progress-avg-row"
+                    >
+                      <span className="pc-list-row-title">{row.label}</span>
+                      <span className="pc-progress-avg-right">
+                        <span className="pc-progress-avg-value">
+                          {row.valueText}
+                        </span>
+                        {row.statusText && (
+                          <span className="pc-progress-avg-status">
+                            {row.statusText}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  ))}
+
+                  <div className="pc-list-row pc-progress-stat-row">
+                    <span className="pc-list-row-title">Vegetables</span>
+                    <span className="pc-list-row-value">{week.vegDaysText}</span>
+                  </div>
+
+                  <div className="pc-list-row pc-progress-stat-row">
+                    <span className="pc-list-row-title">Fruit</span>
+                    <span className="pc-list-row-value">
+                      {week.fruitDaysText}
+                    </span>
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
+            </>
+          )}
         </section>
-        <div className="pc-progress-report-action">
-          <ButtonRow>
-            <Button variant="primary" onClick={onOpenReport}>
-              Report card
-            </Button>
-          </ButtonRow>
-        </div>
+
+        {!model.isEmpty && (
+          <div className="pc-progress-report-action">
+            <ButtonRow>
+              <Button variant="primary" onClick={onOpenReport}>
+                Report card
+              </Button>
+            </ButtonRow>
+          </div>
+        )}
       </div>
 
       <footer className="pc-footer pc-progress-footer">

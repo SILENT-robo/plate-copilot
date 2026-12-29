@@ -229,6 +229,7 @@ export function SecondaryRoutes(props) {
             onUndoSkipMeal={(mealType, dk) => onUndoSkipMeal?.(mealType, dk || todayKey)}
             onLogFirstMeal={() => handleOpenCameraFlow(activeMealType)}
             onOpenReport={() => pushPage("report")}
+            onOpenYou={() => pushPage("you")}
             commandBar={globalCommandBar}
           />
         </Suspense>
