@@ -115,7 +115,11 @@ Everything except Gemini access is optional.
 
 Packaged food comes from [Open Food Facts](https://world.openfoodfacts.org): 162,883 products, 14,553 of them sold in India. See [data/PRODUCTS.md](data/PRODUCTS.md).
 
-Photo amounts have not been checked against a scale.
+## How well it reads a plate
+
+Named dishes correctly in 67 of 72 readings (36 dishes on 7 real mess plates, each photo read twice, version 00035).
+
+The same plates were also used while building the app. Dishes nobody could name for sure were left out. The app's owner confirmed 4 of the names, and the rest were read from the photos during testing. Portions were not weighed.
 
 ## Folders
 

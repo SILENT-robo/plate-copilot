@@ -59,7 +59,7 @@ svg{width:100%;height:auto;break-inside:avoid;margin:2mm 0 4mm}svg text{font:12p
 <ol>
 <li>The phone shrinks the photo to 1,600 px and sends it to <code>/api/analyze</code>. The server checks the file's real type and keeps it in memory only.</li>
 <li>Two readings start at the same time. <b>Quick:</b> <code>gemini-3.1-flash-lite</code> names the foods, then estimates the amounts. The check screen opens with this after about 6 to 7 seconds.</li>
-<li><b>Careful:</b> <code>gemini-4-hydrogen</code> reads the whole photo by itself. When it is done, usually after 10 to 12 seconds, it corrects the lines the person hasn't touched. If it fails, the quick reading stands.</li>
+<li><b>Careful:</b> <code>gemini-4-hydrogen</code> reads the whole photo by itself. In the last test of 14 photos it was done after 16.0 seconds in the middle case and 20.1 at most. It then corrects the lines the person hasn't touched. If it fails, the quick reading stands.</li>
 <li>Both name the food from the picture. The day's menu is used only when the menu dish can be the same food, which code decides. Beetroot can't become lobia because lobia is on the menu.</li>
 <li>Pieces are counted from the separate boxes Gemini draws, not from a guess.</li>
 <li>Nutrition comes from the dish table or the product data. Only when neither has the food is a Gemini estimate used, and the line says so.</li>
@@ -189,6 +189,9 @@ Target = upkeep × 0.85 (lose), 1.00 (stay the same) or 1.10 (gain), rounded to 
 <h3>Release and go back</h3>
 <p>Each release is built from the Dockerfile and first put on a preview address that gets no visitors. After it is checked there, traffic moves to it. Going back means moving traffic to an earlier revision, which takes seconds.</p>
 
+<h2>How well it reads a plate</h2>
+<p>Named dishes correctly in 67 of 72 readings (36 dishes on 7 real mess plates, each photo read twice, version 00035).</p>
+<p>The same plates were also used while building the app. Dishes nobody could name for sure were left out. The app's owner confirmed 4 of the names, and the rest were read from the photos during testing. Portions were not weighed.</p>
 <h2>Known limits</h2>
 <ul>
 <li>Amounts from a photo are estimates and can differ between two photos of the same plate.</li>
